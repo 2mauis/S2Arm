@@ -34,6 +34,11 @@ final class RunnerTests: XCTestCase {
                 }
                 XCTAssertTrue(e.exists, "第 \(i + 1) 步：\(timeout) 秒没等到控件 \(id)")
                 e.tap(); print("[xcui] \(i + 1) 点控件 \(id)")
+            case .alertTap(let title, let timeout):
+                // 只在系统弹框里找按钮（bundle 是 com.apple.springboard 时就是 SpringBoard 画的弹框）：不退回整个界面，免得点中同名的状态栏图标
+                let e = app.alerts.buttons[title]
+                XCTAssertTrue(e.waitForExistence(timeout: timeout), "第 \(i + 1) 步：\(timeout) 秒内系统弹框里没有按钮 \(title)")
+                e.tap(); print("[xcui] \(i + 1) 点弹框按钮 \(title)")
             case .slider(let id, let v, let timeout):
                 let e = app.descendants(matching: .any)[id]
                 XCTAssertTrue(e.waitForExistence(timeout: timeout), "第 \(i + 1) 步：\(timeout) 秒没等到滑条 \(id)")

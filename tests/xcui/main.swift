@@ -21,6 +21,9 @@ ck(p(#"{"bundle":"x","steps":[{"press":[1,2,0]}]}"#) == nil, "按住 0 秒拒收
 ck(p(#"{"bundle":"b","steps":[{"type":"s2a.textinput.field","text":"李雷ab"},{"type":"f","text":"x","timeout":3}]}"#) == XCUIPlan(bundle: "b", steps: [.typeText(id: "s2a.textinput.field", text: "李雷ab", timeout: 10), .typeText(id: "f", text: "x", timeout: 3)]),
    "打字步解出（中文原样）、缺省等 10 秒")
 ck(p(#"{"bundle":"b","steps":[{"type":"f"}]}"#) == nil, "打字缺 text 拒收")
+ck(p(#"{"bundle":"com.apple.springboard","steps":[{"alertTap":"无线局域网"},{"alertTap":"稍后","timeout":5}]}"#)?.steps == [.alertTap(title: "无线局域网", timeout: 10), .alertTap(title: "稍后", timeout: 5)],
+   "alertTap：只在系统弹框里按按钮标题点、缺省等 10 秒")
+ck(p(#"{"bundle":"b","steps":[{"alertTap":""}]}"#) == nil, "alertTap 空标题拒收")
 let env = ["S2A_XCUI_PLAN": Data(#"{"bundle":"b","steps":[{"wait":0}]}"#.utf8).base64EncodedString()]
 ck((try? XCUIPlan.fromEnvironment(env))?.bundle == "b", "从 S2A_XCUI_PLAN（base64）读计划")
 ck((try? XCUIPlan.fromEnvironment([:])) == nil, "没有 S2A_XCUI_PLAN 报错")
