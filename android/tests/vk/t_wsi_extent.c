@@ -21,6 +21,7 @@ static nvn_gpu_view source, srgb_source;
 static struct s2a_vk_device device;
 static VkFormat probe_format;
 static VkImage probe_images[64];
+static VkSurfaceTransformFlagBitsKHR probe_transform;
 static int probe_pixels, probe_crop, probe_upscale;
 static unsigned pixel_cases, pixel_bad;
 #define REQUIRE(x) do { if (!(x)) { fprintf(stderr, "fixture failure line %d: %s (%s)\n", __LINE__, #x, error.why); exit(2); } } while (0)
@@ -158,9 +159,9 @@ static void read_rotated_pixels(VkQueue q, VkImage image) {
     unsigned bad = 0;
     for (uint32_t y = 0; y < last_extent.height; y++) for (uint32_t x = 0; x < last_extent.width; x++) {
         uint32_t u = x, v = y;
-        if (transform == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR) { u = y; v = 63 - x; }
-        if (transform == VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR) { u = 95 - x; v = 63 - y; }
-        if (transform == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR) { u = 95 - y; v = x; }
+        if (probe_transform == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR) { u = y; v = 63 - x; }
+        if (probe_transform == VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR) { u = 95 - x; v = 63 - y; }
+        if (probe_transform == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR) { u = 95 - y; v = x; }
         unsigned quadrant = (u >= 48) + 2 * (v >= 32);
         if (probe_crop == 1) quadrant = u >= 8 && u < 80 && v >= 4 && v < 52 ? (u >= 44) + 2 * (v < 28) : 4;
         const unsigned char *p = data + 4 * (y * last_extent.width + x);
@@ -274,6 +275,7 @@ static unsigned rotated_rebuild(nvn_gpu_surface s) {
     probe_pixels = 0;   // 这一帧仍属于旧交换链，只借真实 present 报次优
     GPU(nvn_gpu_present(s, &dr, &pd, 1, NULL, NULL, &error));
     probe_pixels = 1;
+    probe_transform = VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR;
     nvn_gpu_rc r = nvn_gpu_drawable_acquire(s, 5000000000ull, NULL, &dr, &error);
     if (r.code != NVN_GPU_E_OUTDATED) {
         if (nvn_gpu_ok(r)) nvn_gpu_drawable_release(s, &dr);
@@ -301,20 +303,28 @@ static unsigned rotated_rebuild(nvn_gpu_surface s) {
     return bad;
 }
 
-static void rotated_case(VkSurfaceTransformFlagBitsKHR orientation, int undefined) {
+static void pretransform_case(const char *name, VkSurfaceTransformFlagBitsKHR orientation,
+                              VkSurfaceTransformFlagBitsKHR expected, int undefined) {
     reset(undefined);
     current = undefined ? current : (VkExtent2D){96, 64};
     window = (VkExtent2D){96, 64};
-    supported = transform = orientation;
+    transform = orientation;
+    supported = orientation | expected;
     suboptimal = 0;
     probe_pixels = 1;
+    probe_transform = expected;
     nvn_gpu_surface s = NULL;
+    const unsigned before = creates;
     memset(&error, 0, sizeof error);
     nvn_gpu_rc r = nvn_gpu_surface_attach((void *)1, &s, &error);
-    const int swapped = orientation == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR || orientation == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR;
+    const unsigned built = creates - before;
+    const VkExtent2D extent = built ? last_extent : (VkExtent2D){0, 0};
+    const unsigned chosen = built ? (unsigned)last_transform : 0;
+    const int swapped = expected == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR || expected == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR;
     unsigned bad = !nvn_gpu_ok(r) || !s;
-    if (!bad) {
-        bad |= last_extent.width != (swapped ? 64u : 96u) || last_extent.height != (swapped ? 96u : 64u) || last_transform != orientation;
+    if (s) {
+        bad |= built != 1 || last_extent.width != (swapped ? 64u : 96u) ||
+               last_extent.height != (swapped ? 96u : 64u) || last_transform != expected;
         if (!bad) for (probe_crop = 0; probe_crop < 2; probe_crop++) {
             nvn_gpu_drawable dr = {0};
             GPU(nvn_gpu_drawable_acquire(s, 5000000000ull, NULL, &dr, &error));
@@ -327,12 +337,14 @@ static void rotated_case(VkSurfaceTransformFlagBitsKHR orientation, int undefine
             }
             GPU(nvn_gpu_present(s, &dr, &pd, 1, NULL, NULL, &error));
         }
-        if (!bad && orientation == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR) bad |= rotated_rebuild(s);
+        if (!bad && expected == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR) bad |= rotated_rebuild(s);
         GPU(nvn_gpu_surface_detach(s, 5000000000ull, &error));
     }
-    printf("wsi-transform transform=0x%x undefined=%d rc=%d bad=%u why=%s\n", (unsigned)orientation, undefined, r.code, !!bad, error.why);
+    printf("wsi-transform case=%s current=0x%x preTransform=0x%x extent=%ux%u rc=%d creates=%u bad=%u why=%s\n",
+           name, (unsigned)orientation, chosen, extent.width, extent.height, r.code, built, !!bad,
+           nvn_gpu_ok(r) ? "" : error.why);
     probe_pixels = 0;
-    result("pretransform", bad, 0, 0);
+    result(name, bad, 0, 0);
 }
 
 int main(void) {
@@ -385,14 +397,15 @@ int main(void) {
     reset(0); transform = (VkSurfaceTransformFlagBitsKHR)(VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR | VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR);
     supported |= transform; reject("multiple-transform-bits", NVN_GPU_E_UNSUPPORTED, "preTransform");
     zero_then_restore(0); zero_then_restore(1);
-    rotated_case(VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR, 0);
-    rotated_case(VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR, 0);
-    rotated_case(VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR, 0);
-    rotated_case(VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR, 1);
+    pretransform_case("identity", VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR, VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR, 0);
+    pretransform_case("rotate-90", VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR, VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR, 0);
+    pretransform_case("rotate-180", VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR, VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR, 0);
+    pretransform_case("rotate-270", VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR, VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR, 1);
+    pretransform_case("mirror-identity", VK_SURFACE_TRANSFORM_HORIZONTAL_MIRROR_BIT_KHR, VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR, 1);
     nvn_gpu_view_release(source); nvn_gpu_tex_release(tex);
     nvn_gpu_view_release(srgb_source); nvn_gpu_tex_release(srgb_tex);
     GPU(nvn_gpu_close(5000000000ull, &error)); REQUIRE(!s2a_vk_device_destroy(&device, 1));
     printf("wsi-extent cases=%u failures=%u real_presents=%u\n", cases, failures, presented);
     printf("wsi-pixels cases=%u bad=%u\n", pixel_cases, pixel_bad);
-    return failures || pixel_bad || pixel_cases != 11 ? 1 : 0;
+    return failures || pixel_bad || pixel_cases != 13 ? 1 : 0;
 }

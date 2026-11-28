@@ -67,26 +67,27 @@ rc=$?
 set -e
 if grep -qE 'Validation Error|VUID-|SYNC-HAZARD-|fixture failure' "$log"; then cat "$log"; exit 1; fi
 if [ "$mode" = --negative-transform ]; then
-    [ "$rc" = 1 ] && grep -q 'wsi-extent cases=19 failures=0' "$log" || { cat "$log"; exit 1; }
+    [ "$rc" = 1 ] && grep -q 'wsi-extent cases=20 failures=0' "$log" || { cat "$log"; exit 1; }
     [ "$(grep -c '^wsi-pixels transform=0x1 .*bad=0$' "$log")" = 2 ] &&
+    [ "$(grep -c '^wsi-pixels transform=0x10 .*bad=0$' "$log")" = 2 ] &&
     [ "$(grep -c '^wsi-pixels transform=0x8 crop=2 .*bad=0$' "$log")" = 2 ] &&
     [ "$(grep -cE '^wsi-pixels transform=0x[248] .*bad=[1-9][0-9]*$' "$log")" = 7 ] || { cat "$log"; exit 1; }
-    echo 'wsi-extent --negative-transform: PASS (7 wrong rotated frames, 4 controls, validation clean)'
+    echo 'wsi-extent --negative-transform: PASS (7 wrong rotated frames, 6 controls, validation clean)'
     exit 0
 fi
 if [ -n "$mode" ]; then
     expected=2; names=(zero-extent zero-restore)
     if [ "$mode" = --negative-size ]; then expected=3; names=(undefined-resize clamped-resize fixed-resize); fi
     if [ "$mode" = --negative-revoke ]; then names=(zero-restore zero-window-restore); fi
-    if [ "$rc" != 1 ] || ! grep -q "wsi-extent cases=19 failures=$expected" "$log" ||
-       ! grep -q 'wsi-pixels cases=11 bad=0' "$log"; then cat "$log"; exit 1; fi
+    if [ "$rc" != 1 ] || ! grep -q "wsi-extent cases=20 failures=$expected" "$log" ||
+       ! grep -q 'wsi-pixels cases=13 bad=0' "$log"; then cat "$log"; exit 1; fi
     for name in "${names[@]}"; do grep -q "wsi-extent case=$name bad=1" "$log" || { cat "$log"; exit 1; }; done
     echo "wsi-extent $mode: PASS (expected $expected behavior failures; remaining controls pass; validation clean)"
     exit 0
 fi
 cat "$log"
 [ "$rc" = 0 ] || exit "$rc"
-grep -q 'wsi-extent cases=19 failures=0' "$log"
-grep -q 'wsi-pixels cases=11 bad=0' "$log"
-echo '【绿】WSI extent: 19 cases, 11 readbacks, validation 0 errors'
+grep -q 'wsi-extent cases=20 failures=0' "$log"
+grep -q 'wsi-pixels cases=13 bad=0' "$log"
+echo '【绿】WSI extent: 20 cases, 13 readbacks, validation 0 errors'
 for mutant in size zero transform revoke; do bash "$0" "--negative-$mutant"; done
