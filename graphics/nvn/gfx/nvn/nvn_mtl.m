@@ -2059,7 +2059,7 @@ static void m3_use_sparse_heaps(id e, int render) {
     else if ([e respondsToSelector:@selector(useHeaps:count:)]) [(id<MTLComputeCommandEncoder>)e useHeaps:arr count:n];
 }
 static inline void m3_wait(id e, int render, int relaxed) {
-    if (render) [(id<MTLRenderCommandEncoder>)e waitForFence:g_fence3 beforeStages:relaxed ? MTLRenderStageFragment : MTLRenderStageVertex];
+    if (render) [(id<MTLRenderCommandEncoder>)e waitForFence:g_fence3 beforeStages:relaxed ? (MTLRenderStageObject | MTLRenderStageMesh | MTLRenderStageFragment) : (MTLRenderStageObject | MTLRenderStageMesh | MTLRenderStageVertex)];
     else [(id<MTLBlitCommandEncoder>)e waitForFence:g_fence3];   // the compute encoder's selector is the same
     m3_use_sparse_heaps(e, render);
 }
@@ -2097,7 +2097,7 @@ static int main_barrier_begin(id e, int relaxed) {
 static inline void m4_end(id e) {
     gp_end(e);
     if (g_m3) {
-        if ([e conformsToProtocol:@protocol(MTLRenderCommandEncoder)]) [(id<MTLRenderCommandEncoder>)e updateFence:g_fence3 afterStages:MTLRenderStageVertex | MTLRenderStageFragment];
+        if ([e conformsToProtocol:@protocol(MTLRenderCommandEncoder)]) [(id<MTLRenderCommandEncoder>)e updateFence:g_fence3 afterStages:MTLRenderStageObject | MTLRenderStageMesh | MTLRenderStageVertex | MTLRenderStageFragment];
         else [(id<MTLBlitCommandEncoder>)e updateFence:g_fence3];
     } else if ([e conformsToProtocol:@protocol(MTL4CommandEncoder)]) {
         enc_full_barrier_end(e);
@@ -2112,11 +2112,11 @@ static inline void m4_end(id e) {
 //   自己先收。11-01 异度3：DrawTransformFeedback 的计数换算（tfd_args）只收了渲染遍、没收 g_blit 就开计算编码器，两个编码器同时开着（校验层：Command buffer
 //   already has an open command encoder），不开校验层时状态被写坏，到几何路径收尾 g_blit 才崩（SIGSEGV 0x84 ← performEndEncoding ← m4_end ← draw，帧号 3000–7000 不定）
 static inline void enc_close_blit(void) { if (g_blit) { m4_end(g_blit); g_blit = nil; } }
-// Profile key draw_barriers game (default full; DM_NVN_BARRIER=game / full overrides it): draw passes are ordered by the game's own barriers. A draw pass ends with a barrier from its vertex and fragment stages to the fragment, compute and copy stages of
+// Profile key draw_barriers game (default full; DM_NVN_BARRIER=game / full overrides it): draw passes are ordered by the game's own barriers. A draw pass ends with a barrier from its object, mesh, vertex and fragment stages to the object, mesh, fragment, compute and copy stages of
 // later work, so the next pass's vertex work can overlap this pass's fragments (with the full barriers every pass waited for the previous one to finish completely: about 350 passes a frame in Breath of
 // the Wild). The next draw pass adds the full consumer barrier when the game called nvnCommandBufferBarrier since the last one (NVN asks for one before results of rendering are read as textures, shader data or
 // indirect arguments), or when anything other than a draw pass ran in between (compute, copies and uploads keep their full barriers). Only vertex-stage reads of the previous pass's results without a barrier change order
-static int barrier_game(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_BARRIER"); v = e && *e ? !strcmp(e, "game") : DM_GAME_DRAW_BARRIERS_GAME; if (v) MLOG("draw_barriers game (profile key; DM_NVN_BARRIER overrides): draw passes are ordered by the game's own barriers (fragment work still has barriers between passes; vertex work may overlap the previous pass's fragments)"); } return v; }
+static int barrier_game(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_BARRIER"); v = e && *e ? !strcmp(e, "game") : DM_GAME_DRAW_BARRIERS_GAME; if (v) MLOG("draw_barriers game (profile key; DM_NVN_BARRIER overrides): draw passes are ordered by the game's own barriers (object, mesh and fragment work still have barriers between passes; vertex work may overlap the previous pass's fragments)"); } return v; }
 void nvn_be_barrier_stats(uint64_t *skip, uint64_t *full) { *skip = g_bar_skip; *full = g_bar_full; }
 uint64_t nvn_be_cut_count(void);
 // DM_NVN_GPUPROF=first frame[-last frame] (diagnostic): GPU time of every encoder of the main command buffers in those frames. A relaxed timestamp is written into a counter heap when an
@@ -2280,7 +2280,8 @@ static inline void enc_r_end_pass(id e) {
     if (g_m3) { m4_end(e); g_last_end_relaxed = 1; return; }   // the fence is updated after the fragment stage either way; the next pass waits before its fragments only (enc_r_begin_pass)
     gp_end(e);
     if (@available(macOS 26.0, iOS 26.0, *)) {
-        [(id<MTL4CommandEncoder>)e barrierAfterStages:MTLStageObject | MTLStageMesh | MTLStageVertex | MTLStageFragment beforeQueueStages:MTLStageFragment | MTLStageDispatch | MTLStageBlit visibilityOptions:MTL4VisibilityOptionDevice];
+        // Order prior draw-pass writes before subsequent Object/Mesh stages too: task/mesh pipelines can sample render targets or read buffers without a non-fragment NVN barrier; Vertex stays excluded so vertex work can still overlap the previous pass's fragments.
+        [(id<MTL4CommandEncoder>)e barrierAfterStages:MTLStageObject | MTLStageMesh | MTLStageVertex | MTLStageFragment beforeQueueStages:MTLStageObject | MTLStageMesh | MTLStageFragment | MTLStageDispatch | MTLStageBlit visibilityOptions:MTL4VisibilityOptionDevice];
     }
     [e endEncoding]; main_barrier_reset(); g_last_end_relaxed = 1;
 }
