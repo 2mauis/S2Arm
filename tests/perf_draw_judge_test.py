@@ -50,7 +50,7 @@ class JudgeTest(unittest.TestCase):
         self.assertIn("🟢", out)
         self.assertIn("差 +0.90%", out)
         self.assertIn("A/A 自检 +0.20%", out)
-        self.assertIn("射程：1 份录像", out)
+        self.assertIn("射程：1 份录像，作废 0 份", out)
 
     def test_red(self):
         rc, out = run(self.red)
@@ -66,7 +66,7 @@ class JudgeTest(unittest.TestCase):
     def test_void(self):
         rc, out = run(self.void)
         self.assertEqual(rc, 75, out)
-        self.assertIn("作废", out)
+        self.assertIn("🟡 作废", out)
         self.assertIn("A/A 自检 +0.60%", out)
         self.assertNotIn("🔴", out)
 
@@ -80,7 +80,7 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual(run(self.void, self.red)[0], 1)
         rc, out = run(self.green, self.void)
         self.assertEqual(rc, 75, out)
-        self.assertIn("射程：2 份录像", out)
+        self.assertIn("射程：2 份录像，作废 1 份（不判红绿）", out)
 
     def test_incomplete(self):
         rc, out = run(tsv(self.d, "short", {0: [100, 100], 1: [101, 101], 2: [100]}))
