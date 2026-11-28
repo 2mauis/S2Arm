@@ -148,6 +148,15 @@ static const struct topology_case cases[] = {
      .input = {10,4,6,7}, .expected = {{12,6,8,255}, {6,9,8,255}}},
     {.name = "indexed-indirect-fan", .prim = 6, .count = 4, .first = 2, .indexed = 1, .indirect = 1,
      .input = {10,4,6,7}, .expected = {{6,8,12,255}, {8,9,12,255}}},
+    // Two primitives per draw. Red sums the main vertex IDs, green the neighbors.
+    {.name = "adj-line-list", .prim = 0xA, .count = 8, .first = 2, .lines = 1,
+     .expected = {{7,7,4,255}, {15,15,4,255}}},
+    {.name = "adj-line-strip", .prim = 0xB, .count = 5, .first = 2, .lines = 1,
+     .expected = {{7,7,4,255}, {9,9,4,255}}},
+    {.name = "adj-triangle-list", .prim = 0xC, .count = 12, .first = 2,
+     .expected = {{12,15,6,255}, {30,33,6,255}}},
+    {.name = "adj-triangle-strip", .prim = 0xD, .count = 8, .first = 2,
+     .expected = {{12,16,6,255}, {18,18,6,255}}},
 };
 
 static void run_case(const struct topology_case *tc, nvn_gpu_shader gs, uint64_t signal) {
@@ -194,7 +203,7 @@ static void run_case(const struct topology_case *tc, nvn_gpu_shader gs, uint64_t
     if (!OK(nvn_gpu_cmd_commit(cmd, signal, on_done, NULL, &err)) ||
         !OK(nvn_gpu_fence_wait(signal, 5000000000ull, &err))) {
         CHECK(0, "%s: commit or fence %d %s", tc->name, err.rc.code, err.why);
-        return;
+        goto release;
     }
     uint64_t drawn, skipped;
     rp_draw_stats(&drawn, &skipped);
@@ -205,10 +214,28 @@ static void run_case(const struct topology_case *tc, nvn_gpu_shader gs, uint64_t
     printf("GS topology %s: draws=%llu skips=%llu bad_pixels=%u/%u\n",
            tc->name, (unsigned long long)drawn, (unsigned long long)skipped, bad, WIDTH * HEIGHT);
     CHECK(drawn == 1 && skipped == 0 && !bad, "%s ordered primitives", tc->name);
+release:
     nvn_gpu_buf_release(rb, NULL, NULL);
     nvn_gpu_view_release(target_view);
     nvn_gpu_tex_release(tex);
     if (indices) { nvn_gpu_buf_release(indices, NULL, NULL); indices = NULL; }
+}
+
+// No GS module: force the pipeline to check topology independently of shader admission.
+static void check_rejected_topology(nvn_gpu_shader vs, uint32_t prim, const char *reason) {
+    nvn_gpu_pipe_desc pd = {0};
+    pd.st[NVN_GPU_SH_VS].sh = vs;
+    pd.poly.mode = NVN_POLYGON_MODE_FILL;
+    pd.color.logic_op = NVN_LOGIC_OP_COPY;
+    pd.cfmt[0] = NVN_FORMAT_RGBA8;
+    pd.samples = 1;
+    pd.prim = prim;
+    nvn_gpu_pipe pipe = NULL;
+    nvn_gpu_err err = {0};
+    nvn_gpu_rc rc = nvn_gpu_pipe_get(&pd, NVN_GPU_PIPE_SYNC, &pipe, &err);
+    CHECK(rc.code == NVN_GPU_E_UNSUPPORTED && !pipe && strstr(err.why, reason),
+          "topology %u requires explicit rejection: %d %s", prim, rc.code, err.why);
+    printf("GS topology rejection %u: rc=%d reason=%s\n", prim, rc.code, err.why);
 }
 
 static void check_no_geometry(const char *dir) {
@@ -230,7 +257,13 @@ static void check_no_geometry(const char *dir) {
 
 int main(int argc, char **argv) {
     const int no_cap = argc == 3 && !strcmp(argv[2], "--no-cap");
-    if (argc != 2 && !no_cap) return 2;
+    if (argc != 2 && argc != 3) return 2;
+    const struct topology_case *selected = NULL;
+    if (argc == 3 && !no_cap) {
+        for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++)
+            if (!strcmp(argv[2], cases[i].name)) selected = &cases[i];
+        if (!selected) return 2;
+    }
     char why[256] = {0};
     if (s2a_vk_device_create(&g_dev, why, sizeof why)) { fprintf(stderr, "device: %s\n", why); return 2; }
     printf("device: %s (%s)\n", g_dev.properties.deviceName, g_dev.driver_name);
@@ -243,6 +276,13 @@ int main(int argc, char **argv) {
         CHECK(!g_dev.core_features.geometryShader && !(caps.caps & NVN_GPU_CAP_GEOMETRY),
               "missing probe leaves the hardware feature disabled");
         check_no_geometry(argv[1]);
+        nvn_gpu_shader vs = load_one_shader(argv[1], "gs_topology.vert", NVN_GPU_SH_VS, NULL);
+        CHECK(vs, "no-GS topology control loads vertex shader");
+        if (vs) {
+            for (uint32_t prim = 0xA; prim <= 0xD; prim++)
+                check_rejected_topology(vs, prim, "geometryShader");
+            nvn_gpu_shader_release(vs);
+        }
         nvn_gpu_err err = {0};
         CHECK(OK(nvn_gpu_close(5000000000ull, &err)), "close no-GS session");
         CHECK(!s2a_vk_device_destroy(&g_dev, 1), "destroy no-GS device");
@@ -254,17 +294,27 @@ int main(int argc, char **argv) {
     program.sh[1] = load_one_shader(argv[1], "gs_topology.frag", NVN_GPU_SH_FS, NULL);
     nvn_gpu_shader triangles = load_one_shader(argv[1], "triangles.geom", NVN_GPU_SH_GS, NULL);
     nvn_gpu_shader lines = load_one_shader(argv[1], "lines.geom", NVN_GPU_SH_GS, NULL);
-    if (!program.sh[0] || !program.sh[1] || !triangles || !lines) return 2;
+    nvn_gpu_shader adj_triangles = load_one_shader(argv[1], "adj-triangles.geom", NVN_GPU_SH_GS, NULL);
+    nvn_gpu_shader adj_lines = load_one_shader(argv[1], "adj-lines.geom", NVN_GPU_SH_GS, NULL);
+    if (!program.sh[0] || !program.sh[1] || !triangles || !lines || !adj_triangles || !adj_lines) return 2;
+    check_rejected_topology(program.sh[0], 255, "255");
     program.color_out_mask = 15u;
     target_tex = (tex_t){.serial = 1, .d = {.target = NVN_TEXTURE_TARGET_2D, .format = NVN_FORMAT_RGBA8,
                                   .width = WIDTH, .height = HEIGHT, .depth = 1, .levels = 1}};
     target = (p_set_rt){.n = 1, .color = {&target_tex}};
-    for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++)
-        run_case(&cases[i], cases[i].lines ? lines : triangles, i + 1);
+    for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        const struct topology_case *tc = &cases[i];
+        if (selected ? tc != selected : tc->prim >= 0xA) continue;
+        nvn_gpu_shader gs = tc->lines ? lines : triangles;
+        if (tc->prim >= 0xA) gs = tc->lines ? adj_lines : adj_triangles;
+        run_case(tc, gs, i + 1);
+    }
 
     rp_draw_reset();
     nvn_gpu_shader_release(program.sh[0]);
     nvn_gpu_shader_release(program.sh[1]);
+    nvn_gpu_shader_release(adj_lines);
+    nvn_gpu_shader_release(adj_triangles);
     nvn_gpu_shader_release(triangles);
     nvn_gpu_shader_release(lines);
     nvn_gpu_err e = {0};

@@ -3636,6 +3636,23 @@ static VkPrimitiveTopology vk_topology(uint32_t prim) {
     }
 }
 
+// The enabled feature is required by input assembly even without a geometry shader stage.
+static const char *topology_refusal(VkPrimitiveTopology topology) {
+    switch (topology) {
+    case VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY:
+    case VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY:
+    case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY:
+    case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY:
+        return (g.caps.caps & NVN_GPU_CAP_GEOMETRY) ? NULL : "邻接拓扑需要已启用的 geometryShader";
+    case VK_PRIMITIVE_TOPOLOGY_PATCH_LIST:
+        return (g.caps.caps & NVN_GPU_CAP_TESSELLATION) ? NULL : "补丁拓扑需要已启用的 tessellationShader";
+    case VK_PRIMITIVE_TOPOLOGY_MAX_ENUM:
+        return "没有对应的 Vulkan 拓扑";
+    default:
+        return NULL;
+    }
+}
+
 static VkBlendFactor vk_blend_factor(uint32_t f) {
     switch (f) {
     case 0x1: return VK_BLEND_FACTOR_ZERO;
@@ -4870,7 +4887,10 @@ static nvn_gpu_rc pipe_build_flagged(const nvn_gpu_pipe_desc *d, VkPipelineCreat
             return fail(err, NVN_GPU_E_UNSUPPORTED, "阶段 %d 的着色器要设备特性 %s，设备没启用（#1072）", st, d->st[st].sh->missing_vertex_feature);
     const int has_tcs = d->st[NVN_GPU_SH_TCS].sh != NULL;
     const int has_tes = d->st[NVN_GPU_SH_TES].sh != NULL;
-    const int is_patch = d->prim == NVN_DRAW_PRIMITIVE_PATCHES;
+    const VkPrimitiveTopology topology = vk_topology(d->prim);
+    const char *refusal = topology_refusal(topology);
+    if (refusal) return fail(err, NVN_GPU_E_UNSUPPORTED, "图元 %u：%s", d->prim, refusal);
+    const int is_patch = topology == VK_PRIMITIVE_TOPOLOGY_PATCH_LIST;
     if (d->st[NVN_GPU_SH_GS].sh && !(g.caps.caps & NVN_GPU_CAP_GEOMETRY))
         return fail(err, NVN_GPU_E_UNSUPPORTED, "GS 未启用或探测未通过");
     // 回放按 #696 展开需要客体顶点顺序的直接绘制；间接绘制使用合法的 Vulkan 原生拓扑。
@@ -5106,14 +5126,9 @@ static nvn_gpu_rc pipe_build_flagged(const nvn_gpu_pipe_desc *d, VkPipelineCreat
     VkPipelineInputAssemblyStateCreateInfo ia;
     memset(&ia, 0, sizeof ia);
     ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
-    ia.topology = vk_topology(d->prim);
+    ia.topology = topology;
     // 重启只在条带 / 扇上有意义；列表图元打开需要 primitiveTopologyListRestart，这里忽略（见 eff_restart）
     ia.primitiveRestartEnable = eff_restart(d) ? VK_TRUE : VK_FALSE;
-    if (ia.topology == VK_PRIMITIVE_TOPOLOGY_MAX_ENUM) {
-        nvn_gpu_rc bad = fail(err, NVN_GPU_E_UNSUPPORTED, "图元 %u：本段只实现三角形", d->prim);
-        destroy_pipe_objects(p);
-        return bad;
-    }
 
     VkPipelineViewportStateCreateInfo vp;
     memset(&vp, 0, sizeof vp);
@@ -7233,16 +7248,12 @@ void nvn_gpu_draw(nvn_gpu_cmd ch, const nvn_gpu_draw_args *a) {
         cmd_ref(c, a->cnt, REF_BUF);
         if (!rc_is(c->sticky, NVN_GPU_OK)) return;
     }
-    if (a->prim == NVN_DRAW_PRIMITIVE_PATCHES) {
-        if (!(g.caps.caps & NVN_GPU_CAP_TESSELLATION)) {
-            set_sticky(c, NVN_GPU_E_UNSUPPORTED, "图元 PATCHES：设备未启用 tessellationShader"); return;
-        }
-    } else if (a->prim != 0x0 && a->prim != 0x1 && a->prim != 0x3 && a->prim != 0x4 && a->prim != 0x5 && a->prim != 0x6) {
-        set_sticky(c, NVN_GPU_E_UNSUPPORTED, "图元 %u 未实现（线环 / quads 等）", a->prim); return;
-    }
     struct nvn_gpu_pipe_s *p = c->pipe;
+    // A matching pipeline has already passed the feature and topology checks.
     if (a->prim != p->key.prim) {
-        set_sticky(c, NVN_GPU_E_ARG, "draw prim %u 与管线拓扑 %u 不一致", a->prim, p->key.prim);
+        const char *refusal = topology_refusal(vk_topology(a->prim));
+        if (refusal) set_sticky(c, NVN_GPU_E_UNSUPPORTED, "图元 %u：%s", a->prim, refusal);
+        else set_sticky(c, NVN_GPU_E_ARG, "draw prim %u 与管线拓扑 %u 不一致", a->prim, p->key.prim);
         return;
     }
     VkRect2D sc = {{0, 0}, {c->pass_w, c->pass_h}};
