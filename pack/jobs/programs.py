@@ -45,7 +45,7 @@ _DIRRENAME = {}
 def _dirrename(c):
     """作业的引擎根 c.engine 里的 pack/orch/dirrename.py，按文件路径载入（只依赖标准库）。
     不走 import pack.orch（#1424）：pack/ 没有 __init__.py，是命名空间包，sys.path 上任何位置只要有一个叫 pack 的模块（如 pack/pack.py 所在目录）
-    就压过它、和先后顺序无关；App 里作业层（Resources/Jobs）也推不到引擎根（7825d8125）。同一份文件已按包名导入过（仓库树里单测打桩）就用那一份"""
+    就压过它、和先后顺序无关。同一份文件已按包名导入过（仓库树里单测打桩）就用那一份"""
     path = (Path(c.engine) / "pack/orch/dirrename.py").resolve()
     loaded = sys.modules.get("pack.orch.dirrename")
     if loaded is not None and Path(getattr(loaded, "__file__", "") or "").resolve() == path:

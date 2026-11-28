@@ -189,7 +189,7 @@ final class WorkerOutput: @unchecked Sendable {
         else if let root = Store.dataRoot(from:args) { privateRoot = root }
         else { privateRoot = FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("S2Arm") }
         if let overrideResources { resources = overrideResources }
-        else if let r = Bundle.main.resourceURL, Bundle.main.bundleURL.pathExtension == "app" || FileManager.default.fileExists(atPath:r.appendingPathComponent("Jobs/main.py").path) { resources = r }
+        else if let r = Bundle.main.resourceURL, Bundle.main.bundleURL.pathExtension == "app" || FileManager.default.fileExists(atPath:r.appendingPathComponent("Engine/pack/jobs/main.py").path) { resources = r }
         else { resources = Store.sourceTree?.appendingPathComponent("launchers/macos") ?? Bundle.main.bundleURL }
         try? FileManager.default.createDirectory(at:privateRoot,withIntermediateDirectories:true)
         if let data = try? Data(contentsOf:privateRoot.appendingPathComponent("preferences.json")), let p = try? JSONDecoder().decode(Preferences.self,from:data) { preferences = p }
@@ -350,7 +350,7 @@ final class WorkerOutput: @unchecked Sendable {
         throw NSError(domain:"S2Arm",code:1,userInfo:[NSLocalizedDescriptionKey:L("找不到 Python，请在设置中指定 Python 3.12 或更新版本。")])
     }
     func jobEngineURL() throws -> URL {
-        let bundled=resources.appendingPathComponent("Jobs/main.py")
+        let bundled=resources.appendingPathComponent("Engine/pack/jobs/main.py")
         if FileManager.default.fileExists(atPath:bundled.path) { return bundled }
         let checkout=URL(fileURLWithPath:preferences.engineDir ?? "").appendingPathComponent("pack/jobs/main.py")
         guard FileManager.default.fileExists(atPath:checkout.path) else { throw NSError(domain:"S2Arm",code:2,userInfo:[NSLocalizedDescriptionKey:L("请选择包含 pack/jobs 的 S2Arm 源码目录。")]) }

@@ -18,7 +18,7 @@ import S2ArmAppleAdapter
     override func setUp() async throws {
         _ = NSApplication.shared
         root = FileManager.default.temporaryDirectory.appendingPathComponent("s2arm-queue-" + UUID().uuidString)
-        let jobs = root.appendingPathComponent("Jobs")
+        let jobs = root.appendingPathComponent("Engine/pack/jobs")
         try FileManager.default.createDirectory(at: jobs, withIntermediateDirectories: true)
         try Data().write(to: jobs.appendingPathComponent("main.py"))
         runner = QueueRunner()

@@ -14,8 +14,8 @@ import S2ArmAppleAdapter
         pinIosAfterPackInstall()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("s2arm-upd-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        try FileManager.default.createDirectory(at: root.appendingPathComponent("Jobs"), withIntermediateDirectories: true)
-        try Data().write(to: root.appendingPathComponent("Jobs/main.py"))
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Engine/pack/jobs"), withIntermediateDirectories: true)
+        try Data().write(to: root.appendingPathComponent("Engine/pack/jobs/main.py"))
         let runner = RequestRunner()
         let model = S2ArmLauncherModel(client: JobClient(environment: JobEnvironment(
             privateRoot: root, resources: root, library: root.appendingPathComponent("lib").path, libraryId: "fixture"), runner: runner))
@@ -34,8 +34,8 @@ import S2ArmAppleAdapter
         pinIosAfterPackInstall()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("s2arm-upd-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        try FileManager.default.createDirectory(at: root.appendingPathComponent("Jobs"), withIntermediateDirectories: true)
-        try Data().write(to: root.appendingPathComponent("Jobs/main.py"))
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Engine/pack/jobs"), withIntermediateDirectories: true)
+        try Data().write(to: root.appendingPathComponent("Engine/pack/jobs/main.py"))
         try FileManager.default.createDirectory(at: root.appendingPathComponent("lib"), withIntermediateDirectories: true)   // 游戏库文件夹在（更新后重读游戏库失败不能当成库没了，#1412）
         let runner = RequestRunner(); runner.dropFirst = 2
         let model = S2ArmLauncherModel(client: JobClient(environment: JobEnvironment(
@@ -64,8 +64,8 @@ import S2ArmAppleAdapter
         for folder in ["cloud-fixture/S2Arm Saves", nil] as [String?] {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent("s2arm-upd-" + UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
-            try FileManager.default.createDirectory(at: root.appendingPathComponent("Jobs"), withIntermediateDirectories: true)
-            try Data().write(to: root.appendingPathComponent("Jobs/main.py"))
+            try FileManager.default.createDirectory(at: root.appendingPathComponent("Engine/pack/jobs"), withIntermediateDirectories: true)
+            try Data().write(to: root.appendingPathComponent("Engine/pack/jobs/main.py"))
             try FileManager.default.createDirectory(at: root.appendingPathComponent("apple-frontend"), withIntermediateDirectories: true)
             // 同真 App 写出的设置文件（SettingsProvider.write 总带 schema: 1；读的一方不认没有 schema 的文件，SettingsProvider.object）
             var settings: [String: Any] = ["schema": 1]

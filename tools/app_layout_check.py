@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """发版应用布局下的作业层导入门禁（11-16：一天两次候选被作业层的导入打断——上午 install.py 新 import、晚上 programs.py 按
-Path(__file__).parents[2] 推引擎根，源码树里都对，打出来的应用里作业层在 Contents/Resources/Jobs，往上推只到 Contents）。
+Path(__file__).parents[2] 推引擎根，源码树里都对，当时打出来的应用里作业层另拷在 Contents/Resources/Jobs，往上推只到 Contents）。
+11-28 起作业层两端都只在引擎快照里一份（Mac 不再另拷 Resources/Jobs）：本检查照旧核快照里的作业层导入得了、最小作业跑得起来。
 
 搭和发版应用一样的布局（临时目录，不碰真游戏库）：
-  Mac：S2Arm.app/Contents/Resources/Jobs（launchers/macos/jobs_bundle.stage_jobs，与 build_app 同一个函数）+ 另放一份引擎快照 Engine/
-       （launchers/macos/bundle_engine.snapshot_files，应用运行时引擎是这份快照的克隆，作业请求的 engineDir = c.engine）
-  Windows：Engine/pack/jobs（作业层就在引擎快照里，cd 到 Engine 跑 python pack/jobs/main.py）
+  Mac：S2Arm.app/Contents/Resources/Engine/pack/jobs（引擎快照 launchers/macos/bundle_engine.snapshot_files；应用照 python -B -I 起 main.py，
+       sys.path 里只有作业层目录，作业请求的 engineDir = c.engine = Resources/Engine）
+  Windows：Engine/pack/jobs（同一份快照，cd 到 Engine 跑 python pack/jobs/main.py，引擎根在 sys.path）
 三步，任一步不过退出 1：
   ① 导入：两种布局各起隔离的 Python（-B -I，cwd 在临时目录），sys.path 与 main.py 起来时一样，逐个 import 作业层每个模块
   ② 全文扫 import（含函数里的，运行到才执行的那种）：每个导入的顶层名必须是作业层自己的模块、标准库、随包 Python 的第三方包；
      引擎包 pack.*：所在函数（没有就整个文件）里要把 c.engine / engine 放进 sys.path，不能按 __file__ 推（Mac 应用里推不到引擎）；
      包在 try … except ImportError / Exception 里的可选依赖不算
-  ③ 最小作业：Mac 布局下照应用的起法（python -B -I Jobs/main.py run --request）跑 setup、catalog，HOME 与游戏库都在临时目录
+  ③ 最小作业：Mac 布局下照应用的起法（python -B -I Engine/pack/jobs/main.py run --request）跑 setup、catalog，HOME 与游戏库都在临时目录
   ④ 引擎包导入不靠 sys.path 先后（#1424）：Mac 布局、Engine/pack（有 pack.py）插在 sys.path 最前，作业层从引擎根取 pack.orch 的
      地方（programs._put_dir 换目录）照样成功——pack/ 是命名空间包，会被路径上任何同名模块压过
 用法：python3 tools/app_layout_check.py [--repo 仓库根] [--keep 目录]   → 退出 0 过、1 红
@@ -34,28 +35,26 @@ def runtime_packages(root):
 
 def build_layout(root, tmp):
     sys.path[:0] = [str(Path(root) / "launchers/macos"), str(Path(root) / "pack/jobs")]
-    import bundle_engine, jobs_bundle
+    import bundle_engine
     resources = tmp / "mac/S2Arm.app/Contents/Resources"
     resources.mkdir(parents=True)
-    jobs = jobs_bundle.stage_jobs(root, resources)
     engines = []
     # 引擎快照只拷 .py 和导入时要读的数据文件（host_update 在 Windows 布局下从引擎读 s2a_host_abi.h）：本检查只导入作业层与引擎包、
     #   跑 setup / catalog，用不到快照里其余数千个源码 / 数据文件；读到的仓库文件都会进门禁缓存键，整份拷让无关改动也重跑本检查。
     #   哪天要读别的数据文件了，缺它会在导入或最小作业里红，不会假绿
     data = {"runtime/include/s2a_host_abi.h"}
-    for side in ("mac", "win"):
-        eng = tmp / side / "Engine"
+    for eng in (resources / "Engine", tmp / "win/Engine"):
         for rel in bundle_engine.snapshot_files(Path(root)):
             src = Path(root) / rel
             if (src.suffix == ".py" or str(rel) in data) and src.is_file():
                 (eng / rel).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, eng / rel)
         engines.append(eng)
-    return resources, jobs, engines[0], engines[1]
+    return resources, engines[0] / "pack/jobs", engines[0], engines[1]
 
 
 def modules(jobs):
-    """作业层模块（文件头表态「应用布局：」不从应用的 Jobs 里跑的不算）"""
+    """作业层模块（文件头表态「应用布局：」不在应用里跑的不算）"""
     return sorted(p.stem for p in Path(jobs).glob("*.py") if p.stem != "__init__" and not file_declared(p.read_text(encoding="utf-8")))
 
 
@@ -96,11 +95,13 @@ def guarded(node, parents):
 
 
 def engine_on_path(scope_src):
-    """这段代码把引擎根放进了 sys.path，且引擎根来自作业请求（c.engine / 参数 engine），Mac 应用里也对"""
+    """这段代码把引擎根放进了 sys.path，且引擎根来自作业请求（c.engine / 参数 engine）；或先调了 core.engine_tools()（引擎树的 tools/ 进导入路径）"""
+    if re.search(r"\bengine_tools\(\)", scope_src):
+        return True
     return bool(re.search(r"sys\.path\.(insert|append)\(", scope_src)) and bool(re.search(r"\bc\.engine\b|\bself\.c\.engine\b|\bengine\b", scope_src))
 
 
-MARK = re.compile(r"#\s*应用布局：\s*\S")   # 作者表态：这段 / 这个文件不从应用的 Jobs 里跑（只在 Windows、只从引擎里的 pack/jobs 起、应用里不跑），写明原因
+MARK = re.compile(r"#\s*应用布局：\s*\S")   # 作者表态：这段 / 这个文件不在应用里跑（只在 Windows、只从引擎里的 pack/jobs 起、应用里不跑），写明原因
 
 
 def windows_only(src, node, chain, fn):
@@ -164,10 +165,10 @@ def scan(jobs, own, third):
                 if top == "pack":
                     if True:
                         problems.append((where, f"导入引擎包 {ast.get_source_segment(src, n)}，所在{'函数 ' + fn.name if fn else '文件'}没把 c.engine 放进 sys.path"
-                                                "（Mac 应用里作业层在 Contents/Resources/Jobs，按 __file__ 往上推找不到 pack/）"))
+                                                "（Mac 应用照 python -B -I 起作业层，引擎根不在 sys.path 里）"))
                     continue
-                problems.append((where, f"导入 {top}：应用里的作业层没有它（不是作业层模块、标准库或随包 Python 的第三方包；要用就随 Jobs 带进去，"
-                                        "见 launchers/macos/jobs_bundle.py EXTRA）"))
+                problems.append((where, f"导入 {top}：应用里的作业层导入不到它（不是作业层模块、标准库或随包 Python 的第三方包；"
+                                        "引擎里别处的模块要按 c.engine 拼路径导入，同 core.shared_redact）"))
     return problems
 
 
@@ -175,7 +176,7 @@ MINI = ("setup", "catalog")
 
 
 def mini_jobs(resources, jobs, engine, tmp):
-    """照应用的起法（python -B -I Jobs/main.py run --request，HOME 与游戏库都在临时目录）跑 setup、catalog → [(作业, 说明)]。
+    """照应用的起法（python -B -I Engine/pack/jobs/main.py run --request，HOME 与游戏库都在临时目录）跑 setup、catalog → [(作业, 说明)]。
     判据：输出里没有导入错（ModuleNotFoundError / ImportError / No module named），结果事件 state = succeeded"""
     home, private, library = tmp / "home", tmp / "private", tmp / "library"
     for d in (home, private):

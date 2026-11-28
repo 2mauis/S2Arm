@@ -18,8 +18,8 @@ import XCTest
     override func setUp() async throws {
         _ = NSApplication.shared
         root = FileManager.default.temporaryDirectory.appendingPathComponent("s2arm-uxmac-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: root.appendingPathComponent("Jobs"), withIntermediateDirectories: true)
-        try Data().write(to: root.appendingPathComponent("Jobs/main.py"))
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Engine/pack/jobs"), withIntermediateDirectories: true)
+        try Data().write(to: root.appendingPathComponent("Engine/pack/jobs/main.py"))
         runner = RecordingRunner()
         model = S2ArmLauncherModel(client: JobClient(environment: JobEnvironment(
             privateRoot: root, resources: root, library: root.appendingPathComponent("lib").path, libraryId: "fixture"), runner: runner))
@@ -362,8 +362,8 @@ import XCTest
         savedLanguage = UserDefaults.standard.string(forKey: "appLanguage")
         UserDefaults.standard.set("zh", forKey: "appLanguage")   // 截图按中文界面
         root = FileManager.default.temporaryDirectory.appendingPathComponent("s2arm-uxmac-shot-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: root.appendingPathComponent("Jobs"), withIntermediateDirectories: true)
-        try Data().write(to: root.appendingPathComponent("Jobs/main.py"))
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Engine/pack/jobs"), withIntermediateDirectories: true)
+        try Data().write(to: root.appendingPathComponent("Engine/pack/jobs/main.py"))
         model = S2ArmLauncherModel(client: JobClient(environment: JobEnvironment(
             privateRoot: root, resources: root, library: root.appendingPathComponent("lib").path, libraryId: "fixture"), runner: RecordingRunner()))
         model.runAlert = { _ in .alertFirstButtonReturn }

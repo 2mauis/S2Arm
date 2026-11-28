@@ -51,8 +51,8 @@ import LauncherPadBridge
     func testHomeSelectedGameWithExpiredDeviceSignature() async throws {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("s2arm-home-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: root.appendingPathComponent("Jobs"), withIntermediateDirectories: true)
-        try Data().write(to: root.appendingPathComponent("Jobs/main.py"))
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Engine/pack/jobs"), withIntermediateDirectories: true)
+        try Data().write(to: root.appendingPathComponent("Engine/pack/jobs/main.py"))
         defer { try? FileManager.default.removeItem(at: root) }
         try Self.writeArtwork(to: root)
         let now = Date().timeIntervalSince1970, day = 86400.0
@@ -86,8 +86,8 @@ import LauncherPadBridge
     func testHomeExposesHorizontalCoversAboveActions() async throws {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("s2arm-home-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: root.appendingPathComponent("Jobs"), withIntermediateDirectories: true)
-        try Data().write(to: root.appendingPathComponent("Jobs/main.py"))
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Engine/pack/jobs"), withIntermediateDirectories: true)
+        try Data().write(to: root.appendingPathComponent("Engine/pack/jobs/main.py"))
         defer { try? FileManager.default.removeItem(at: root) }
         try Self.writeArtwork(to: root)
         let runner = HomeCatalogRunner(artwork: root)

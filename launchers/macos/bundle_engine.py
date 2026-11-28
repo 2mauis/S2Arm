@@ -566,11 +566,11 @@ def precompile(root, python):
 
 
 def seal_runtime(resources):
-    """内置 Python 放 sitecustomize（关写字节码）并预编标准库与第三方包；Jobs / GUIJobs 这些随包的 Python 源码一并预编"""
+    """内置 Python 放 sitecustomize（关写字节码）并预编标准库与第三方包；GUIJobs 随包的 Python 源码一并预编（作业层在引擎快照里，bundle 自己预编）"""
     resources = Path(resources)
     lib = next((resources / "Runtime/python/lib").glob("python3.*"))
     (lib / "site-packages/sitecustomize.py").write_text(SITECUSTOMIZE)
-    dirs = (lib, *(resources / name for name in ("Jobs", "GUIJobs") if (resources / name).is_dir()))
+    dirs = (lib, *(resources / name for name in ("GUIJobs",) if (resources / name).is_dir()))
     for d in dirs:
         precompile(d, resources / RUNTIME_PYTHON)
     # 自检：签名封存的包里 .pyc 必须全是 checked-hash（标志 3）——按时间戳失效的那种，装机改了源码时间后第一次起包里的 Python 就会改写它、

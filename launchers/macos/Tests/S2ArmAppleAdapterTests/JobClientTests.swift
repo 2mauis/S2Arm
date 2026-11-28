@@ -12,7 +12,7 @@ final class JobClientTests: XCTestCase {
 
         let s = try XCTUnwrap(runner.starts.first)
         XCTAssertEqual(s.executable.path, box.resources.appendingPathComponent("Runtime/python/bin/python3").path)
-        XCTAssertEqual(s.arguments, ["-B", "-I", box.resources.appendingPathComponent("Jobs/main.py").path, "run", "--request",
+        XCTAssertEqual(s.arguments, ["-B", "-I", box.resources.appendingPathComponent("Engine/pack/jobs/main.py").path, "run", "--request",
                                      box.privateRoot.appendingPathComponent("requests/\(handle.id).json").path])
         XCTAssertEqual(s.request["schema"] as? Int, 1)
         XCTAssertEqual(s.request["taskId"] as? String, handle.id)

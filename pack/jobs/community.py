@@ -228,8 +228,7 @@ def game_defaults(c, gid, caps):
     engine = getattr(c, "engine", None)
     if not engine:
         return {}
-    # 模块从引擎快照取（tools/ 随快照收，launchers/macos/bundle_engine.py INPUTS），不按本文件位置推：
-    # 发布包里本文件在 Resources/Jobs/，不在快照的 pack/jobs/ 下，按 __file__ 往上推会落到 Contents/tools/
+    # 模块从请求的引擎树取（tools/ 随快照收，launchers/macos/bundle_engine.py INPUTS）
     mod = Path(engine) / "tools/game_defaults.py"
     try:
         spec = importlib.util.spec_from_file_location("s2a_game_defaults", mod)

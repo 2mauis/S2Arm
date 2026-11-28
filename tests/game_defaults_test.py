@@ -116,21 +116,21 @@ class MacSettings(unittest.TestCase):
         s = community.mac_settings(c, PID)
         self.assertEqual((s["quality"]["value"], s["quality"].get("recommended")), ("Bilinear", None))  # 没走直连：MetalFX 逐款值不算
 
-    def test_bundle_layout_jobs_outside_engine(self):
-        """发布包里任务脚本在 Contents/Resources/Jobs/，引擎快照在 Resources/Engine/：模块按引擎目录取，不按任务脚本位置往上推"""
+    def test_bundle_layout_jobs_in_engine_snapshot(self):
+        """发布包里作业层在引擎快照 Contents/Resources/Engine/pack/jobs/ 里（不另拷）：逐款缺省模块与表都从这份快照取到"""
         tmp = Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, tmp)
         app = tmp / "S2Arm.app/Contents"
-        shutil.copytree(ROOT / "pack/jobs", app / "Resources/Jobs", ignore=shutil.ignore_patterns("__pycache__", "tests"))
         eng = app / "Resources/Engine"
+        shutil.copytree(ROOT / "pack/jobs", eng / "pack/jobs", ignore=shutil.ignore_patterns("__pycache__", "tests"))
         for rel in ("tools/game_defaults.py", "launchers/shared/game_settings.v1.json"):
             (eng / rel).parent.mkdir(parents=True, exist_ok=True); shutil.copy(ROOT / rel, eng / rel)
         shutil.copy(FIX, eng / "launchers/shared/game_defaults.v1.tsv")
         code = f"""
-import sys; sys.path.insert(0, {str(app / "Resources/Jobs")!r})
+import sys; sys.path.insert(0, {str(eng / "pack/jobs")!r})
 from pathlib import Path
 import community, layout
 sys.path.append({str(ROOT / "pack/jobs/tests")!r}); import jobcase
-assert Path(community.__file__).resolve().parent == Path({str(app / "Resources/Jobs")!r}).resolve()
+assert Path(community.__file__).resolve().parent == Path({str(eng / "pack/jobs")!r}).resolve()
 c = jobcase.fake_context(Path({str(tmp)!r}), engine=Path({str(eng)!r}))
 mac = layout.image_mac(c, {PID!r}); mac.mkdir(parents=True, exist_ok=True); (mac / "main.fixups.tsv").write_text("# BUILD_ID\\t2222222222222222\\n")
 (mac / "s2a_caps.tsv").write_text("direct\\t0\\n")

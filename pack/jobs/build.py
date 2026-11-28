@@ -602,13 +602,11 @@ def compile_host(c, fingerprint, env, log_root):
 
 
 def romfs_list_path():
-    # romfs_list.py 两个落点：出包布局里随 Jobs 一起带（build_app.py 拷进 Resources/Jobs，同 redact.py 的规矩，
-    # 出包后 Jobs 的 parents[2] 是 Contents、没有 gfx，11-07 首跑即 input_missing）；源码树里在仓库根 graphics/nvn/tools。
-    here = Path(__file__).resolve()
-    for candidate in (here.parent / "romfs_list.py", here.parents[2] / "graphics/nvn/tools/romfs_list.py"):
-        if candidate.is_file():
-            return candidate
-    raise Failure("RomFS 清单实现缺失：romfs_list.py 不在 Jobs 目录，也不在仓库 graphics/nvn/tools。")
+    # 作业层在引擎树 pack/jobs 里（源码树、两端发版的引擎快照同一布局）：romfs_list.py 在往上两级的 graphics/nvn/tools
+    candidate = Path(__file__).resolve().parents[2] / "graphics/nvn/tools/romfs_list.py"
+    if candidate.is_file():
+        return candidate
+    raise Failure("RomFS 清单实现缺失：引擎里没有 graphics/nvn/tools/romfs_list.py。")
 
 
 def clone_tree(c, source, destination, *, materialize_romfs=False):

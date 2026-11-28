@@ -36,8 +36,8 @@ private final class ChecklistRunner: JobProcessRunner {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("s2arm-install-action-" + UUID().uuidString)
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
-        for d in ["Jobs", "lib", "logs/jobs"] { try FileManager.default.createDirectory(at: root.appendingPathComponent(d), withIntermediateDirectories: true) }
-        try Data().write(to: root.appendingPathComponent("Jobs/main.py"))
+        for d in ["Engine/pack/jobs", "lib", "logs/jobs"] { try FileManager.default.createDirectory(at: root.appendingPathComponent(d), withIntermediateDirectories: true) }
+        try Data().write(to: root.appendingPathComponent("Engine/pack/jobs/main.py"))
         let model = S2ArmLauncherModel(client: JobClient(environment: JobEnvironment(
             privateRoot: root, resources: root, library: root.appendingPathComponent("lib").path, libraryId: "fixture"), runner: ChecklistRunner()))
         let control = try S2ArmControl(model: model) { XCTFail($0) }

@@ -34,14 +34,12 @@ walk() 与 os.walk(top)（topdown、不跟随软链目录、onerror 同义）逐
                       romfs_list.py sizes <目录> <输出>       普通文件（lstat）每个一行「字节数\\t相对路径」，给 RomFS 索引（services/romfs_index --list，免得它再枚举、逐个打开）
                       romfs_list.py files0 <目录>            普通文件（lstat，不跟随软链；同 find <目录> -type f）每个一行「<目录>/<相对路径>\\0」，scandir 顺序；有读不开的目录退 1（同 find）
 """
-# 核数 / 进程池路数唯一来源 tools/pool_workers.py（#1332）。两个落点同 romfs_img（见 _romfs_img）：随 Jobs 拷进应用时与本文件同目录
-#   （launchers/macos/jobs_bundle.py 一并带上），仓库里在 tools/。先认同目录：不靠调用方恰好把 Jobs 放进导入路径（出包 build.clone_tree 按文件路径装载本文件）
+# 核数 / 进程池路数唯一来源 tools/pool_workers.py（#1332），在仓库 / 引擎快照的 tools/ 下。按本文件位置找，不靠调用方的导入路径
+#   （出包 build.clone_tree 按文件路径装载本文件）
 import os as _pw_os, sys as _pw_sys
-for _pw_d in (_pw_os.path.dirname(_pw_os.path.abspath(__file__)), _pw_os.path.join(_pw_os.path.dirname(_pw_os.path.abspath(__file__)), '..', '..', '..', 'tools')):
-    if _pw_os.path.isfile(_pw_os.path.join(_pw_d, 'pool_workers.py')):
-        if _pw_d not in _pw_sys.path:
-            _pw_sys.path.insert(0, _pw_d)
-        break
+_pw_d = _pw_os.path.normpath(_pw_os.path.join(_pw_os.path.dirname(_pw_os.path.abspath(__file__)), '..', '..', '..', 'tools'))
+if _pw_d not in _pw_sys.path:
+    _pw_sys.path.insert(0, _pw_d)
 from pool_workers import cores  # noqa: E402
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -144,7 +142,7 @@ _IMAGES = {}
 
 
 def _romfs_image(path):
-    """pack/romfs_img.RomfsImage(path)：随 Jobs 拷出去时与本文件同目录，仓库里在 pack/。
+    """pack/romfs_img.RomfsImage(path)：在仓库 / 引擎快照的 pack/ 下。
     同一进程按（镜像路径、inode、大小、修改时间纳秒）只解析一次元数据（按路径读的 open_file 等逐个文件调，王国之泪 30 万条目不能每次重建表）"""
     st = os.stat(path)
     sig = (st.st_ino, st.st_size, st.st_mtime_ns)
@@ -157,14 +155,13 @@ def _romfs_image(path):
 
 
 def _load_image(path):
-    here = Path(__file__).resolve().parent
-    for d in (here, here.parents[2] / "pack"):
-        if (d / "romfs_img.py").is_file():
-            if str(d) not in sys.path:
-                sys.path.insert(0, str(d))
-            from romfs_img import RomfsImage
-            return RomfsImage(path)
-    raise FileNotFoundError(2, "RomFS 镜像读取模块 romfs_img.py 不在本目录，也不在仓库 pack/", str(here / "romfs_img.py"))
+    d = Path(__file__).resolve().parents[3] / "pack"
+    if not (d / "romfs_img.py").is_file():
+        raise FileNotFoundError(2, "RomFS 镜像读取模块 romfs_img.py 不在仓库 pack/", str(d / "romfs_img.py"))
+    if str(d) not in sys.path:
+        sys.path.insert(0, str(d))
+    from romfs_img import RomfsImage
+    return RomfsImage(path)
 
 
 class _ImgStat:

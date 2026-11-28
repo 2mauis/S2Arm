@@ -47,7 +47,7 @@ import Combine
     // 剃刀 M8：正在列时又要刷新，不再丢掉——这一轮列完再补列一次；期间挂的回调归补的那一轮。期望手写：加载开始 2 次，回调各 1 次、按先后
     func testRefreshDuringLoadIsQueuedNotDropped() async throws {
         // 假作业：睡 0.3 秒、不出结果就退出（列表作业真的「在列」一段时间再失败，不依赖真后端）
-        let jobs = root.appendingPathComponent("Jobs"); try FileManager.default.createDirectory(at: jobs, withIntermediateDirectories: true)
+        let jobs = root.appendingPathComponent("Engine/pack/jobs"); try FileManager.default.createDirectory(at: jobs, withIntermediateDirectories: true)
         try Data("import time\ntime.sleep(0.3)\n".utf8).write(to: jobs.appendingPathComponent("main.py"))
         let m = try model(snapshot: false)
         var starts = 0, order: [String] = []

@@ -15,7 +15,7 @@ import S2ArmAppleAdapter
 
     override func setUp() async throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let jobs = root.appendingPathComponent("Jobs")
+        let jobs = root.appendingPathComponent("Engine/pack/jobs")
         try FileManager.default.createDirectory(at: jobs, withIntermediateDirectories: true)
         try Data().write(to: jobs.appendingPathComponent("main.py"))
         runner = CheatsRunner()

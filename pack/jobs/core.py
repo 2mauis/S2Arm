@@ -39,13 +39,16 @@ def default_developer_dir():
     return p if p and os.path.isdir(p) else None
 
 
+def engine_tools():
+    """引擎树的 tools/ 放进导入路径：作业层只在引擎树的 pack/jobs 里（源码树、两端发版的引擎快照同一布局），tools/ 在往上两级"""
+    tools = str(Path(__file__).resolve().parents[2] / "tools")
+    if tools not in sys.path:
+        sys.path.insert(0, tools)
+
+
 def shared_redact():
-    # App 里 build_app.py 把 tools/redact.py 拷进 Resources/Jobs；源码树里从仓库 tools/ 取
-    try:
-        import redact
-    except ImportError:
-        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
-        import redact
+    engine_tools()
+    import redact
     return redact
 
 
@@ -383,12 +386,9 @@ def output_lines(stream, chunk=65536):
 
 
 def _sha256():
-    """SHA-256 计算器：与资源包 / 核对共用 tools/sha256_fast.py（Windows 走 CNG）。App 里 build_app.py 把它拷进 Resources/Jobs；源码树里从仓库 tools/ 取"""
-    try:
-        import sha256_fast
-    except ImportError:
-        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
-        import sha256_fast
+    """SHA-256 计算器：与资源包 / 核对共用 tools/sha256_fast.py（Windows 走 CNG）"""
+    engine_tools()
+    import sha256_fast
     return sha256_fast.new()
 
 

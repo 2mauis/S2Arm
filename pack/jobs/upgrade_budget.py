@@ -34,13 +34,9 @@ def physical_cores():
 
 
 def _pool_workers():
-    # App 里 build_app.py 把 tools/pool_workers.py 拷进 Resources/Jobs（jobs_bundle.py）；源码树里从仓库 tools/ 取（同 core.shared_redact）
-    try:
-        import pool_workers
-    except ImportError:
-        from pathlib import Path
-        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
-        import pool_workers
+    from core import engine_tools   # tools/pool_workers.py 在引擎树 tools/ 下（同 core.shared_redact）
+    engine_tools()
+    import pool_workers
     return pool_workers
 
 

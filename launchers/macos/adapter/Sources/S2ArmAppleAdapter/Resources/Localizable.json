@@ -9312,8 +9312,8 @@
   "en": "This game's Mac runtime files are missing or damaged (e.g. {0}), and the game quit when it read them. Build the Mac version again to fix it; saves aren't affected."
  },
  {
-  "source": "RomFS 清单实现缺失：romfs_list.py 不在 Jobs 目录，也不在仓库 graphics/nvn/tools。",
-  "en": "The RomFS list tool is missing: romfs_list.py isn't in the Jobs folder or in graphics/nvn/tools."
+  "source": "RomFS 清单实现缺失：引擎里没有 graphics/nvn/tools/romfs_list.py。",
+  "en": "The RomFS list tool is missing: the engine has no graphics/nvn/tools/romfs_list.py."
  },
  {
   "source": "追加内容 {0} 份在另一个 NUP 里，包里不含（{1}）：同一款只留一个包含全部内容的 NUP",

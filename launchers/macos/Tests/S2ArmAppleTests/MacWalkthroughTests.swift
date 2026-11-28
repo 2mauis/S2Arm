@@ -20,8 +20,8 @@ import XCTest
         savedLanguage = UserDefaults.standard.string(forKey: "appLanguage")
         UserDefaults.standard.set("zh", forKey: "appLanguage")
         root = FileManager.default.temporaryDirectory.appendingPathComponent("s2arm-walk-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: root.appendingPathComponent("Jobs"), withIntermediateDirectories: true)
-        try Data().write(to: root.appendingPathComponent("Jobs/main.py"))
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Engine/pack/jobs"), withIntermediateDirectories: true)
+        try Data().write(to: root.appendingPathComponent("Engine/pack/jobs/main.py"))
         runner = WalkRunner()
     }
 

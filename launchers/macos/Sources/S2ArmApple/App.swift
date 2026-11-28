@@ -42,7 +42,7 @@ enum AppSetup {
         let privateRoot = dataRoot(CommandLine.arguments)
         try? FileManager.default.createDirectory(at: privateRoot, withIntermediateDirectories: true)
         let resources: URL
-        if let r = Bundle.main.resourceURL, Bundle.main.bundleURL.pathExtension == "app" || FileManager.default.fileExists(atPath: r.appendingPathComponent("Jobs/main.py").path) {
+        if let r = Bundle.main.resourceURL, Bundle.main.bundleURL.pathExtension == "app" || FileManager.default.fileExists(atPath: r.appendingPathComponent("Engine/pack/jobs/main.py").path) {
             resources = r
         } else {
             resources = sourceTree?.appendingPathComponent("launchers/macos") ?? Bundle.main.bundleURL

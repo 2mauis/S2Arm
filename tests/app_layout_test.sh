@@ -1,6 +1,6 @@
 #!/bin/bash
 # 发版应用布局下的作业层导入门禁（tools/app_layout_check.py）：bash tests/app_layout_test.sh
-# 门禁覆盖：pack/jobs/*.py launchers/macos/jobs_bundle.py launchers/macos/build_app.py launchers/macos/bundle_engine.py launchers/windows/bundle_win.py tools/redact.py tools/sha256_fast.py graphics/nvn/tools/romfs_list.py pack/romfs_img.py
+# 门禁覆盖：pack/jobs/*.py launchers/macos/build_app.py launchers/macos/bundle_engine.py launchers/windows/bundle_win.py tools/redact.py tools/sha256_fast.py graphics/nvn/tools/romfs_list.py pack/romfs_img.py
 # A 段（合成的作业层目录，期望按规则手写，只跑「全文扫 import」那一步）：
 #   ① 函数里按 __file__ 往上推再 from pack… → 红（11-16 b7432493f 同形）
 #   ② 函数里先 sys.path.insert(0, str(c.engine)) 再 from pack… → 过
