@@ -47,7 +47,9 @@ class DevicectlTests(JobCase):
         (xcode / "usr/bin/devicectl").chmod(0o755)
         bindir = self.root / "fakebin"; bindir.mkdir()
         (bindir / "xcrun").write_text('#!/bin/sh\nt=$1; shift; exec "$DEVELOPER_DIR/usr/bin/$t" "$@"\n'); (bindir / "xcrun").chmod(0o755)
-        env = dict(self.c.env(), PATH=f"{bindir}:/usr/bin:/bin", DEVELOPER_DIR=str(xcode))
+        # ZDOTDIR 指夹具目录：包装脚本是 zsh，会先读 $ZDOTDIR/.zshenv（缺省 ~/.zshenv）——跑测人的 ~/.zshenv 里 export DEVELOPER_DIR 会把假 Xcode
+        #   换成真 Xcode（11-28 实测：夹具自证红，还真调了一次 xcodebuild -runFirstLaunch）；门禁沙箱 HOME 是空目录才一直绿
+        env = dict(self.c.env(), PATH=f"{bindir}:/usr/bin:/bin", DEVELOPER_DIR=str(xcode), ZDOTDIR=str(self.root))
         # 夹具自证：经 xcrun 走 Xcode 包装脚本（旧代码的路）确实会调 -runFirstLaunch
         subprocess.run(["xcrun", "devicectl", "list", "devices", "--json-output", str(self.root / "probe.json")], env=env, capture_output=True, timeout=20)
         self.assertEqual((self.root / "xcodebuild-called").read_text().split(), ["-runFirstLaunch"])
