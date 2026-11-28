@@ -75,6 +75,7 @@ static NSDictionary *session_summary(NSString *path, NSString *name, BOOL curren
                                 @"started": at[NSFileCreationDate] ? [iso stringFromDate:at[NSFileCreationDate]] : NSNull.null} mutableCopy];
     d[@"frames"] = m.frames >= 0 ? @(m.frames) : NSNull.null; d[@"thermal_max"] = m.thermal >= 0 ? @(m.thermal) : NSNull.null; d[@"footprint_peak_mb"] = m.peak_mb >= 0 ? @(m.peak_mb) : NSNull.null;
     if (m.truncated) d[@"summary_scope"] = @"head+tail";   // 超过 4 MB 的日志只摘头尾（中间的心跳 / 热状态不计）
+    if (m.game[0]) d[@"game"] = @((const char *)m.game);   // 这局跑的游戏号（#2334：多款的往局日志混在一个包里，文件名只有时刻）
     return d;
 }
 

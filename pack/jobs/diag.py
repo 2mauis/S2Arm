@@ -21,6 +21,30 @@ from core import Failure
 PREFIXES = ("io.s2arm.", "io.s2arm-exp.", "local.s2arm.", "s2arm.")
 # 只拉这些（相对 App 数据目录；Documents/logs = os.c 每局一份的往局日志 host-<起局时刻>.log）；存档（bis/user/save）、资源包、密钥都不碰
 PULL_RECORD = "pull.json"   # 每次拉回的目录里：拉回时刻、来源设备（机型 / 系统）、各款文件数
+HOST_LOGS = "host_logs.tsv"   # 每个 App 拉回的目录里：每份宿主日志是哪款游戏跑的（#2334：文件名只有起局时刻，多款容器混着各款的日志）
+_GAME_LINE = re.compile(r"启动上下文：.*?游戏 ([0-9A-Fa-f]{16})")   # 非玩家句（匹配宿主日志行）
+
+
+def host_log_game(path, head=1 << 20):
+    """宿主日志这局跑的游戏号：「启动上下文」行里「游戏 」后的 16 位十六进制，多行取最后一行（同 runtime/src/sesdiag.c s2a_log_summary）；
+    只读头 1 MB（这行在起局最前面）。没有 → 空串"""
+    try:
+        with open(path, "rb") as f:
+            text = f.read(head).decode("utf-8", "replace")
+    except OSError:
+        return ""
+    hits = _GAME_LINE.findall(text)
+    return hits[-1].upper() if hits else ""
+
+
+def write_host_logs(dest):
+    """dest 下的 host.log 与 logs/host-*.log → host_logs.tsv（日志相对路径 \t 游戏号，读不出写「-」）；一份都没有不写。返回行数"""
+    dest = Path(dest)
+    logs = [p for p in [dest / "host.log", *sorted((dest / "logs").glob("host-*.log"))] if p.is_file()]
+    if not logs:
+        return 0
+    (dest / HOST_LOGS).write_text("log\tprogram_id\n" + "".join(f"{p.relative_to(dest).as_posix()}\t{host_log_game(p) or '-'}\n" for p in logs), encoding="utf-8")
+    return len(logs)
 ITEMS = ("Documents/diag", "Documents/host.log", "Documents/logs", "Documents/frames.tsv",
          "Documents/threads.txt", "Documents/unpack.log", "Documents/metrickit")
 # Apple TV（tvOS）：App 只能长期写 Library/Caches，宿主的文档根是 Library/Caches/S2Arm（iOS 的 Documents 换到这里，
@@ -207,6 +231,7 @@ def pull(c):
             if (dest / "games").is_dir() and not any((dest / "games").iterdir()):
                 (dest / "games").rmdir()
             if got:
+                write_host_logs(dest)
                 pulled.append(dict(app=app.get("name") or bid, bundle=bid, files=got, path=str(dest)))
                 iml_hint(c, dest / "diag" / "iml_probe.json", app.get("name") or bid)
     if not pulled:

@@ -65,6 +65,20 @@ int main(void) {
     CHECK(rc == 0 && !f.truncated && f.read == big, "负对照：头尾上限放到整份 = 读满 %.1f MB（用时 %.1f ms，旧做法在 NSString 上逐行折叠查找更慢，真机实测 6.85 s）", f.read / 1048576.0, fm);
     CHECK(f.read > m.read, "负对照：整份读的字节数大于有界摘要（%.1f MB > %.1f MB；用时 %.1f / %.1f ms 仅供参考）", f.read / 1048576.0, m.read / 1048576.0, fm, sm);
     // 截断的尾段第一行不当成一行：尾段起点落在一行中间时，帧号仍取尾部最后一次心跳
+    CHECK(m.game[0] == 0, "没有「启动上下文」行 → 游戏号空");
+    // #2334 这局跑的是哪款（期望手写）：多款容器先打一行没有游戏号的上下文，选了游戏再打一行 → 取后一行的号；
+    //   别处提到的游戏号（游戏库 / 着色器库戳）不算；号后面不足 16 位十六进制的不算
+    unlink(log);
+    fd = open(log, O_WRONLY | O_CREAT | O_TRUNC, 0644); if (fd < 0) return 2;
+    const char *ctx = "[s2a] 游戏库：01008FC00D964000 可玩\n"
+                      "[s2a] 启动上下文：/x/launch.json（游戏 ），模块 /m\n"
+                      "[s2a] 启动上下文：多款容器选了游戏 0100AD80208A8000（选游戏 3 ms），模块 /m\n"
+                      "[dm] [nvn-mtl] shader library stamp: game 01008FC00D964000\n"
+                      "[s2a] 启动上下文：多款容器选了游戏 0100AD80\n";
+    if (write(fd, ctx, strlen(ctx)) < 0) return 2;
+    close(fd);
+    s2a_log_sum g; rc = s2a_log_summary(log, S2A_SUM_HEAD, S2A_SUM_TAIL, &g);
+    CHECK(rc == 0 && !strcmp(g.game, "0100AD80208A8000"), "这局的游戏号取「启动上下文」行里的 0100AD80208A8000（实得 %s）", g.game);
     unlink(log); rmdir(dir);   // 标记文件
     char mk[1200]; snprintf(mk, sizeof mk, "%s/s2a_session.mark", dir); unlink(mk); rmdir(dir);
     return S2A_T_RESULT("t_sesdiag", bad);

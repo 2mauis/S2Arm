@@ -16,6 +16,8 @@ typedef struct {
     int mark, end, last_state, truncated;  // last_state：S2A_SESMARK_FG / BG / 3 = 前台失焦，0 = 没有心跳
     size_t bytes;   // 日志文件大小
     size_t read;    // 实际读进来的字节数（头段 + 尾段；单测按它核「有界」，与负载无关）
+    char game[17];  // 这局跑的游戏号（「启动上下文」行里「游戏 」后的 16 位十六进制，多行取最后一行；没有为空串）：
+                    //   诊断包里多款的往局日志按它标（#2334：文件名只有起局时刻，混着别款的日志被当成本款）
 } s2a_log_sum;
 int s2a_log_summary(const char *path, size_t head_cap, size_t tail_cap, s2a_log_sum *o);
 #endif
