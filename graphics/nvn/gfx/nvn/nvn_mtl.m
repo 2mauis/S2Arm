@@ -9100,6 +9100,10 @@ void nvn_be_set_depth_zero(int on) {
 //   asserts "bufferIndex 0 does not identify an argument buffer" and the whole game aborted. A shader that cannot be used now makes only itself unusable (nil, its draws skipped).
 //   S2A_ARGCHECK=1 (diagnosis, where the service is known to be up) still asks Metal and drops the shader on a mismatch (Mario Party Superstars 10-30: 72 bytes against ids up to 6)
 static int argcheck_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_ARGCHECK"); v = e && !strcmp(e, "1"); } return v; }
+// A variant's function (another library of the same shader: sampler emulation, padded vertex, geometry / compute entries) is checked against the shader's argument
+//   buffer by this, not by asking Metal: the same reason as shader_args_init (D-KY7X 11-28, iPadOS 18 Metal 3 path: a sampler-emulation variant built on a background
+//   queue asked [f newArgumentEncoderWithBufferIndex:] and the game aborted on "bufferIndex 0 does not identify an argument buffer"). S2A_ARGCHECK=1 still asks.
+static NSUInteger fn_arg_len(id<MTLFunction> f, NvShader *sh) { return argcheck_on() && f && sh->rf.nb ? [f newArgumentEncoderWithBufferIndex:sh->rf.abi].encodedLength : sh->arg_len; }
 static int shader_args_init(NvShader *o) {   // 1 = usable; 0 = red line given
     if (!o->rf.nb) return 1;
     int max_aid = -1;
@@ -11806,7 +11810,7 @@ static id<MTLFunction> se_build(NvShader *sh, const uint8_t md[8], uint64_t code
     NSError *e = nil; id<MTLLibrary> lib = [g_dev newLibraryWithSource:src options:dm_msl_opts() error:&e];
     if (!lib) { snprintf(why, n, "failed to build: %s", e.localizedDescription.UTF8String); return nil; }
     id<MTLFunction> f = lib_entry(lib, @"main0");
-    NSUInteger al = f && sh->rf.nb ? [f newArgumentEncoderWithBufferIndex:sh->rf.abi].encodedLength : sh->arg_len;
+    NSUInteger al = fn_arg_len(f, sh);
     if (!f || al != sh->arg_len) { snprintf(why, n, "%s", f ? "it takes another argument buffer than the library's main0" : "it has no main0"); return nil; }
     sh->se_fold = se_lib_fold(lib);
     return f;
@@ -11821,7 +11825,7 @@ static id<MTLFunction> se_packed(NvShader *sh) {
     NSString *pre = [NSString stringWithFormat:@"s%.16s_", sh->key];
     BOOL batched = [lib.functionNames containsObject:[pre stringByAppendingString:@"main0"]];
     id<MTLFunction> f = lib_entry(lib, batched ? [pre stringByAppendingString:@"main0"] : @"main0");
-    NSUInteger al = f && sh->rf.nb ? [f newArgumentEncoderWithBufferIndex:sh->rf.abi].encodedLength : sh->arg_len;
+    NSUInteger al = fn_arg_len(f, sh);
     if (!f || al != sh->arg_len) { MLOG("【红】 packaged sampler-emulation variant %s %s: made on the device instead", nm, f ? "takes another argument buffer than the library's main0" : "has no main0"); return nil; }
     sh->se_fold = batched ? [lib.functionNames containsObject:[pre stringByAppendingString:@"main0_fold"]] : se_lib_fold(lib);
     return f;
@@ -11887,7 +11891,7 @@ static id<MTLComputePipelineState> cps_retrans(NvShader *cs, const uint8_t md[8]
         if (!lib) { snprintf(why, sizeof why, "failed to build: %s", e.localizedDescription.UTF8String); break; }
         NSString *fp = [nj[@"fn_prefix"] isKindOfClass:[NSString class]] ? nj[@"fn_prefix"] : @"";
         id<MTLFunction> f = lib_entry(lib, [fp stringByAppendingString:@"main0"]);
-        NSUInteger al = f && cs->rf.nb ? [f newArgumentEncoderWithBufferIndex:cs->rf.abi].encodedLength : cs->arg_len;
+        NSUInteger al = fn_arg_len(f, cs);
         if (!f || al != cs->arg_len) { snprintf(why, sizeof why, "%s", f ? "it takes another argument buffer than the package's main0" : "it has no main0"); break; }
         ps = [g_dev newComputePipelineStateWithFunction:f error:&e];
         if (!ps) { snprintf(why, sizeof why, "failed to create its pipeline: %s", e.localizedDescription.UTF8String); break; }
@@ -11926,7 +11930,7 @@ static void vp_pack(NvShader *vs) {
     uint32_t mask = 0;
     for (NSString *n in lib.functionNames) if ([n hasPrefix:mp]) mask = (uint32_t)strtoul(n.UTF8String + mp.length, NULL, 16);
     id<MTLFunction> f = lib_entry(lib, batched ? [pre stringByAppendingString:ent] : ent);
-    NSUInteger al = f && vs->rf.nb ? [f newArgumentEncoderWithBufferIndex:vs->rf.abi].encodedLength : vs->arg_len;
+    NSUInteger al = fn_arg_len(f, vs);
     if (!f || !mask || al != vs->arg_len) { MLOG("【红】 packaged padded vertex variant %s %s: made on the device per pair instead", nm, !f ? "has no such entry" : !mask ? "carries no mask" : "takes another argument buffer than the library's entry"); return; }
     pthread_mutex_lock(&g_vp_mu); int took = vs->vp_st != SE_READY; if (took) { vs->vp_main = f; vs->vp_mask = mask; vs->vp_st = SE_READY; } pthread_mutex_unlock(&g_vp_mu);
     static _Atomic uint64_t n; uint64_t c = took ? atomic_fetch_add(&n, 1) + 1 : 0;
@@ -11950,7 +11954,7 @@ static id<MTLFunction> vp_build(NvShader *vs, const uint8_t md[8], uint64_t code
     NSError *e = nil; id<MTLLibrary> lib = [g_dev newLibraryWithSource:src options:dm_msl_opts() error:&e];
     if (!lib) { snprintf(why, n, "failed to build: %s", e.localizedDescription.UTF8String); return nil; }
     id<MTLFunction> f = lib_entry(lib, vs->ventry);   // the logical entry the library's function is (main0 / main0_z / the layer ones); a source library has no name prefix
-    NSUInteger al = f && vs->rf.nb ? [f newArgumentEncoderWithBufferIndex:vs->rf.abi].encodedLength : vs->arg_len;
+    NSUInteger al = fn_arg_len(f, vs);
     if (!f || al != vs->arg_len) { snprintf(why, n, "%s", f ? "it takes another argument buffer than the library's entry" : "it has no such entry"); return nil; }
     return f;
 }

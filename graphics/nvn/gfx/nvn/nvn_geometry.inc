@@ -461,7 +461,7 @@ static id mtk_emu_get(NvShader *sh, int st, NSString *entry) {
         id<MTLLibrary> lib = ls[0]; NSString *src = ls[1];
         if (![src containsString:entry]) { snprintf(why, sizeof why, "its translation has no %s (a relayed payload, or the exchange slot is taken)", entry.UTF8String); break; }
         id<MTLFunction> f = lib_entry(lib, entry);
-        NSUInteger al = f && sh->rf.nb && ![entry isEqualToString:@"main0_mv"] ? [f newArgumentEncoderWithBufferIndex:sh->rf.abi].encodedLength : sh->arg_len;   // main0_mv takes the vertex records alone
+        NSUInteger al = [entry isEqualToString:@"main0_mv"] ? sh->arg_len : fn_arg_len(f, sh);   // main0_mv takes the vertex records alone
         if (!f || al != sh->arg_len) { snprintf(why, sizeof why, "%s", f ? "it takes another argument buffer than the library's" : "no such entry"); break; }
         if (st == 4 || [entry hasPrefix:@"main0_mc"] || [entry hasPrefix:@"main0_md"]) {
             os_unfair_lock_lock(&g_mxl_lock); r = g_mxp[k]; os_unfair_lock_unlock(&g_mxl_lock);   // 开局后台预建的（mtk_emu_prebuild）
