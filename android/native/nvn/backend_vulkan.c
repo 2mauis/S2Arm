@@ -9291,9 +9291,17 @@ void nvn_gpu_blit(nvn_gpu_cmd ch, nvn_gpu_view sv, const NVNcopyRegion *sr, nvn_
     }
     VkOffset3D so, dof; VkExtent3D se, de;
     if (copy_region(s, sv->base_level, &normalized, &so, &se) || copy_region(d, dv->base_level, dr, &dof, &de) || sv->base_layer >= s->layers || dv->base_layer >= d->layers) { set_sticky(c, NVN_GPU_E_ARG, "blit 区域越界"); return; }
+    // 布局按整图跟踪。同图的两个子资源必须共享一个可读写布局。
+    const int same_image = s == d;
+    if (same_image && sv->base_level == dv->base_level && sv->base_layer == dv->base_layer) {
+        set_sticky(c, NVN_GPU_E_UNSUPPORTED, "blit：同子资源内缩放没接");
+        return;
+    }
+    const VkImageLayout src_layout = same_image ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    const VkImageLayout dst_layout = same_image ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     full_barrier(c);
-    image_barrier(c, s, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    image_barrier(c, d, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    image_barrier(c, s, src_layout);
+    if (!same_image) image_barrier(c, d, dst_layout);
     VkImageBlit ib; memset(&ib, 0, sizeof ib);
     ib.srcSubresource = (VkImageSubresourceLayers){s->aspect, sv->base_level, sv->base_layer, 1};
     ib.dstSubresource = (VkImageSubresourceLayers){d->aspect, dv->base_level, dv->base_layer, 1};
@@ -9301,9 +9309,15 @@ void nvn_gpu_blit(nvn_gpu_cmd ch, nvn_gpu_view sv, const NVNcopyRegion *sr, nvn_
     if (flip_x) { int32_t x = ib.srcOffsets[0].x; ib.srcOffsets[0].x = ib.srcOffsets[1].x; ib.srcOffsets[1].x = x; }
     if (flip_y) { int32_t y = ib.srcOffsets[0].y; ib.srcOffsets[0].y = ib.srcOffsets[1].y; ib.srcOffsets[1].y = y; }
     ib.dstOffsets[0] = dof; ib.dstOffsets[1] = (VkOffset3D){dof.x + (int32_t)de.width, dof.y + (int32_t)de.height, 1};
-    vkCmdBlitImage(c->cb, s->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, d->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &ib, linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
-    image_barrier(c, s, VK_IMAGE_LAYOUT_GENERAL);
-    image_barrier(c, d, VK_IMAGE_LAYOUT_GENERAL);
+    vkCmdBlitImage(c->cb, s->image, src_layout, d->image, dst_layout, 1, &ib, linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+    if (same_image) {
+        // GENERAL 不发生布局迁移，显式令 blit 写入对后续使用可见。
+        mem_barrier(c, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+    } else {
+        image_barrier(c, s, VK_IMAGE_LAYOUT_GENERAL);
+        image_barrier(c, d, VK_IMAGE_LAYOUT_GENERAL);
+    }
     cmd_ref(c, s, REF_TEX);
     cmd_ref(c, d, REF_TEX);
 }
