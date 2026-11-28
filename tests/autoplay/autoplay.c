@@ -7,7 +7,7 @@
 //     下一局同一页（结构相关 ≥ 0.9）照做不问模型，回放到进局页且读数到场景量级就打 MARK（双证：上一局 AI 判过可操控 + 本局读数）；对不上交回 AI。
 // 宿主接口见 autoplay_host.h；只用系统层看得见的共同信号，不按游戏分支（不许出现游戏名 / 标题号 / 游戏专用地址）。
 // 必须原样保留的下游字面：「S2A 标记 MARK：帧 N」、「自动玩家结论：到 MARK / 没到 MARK；…；按键 N 下（翻页 M）…点触没反应 K 次…；小结 <路径>」、
-//   ap_mark.png（原尺寸）/ ap_mid.png / ap_end.png / ap_stuck.png、vision/vNN.png、ap_summary.json 字段（见 finish）。
+//   ap_mark.png（原尺寸）/ ap_mid.png / ap_end.png / ap_stuck.png / ap_route_end.png（S2A_AP_SPEED=route 录完路线当场）、vision/vNN.png、ap_summary.json 字段（见 finish）。
 #include "autoplay_host.h"
 #include "ap_default.h"
 #include "../../runtime/include/s2a_docs.h"   // 文档根唯一取法
@@ -353,9 +353,11 @@ static int route_snap_save(int after_replay) {
     LOG("%s固定路线起点快照：%s（%.1f 秒）→ %s", s2a_snap_exists(d) ? "" : "【红】", s2a_snap_exists(d) ? "存好" : "300 秒没存完", (real_ns() - t0) / 1e9, d);
     return 1;
 }
+static void save_png(const char *name);
 static void speed_probe(void) {
     const char *e = getenv("S2A_AP_SPEED"); if (!e) return;
-    if (!strcmp(e, "route")) { int sg = s2a_ap_seg_open("固定路线录像", 1); if (!route_snap_save(0)) route_record(); s2a_ap_seg_close(sg); return; }
+    // 路线录完当场截 ap_route_end.png（11-28：冷启动对照局录完路线后还接着随机玩、到宿主局时长被收，走不到 finish 的 ap_end.png，「MARK 后 20 秒」那张一直缺）
+    if (!strcmp(e, "route")) { int sg = s2a_ap_seg_open("固定路线录像", 1); if (!route_snap_save(0)) { route_record(); save_png("ap_route_end.png"); } s2a_ap_seg_close(sg); return; }
     if (!strcmp(e, "ab")) { int sg = s2a_ap_seg_open("逻辑速度同局 A/B", 1); g_ab_retry = speed_ab(); s2a_ap_seg_close(sg); return; }
     if (strcmp(e, "1")) return;
     if (speed_probe_once()) return;
