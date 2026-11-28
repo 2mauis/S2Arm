@@ -50,7 +50,10 @@ static int fr_on(void) {
 #endif
     if ((base && *base ? strlen(base) + 1 : 0) + strlen(e) >= sizeof g_fr_dir) { MLOG("【红】 帧录：S2A_FRAME_REC 目录太长"); return 0; }
     if (base && *base) snprintf(g_fr_dir, sizeof g_fr_dir, "%s/%s", base, e); else strcpy(g_fr_dir, e);
-    mkdir(g_fr_dir, 0755);
+    // 逐级建目录（11-28：只建最后一级时，父目录不在就建不成，之后每份文件都写不进去，录出来是「游戏内存 0 MB（0 段）」、看着像录了）。建不成就不开、报红
+    { char q[sizeof g_fr_dir]; snprintf(q, sizeof q, "%s", g_fr_dir); struct stat st;
+      for (char *s = q + 1; ; s++) { int end = !*s; if (*s == '/' || end) { char c0 = *s; *s = 0; if (mkdir(q, 0755) && errno != EEXIST) break; *s = c0; } if (end) break; }
+      if (stat(g_fr_dir, &st) || !S_ISDIR(st.st_mode)) { MLOG("【红】 帧录：建不了录像目录 %s（%s），这一局不录", g_fr_dir, strerror(errno)); return 0; } }
     MLOG("帧录：开（目录 %s，%d 个定帧；实时通道 REC:<名> 录下一次出图）", g_fr_dir, g_fr_nat);
     return g_fr_on = 1;
 }
@@ -423,6 +426,13 @@ static void fr_capture(const char *name, const tex_t *pt, double period, const i
     }
     MLOG("%s 帧录 %s：第 %llu 次出图，提交 %d 次；游戏内存 %llu MB（%llu 段）、GPU 私有贴图 %d 张 %llu MB（不存 %d 张：含模板的多重采样 / 多重采样数组 / 不可读的多重采样 / 过大 / 不认的格式）；%.1f 秒 → %s",
          okm && oks && ng >= 0 && okf ? "" : "【红】", name, (unsigned long long)g_fr_pres, nsub, (unsigned long long)(mb >> 20), (unsigned long long)nreg, ng, (unsigned long long)(gb >> 20), skipped, (now_ns() - t0) / 1e9, d);
+    // 收尾核（11-28：目录建不成时每份文件都写不进去，汇总照打「游戏内存 0 MB（0 段）」，看着像录了）：五份核心文件都在且非空、游戏内存有段，
+    //   否则明说没录成、删掉 manifest.tsv（tools/frame_replay.sh 按它认录像），这份不会被当成录像拿去回放
+    { static const char *const need[] = {"mem.bin", "state.bin", "gpu.bin", "subs.bin", "manifest.tsv"}; char bad[200] = ""; struct stat st;
+      for (size_t i = 0; i < sizeof need / sizeof *need; i++) { char q[1300]; snprintf(q, sizeof q, "%s/%s", d, need[i]);
+          if (stat(q, &st) || !st.st_size) { size_t l = strlen(bad); snprintf(bad + l, sizeof bad - l, "%s%s", l ? "、" : "", need[i]); } }
+      if (!nreg || !mb) { size_t l = strlen(bad); snprintf(bad + l, sizeof bad - l, "%s游戏内存 0 段", l ? "、" : ""); }
+      if (bad[0]) { char q[1300]; snprintf(q, sizeof q, "%s/manifest.tsv", d); unlink(q); MLOG("【红】 帧录 %s：没录成（缺 / 空：%s），这份不能回放（manifest.tsv 已删）", name, bad); } }
 }
 static void fr_png(const char *path, uint8_t *bgra, size_t w, size_t h, size_t row) {   // BGRA 整帧存 PNG（回放 replay.png、录时 live.png）
     CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
