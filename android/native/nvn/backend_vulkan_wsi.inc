@@ -63,12 +63,15 @@ static int wsi_quarter_turn(VkSurfaceTransformFlagBitsKHR transform) {
 static nvn_gpu_rc wsi_geometry(struct nvn_gpu_surface_s *s, const VkSurfaceCapabilitiesKHR *caps, VkExtent2D *out,
                                VkSurfaceTransformFlagBitsKHR *pretransform, nvn_gpu_err *err) {
     const VkSurfaceTransformFlagBitsKHR current = caps->currentTransform;
-    if ((current != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR && current != VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR &&
-         !wsi_quarter_turn(current)) || !(caps->supportedTransforms & current))
+    // 当前方向必须是单个位；本地只需能绘制实际传给交换链的变换。
+    const VkSurfaceTransformFlagBitsKHR selected = caps->supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR ?
+                                                  VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR : current;
+    if (!current || (current & (current - 1u)) || !(caps->supportedTransforms & selected) ||
+        (selected != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR && selected != VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR &&
+         !wsi_quarter_turn(selected)))
         return fail(err, NVN_GPU_E_UNSUPPORTED, "surface preTransform 不支持（current=0x%x supported=0x%x）",
                     (unsigned)current, (unsigned)caps->supportedTransforms);
-    *pretransform = caps->supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR ?
-                    VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR : current;
+    *pretransform = selected;
     // 已接着的窗口暂时没有绘制面积，不等于 surface 已丢失；保留代际，尺寸恢复后还可 rebuild。
     int unavailable = s->gen ? NVN_GPU_E_OUTDATED : NVN_GPU_E_REVOKED;
     VkExtent2D ext = caps->currentExtent;
