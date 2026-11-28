@@ -25,7 +25,7 @@ def replay(name):
 
 class Replay(unittest.TestCase):
     def test_windows_run_never_goes_back_and_failure_stays_below_100(self):
-        # joe-win v0.3.0 候选出 iPhone 包：编译着色器库里 5 套计数器先后出现，写单一 IMG 时失败
+        # Windows 实机 v0.3.0 候选出 iPhone 包：编译着色器库里 5 套计数器先后出现，写单一 IMG 时失败
         seq = replay("progress_win_ipa_failed_img.jsonl")
         values = [v for _, v in seq if v is not None]
         self.assertTrue(values)

@@ -36,7 +36,7 @@ public static class EnvironmentProbe
             WorkingDirectory = paths.Engine, UseShellExecute = false, CreateNoWindow = true,
             // stdin is a pipe the launcher closes at once (EOF), never inherited: S2Arm.exe is a GUI process whose own stdin handle
             // is invalid, and Python in the job hands that to every child it spawns → subprocess fails "[WinError 6] invalid handle"
-            // (tianyan 11-07: merge_extract.py cp, step 4 of the iPhone export). Callers start the process with StartProcess.
+            // (Windows build machine 11-07: merge_extract.py cp, step 4 of the iPhone export). Callers start the process with StartProcess.
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
         };
