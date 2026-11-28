@@ -17,6 +17,7 @@
 #include <sys/mman.h>
 #include <mach/mach.h>   // 用 vm_region_64：iOS SDK 不许 mach_vm.h，arm64 上 vm_address_t 本就 64 位
 void s2a_window_get(uint64_t *base, uint64_t *size) __attribute__((weak));
+int s2a_window_extend_up(uint64_t end) __attribute__((weak));   // runtime/src/vawin.c：Mac 别名区伸出段并进窗口
 void s2a_frame_replay_screen(int w, int h, int game, int layout, int full) __attribute__((weak));   // runtime/src/widen.c
 int s2a_widen_game(void) __attribute__((weak)); int s2a_widen_layout(void) __attribute__((weak)); int s2a_widen_full(void) __attribute__((weak));
 uint64_t s2a_npdm_program_id(void) __attribute__((weak));
@@ -597,6 +598,9 @@ int nvn_frame_replay(const char *dir) {
     uint64_t wb = 0, ws = 0, rwb = strtoull(fr_man(man, "窗口基址", v, sizeof v) ? v : "0", NULL, 0), rws = strtoull(fr_man(man, "窗口大小", v, sizeof v) ? v : "0", NULL, 0);
     if (!s2a_window_get) { MLOG("【红】 回放：宿主没有地址窗口接口"); return 1; }
     s2a_window_get(&wb, &ws);
+    // 录时窗口比本进程大：起局时装游戏建进程布局才把别名区伸出段并进窗口（runtime/src/svc_mem.c layout_prepare → s2a_window_extend_up），
+    //   回放不装游戏走不到那一步（11-28 一款大型 3D 游戏：录像 0x1024ffc000、回放 0xe80000000，回放即退）。按录像的窗口末端照样并进来
+    if (wb == rwb && rwb + rws > wb + ws && s2a_window_extend_up && s2a_window_extend_up(rwb + rws)) s2a_window_get(&wb, &ws);
     if (wb != rwb || rwb + rws > wb + ws) { MLOG("【红】 回放：本进程地址窗口 %#llx+%#llx 与录像 %#llx+%#llx 不同，游戏内存放不回原地址", (unsigned long long)wb, (unsigned long long)ws, (unsigned long long)rwb, (unsigned long long)rws); return 1; }
     int sw = atoi(fr_man(man, "屏幕宽", v, sizeof v) ? v : "1920"), sh = atoi(fr_man(man, "屏幕高", v, sizeof v) ? v : "1080");
     int wg = atoi(fr_man(man, "宽屏_游戏出宽图", v, sizeof v) ? v : "0"), wl = atoi(fr_man(man, "宽屏_界面布局", v, sizeof v) ? v : "0"), wf = atoi(fr_man(man, "宽屏_整套放宽", v, sizeof v) ? v : "1");
