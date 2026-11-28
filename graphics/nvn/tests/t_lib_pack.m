@@ -125,7 +125,10 @@ int main(int argc, char **argv) { @autoreleasepool {
     //   两个分片都取过、库也建着：.pak 映射总字节 ≤ 取到的 4 段各自按页取整之和（整片映射会超）
     char real[PATH_MAX]; int okp = realpath(dir, real) != NULL; uint64_t pg = (uint64_t)getpagesize(), lim = 0;
     NSData *segs4[4] = {la, ja, lb, la}; for (int i = 0; i < 4; i++) lim += (segs4[i].length + 16 + pg - 1) / pg * pg + pg;   // 段前对齐差 < 一页
-    int nm = okp ? pak_maps(real) : -1;
+    // 上面 lp_library 建过又放掉的库（YL）那一段，munmap 在 dispatch_data 释放回调里、跑在 IO_BG 全局队列上（lib_pack.inc lp_get），负载高时排后：
+    //   不等就数，会把它算成第 5 块（gate2 红局「.pak 映射 5 块、81920 字节」），它又恰在下面量法自检的两次计数之间放掉、与新映射的一页抵成「多 0 块 0 字节」。
+    //   等它放掉再数（同下文高位区用例的写法，兜底 30 秒）；超时仍 > 4 块照常判红
+    int nm = -1; for (int t = 0; okp && t < 3000 && (nm = pak_maps(real)) > 4; t++) usleep(10000);
     CHECK(okp && nm <= 4 && g_pak_bytes <= lim, "取过 4 段：.pak 映射 %d 块、%llu 字节 ≤ 各段按页取整之和 %llu（只映射取到的段，不整片映射）", nm, (unsigned long long)g_pak_bytes, (unsigned long long)lim);
     {   // 量法自检：紧贴一块 1 MB 匿名区之后映射 lib.000.pak 一页，计数只多这一页（匿名区不算进来）
         char pk[PATH_MAX]; snprintf(pk, sizeof pk, "%s/lib.000.pak", real); int fd = open(pk, O_RDONLY); uint64_t b0 = g_pak_bytes;
