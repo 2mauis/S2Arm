@@ -17,6 +17,9 @@ done
 "$glslc_bin" --target-env=vulkan1.1 "$shaders/gs_topology.geom" -o "$out/shaders/triangles.geom.spv"
 "$glslc_bin" --target-env=vulkan1.1 -DLINES "$shaders/gs_topology.geom" -o "$out/shaders/lines.geom.spv"
 
+"$glslc_bin" --target-env=vulkan1.1 -DADJ_LINES "$shaders/gs_topology.geom" -o "$out/shaders/adj-lines.geom.spv"
+"$glslc_bin" --target-env=vulkan1.1 -DADJ_TRIANGLES "$shaders/gs_topology.geom" -o "$out/shaders/adj-triangles.geom.spv"
+
 inc=()
 for dir in build/c883-ndk android/tests/vkhost graphics/nvn graphics/nvn/replay graphics/nvn/gfx/nvn \
     graphics/nvn/gfx/nvn/include graphics/nvn/gfx/tex android/native android/native/nvn android/native/direct runtime/include; do
@@ -76,6 +79,19 @@ for dq in 0 1; do
         exit 1
     fi
     grep '^GS topology ' "$log"
+    # A rejected submission makes the timeline terminal. Each adjacency case
+    # gets its own device so the first failure cannot mask later draws.
+    failed=0
+    for topology in adj-line-list adj-line-strip adj-triangle-list adj-triangle-strip; do
+        log="$out/$topology-dq$dq.log"
+        if timeout 60 "$out/test" "$out/shaders" "$topology" > "$log" 2>&1 && valid_log "$log"; then
+            grep "^GS topology $topology:" "$log"
+        else
+            cat "$log"
+            failed=1
+        fi
+    done
+    if [ "$failed" -ne 0 ]; then exit 1; fi
 done
 echo 'PASS GS topology replay (2 recording modes, 0 VUID/SYNC)'
 
