@@ -2197,7 +2197,8 @@ static void range_resident_locked(uint64_t lo, uint64_t len, uint64_t *res, uint
 }
 void s2a_window_resident(uint64_t *res, uint64_t *out) { s2a_range_resident(g_base, g_size, res, out); }
 
-// [lo, hi) 里没被映射的地址：合计与最大一块
+// [lo, hi) 里没被映射的地址：合计与最大一块。g_holes_n 累计本次调了几次 vm_region（va_watch 打巡检耗时用；别的调用方不清零、不读）
+static _Atomic int g_holes_n;
 static void holes_in(uint64_t lo, uint64_t hi, uint64_t *total, uint64_t *largest) {
     // 小地址档上限以上可能未被 Mach 映射表覆盖，不代表进程真能映射；GC 不得把它算成可用预算。
     uint64_t top = s2a_va_top();
@@ -2206,7 +2207,7 @@ static void holes_in(uint64_t lo, uint64_t hi, uint64_t *total, uint64_t *larges
     uint64_t prev = lo; vm_address_t a = lo;
     for (;;) {
         vm_size_t sz = 0; vm_region_basic_info_data_64_t info; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj = MACH_PORT_NULL;
-        int ok = vm_region_64(mach_task_self(), &a, &sz, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) == KERN_SUCCESS;
+        int ok = vm_region_64(mach_task_self(), &a, &sz, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) == KERN_SUCCESS; g_holes_n++;
         uint64_t ge = ok && a < hi ? a : hi;
         if (ge > prev) { *total += ge - prev; if (ge - prev > *largest) *largest = ge - prev; }
         if (!ok || a >= hi) break;
@@ -2415,9 +2416,12 @@ void s2a_window_probe(const char *when) {
 static void *va_watch(void *a) { s2a_thread_name("s2a-va-watch");
     (void)a; void (*gn)(char *, size_t) = (void (*)(char *, size_t))dlsym(RTLD_DEFAULT, "nxgal_va_note");
     void (*rr)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "s2a_direct_res_report");   // direct_host.c；只链 vawin 的单测里取不到就不调
-    for (int t = 30;; t += 30) { sleep(30); uint64_t ht, hl; s2a_low_holes(&ht, &hl); char g[1400] = ""; if (gn) gn(g, sizeof g);
+    // 每步耗时（11-28 D-5W2E：iPhone 上每次巡检同刻整进程卡 250–310 ms、声音 DSP 同卡；Mac 探针 7400 段映射走一遍 vm_region 只 4 ms，要真机分步读数定哪一步贵）
+    for (int t = 30;; t += 30) { sleep(30); uint64_t ht, hl, c0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); g_holes_n = 0; s2a_low_holes(&ht, &hl);
+        uint64_t c1 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); int hn = g_holes_n; char g[1400] = ""; if (gn) gn(g, sizeof g); uint64_t c2 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         LOG("地址余量 第 %d 秒：低区空洞合计 %llu MB、最大一块 %llu MB；%s", t, (unsigned long long)(ht >> 20), (unsigned long long)(hl >> 20), g);
-        if (rr) rr(); }   // 直连模式：资源行（s2a_res_report_register 登记），跟着地址余量每 30 秒一次
+        uint64_t c3 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (rr) rr(); uint64_t c4 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);   // 直连模式：资源行（s2a_res_report_register 登记），跟着地址余量每 30 秒一次
+        LOG("地址余量巡检耗时 第 %d 秒：走映射 %.2f ms（vm_region %d 次）、GAL 地址账 %.2f ms、资源行 %.2f ms", t, (c1 - c0) / 1e6, hn, (c2 - c1) / 1e6, (c4 - c3) / 1e6); }
     return NULL;
 }
 void s2a_va_watch_start(void) { static int started; if (started) return; pthread_t th; if (!pthread_create(&th, NULL, va_watch, NULL)) { started = 1; pthread_detach(th); } }
