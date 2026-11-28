@@ -402,7 +402,7 @@ done
 # 门禁自己的控制变量不漏给各步（10-21 实测：远端那份的 GATE_PLAN 漏进 gate_host / train 单测里的假仓库门禁，假门禁当成远端计划、全红；
 #   10-21 07:25 列车 tool 档批次的 GATE_TIER=tool 漏进 gate_host_test 的假门禁，假门禁只跑 2 步、7 例不通）。GATE_CHANGED 留着：钩子按它缩范围
 # 远端那份没出完整结果（连不上 / 工具链不同 / 中途断 / 排队超时 / 盘不足）：10-29 起退回本机补跑（见下文「本机补跑」）；GATE_FALLBACK_LOCAL=0 时 = 环境未就绪、远端的步记「没跑」
-#   （10-28 梳理裁定。原先先换 gate-host ↔ air 再整份退回本机：Spare-host 盘小常年 125、本机负载下计时类单测假红，是全线环境红的大头）；本机步照常出结论。
+#   （10-28 梳理裁定。原先先换 gate-host ↔ Spare-host 再整份退回本机：Spare-host 盘小常年 125、本机负载下计时类单测假红，是全线环境红的大头）；本机步照常出结论。
 #   只因环境没跑成（本机步无真红）→ 退出 75（EX_TEMPFAIL），结论行写「门禁 环境未就绪」，调用方据此重排而不是退回分支
 RN=${GATE_REMOTE_NAME:-$(basename "$R")}; GC=${GATE_CLEAN:+--clean}; unset GATE_LAYER GATE_TEST_CACHE GATE_ALT_REMOTE GATE_CLEAN GATE_RERUN GATE_PLAN GATE_OUT GATE_HOST GATE_REV GATE_REMOTE_NAME GATE_SKIP GATE_ONLY GATE_TIER GATE_BUDGET_Q GATE_NO_LOADQ GATE_DUAL
 NONCE=; if [ ${#PI[@]} -gt 0 ]; then

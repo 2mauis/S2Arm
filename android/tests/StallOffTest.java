@@ -34,7 +34,7 @@ public final class StallOffTest {
         Files.delete(StallOff.mark(root, id).toPath());
 
         // 删不掉：注入一个必定失败的删法（同真机上删不掉时文件系统抛的 AccessDeniedException），不靠改目录权限——
-        //   root 下权限挡不住删除，那样造出来的「删不掉」在 root 跑的门禁里不成立（11-26 joe-win 门禁以 root 跑）。
+        //   root 下权限挡不住删除，那样造出来的「删不掉」在 root 跑的门禁里不成立（11-26 Windows 实机门禁以 root 跑）。
         Files.write(StallOff.mark(root, id).toPath(), "fps\n".getBytes());
         String why = StallOff.reopen(root, id, p -> { throw new AccessDeniedException(p.toString()); });
         demand(why != null && why.equals("AccessDeniedException: " + StallOff.mark(root, id).getPath()), "undeletable mark reports the real cause, got " + why);
