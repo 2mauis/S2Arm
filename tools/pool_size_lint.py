@@ -24,7 +24,7 @@ SELF = "tools/pool_size_lint.py"
 # (文件, 规则) → 理由
 ALLOW = {
     ("pack/jobs/programs.py", "cpu_count"):
-        "作业层（App 里在 Resources/Jobs，和引擎的 tools/ 分开发）只拿核数给 zstd 压缩定线程数，不起进程池；作业层不导入引擎的 tools",
+        "作业层只拿核数给 zstd 压缩定线程数，不起进程池",
 }
 
 

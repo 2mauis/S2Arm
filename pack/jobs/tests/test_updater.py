@@ -562,10 +562,10 @@ class FeatureTests(unittest.TestCase):
             updater.inbox_seen(self.private, feature="../x")
 
     def test_site_dir_finds_mac_app_engine_snapshot(self):
-        # Mac App：作业在 Contents/Resources/Jobs，随包 docs/site 在旁边的 Resources/Engine 里；Windows：Engine/pack/jobs 往上两级
+        # 两端作业层都在引擎快照 Engine/pack/jobs 里：随包 docs/site 往上两级
         mac = self.root / "S2Arm.app/Contents/Resources"
-        (mac / "Jobs").mkdir(parents=True); (mac / "Engine/docs/site").mkdir(parents=True)
-        self.assertEqual(updater.site_dir(mac / "Jobs"), mac / "Engine/docs/site")
+        (mac / "Engine/pack/jobs").mkdir(parents=True); (mac / "Engine/docs/site").mkdir(parents=True)
+        self.assertEqual(updater.site_dir(mac / "Engine/pack/jobs"), mac / "Engine/docs/site")
         win = self.root / "win/Engine"
         (win / "pack/jobs").mkdir(parents=True); (win / "docs/site").mkdir(parents=True)
         self.assertEqual(updater.site_dir(win / "pack/jobs"), win / "docs/site")
@@ -794,11 +794,11 @@ class LegacyCleanupTests(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in u.iterdir()), ["notes", "seen.json"])
 
     def test_install_dir_mac_windows_and_source_tree(self):
-        """期望手写：Mac S2Arm.app/Contents/Resources/Jobs/updater.py → S2Arm.app；Windows <装>/Engine/pack/jobs/updater.py → <装>；源码树 → None"""
+        """期望手写：Mac S2Arm.app/Contents/Resources/Engine/pack/jobs/updater.py → S2Arm.app；Windows <装>/Engine/pack/jobs/updater.py → <装>；源码树 → None"""
         with tempfile.TemporaryDirectory() as d:
-            mac = Path(d) / "Applications/S2Arm.app"; (mac / "Contents/Resources/Jobs").mkdir(parents=True); (mac / "Contents/Info.plist").write_text("x")
+            mac = Path(d) / "Applications/S2Arm.app"; (mac / "Contents/Resources/Engine/pack/jobs").mkdir(parents=True); (mac / "Contents/Info.plist").write_text("x")
             win = Path(d) / "Programs/S2Arm"; (win / "Engine/pack/jobs").mkdir(parents=True); (win / "S2Arm.exe").write_text("x")
-            self.assertEqual(updater.install_dir(mac / "Contents/Resources/Jobs/updater.py"), mac.resolve())
+            self.assertEqual(updater.install_dir(mac / "Contents/Resources/Engine/pack/jobs/updater.py"), mac.resolve())
             self.assertEqual(updater.install_dir(win / "Engine/pack/jobs/updater.py"), win.resolve())
             self.assertIsNone(updater.install_dir())   # 本文件在源码树 pack/jobs/ 下
 

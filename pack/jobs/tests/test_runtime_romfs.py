@@ -219,22 +219,27 @@ class RuntimeRomfs(unittest.TestCase):
 
 
 class BundleLayoutRomfsImport(unittest.TestCase):
-    """出包布局里 Jobs 在 Contents/Resources/Jobs 下：build.py 的 parents[2] 是 Contents（没有 graphics/），
-    clone_tree 只认仓库根的 romfs_list 时，运行包首跑「初始化内置 S2Arm 引擎」即 input_missing（11-07 实测）。"""
+    """发版应用里作业层在引擎快照 Contents/Resources/Engine/pack/jobs 下（两端同一布局，不另拷）：build.py 按本文件位置往上两级
+    找到快照里的 graphics/nvn/tools/romfs_list.py（11-07 当年另拷 Resources/Jobs 时推到 Contents、首跑即 input_missing）。"""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="s2arm bundle layout ")
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
-        # 布局照发版应用同一个函数摆（launchers/macos/jobs_bundle.stage_jobs：作业层 + EXTRA 单文件），打包加了文件这里自动跟上
-        #   （#1332 后 romfs_list 依赖 pool_workers，原先这里手拷 romfs_list 一份、没跟上）
+        # 布局照发版引擎快照同一张清单摆（launchers/macos/bundle_engine.snapshot_files，只拷 .py），打包加了文件这里自动跟上
         repo = Path(__file__).resolve().parents[3]
         sys.path.insert(0, str(repo / "launchers/macos"))
         try:
-            import jobs_bundle
+            import bundle_engine
         finally:
             sys.path.remove(str(repo / "launchers/macos"))
-        self.jobs = jobs_bundle.stage_jobs(repo, self.base / "Contents/Resources")
+        engine = self.base / "Contents/Resources/Engine"
+        for rel in bundle_engine.snapshot_files(repo):
+            if str(rel).endswith(".py") and (repo / rel).is_file():
+                (engine / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(repo / rel, engine / rel)
+        self.jobs = engine / "pack/jobs"
+        self.romfs_list = engine / "graphics/nvn/tools/romfs_list.py"
         self.source = self.base / "roots/game@v1"
         self.source.mkdir(parents=True)
         (self.source / "a.bin").write_bytes(b"engine file")
@@ -248,13 +253,13 @@ class BundleLayoutRomfsImport(unittest.TestCase):
         spec.loader.exec_module(module)
         return module
 
-    def test_clone_tree_imports_romfs_list_staged_beside_jobs(self):
+    def test_clone_tree_imports_romfs_list_from_engine_snapshot(self):
         module = self.staged_build()
         module.clone_tree(self.c, self.source, self.dest)
         self.assertEqual((self.dest / "a.bin").read_bytes(), b"engine file")
 
     def test_missing_romfs_list_reports_failure(self):
-        (self.jobs / "romfs_list.py").unlink()
+        self.romfs_list.unlink()
         module = self.staged_build()
         with self.assertRaises(Failure):
             module.clone_tree(self.c, self.source, self.dest)

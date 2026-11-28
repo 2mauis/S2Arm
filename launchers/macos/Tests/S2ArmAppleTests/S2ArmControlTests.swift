@@ -81,8 +81,8 @@ import AppKit
     }
 
     func testToolbarRefreshesUpdateTargetBeforeConfirmation() async throws {
-        try FileManager.default.createDirectory(at: root.appendingPathComponent("Jobs"), withIntermediateDirectories: true)
-        try Data().write(to: root.appendingPathComponent("Jobs/main.py"))
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Engine/pack/jobs"), withIntermediateDirectories: true)
+        try Data().write(to: root.appendingPathComponent("Engine/pack/jobs/main.py"))
         let replacement = phoneUpdate("NEW", game: "0100000000020000")
         let runner = PhoneUpdateCatalogRunner(updates: [replacement])
         let launcher = S2ArmLauncherModel(client: JobClient(environment: JobEnvironment(

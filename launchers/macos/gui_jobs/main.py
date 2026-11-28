@@ -17,7 +17,7 @@ import threading
 import uuid
 
 HERE = Path(__file__).resolve().parent
-SHARED = HERE.parent / "Jobs"
+SHARED = HERE.parent / "Engine/pack/jobs"   # 应用里：作业层只在引擎快照里有一份
 if not (SHARED / "core.py").is_file():
     SHARED = HERE.parents[2] / "pack/jobs"
 sys.path.insert(0, str(SHARED))

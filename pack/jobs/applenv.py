@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def machine_get(key):
-    """开发机在 tools/machine.local 声明的值（tools/machine.sh get）。源码树外（App 的 Resources/Jobs）没有 tools/，返回 None"""
+    """开发机在 tools/machine.local 声明的值（tools/machine.sh get）。没有这个脚本（如单拷出去的作业层）返回 None"""
     m = ROOT / "tools/machine.sh"
     if not m.is_file():
         return None
@@ -175,7 +175,7 @@ def main(argv):
         elif x["name"].startswith("Python / "):
             x["ok"] = toolchain.probe(c, [py, "-c", "import " + x["name"][9:]])[0]
             x["message"] = f"用 {py}" if x["ok"] else f"{py} 缺 {x['name'][9:]}：{py} -m pip install -r launchers/macos/requirements-runtime.txt（与 App 内置 Python 同一份钉版清单；换解释器用 S2A_PYTHON=<路径>）。{VENV}"  # 非玩家句
-    if (ROOT / "tools/toolchain.env").is_file():   # 下面几项只有源码树（命令行一键出包）现编才要；App 的 Resources/Jobs 里没有 tools/
+    if (ROOT / "tools/toolchain.env").is_file():   # 下面几项只有源码树（命令行一键出包）现编才要（本文件是命令行入口，发版应用不调它）
         checks.extend(source_build_checks(run_path, dev))
     env = c.env()
     sdk = None

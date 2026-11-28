@@ -153,7 +153,7 @@ public final class JobHandle {
     }
 }
 
-/// S2Arm 作业层的客户端：写请求（schema 1、0600）、用隔离的 Python 起 `Jobs/main.py run --request`、按行读 NDJSON、取消、收结局。
+/// S2Arm 作业层的客户端：写请求（schema 1、0600）、用隔离的 Python 起 `Engine/pack/jobs/main.py run --request`、按行读 NDJSON、取消、收结局。
 /// 从旧 launchers/macos/Sources/S2ArmLauncher/Store.swift（worker / pythonExecutable / jobEngineURL / cancel）迁出的等价逻辑，不带界面状态。
 public final class JobClient {
     public var environment: JobEnvironment
@@ -186,9 +186,9 @@ public final class JobClient {
         throw JobClientError("找不到 Python，请在设置中指定 Python 3.12 或更新版本。")
     }
 
-    /// 作业入口：应用里是 Resources/Jobs/main.py，源码树里是 <engineDir>/pack/jobs/main.py。
+    /// 作业入口：应用里是引擎快照自带的 Resources/Engine/pack/jobs/main.py（作业层只此一份，不另拷），源码树里是 <engineDir>/pack/jobs/main.py。
     public func jobEntry() throws -> URL {
-        let bundled = environment.resources.appendingPathComponent("Jobs/main.py")
+        let bundled = environment.resources.appendingPathComponent("Engine/pack/jobs/main.py")
         if fileManager.fileExists(atPath: bundled.path) { return bundled }
         // 玩家装的 App（带引擎包）缺作业入口 = 包不完整，照实说重装；源码树（开发）才说选源码目录
         if environment.engineBundle != nil { throw JobClientError("应用不完整，请重新安装 S2Arm。", code: JobClientError.bundleIncomplete) }

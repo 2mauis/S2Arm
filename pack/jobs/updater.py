@@ -311,12 +311,8 @@ NOTICE_LINK_HOSTS = ("github.com", "jhaizhou-ops.github.io", "s2arm.com")   # 11
 
 
 def site_dir(jobs=None):
-    """随包的 docs/site（引擎快照里，launchers/macos/bundle_engine.py INPUTS）。源码树和 Windows（Engine/pack/jobs）是作业目录往上两级；
-    Mac App 的作业目录是 Contents/Resources/Jobs，引擎快照在旁边的 Resources/Engine——原先只认往上两级，Mac 上随包公告兜底一直找不到（11-13 体验梳理线查出）"""
+    """随包的 docs/site（引擎快照里，launchers/macos/bundle_engine.py INPUTS）：作业层在引擎树 pack/jobs 里（源码树、两端发版的引擎快照同一布局），往上两级"""
     jobs = Path(jobs) if jobs else Path(__file__).resolve().parent
-    for root in (jobs.parents[1], jobs.parent / "Engine"):
-        if (root / "docs" / "site").is_dir():
-            return root / "docs" / "site"
     return jobs.parents[1] / "docs" / "site"
 
 
@@ -694,13 +690,14 @@ LEFTOVER_SUFFIXES = (".s2arm-old", ".s2arm-new", ".s2arm-bad")   # 旧自写换�
 
 
 def install_dir(here=None):
-    """本文件所在的安装目录：Mac S2Arm.app/Contents/Resources/Jobs/updater.py、Windows <安装目录>/Engine/pack/jobs/updater.py，往上三层。
+    """本文件所在的安装目录：Mac S2Arm.app/Contents/Resources/Engine/pack/jobs/updater.py 往上五层、Windows <安装目录>/Engine/pack/jobs/updater.py 往上三层。
     认不出（源码树里跑）→ None"""
-    root = Path(here or __file__).resolve().parents[3]
-    if root.name.endswith(".app") and (root / "Contents" / "Info.plist").is_file():
-        return root
-    if (root / "S2Arm.exe").is_file() and (root / "Engine").is_dir():
-        return root
+    up = Path(here or __file__).resolve().parents
+    app, win = up[5] if len(up) > 5 else None, up[3]
+    if app is not None and app.name.endswith(".app") and (app / "Contents" / "Info.plist").is_file():
+        return app
+    if (win / "S2Arm.exe").is_file() and (win / "Engine").is_dir():
+        return win
     return None
 
 

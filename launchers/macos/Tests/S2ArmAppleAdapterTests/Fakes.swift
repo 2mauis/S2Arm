@@ -60,7 +60,7 @@ final class FakeRunner: JobProcessRunner {
     }
 }
 
-/// 临时目录：数据目录 + 资源目录（带可执行的内置 Python 与 Jobs/main.py）。
+/// 临时目录：数据目录 + 资源目录（带可执行的内置 Python 与 Engine/pack/jobs/main.py）。
 struct Sandbox {
     let root: URL
     let privateRoot: URL
@@ -80,7 +80,7 @@ struct Sandbox {
             try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: python.path)
         }
         if jobs {
-            let main = resources.appendingPathComponent("Jobs/main.py")
+            let main = resources.appendingPathComponent("Engine/pack/jobs/main.py")
             try fm.createDirectory(at: main.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data().write(to: main)
         }

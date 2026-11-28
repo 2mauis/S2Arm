@@ -40,8 +40,7 @@ def install_entitlements(target, team):
     return [k for k in target.get("entitlements", []) if not (team.get("free", True) and k in PAID_ONLY_ENTITLEMENTS)]
 
 def registry(c=None):
-    """登记表按引擎目录取（同其余作业模块读仓库数据的口径 c.engine / …）：发版 App 里作业代码单独拷在 Resources/Jobs，
-    按本文件位置拼会落到 Resources/downstream（v0.3.3 候选导入即红：FileNotFoundError），引擎快照里是 Engine/pack/downstream/schemes.json"""
+    """登记表按请求的引擎目录取（同其余作业模块读仓库数据的口径 c.engine / …）：引擎快照里是 Engine/pack/downstream/schemes.json"""
     engine = getattr(c, "engine", None) if c is not None else None
     return Path(engine) / "pack" / "downstream" / "schemes.json" if engine else REGISTRY
 REQUIRED = ("id", "name", "repo", "license", "titleIds", "needs", "bundle", "targets", "copy")

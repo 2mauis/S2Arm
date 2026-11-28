@@ -12,8 +12,8 @@ import S2ArmAppleAdapter
     func testExportEventsBecomePerPlatformOutcomes() async throws {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("s2arm-export-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: root.appendingPathComponent("Jobs"), withIntermediateDirectories: true)
-        try Data().write(to: root.appendingPathComponent("Jobs/main.py"))
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Engine/pack/jobs"), withIntermediateDirectories: true)
+        try Data().write(to: root.appendingPathComponent("Engine/pack/jobs/main.py"))
         defer { try? FileManager.default.removeItem(at: root) }
         let runner = ExportRunner()
         let model = S2ArmLauncherModel(client: JobClient(environment: JobEnvironment(

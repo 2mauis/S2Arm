@@ -89,7 +89,7 @@ class RegistryTest(unittest.TestCase):
 
 
 class AppLayoutTest(unittest.TestCase):
-    """发版 App：作业代码在 Resources/Jobs，引擎快照在 Resources/Engine（v0.3.3 候选导入即红的根因：按本文件位置拼出 Resources/downstream）"""
+    """作业代码不在引擎树里（如 v0.3.3 时 App 另拷 Resources/Jobs 的布局），引擎快照在 Resources/Engine（v0.3.3 候选导入即红的根因：按本文件位置拼出 Resources/downstream）"""
     def test_registry_follows_engine_dir(self):
         with tempfile.TemporaryDirectory() as d:
             engine = Path(d) / "Engine"
@@ -112,7 +112,7 @@ class AppLayoutTest(unittest.TestCase):
 
 class EngineSnapshotTest(unittest.TestCase):
     """v0.3.3 候选导入即红的回归锁：发版引擎快照（launchers/macos/bundle_engine.py，Windows bundle_win 同一份）里要有登记表，
-    按 App 布局（作业代码在 Resources/Jobs、快照在 Resources/Engine）读得到"""
+    作业代码不在引擎树里（Resources/Jobs）、快照在 Resources/Engine 时也读得到"""
     def test_snapshot_ships_registry_and_app_layout_reads_it(self):
         import shutil, subprocess
         repo = JOBS.parents[1]

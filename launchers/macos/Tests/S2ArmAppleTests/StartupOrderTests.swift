@@ -17,7 +17,7 @@ import AppKit
     override func tearDown() async throws { try? FileManager.default.removeItem(at: root) }
 
     func testRefreshCallsBackOnlyAfterListingEndsAndCoalescesWaiters() async throws {
-        let jobs = root.appendingPathComponent("Jobs"); try FileManager.default.createDirectory(at: jobs, withIntermediateDirectories: true)
+        let jobs = root.appendingPathComponent("Engine/pack/jobs"); try FileManager.default.createDirectory(at: jobs, withIntermediateDirectories: true)
         try Data("import time\ntime.sleep(0.3)\n".utf8).write(to: jobs.appendingPathComponent("main.py"))
         let m = S2ArmLauncherModel(client: JobClient(environment: JobEnvironment(privateRoot: root, resources: root, library: root.appendingPathComponent("lib").path, libraryId: "lib-1")))
         var calls: [(String, Bool)] = []
