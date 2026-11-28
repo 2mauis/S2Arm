@@ -612,7 +612,7 @@ class JobsTests(unittest.TestCase):
             self.assertNotEqual(first["outputPath"], second["outputPath"])
             for app in second["apps"]:
                 self.assertEqual(app["files"], 1)
-                self.assertEqual([p.name for p in Path(app["path"]).iterdir()], ["host.log"])
+                self.assertEqual(sorted(p.name for p in Path(app["path"]).iterdir()), ["host.log", "host_logs.tsv"])   # host_logs.tsv：日志 → 游戏号（#2334）
                 self.assertNotIn("U1", app["path"]); self.assertNotIn("U3", app["path"])
             self.assertEqual({p: p.read_bytes() for p in snapshot}, snapshot)
             calls.clear(); self.c.r.update(device="U1")
@@ -2837,7 +2837,8 @@ class JobsTests(unittest.TestCase):
             m = json.loads(archive.read("manifest.json"))["phone_diagnostics"]
             self.assertTrue(m["pulledAt"]); self.assertEqual(m["devices"][0]["model"], "iPhone 17 Pro Max"); self.assertEqual(m["devices"][0]["os"], "27.3")
             self.assertNotIn("合成甲", json.dumps(m, ensure_ascii=False)); self.assertNotIn("U1", json.dumps(m))   # 不记设备名、设备号
-            self.assertEqual(m["files"], 3); self.assertTrue(any(x.endswith("diag/blob.bin") for x in m["skipped"]))
+            self.assertTrue(any(n.endswith("/host_logs.tsv") for n in phone))   # 拉回时写的日志 → 游戏号（#2334）
+            self.assertEqual(m["files"], 4); self.assertTrue(any(x.endswith("diag/blob.bin") for x in m["skipped"]))
 
     def test_diagnostics_export_opens_phone_diag_zips(self):
         """D-778G：手机 App「导出诊断」生成的 diag/S2Arm-诊断-*.zip 原先整份记进 skipped（交上来的包里没有手机现场）。期望手写：

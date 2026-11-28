@@ -69,6 +69,11 @@ static void scan(const char *b, size_t n, s2a_log_sum *o) {
         if ((r = find(ln, le, "热状态变为 "))) { long long t = num_after(r + strlen("热状态变为 "), le); if (t > o->thermal) o->thermal = t; }
         else if ((r = find(ln, le, "热状态 "))) { long long t = num_after(r + strlen("热状态 "), le); if (t > o->thermal) o->thermal = t; }
         if (!o->mark && find(ln, le, "S2A 标记 MARK")) o->mark = 1;
+        if (find(ln, le, "启动上下文：") && (r = find(ln, le, "游戏 ")) && le - (r + strlen("游戏 ")) >= 16) {
+            const char *g = r + strlen("游戏 "); int ok = 1;
+            for (int i = 0; i < 16; i++) ok &= (g[i] >= '0' && g[i] <= '9') || (g[i] >= 'A' && g[i] <= 'F') || (g[i] >= 'a' && g[i] <= 'f');
+            if (ok) { memcpy(o->game, g, 16); o->game[16] = 0; }
+        }
         if (find(ln, le, "优雅退出完成")) o->end = S2A_SUM_END_EXIT;
         else if (o->end != S2A_SUM_END_EXIT && find(ln, le, "【红】CRASH")) o->end = S2A_SUM_END_CRASH;
         ln = nl ? nl + 1 : end;
