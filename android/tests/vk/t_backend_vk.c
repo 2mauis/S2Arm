@@ -8161,9 +8161,11 @@ static void c87_resolve_reject(int k) {
     CHECK(OK(nvn_gpu_tex_create(&td, &b, &e)), "C87 拒绝目标创建：%s", e.why);
     nvn_gpu_view av = make_view(a), bv = make_view(b); nvn_gpu_cmd c = begin_cmd();
     NVNcopyRegion sr = {0, 0, 0, 4, 4, 1}, dr = sr; if (k == 0) dr.width = 2; if (k == 5) dr.width = 0;
+    if (k == 7) dr.xoffset = 5;   // 两侧区域同为 4×4，目标区域右边界 9 超过图宽 8。
     nvn_gpu_blit(c, av, &sr, bv, &dr, k == 6);
     nvn_gpu_rc rc = nvn_gpu_cmd_commit(c, 1, on_done, NULL, &e);
-    CHECK(rc.code == ((k == 0 || k == 5) ? NVN_GPU_E_ARG : NVN_GPU_E_UNSUPPORTED), "C87 拒绝 %d：%d %s", k, rc.code, e.why);
+    const int expected = (k == 0 || k == 5 || k == 7) ? NVN_GPU_E_ARG : NVN_GPU_E_UNSUPPORTED;
+    CHECK(rc.code == expected, "C87 拒绝 %d：%d %s", k, rc.code, e.why);
     nvn_gpu_view_release(av); nvn_gpu_view_release(bv); nvn_gpu_tex_release(a); nvn_gpu_tex_release(b);
 }
 

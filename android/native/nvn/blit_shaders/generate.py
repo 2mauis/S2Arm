@@ -29,7 +29,7 @@ def emit(directory, source, name, out, prefix):
 
 
 with tempfile.TemporaryDirectory(prefix='s2a-depth-shaders-') as directory:
-    for source, name in [('fullscreen.vert', 'vs'), ('depth.frag', 'depth'), ('stencil.frag', 'stencil')]:
+    for source, name in [('fullscreen.vert', 'vs'), ('depth.frag', 'depth'), ('stencil.frag', 'stencil'), ('depth_msaa.frag', 'depth_msaa')]:
         emit(directory, source, name, lines, 'k_dsb_')
 (here.parent/'backend_vulkan_depth_blit_spv.h').write_text('\n'.join(lines)+'\n')
 

@@ -1173,10 +1173,16 @@ void rp_op_copy_t2t(nvn_gpu_cmd c, const p_copy_t2t *o, const void *rec) {
         nvn_plat_log(NVN_PLAT_LOG_INFO, "copy", b); } }
     if (o->flags & DM_COPY_RESOLVE) {
         int ss = s->d.samples > 1 ? s->d.samples : 1, ds = d->d.samples > 1 ? d->d.samples : 1;
+        uint32_t sw = (uint32_t)s->d.width >> sl, sh = (uint32_t)s->d.height >> sl; if (!sw) sw = 1; if (!sh) sh = 1;
+        uint32_t dw = (uint32_t)d->d.width >> dl, dh = (uint32_t)d->d.height >> dl; if (!dw) dw = 1; if (!dh) dh = 1;
         if (ss > 1 && ds == 1 && sfmt == dfmt && sfmt == s->d.format && dfmt == d->d.format &&
-            s->d.width == d->d.width && s->d.height == d->d.height && !s3 && !d3 && sl == 0 && dl == 0) {
+            dw <= sw && dh <= sh && !s3 && !d3 && sl == 0 && dl == 0) {
             nvn_fmt_info f;
-            if (!nvn_fmt_info_of((uint32_t)sfmt, &f) || f.kind == NVN_FMT_UINT || f.kind == NVN_FMT_SINT || f.depth || f.stencil) {
+            int color_ok = nvn_fmt_info_of((uint32_t)sfmt, &f) && !f.depth && !f.stencil &&
+                           f.kind != NVN_FMT_UINT && f.kind != NVN_FMT_SINT && f.bw == 1 && f.bh == 1;
+            int depth_ok = nvn_fmt_info_of((uint32_t)sfmt, &f) && f.depth && !f.stencil &&
+                           (sfmt == NVN_FORMAT_DEPTH32F || sfmt == NVN_FORMAT_DEPTH16 || sfmt == NVN_FORMAT_DEPTH24);
+            if (!color_ok && !depth_ok) {
                 nvn_unimpl("tex", "t2t_multisample_resolve", rec); return;
             }
             view_t vs = {0}, vd = {0};
@@ -1185,15 +1191,42 @@ void rp_op_copy_t2t(nvn_gpu_cmd c, const p_copy_t2t *o, const void *rec) {
             rp_view_pin_begin();   // 连取两个视图：取第二个时不能把第一个轮转放掉
             nvn_gpu_view gv = rp_view_for_plain(s, &vs, c), hv = rp_view_for_plain(d, &vd, c);
             if (!gv || !hv) { rp_view_pin_end(); return; }
-            NVNcopyRegion r = {0, 0, 0, s->d.width, s->d.height, 1};
-            nvn_gpu_blit(c, gv, &r, hv, &r, 0);
+            uint32_t rx = 0, ry = 0;
+            if (dw < sw || dh < sh) {
+                rx = sr.xoffset > 0 ? (uint32_t)sr.xoffset : 0; if (rx > sw - dw) rx = sw - dw;
+                ry = sr.yoffset > 0 ? (uint32_t)sr.yoffset : 0; if (ry > sh - dh) ry = sh - dh;
+            }
+            NVNcopyRegion ra = {(int)rx, (int)ry, 0, (int)dw, (int)dh, 1}, rb = {0, 0, 0, (int)dw, (int)dh, 1};
+            nvn_gpu_blit(c, gv, &ra, hv, &rb, 0);
             rp_view_pin_end();
             rp_tex_mark_gpu_written(d);
             return;
         }
-        if (ss != ds || sfmt != dfmt || s->d.width != d->d.width || s->d.height != d->d.height) { nvn_unimpl("tex", ss > 1 && ds == 1 ? "t2t_multisample_resolve" : "t2t_downsample_case", rec); return; }
-        uint32_t w = (uint32_t)s->d.width >> sl, h = (uint32_t)s->d.height >> sl; if (!w) w = 1; if (!h) h = 1;
-        sr = (NVNcopyRegion){0, 0, 0, (int)w, (int)h, 1}; dr = sr;
+        // 1x -> 1x 换格式或异尺寸 Downsample（对照 nvn_mtl.m #751 RGBA8->BGRA8 等）：复用原生颜色 blit，不静默丢弃。
+        if (ss == 1 && ds == 1 && (sfmt != dfmt || sw != dw || sh != dh)) {
+            nvn_fmt_info fa, fb;
+            int color_ok = !s3 && !d3 && sfmt == s->d.format && dfmt == d->d.format &&
+                           nvn_fmt_info_of((uint32_t)sfmt, &fa) && nvn_fmt_info_of((uint32_t)dfmt, &fb) &&
+                           !fa.depth && !fa.stencil && fa.kind != NVN_FMT_UINT && fa.kind != NVN_FMT_SINT && fa.bw == 1 && fa.bh == 1 &&
+                           !fb.depth && !fb.stencil && fb.kind != NVN_FMT_UINT && fb.kind != NVN_FMT_SINT && fb.bw == 1 && fb.bh == 1;
+            nvn_gpu_caps caps; nvn_gpu_caps_get(&caps);
+            if (!color_ok || !(caps.caps & NVN_GPU_CAP_BLIT_SCALED)) {
+                nvn_unimpl("tex", "t2t_downsample_case", rec); return;
+            }
+            view_t vs = {0}, vd = {0};
+            vs.set_levels = 1; vs.base_level = (int)sl; vs.nlevels = 1; vs.set_layers = 1; vs.min_layer = (int)sz0; vs.nlayers = 1;
+            vd.set_levels = 1; vd.base_level = (int)dl; vd.nlevels = 1; vd.set_layers = 1; vd.min_layer = (int)dz0; vd.nlayers = 1;
+            rp_view_pin_begin();
+            nvn_gpu_view gv = rp_view_for_plain(s, &vs, c), hv = rp_view_for_plain(d, &vd, c);
+            if (!gv || !hv) { rp_view_pin_end(); return; }
+            NVNcopyRegion ra = {0, 0, 0, (int)sw, (int)sh, 1}, rb = {0, 0, 0, (int)dw, (int)dh, 1};
+            nvn_gpu_blit(c, gv, &ra, hv, &rb, sw != dw || sh != dh);
+            rp_view_pin_end();
+            rp_tex_mark_gpu_written(d);
+            return;
+        }
+        if (ss != ds || sfmt != dfmt || sw != dw || sh != dh) { nvn_unimpl("tex", ss > 1 && ds == 1 ? "t2t_multisample_resolve" : "t2t_downsample_case", rec); return; }
+        sr = (NVNcopyRegion){0, 0, 0, (int)sw, (int)sh, 1}; dr = sr;
     } else {
         int nz = sr.depth > 0 ? sr.depth : 1, dnz = dr.depth > 0 ? dr.depth : 1;
         int mirror = o->flags & (NVN_COPY_FLAGS_MIRROR_X_BIT | NVN_COPY_FLAGS_MIRROR_Y_BIT);
