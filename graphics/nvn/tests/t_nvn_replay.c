@@ -280,8 +280,8 @@ void nvn_gpu_tex_info_get(nvn_gpu_tex t, nvn_gpu_tex_info *out) { memset(out, 0,
 static struct { nvn_gpu_tex s, d; uint32_t sl, sy, dl, dy; NVNcopyRegion sr, dr; } g_ct[8]; static int g_nct;
 void nvn_gpu_copy_tex(nvn_gpu_cmd c, nvn_gpu_tex src, uint32_t slevel, uint32_t slayer, const NVNcopyRegion *sr, nvn_gpu_tex dst, uint32_t dlevel, uint32_t dlayer, const NVNcopyRegion *dr) {
     (void)c; if (g_nct < 8) { g_ct[g_nct].s = src; g_ct[g_nct].d = dst; g_ct[g_nct].sl = slevel; g_ct[g_nct].sy = slayer; g_ct[g_nct].dl = dlevel; g_ct[g_nct].dy = dlayer; g_ct[g_nct].sr = *sr; g_ct[g_nct].dr = *dr; } g_nct++; }
-static struct { nvn_gpu_view s, d; NVNcopyRegion sr, dr; int linear; } g_bl[4]; static int g_nbl;
-void nvn_gpu_blit(nvn_gpu_cmd c, nvn_gpu_view s, const NVNcopyRegion *sr, nvn_gpu_view d, const NVNcopyRegion *dr, int linear) { (void)c; if (g_nbl < 4) { g_bl[g_nbl].s = s; g_bl[g_nbl].d = d; g_bl[g_nbl].sr = *sr; g_bl[g_nbl].dr = *dr; g_bl[g_nbl].linear = linear; } g_nbl++; }
+static struct { nvn_gpu_view s, d; NVNcopyRegion sr, dr; int linear; } g_bl[12]; static int g_nbl;
+void nvn_gpu_blit(nvn_gpu_cmd c, nvn_gpu_view s, const NVNcopyRegion *sr, nvn_gpu_view d, const NVNcopyRegion *dr, int linear) { (void)c; if (g_nbl < 12) { g_bl[g_nbl].s = s; g_bl[g_nbl].d = d; g_bl[g_nbl].sr = *sr; g_bl[g_nbl].dr = *dr; g_bl[g_nbl].linear = linear; } g_nbl++; }
 // 贴图 ↔ 缓冲的拷贝：按发生的先后记一条（to_tex：1 = 缓冲到贴图；at_pass：这时已经开过几个通道 / 结束过几个）
 static struct { int to_tex; nvn_gpu_tex t; uint32_t level, layer; int w, h; uint64_t row, img; int begun, ended; } g_tb[8]; static int g_ntb;
 static int g_npd_now(void); static int g_ends_now(void);
@@ -6510,25 +6510,43 @@ static void t_copy_t2t(void) {
     o = put_t2t(&s, &b, &b); o->sr = (NVNcopyRegion){0, 0, 0, 32, 16, 1}; o->dr = o->sr; o->flags = (int32_t)DM_COPY_RESOLVE;                         // 降采样记录、两边采样数相同：整张拷贝
     { tex_t ms = mk_tex(75, 0, NVN_FORMAT_RGBA8, 32, 16, 1, 0); ms.d.samples = 4; ms.d.target = NVN_TEXTURE_TARGET_2D_MULTISAMPLE;
       o = put_t2t(&s, &ms, &b); o->flags = DM_COPY_RESOLVE; }
-    // 整数、深度、缩放、反向采样转换仍记账，不能误走解析。
-    for (int k = 0; k < 4; k++) {
-        tex_t ms = mk_tex(76 + k * 2, 0, k == 0 ? NVN_FORMAT_R32UI : k == 1 ? NVN_FORMAT_DEPTH32F : NVN_FORMAT_RGBA8, 32, 16, 1, 0);
-        tex_t dst = ms; dst.serial++; ms.d.samples = 4; ms.d.target = NVN_TEXTURE_TARGET_2D_MULTISAMPLE;
-        if (k == 2) dst.d.width = 16;
-        if (k == 3) { ms.d.samples = 1; dst.d.samples = 4; }
-        o = put_t2t(&s, &ms, &dst); o->flags = DM_COPY_RESOLVE;
-    }
     end(&s);
     submit1(&s); fake_complete(NVN_GPU_DONE_OK);
+    // 第二段（避免单条 stream 超过 4KB）：单平面深度 MSAA 解析、不同尺寸（目标不大于源）角落裁切 MSAA 解析、1x 颜色换格式/缩放 Downsample 走后端 blit；
+    // 整数 MSAA、带模板深度 MSAA、放大 MSAA、反向采样转换、整数 1x 换格式仍记账，不能误走解析或 blit。
+    stream s2 = {0};
+    { tex_t dms = mk_tex(76, 0, NVN_FORMAT_DEPTH32F, 32, 16, 1, 0), d1 = mk_tex(77, 0x4000, NVN_FORMAT_DEPTH32F, 32, 16, 1, 0);
+      dms.d.samples = 4; dms.d.target = NVN_TEXTURE_TARGET_2D_MULTISAMPLE;
+      o = put_t2t(&s2, &dms, &d1); o->flags = DM_COPY_RESOLVE; }
+    { tex_t ms = mk_tex(78, 0, NVN_FORMAT_RGBA8, 32, 16, 1, 0), d1 = mk_tex(79, 0x4000, NVN_FORMAT_RGBA8, 16, 16, 1, 0);
+      ms.d.samples = 4; ms.d.target = NVN_TEXTURE_TARGET_2D_MULTISAMPLE;
+      o = put_t2t(&s2, &ms, &d1); o->flags = DM_COPY_RESOLVE; }
+    { tex_t bg = mk_tex(80, 0x14000, NVN_FORMAT_BGRA8, 32, 16, 1, 0), bg2 = mk_tex(81, 0x18000, NVN_FORMAT_BGRA8, 16, 8, 1, 0);
+      o = put_t2t(&s2, &b, &bg); o->flags = DM_COPY_RESOLVE;
+      o = put_t2t(&s2, &b, &bg2); o->flags = DM_COPY_RESOLVE; }
+    for (int k = 0; k < 5; k++) {
+        NVNformat sf = k == 0 ? NVN_FORMAT_R32UI : k == 1 ? NVN_FORMAT_DEPTH24_STENCIL8 : k == 4 ? NVN_FORMAT_R32UI : NVN_FORMAT_RGBA8;
+        tex_t ms = mk_tex(82 + k * 2, 0, sf, k == 2 ? 16 : 32, 16, 1, 0);
+        tex_t dst = mk_tex(83 + k * 2, 0x4000, k == 4 ? NVN_FORMAT_RGBA8 : sf, 32, 16, 1, 0);
+        if (k < 3) { ms.d.samples = 4; ms.d.target = NVN_TEXTURE_TARGET_2D_MULTISAMPLE; }
+        if (k == 3) { dst.d.samples = 4; dst.d.target = NVN_TEXTURE_TARGET_2D_MULTISAMPLE; }
+        o = put_t2t(&s2, &ms, &dst); o->flags = DM_COPY_RESOLVE;
+    }
+    end(&s2);
+    submit1(&s2); fake_complete(NVN_GPU_DONE_OK);
     CHECK(g_nct == 3);
     CHECK(g_ct[0].sl == 1 && g_ct[0].sy == 2 && g_ct[0].dl == 0 && g_ct[0].dy == 0 && g_ct[0].sr.xoffset == 4 && g_ct[0].sr.width == 16 && g_ct[0].sr.depth == 1 && g_ct[0].sr.zoffset == 0 && g_ct[0].dr.xoffset == 8 && g_ct[0].dr.yoffset == 4);
     CHECK(g_ct[1].sy == 3 && g_ct[1].dy == 1 && g_ct[0].s != g_ct[0].d);
     CHECK(g_ct[2].sr.width == 32 && g_ct[2].sr.height == 16 && g_ct[2].s == g_ct[2].d);
-    CHECK(g_nbl == 3 && g_bl[0].linear == 1 && g_bl[0].sr.width == 32 && g_bl[0].dr.width == 16 && g_bl[0].dr.height == 8 && g_bl[0].s && g_bl[0].d && g_bl[0].s != g_bl[0].d);
+    CHECK(g_nbl == 7 && g_bl[0].linear == 1 && g_bl[0].sr.width == 32 && g_bl[0].dr.width == 16 && g_bl[0].dr.height == 8 && g_bl[0].s && g_bl[0].d && g_bl[0].s != g_bl[0].d);
     CHECK(g_bl[1].linear == 0 && g_bl[1].sr.width == 16 && g_bl[1].dr.width == 16);
     CHECK(g_bl[2].linear == 0 && g_bl[2].sr.width == 32 && g_bl[2].sr.height == 16 && g_bl[2].dr.width == 32 && g_bl[2].dr.depth == 1);
+    CHECK(g_bl[3].linear == 0 && g_bl[3].sr.xoffset == 0 && g_bl[3].sr.width == 32 && g_bl[3].sr.height == 16 && g_bl[3].dr.width == 32 && g_bl[3].dr.height == 16);
+    CHECK(g_bl[4].linear == 0 && g_bl[4].sr.xoffset == 0 && g_bl[4].sr.yoffset == 0 && g_bl[4].sr.width == 16 && g_bl[4].sr.height == 16 && g_bl[4].dr.xoffset == 0 && g_bl[4].dr.width == 16 && g_bl[4].dr.height == 16);
+    CHECK(g_bl[5].linear == 0 && g_bl[5].sr.width == 32 && g_bl[5].sr.height == 16 && g_bl[5].dr.width == 32 && g_bl[5].dr.height == 16);
+    CHECK(g_bl[6].linear == 1 && g_bl[6].sr.width == 32 && g_bl[6].sr.height == 16 && g_bl[6].dr.width == 16 && g_bl[6].dr.height == 8);
     CHECK(nvn_unimpl_count("tex", "t2t_format_change") == 1 && nvn_unimpl_count("tex", "t2t_mirror") == 1 && nvn_unimpl_kinds() == 4);
-    CHECK(nvn_unimpl_count("tex", "t2t_multisample_resolve") == 3 && nvn_unimpl_count("tex", "t2t_downsample_case") == 1);
+    CHECK(nvn_unimpl_count("tex", "t2t_multisample_resolve") == 3 && nvn_unimpl_count("tex", "t2t_downsample_case") == 2);
     CHECK(nvn_be_tex_gpu_owned(72) == 1 && nvn_be_tex_gpu_owned(73) == 1 && nvn_be_tex_gpu_owned(71) == 0);
     pass_fresh();
 }
