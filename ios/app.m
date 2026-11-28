@@ -1097,12 +1097,17 @@ static void cold_first_install_wipe(const char *gid) {
     NSFileManager *fm = NSFileManager.defaultManager; NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
     NSArray<NSString *> *dirs = @[[NSString stringWithFormat:@"%s/games/%s/wire", d, gid], [caches stringByAppendingPathComponent:@"com.apple.metal"],
                                   [[caches stringByAppendingPathComponent:NSBundle.mainBundle.bundleIdentifier ?: @"-"] stringByAppendingPathComponent:@"com.apple.metal"]];
+    // S2A_COLD_KEEP_CLOUD=1（测试用，11-28）：保留这一款的云端种子 pso_cloud.tsv，模拟「第一次打开、清单满」（玩家电脑出的包随包种子是满的）
+    NSString *keep = getenv("S2A_COLD_KEEP_CLOUD") && !strcmp(getenv("S2A_COLD_KEEP_CLOUD"), "1") ? [NSString stringWithFormat:@"%s/games/%s/wire/%s/pso_cloud.tsv", d, gid, gid] : nil;
+    NSData *kept = keep ? [NSData dataWithContentsOfFile:keep] : nil;
     for (NSString *dir in dirs) {
         unsigned long long n = 0, b = 0; NSDirectoryEnumerator *en = [fm enumeratorAtPath:dir]; NSString *f;
         while ((f = en.nextObject)) { NSDictionary *a = en.fileAttributes; if ([a.fileType isEqual:NSFileTypeRegular]) { n++; b += a.fileSize; } }
         NSError *e = nil; BOOL had = [fm fileExistsAtPath:dir], ok = !had || [fm removeItemAtPath:dir error:&e];
         LOG("首装级冷启动：%s %s（%llu 个文件 %llu KB）%s", dir.UTF8String, !had ? "本来没有" : ok ? "已清" : "【红】清不掉", n, b >> 10, ok ? "" : e.localizedDescription.UTF8String);
     }
+    if (kept) { [fm createDirectoryAtPath:keep.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+        BOOL w = [kept writeToFile:keep atomically:YES]; LOG("首装级冷启动：保留云端种子 %s（%lu 字节）%s", keep.UTF8String, (unsigned long)kept.length, w ? "" : "【红】写不回"); }
 }
 static void library_play_now(const char *gid, S2ASceneDelegate *sd) {
     if (!atomic_load(&g_game_picked)) crash_auto_off(gid);
