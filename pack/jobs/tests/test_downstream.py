@@ -408,15 +408,83 @@ class WinInstallTest(unittest.TestCase):
 
 
 class ExportTest(unittest.TestCase):
-    def test_export_with_scheme_says_install_only(self):
+    """导出自签包（#2329）：下游独立 App 不连手机导出 = ipa（ad-hoc 签进免费团队的权限）+ 资源档案文件夹（硬链接）+ 说明。期望按规格手写"""
+    def ctx(self, d, lang="zh-Hans"):
+        c = FakeContext(Path(d) / "priv", dict(gameId=TITLE, mode="export", uiLanguage=lang))
+        c.task, c.steps = "t1", []
+        c.begin = lambda what, i, n: c.steps.append((i, n))
+        c.catalog = lambda: dict(games=[dict(id=TITLE)])
+        return c
+
+    def test_export_goes_to_export_ios(self):
         import install as inst
         with tempfile.TemporaryDirectory() as d:
-            c = FakeContext(d, dict(gameId="0100000000010000", mode="export"))
+            c = self.ctx(d)
             with unittest.mock.patch.object(ds, "requested", lambda c, g: scheme()), \
+                 unittest.mock.patch.object(ds, "export_ios", lambda c, g, s: ("exported", g["id"], s["id"])), \
                  unittest.mock.patch.object(ds, "install_ios", lambda *a: self.fail("导出不该去装机")):
+                self.assertEqual(inst.install(c), ("exported", TITLE, "demo"))
+
+    def record(self, d):
+        out = Path(d) / "out"; (out / "pack" / "data" / "sub").mkdir(parents=True)
+        (out / "pack" / "data" / "a.archive").write_bytes(b"A" * 100)
+        (out / "pack" / "data" / "sub" / "b.bin").write_bytes(b"B" * 23)
+        ipa = out / "demo.ipa"
+        with zipfile.ZipFile(ipa, "w") as z:
+            z.writestr("Payload/D.app/Info.plist", plistlib.dumps(dict(CFBundleDisplayName="Demo App", CFBundleIdentifier="com.down.demo")))
+            z.writestr("Payload/D.app/D", b"\xcf\xfa\xed\xfe")
+        return dict(ipa=str(ipa), pack=str(out / "pack"))
+
+    def test_export_ios_outputs(self):
+        import install as inst
+        s = scheme(needs=dict(updateDisplay="1.0.34.0"), targets=dict(ios=dict(entitlements=[
+            "com.apple.developer.kernel.increased-memory-limit", "com.apple.developer.kernel.extended-virtual-addressing"])))
+        with tempfile.TemporaryDirectory() as d:
+            c = self.ctx(d); rec = self.record(d); folder = Path(d) / "lib" / "Demo game"
+            signed = []
+            with unittest.mock.patch.object(ds, "last_record", lambda c, g, s: rec), \
+                 unittest.mock.patch.object(inst, "app_meta", lambda c, g: (folder, "Demo game", "1.0")), \
+                 unittest.mock.patch.object(ds, "_entitle_adhoc", lambda c, app, ents, log: signed.append((Path(app).name, list(ents)))):
+                r = ds.export_ios(c, dict(id=TITLE), s)
+            # ① 权限按免费团队：只申请提高内存上限（扩展虚拟寻址只有付费团队有）；签的是包里的 D.app
+            self.assertEqual(signed, [("D.app", ["com.apple.developer.kernel.increased-memory-limit"])])
+            ipa = folder / "Demo.ipa"
+            self.assertEqual(r["ipaPath"], str(ipa))
+            with zipfile.ZipFile(ipa) as z:
+                self.assertIn("Payload/D.app/Info.plist", z.namelist())
+            # ② 资源档案摆成下游 App 的标准摆法「<主屏名> Resources/data/」（硬链接：同一个 inode）
+            res = folder / "Demo App Resources"
+            src = Path(rec["pack"]) / "data"
+            for rel in ("a.archive", "sub/b.bin"):
+                self.assertEqual((res / "data" / rel).stat().st_ino, (src / rel).stat().st_ino, rel)
+            self.assertEqual((r["resourcePath"], r["resourceFiles"], r["resourceBytes"], r["resourceLinked"]), (str(res), 2, 123, True))
+            # ③ 说明：中文界面 → 「请先读我.txt」；下一步四句，第三句点名资源文件夹与主屏名（「文件」App 里的文件夹名）
+            readme = (folder / "请先读我.txt").read_text(encoding="utf-8")
+            for want in ("Demo.ipa", "「Demo App Resources」", "「Demo App」", "1.0.34.0", "iOS 26", "3 个"):
+                self.assertIn(want, readme)
+            self.assertEqual(len(r["nextSteps"]), 4)
+            self.assertIn("「Demo App Resources」", r["nextSteps"][2]); self.assertIn("「Demo App」", r["nextSteps"][2])
+            self.assertEqual((r["appName"], r["signMode"], r["exported"], r["layout"]), ("Demo App", "external", True, "standalone"))
+            self.assertEqual(c.steps, [(1, 3), (2, 3), (3, 3)])
+
+    def test_english_readme(self):
+        import install as inst
+        s = scheme(targets=dict(ios=dict(entitlements=[])))
+        with tempfile.TemporaryDirectory() as d:
+            c = self.ctx(d, "en"); rec = self.record(d); folder = Path(d) / "lib" / "G"
+            with unittest.mock.patch.object(ds, "last_record", lambda c, g, s: rec), \
+                 unittest.mock.patch.object(inst, "app_meta", lambda c, g: (folder, "G", "1")), \
+                 unittest.mock.patch.object(ds, "_entitle_adhoc", lambda *a: None):
+                r = ds.export_ios(c, dict(id=TITLE), s)
+            self.assertTrue((folder / "README.txt").is_file()); self.assertFalse((folder / "请先读我.txt").exists())
+            self.assertIn("“Demo App Resources”", r["nextSteps"][2])
+
+    def test_not_built_yet(self):
+        with tempfile.TemporaryDirectory() as d:
+            with unittest.mock.patch.object(ds, "last_record", lambda c, g, s: None):
                 with self.assertRaises(Failure) as e:
-                    inst.install(c)
-            self.assertEqual(e.exception.code, "downstream_export_unsupported")
+                    ds.export_ios(self.ctx(d), dict(id=TITLE), scheme(targets=dict(ios=dict())))
+            self.assertEqual(e.exception.code, "job_failed")
 
 
 class HostTest(unittest.TestCase):

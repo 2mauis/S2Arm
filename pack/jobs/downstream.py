@@ -465,6 +465,171 @@ def install_ios(c, game, scheme):
     return dict(bundleId=bid, device=dev["name"], team=team["name"], free=team["free"], packFiles=files, packBytes=size, downstream=record, openToFinish=True)
 
 
+# ---------- 导出自签包（#2329）----------
+# 下游独立 App 的资源不在包里：S2Arm 装机时推进 App 的「文稿」。自己签名装（AltStore / SideStore）时由玩家经「文件」App 把资源文件夹放进去，
+#   App 找资源的第 ② 条认「文稿」下 4 层以内直接放着档案文件的目录（D2R-Mobile dm/ios/Sources/main.m romfs_locate；App 开了文件共享 UIFileSharingEnabled）。
+EXPORT_TEXT = {
+    "zh": dict(
+        title="{app} — 自己签名安装（{scheme} 方案的独立 App）",  # 非玩家句（README / 下一步按界面语言直接写，各语种同一处）
+        h_how="【怎么装】",  # 非玩家句（README / 下一步按界面语言直接写，各语种同一处）
+        s1="1. 用 AltStore / SideStore 打开 {ipa} 安装（它们用你自己的 Apple ID 签名）。",  # 非玩家句（README / 下一步按界面语言直接写，各语种同一处）
+        s2="2. 装好后先打开一次「{app}」。",  # 非玩家句（README / 下一步按界面语言直接写，各语种同一处）
+        s3="3. 把这个文件夹里的「{data}」文件夹整个拷进 iPhone「文件」App →「我的 iPhone」→「{app}」（隔空投送、或电脑上访达 / iTunes 的文件共享都行）。",  # 非玩家句（README / 下一步按界面语言直接写，各语种同一处）
+        s4="4. 回到「{app}」，它找到资源后就进游戏。",  # 非玩家句（README / 下一步按界面语言直接写，各语种同一处）
+        h_need="【要求】",  # 非玩家句（README / 下一步按界面语言直接写，各语种同一处）
+        need="iOS 26 及以上；游戏只支持 {upd} 更新；免费 Apple ID 同时最多 3 个自己签的 App；资源约 {size}，手机要留出这么多空间。",  # 非玩家句（README / 下一步按界面语言直接写，各语种同一处）
+        alt="不想自己签名：手机用数据线连上电脑，在 S2Arm 的「导出…」里勾上这台设备，签名、安装、拷资源一步完成。",  # 非玩家句（README / 下一步按界面语言直接写，各语种同一处）
+    ),
+    "en": dict(
+        title="{app} — self-sign install (standalone app of the {scheme} route)",
+        h_how="HOW TO INSTALL",
+        s1="1. Open {ipa} with AltStore / SideStore to install it (they sign it with your own Apple ID).",
+        s2="2. Open “{app}” once after installing.",
+        s3="3. Copy the whole “{data}” folder from this folder into the iPhone Files app → On My iPhone → “{app}” (AirDrop, or file sharing in Finder / iTunes).",
+        s4="4. Go back to “{app}”; it starts the game once it finds the data.",
+        h_need="REQUIREMENTS",
+        need="iOS 26 or later; the game supports update {upd} only; a free Apple ID can have at most 3 self-signed apps at a time; the data is about {size}, so leave that much free space on the phone.",
+        alt="Don’t want to sign it yourself: connect the phone with a cable, open Export… in S2Arm and tick this device; signing, installing and copying the data happen in one go.",
+    ),
+    "ja": dict(
+        title="{app} — 自分で署名してインストール（{scheme} の独立アプリ）",  # 非玩家句（README / 下一步按界面语言直接写，各语种同一处）
+        h_how="【インストール方法】",  # 非玩家句（README / 下一步按界面语言直接写，各语种同一处）
+        s1="1. AltStore / SideStore で {ipa} を開いてインストールします（ご自身の Apple ID で署名されます）。",  # 非玩家句（README / 下一步按界面语言直接写，各语种同一处）
+        s2="2. インストール後、「{app}」を一度開きます。",  # 非玩家句（README / 下一步按界面语言直接写，各语种同一处）
+        s3="3. このフォルダの「{data}」フォルダを丸ごと、iPhone の「ファイル」App →「このiPhone内」→「{app}」にコピーします（AirDrop、または Mac の Finder / iTunes のファイル共有）。",  # 非玩家句（README / 下一步按界面语言直接写，各语种同一处）
+        s4="4. 「{app}」に戻ると、データを見つけてゲームが始まります。",  # 非玩家句（README / 下一步按界面语言直接写，各语种同一处）
+        h_need="【必要なもの】",  # 非玩家句（README / 下一步按界面语言直接写，各语种同一处）
+        need="iOS 26 以降。ゲームは {upd} アップデートのみ対応。無料の Apple ID では自分で署名したアプリは同時に 3 つまで。データは約 {size} あるので、その分の空き容量を確保してください。",  # 非玩家句（README / 下一步按界面语言直接写，各语种同一处）
+        alt="自分で署名しない場合：iPhone をケーブルでつなぎ、S2Arm の「書き出す…」でこのデバイスにチェックを入れると、署名・インストール・データのコピーが一度に済みます。",  # 非玩家句（README / 下一步按界面语言直接写，各语种同一处）
+    ),
+    "es": dict(
+        title="{app}: instalación con firma propia (app independiente de {scheme})",
+        h_how="CÓMO INSTALAR",
+        s1="1. Abre {ipa} con AltStore / SideStore para instalarla (la firman con tu propio Apple ID).",
+        s2="2. Abre «{app}» una vez después de instalarla.",
+        s3="3. Copia la carpeta «{data}» completa de esta carpeta a la app Archivos del iPhone → En mi iPhone → «{app}» (con AirDrop o con el uso compartido de archivos de Finder / iTunes).",
+        s4="4. Vuelve a «{app}»; empieza el juego cuando encuentra los datos.",
+        h_need="REQUISITOS",
+        need="iOS 26 o posterior; el juego solo admite la actualización {upd}; un Apple ID gratuito permite como máximo 3 apps firmadas por ti a la vez; los datos ocupan unos {size}, deja ese espacio libre en el teléfono.",
+        alt="Si no quieres firmarla tú: conecta el teléfono con un cable, abre Exportar… en S2Arm y marca este dispositivo; la firma, la instalación y la copia de datos se hacen de una vez.",
+    ),
+    "fr": dict(
+        title="{app} — installation signée par vous (app distincte de {scheme})",
+        h_how="INSTALLATION",
+        s1="1. Ouvrez {ipa} avec AltStore / SideStore pour l’installer (ils la signent avec votre propre identifiant Apple).",
+        s2="2. Ouvrez « {app} » une fois après l’installation.",
+        s3="3. Copiez tout le dossier « {data} » de ce dossier dans l’app Fichiers de l’iPhone → Sur mon iPhone → « {app} » (AirDrop, ou partage de fichiers dans le Finder / iTunes).",
+        s4="4. Revenez dans « {app} » : le jeu démarre dès qu’il trouve les données.",
+        h_need="CONFIGURATION REQUISE",
+        need="iOS 26 ou ultérieur ; le jeu ne prend en charge que la mise à jour {upd} ; un identifiant Apple gratuit permet au plus 3 apps signées par vous à la fois ; les données font environ {size}, gardez cet espace libre sur le téléphone.",
+        alt="Pour ne pas signer vous-même : branchez le téléphone avec un câble, ouvrez Exporter… dans S2Arm et cochez cet appareil ; signature, installation et copie des données se font en une fois.",
+    ),
+}
+
+
+def _gb(n):
+    return f"{n / 1e9:.1f} GB"
+
+
+def export_steps(lang, **kw):
+    """成功页「下一步」与 README 的步骤（按界面语言，同 app_folder.lang_of 五选一）→ [句子]"""
+    import app_folder
+    t = EXPORT_TEXT[lang if lang in EXPORT_TEXT else app_folder.lang_of(lang)]
+    return [t[k].format(**kw) for k in ("s1", "s2", "s3", "s4")]
+
+
+def export_readme(lang, **kw):
+    import app_folder
+    lang = lang if lang in EXPORT_TEXT else app_folder.lang_of(lang)
+    t = EXPORT_TEXT[lang]
+    body = [t["title"], "", t["h_how"], *export_steps(lang, **kw), "", t["h_need"], t["need"], "", t["alt"]]
+    if lang != "en":   # 非英文的末尾附英文一份，方便玩家转给别人（同 app_folder.readme_text）
+        e = EXPORT_TEXT["en"]
+        body += ["", "----", e["title"], "", e["h_how"], *export_steps("en", **kw), "", e["h_need"], e["need"]]
+    return "\n".join(line.format(**kw) for line in body) + "\n"
+
+
+def _link_tree(src, dst):
+    """src 目录下的文件按相对路径硬链接到 dst（同盘不另占空间）；建不了硬链接（跨盘 / 文件系统不支持）的复制。→ (文件数, 字节数, 有没有复制)"""
+    n = size = 0; copied = False
+    for f in sorted(Path(src).rglob("*")):
+        if not f.is_file():
+            continue
+        to = Path(dst) / f.relative_to(src)
+        to.parent.mkdir(parents=True, exist_ok=True)
+        to.unlink(missing_ok=True)
+        try:
+            os.link(f, to)
+        except OSError:
+            shutil.copy2(f, to); copied = True
+        n += 1; size += f.stat().st_size
+    return n, size, copied
+
+
+def _entitle_adhoc(c, app, ents, log):
+    """把要申请的权限 ad-hoc 签进主程序（自签工具按已有签名里的权限去申请）：Mac 用系统 codesign，Windows 用随包 rcodesign（adhoc_entitle）"""
+    if os.name == "nt":
+        return adhoc_entitle(c, app, ents, log)
+    ent = Path(app).parent / "downstream.entitlements"
+    ent.write_bytes(plistlib.dumps({k: True for k in ents}))
+    c.run(["/usr/bin/codesign", "-f", "-s", "-", "--entitlements", str(ent), str(app)], log)
+
+
+def export_ios(c, game, scheme):
+    """「导出」按下游独立 App 出（不连手机，#2329）：产物进这款的游戏文件夹（同 install.export_app）——
+    ① 下游 ipa 里的 App ad-hoc 签进要申请的权限（按免费团队：自签工具多用免费 Apple ID），包名不改（自签工具按自己的账号改）
+    ② 资源包里的档案（<资源包>/data）硬链接成旁边的「<主屏名> Resources/data」，玩家经「文件」App 把这个文件夹放进 App ③ 按界面语言的说明。→ 结果页要的字段（同 export_app）"""
+    import app_folder
+    import install as inst
+    gid = game["id"].upper()
+    rec = last_record(c, gid, scheme)
+    if not rec:
+        raise Failure(f"这款还没用 {scheme['name']} 出过 iPhone 包：先导出 iPhone 包。", code="job_failed")
+    data = Path(rec["pack"]) / "data"
+    if not data.is_dir() or not any(data.iterdir()):
+        print(f"export_ios: {data} 不在或是空的", file=sys.stderr)
+        raise Failure(f"{scheme['name']} 的资源包不完整：重新导出 iPhone 包。", code="package_failed")
+    folder, _, _ = inst.app_meta(c, gid)
+    folder = Path(folder); folder.mkdir(parents=True, exist_ok=True)
+    log = c.private / "logs" / (c.task + "-export.log")
+    log.parent.mkdir(parents=True, exist_ok=True)
+    c.begin("写进 App 要申请的权限", 1, 3)
+    stage = Path(tempfile.mkdtemp(prefix="s2a-ds-export-", dir=c.private))
+    try:
+        with zipfile.ZipFile(rec["ipa"]) as z:
+            z.extractall(stage)
+        app = next((p for p in (stage / "Payload").glob("*.app") if p.is_dir()), None)
+        if not app:
+            raise Failure("解不开 iPhone 包：" + rec["ipa"], code="job_failed")  # 非玩家句
+        pl = plistlib.loads((app / "Info.plist").read_bytes())
+        name = str(pl.get("CFBundleDisplayName") or pl.get("CFBundleName") or scheme["name"])   # 主屏名 = 「文件」App 里这个 App 的文件夹名
+        _entitle_adhoc(c, app, install_entitlements(scheme["targets"]["ios"], {"free": True}), log)
+        ipa = folder / f"{scheme['name']}.ipa"
+        tmp = folder / f".{ipa.name}.{os.getpid()}.partial"
+        _zip_payload(stage, tmp)
+        os.replace(tmp, ipa)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    c.begin("放好游戏资源（同盘不另占空间）", 2, 3)
+    # 摆成下游 App 的标准摆法「<主屏名> Resources/data/<档案>」（D2R-Mobile：Documents/D2R Mobile Resources/data/…，同名优先找、data 原样用，不用 App 再挪）
+    res = folder / f"{name} Resources"
+    shutil.rmtree(res, ignore_errors=True)
+    files, size, copied = _link_tree(data, res / "data")
+    c.begin("写说明", 3, 3)
+    lang = app_folder.lang_of(c.r.get("uiLanguage"))
+    upd = (scheme.get("needs") or {}).get("updateDisplay") or ""
+    kw = dict(app=name, ipa=ipa.name, data=res.name, scheme=scheme["name"], size=_gb(size), upd=upd)
+    readme = folder / app_folder.README["zh" if lang == "zh" else "en"]
+    readme.write_text(export_readme(lang, **kw), encoding="utf-8-sig" if os.name == "nt" else "utf-8")
+    for other in app_folder.README.values():
+        if other != readme.name:
+            (folder / other).unlink(missing_ok=True)
+    return dict(appName=name, gameFolder=str(folder), ipaPath=str(ipa), ipaBytes=ipa.stat().st_size, readmePath=str(readme),
+                resourcePath=str(res), resourceBytes=size, resourceFiles=files, resourceLinked=not copied, signMode="external",
+                nextSteps=export_steps(lang, **kw), exported=True, layout="standalone", games=[gid], downstream=rec,
+                signedWith=dict(mode="none", name="", team=None))
+
+
 def adhoc_entitle(c, app, ents, log):
     """Windows：plumesign 没有指定权限的参数，按主程序已有签名里的权限去申请（S2Arm 壳同此：出壳时 ad-hoc 签进 pack/app.entitlements）。
     下游壳不带签名：先用随包 rcodesign（pack/jobs/devcert.py rcodesign_path）把这几项 ad-hoc 签进去，再交 plumesign 用 Apple ID 签"""
