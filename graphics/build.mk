@@ -70,9 +70,9 @@ gfx-test-track:
 	@# ㉚ 反证：同一用例编旧逻辑（缺页处理两次读记账值），必须在竞态下崩（测试信号处理退出 4）
 	$(CC) $(CFLAGS) -O2 -Iruntime/include -DS2A_TRACK_TEST -DS2A_TRACK_TEST_OLD -o $(BUILD)/tests/t_track_old graphics/track/tests/t_track.c graphics/track/track.c runtime/src/emul_ld.c runtime/src/emul_st.c -lpthread
 	@S2A_T_TRACK_ONLY30=1 $(BUILD)/tests/t_track_old > /dev/null 2>&1; rc=$$?; if [ $$rc = 4 ]; then echo "㉚ 反证：旧逻辑在竞态下读缺页没接住（退出 4）✓"; else echo "✗ ㉚ 反证不成立：旧逻辑退出 $$rc（应为 4）"; exit 1; fi
-	@# 11-06 宿主写一个字不撕裂（瓦力欧混响读量 896）：反证用旧 memcpy 写法，4 字节必须读到半截值（单测 1 项红）
+	@# 11-06 宿主写一个字不撕裂（瓦力欧混响读量 896）：反证用旧写法（逐字节、每字节后单测钩子读一次，确定性），4 字节必须读到半截值 2 次（单测 1 项红）
 	$(CC) $(CFLAGS) -O2 -Iruntime/include -DS2A_TRACK_TEST -DS2A_TRACK_TEST_OLD_STORE -o $(BUILD)/tests/t_track_tear_old graphics/track/tests/t_track.c graphics/track/track.c runtime/src/emul_ld.c runtime/src/emul_st.c -lpthread
-	@S2A_T_TRACK_ONLY_TEAR=1 $(BUILD)/tests/t_track_tear_old > $(BUILD)/tests/t_track_tear_old.log 2>&1; rc=$$?; if [ $$rc = 1 ] && grep -Fq 't_track 撕裂：3 项，失败 1' $(BUILD)/tests/t_track_tear_old.log; then echo "撕裂反证：旧 memcpy 写法 4 字节读到半截值 ✓"; else cat $(BUILD)/tests/t_track_tear_old.log; echo "✗ 撕裂反证不成立"; exit 1; fi
+	@S2A_T_TRACK_ONLY_TEAR=1 $(BUILD)/tests/t_track_tear_old > $(BUILD)/tests/t_track_tear_old.log 2>&1; rc=$$?; if [ $$rc = 1 ] && grep -Fq 't_track 撕裂：3 项，失败 1' $(BUILD)/tests/t_track_tear_old.log && grep -Fq '4 字节撕裂 2 次（例 0x7c0）' $(BUILD)/tests/t_track_tear_old.log; then echo "撕裂反证：旧逐字节写法 4 字节确定读到半截值 2 次 ✓"; else cat $(BUILD)/tests/t_track_tear_old.log; echo "✗ 撕裂反证不成立"; exit 1; fi
 	@# #923：另编64项小环，复现溢出后的完整通知/重入环，生产版本仍65536项。
 	$(CC) $(CFLAGS) -O2 -Iruntime/include -DS2A_TRACK_TEST -DRING=64 -o $(BUILD)/tests/t_track_overflow graphics/track/tests/t_track.c graphics/track/track.c runtime/src/emul_ld.c runtime/src/emul_st.c -lpthread
 	S2A_T_TRACK_ONLY_OVERFLOW=1 $(BUILD)/tests/t_track_overflow

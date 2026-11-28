@@ -507,23 +507,45 @@ static void t_guest_notification(int overflow) {
 // 11-06 宿主替游戏写一个字不能被并发读成半截值（瓦力欧混响：DSP 写偏移 0x03C0→0x0780 读成 0x0380，读量 896 → abort）：
 //   写线程经 s2a_track_write_untracked 交替写 4 字节 0x3C0 / 0x780（低两字节都变），读线程单条 32 位读；期望（手算）读到的只可能是这两个值，撕裂 0 次。
 //   8 字节同理（0x3C0 / 0x780 放在低 4 字节、高 4 字节 0x11111111 / 0x22222222）。非对齐 4 字节仍走 memcpy，只核写完内容对
-static _Atomic int tear_stop; static uint8_t *tear_p;
+static uint8_t *tear_p;
+static unsigned long tear_reads, tear_bad4, tear_bad8; static uint32_t tear_seen4; static uint64_t tear_seen8;
+static void tear_check(void) {   // 读一次两个字，不是两种合法值之一 = 撕裂
+    tear_reads++;
+    uint32_t v = __atomic_load_n((uint32_t *)tear_p, __ATOMIC_RELAXED); if (v != 0x3C0 && v != 0x780) { tear_bad4++; tear_seen4 = v; }
+    uint64_t w = __atomic_load_n((uint64_t *)(tear_p + 8), __ATOMIC_RELAXED); if (w != 0x11111111000003C0ull && w != 0x2222222200000780ull) { tear_bad8++; tear_seen8 = w; }
+}
+#ifdef S2A_TRACK_TEST_OLD_STORE
+extern void (*s2a_track_test_byte_hook)(void);
+#endif
+#ifndef S2A_TRACK_TEST_OLD_STORE
+static _Atomic int tear_stop;
 static void *tear_writer(void *x) { (void)x; uint64_t a = (uint64_t)(uintptr_t)tear_p;
     for (unsigned i = 0; !atomic_load(&tear_stop); i++) {
         uint32_t v = i & 1 ? 0x780 : 0x3C0; s2a_track_write_untracked(a, &v, 4, 0);
         uint64_t w = i & 1 ? 0x2222222200000780ull : 0x11111111000003C0ull; s2a_track_write_untracked(a + 8, &w, 8, 0);
     } return NULL; }
+#endif
 static void t_tear(void) {
     tear_p = mmap(NULL, 0x4000, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0); memset(tear_p, 0, 0x4000);
     uint32_t v0 = 0x3C0; uint64_t w0 = 0x11111111000003C0ull; memcpy(tear_p, &v0, 4); memcpy(tear_p + 8, &w0, 8);
-    pthread_t th; atomic_store(&tear_stop, 0); pthread_create(&th, NULL, tear_writer, NULL);
-    unsigned long bad4 = 0, bad8 = 0, n = 0; uint32_t seen4 = 0; uint64_t seen8 = 0;
-    for (; n < 20000000ul; n++) {
-        uint32_t v = __atomic_load_n((uint32_t *)tear_p, __ATOMIC_RELAXED); if (v != 0x3C0 && v != 0x780) { bad4++; seen4 = v; }
-        uint64_t w = __atomic_load_n((uint64_t *)(tear_p + 8), __ATOMIC_RELAXED); if (w != 0x11111111000003C0ull && w != 0x2222222200000780ull) { bad8++; seen8 = w; }
+    tear_reads = tear_bad4 = tear_bad8 = 0; tear_seen4 = 0; tear_seen8 = 0;
+#ifdef S2A_TRACK_TEST_OLD_STORE
+    // 反证（确定性）：旧写法每写一个字节停一下读，不起并发线程。期望（手算）：0x3C0→0x780 首字节写完读到 0x380、0x780→0x3C0 首字节写完读到 0x7C0，
+    //   4 字节撕裂 2 次；钩子每字节一次、共读 8 次；8 字节走 memcpy、钩子不进，0 次
+    s2a_track_test_byte_hook = tear_check;
+    for (unsigned i = 0; i < 2; i++) {
+        uint32_t v = i & 1 ? 0x3C0 : 0x780; s2a_track_write_untracked((uint64_t)(uintptr_t)tear_p, &v, 4, 0);
+        uint64_t w = i & 1 ? 0x11111111000003C0ull : 0x2222222200000780ull; s2a_track_write_untracked((uint64_t)(uintptr_t)(tear_p + 8), &w, 8, 0);
     }
+    s2a_track_test_byte_hook = NULL;
+#else
+    // 正向：写线程交替写、本线程并发读。新写法一条存储写完，没有中间状态可读：这里只可能漏看、不会误报
+    pthread_t th; atomic_store(&tear_stop, 0); pthread_create(&th, NULL, tear_writer, NULL);
+    while (tear_reads < 20000000ul) tear_check();
     atomic_store(&tear_stop, 1); pthread_join(th, NULL);
-    char m[200]; snprintf(m, sizeof m, "宿主写一个字不撕裂：%lu 次并发读，4 字节撕裂 %lu 次（例 0x%x）、8 字节撕裂 %lu 次（例 0x%llx）", n, bad4, seen4, bad8, (unsigned long long)seen8);
+#endif
+    unsigned long n = tear_reads, bad4 = tear_bad4, bad8 = tear_bad8; uint32_t seen4 = tear_seen4; uint64_t seen8 = tear_seen8;
+    char m[200]; snprintf(m, sizeof m, "宿主写一个字不撕裂：%lu 次读，4 字节撕裂 %lu 次（例 0x%x）、8 字节撕裂 %lu 次（例 0x%llx）", n, bad4, seen4, bad8, (unsigned long long)seen8);
     printf("%s\n", m); EXPECT("宿主写一个字：4 字节撕裂次数", 0, bad4); EXPECT("宿主写一个字：8 字节撕裂次数", 0, bad8);
     uint32_t u = 0xA1B2C3D4; s2a_track_write_untracked((uint64_t)(uintptr_t)(tear_p + 0x101), &u, 4, 0);
     uint32_t r; memcpy(&r, tear_p + 0x101, 4); EXPECT("非对齐 4 字节照常写对", 0xA1B2C3D4, r);
