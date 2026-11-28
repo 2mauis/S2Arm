@@ -464,6 +464,11 @@ s2a_gate_step javac -encoding UTF-8 -d "$out/java" \
     "$android_dir/app/src/main/java/org/s2arm/android/StallNotice.java" \
     "$android_dir/tests/StallNoticeTest.java"
 s2a_gate_step java -cp "$out/java" org.s2arm.android.StallNoticeTest "$android_dir/app/src/main/res" "$android_dir/../runtime/include/s2a_ui_text.h"
+# 档位梯子屏上提示（FpsCapNotice，#48 P8：压回带「改回 60 帧」、开 60 帧会加速时只说明、恢复一行；按钮只回一次），文案逐字对 iOS app.fpsCap.*
+s2a_gate_step javac -encoding UTF-8 -d "$out/java" \
+    "$android_dir/app/src/main/java/org/s2arm/android/FpsCapNotice.java" \
+    "$android_dir/tests/FpsCapNoticeTest.java"
+s2a_gate_step java -cp "$out/java" org.s2arm.android.FpsCapNoticeTest "$android_dir/app/src/main/res" "$android_dir/../ios/l10n"
 # The shell's BootSpec against boot-spec.v1.schema.json (with and without a region).
 s2a_gate_step "$PY" - "$android_dir/contracts" "$out/boot-spec" <<'PY'
 import importlib.util, os, sys
