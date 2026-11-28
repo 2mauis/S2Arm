@@ -170,6 +170,9 @@ int main(void) {
         CHECK(r1 == 1 && g_store_n == 0 && access(cur, F_OK) != 0, ".p12 密码不对：返回 %d（期望 1）、不存钥匙串、不写 current.json", r1);
         const char junk[] = "not a p12 file"; g_store_n = 0; int r2 = s2a_identity_import_p12(h4, junk, sizeof junk, "t", NULL, team, sizeof team, why, sizeof why);
         CHECK(r2 == -1 && g_store_n == 0 && why[0], "不是 p12：返回 %d（期望 -1）、不存、原因「%s」", r2, why);
+        // ④b 选成了 zip（D-QFVY）：zip 文件头 PK 03 04 → -1、不存、原因直说先解压（原先「.p12 读不了：-26275」）
+        const char zip[] = "PK\x03\x04\x14\x00\x00\x00\x08\x00证书_某某.p12"; g_store_n = 0; int rz = s2a_identity_import_p12(h4, zip, sizeof zip, "t", NULL, team, sizeof team, why, sizeof why);
+        CHECK(rz == -1 && g_store_n == 0 && strstr(why, "压缩包") && strstr(why, "解压"), "选成了 zip：返回 %d（期望 -1）、不存、原因「%s」（期望说是压缩包、先解压）", rz, why);
         g_store_n = 0; int r3 = pb ? s2a_identity_import_p12(h4, pb, pn, "t", NULL, team, sizeof team, why, sizeof why) : -9;
         { FILE *f = fopen(cur, "rb"); if (f) { size_t k = fread(buf, 1, sizeof buf - 1, f); buf[k] = 0; fclose(f); } }
         CHECK(r3 == 0 && g_store_n == 1 && !strcmp(team, "ABCDE12345") && strstr(buf, sha) && strstr(buf, "\"team\": \"ABCDE12345\"") && strstr(buf, "\"source\": \"p12\"") && !strstr(buf, "BEGIN"),
