@@ -556,6 +556,8 @@ int s2a_identity_import_p12(const char *home, const void *p12, size_t n, const c
     if (team && team_n) team[0] = 0;
     if (why && why_n) why[0] = 0;
     if (!home || !p12 || !n) { snprintf(why, why_n, "没有文件内容"); return -1; }
+    // 选成了压缩包（D-QFVY 11-28：签名工具给的「证书_….zip」，原先报「.p12 读不了：-26275」，玩家不知道该换哪个文件）：按 zip 文件头认出来，直说先解压
+    if (n >= 4 && !memcmp(p12, "PK\x03\x04", 4)) { snprintf(why, why_n, "选的是压缩包（.zip）：先在「文件」里解压，再选里面的 .p12 证书文件"); return -1; }
     buf b64 = {0};
     if (!p12_unbase64(p12, n, &b64)) {   // base64 文本：解成二进制再导（解出来的字节交给下面同一条路，原数据不改）
         LOG(".p12 导入：文件是 base64 文本（%zu 字节），解成 %zu 字节的 PKCS#12 再导", n, b64.n);
