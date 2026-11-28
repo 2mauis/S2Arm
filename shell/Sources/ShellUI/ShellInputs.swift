@@ -41,6 +41,9 @@ public enum CertificateNeed: Equatable, Sendable {
     case replaced
     /// Signed in a way this iPhone doesn't accept, and there is no certificate here to sign it again.
     case oldSignature
+    /// S2Arm was installed by a tool whose signing team can't be read, and games signed with the imported certificate were rejected:
+    /// that certificate isn't the one S2Arm was installed with.
+    case notInstallerCertificate
 }
 
 /// Where an arriving game is. `fraction` (0...1) is how far this phase has got; nil when it is not known yet.

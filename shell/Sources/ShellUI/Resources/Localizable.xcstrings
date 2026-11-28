@@ -25438,6 +25438,86 @@
           }
         }
       }
+    },
+    "Certificate doesn't match this app": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Certificate doesn't match this app"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El certificado no coincide con esta app"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le certificat ne correspond pas à cette app"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "証明書がこの App のものと一致しません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "证书与装这个 App 的不是同一张"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "憑證與安裝這個 App 的不是同一張"
+          }
+        }
+      }
+    },
+    "Games signed with the certificate on this iPhone are rejected because it isn't the one S2Arm was installed with. Import the certificate from the tool you installed S2Arm with, or install S2Arm again with this certificate.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Games signed with the certificate on this iPhone are rejected because it isn't the one S2Arm was installed with. Import the certificate from the tool you installed S2Arm with, or install S2Arm again with this certificate."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los juegos firmados con el certificado de este iPhone se rechazan porque no es el que se usó para instalar S2Arm. Importa el certificado de la herramienta con la que instalaste S2Arm, o vuelve a instalar S2Arm con este certificado."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les jeux signés avec le certificat de cet iPhone sont refusés, car ce n'est pas celui qui a servi à installer S2Arm. Importe le certificat de l'outil avec lequel tu as installé S2Arm, ou réinstalle S2Arm avec ce certificat."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この iPhone の証明書で署名したゲームは拒否されました。S2Arm のインストールに使った証明書ではないためです。S2Arm をインストールしたツールから証明書を書き出してここに読み込むか、この証明書で S2Arm をインストールし直してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用这台手机上的证书签的游戏被系统拒了：这张证书不是装 S2Arm 用的那张。请从你装 S2Arm 用的工具里导出证书再导入这里，或用这张证书重新安装 S2Arm。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用這台手機上的憑證簽的遊戲被系統拒絕了：這張憑證不是安裝 S2Arm 用的那張。請從你安裝 S2Arm 用的工具裡匯出憑證再匯入這裡，或用這張憑證重新安裝 S2Arm。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

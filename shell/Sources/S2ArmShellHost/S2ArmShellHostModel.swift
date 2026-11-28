@@ -274,10 +274,10 @@ public final class S2ArmShellHostModel {
         }
     }
 
-    /// 签名状态 → 卡片（宿主 s2a_shell_game_sign_state 的码，见 s2a_shell.h）：1–4 手机上就能修（导证书），5 只能电脑上重装，其余照清单
+    /// 签名状态 → 卡片（宿主 s2a_shell_game_sign_state 的码，见 s2a_shell.h）：1–4、6 手机上就能修（导证书），5 只能电脑上重装，其余照清单
     static func signed(_ listed: GameState, _ code: Int32) -> GameState {
         #if os(tvOS)
-        if (1...5).contains(code) { return .needsGameUpdate }   // Apple TV 上没有导证书的入口（没有文件选择器、不装 SideStore）：照旧回电脑
+        if (1...6).contains(code) { return .needsGameUpdate }   // Apple TV 上没有导证书的入口（没有文件选择器、不装 SideStore）：照旧回电脑
         #endif
         return switch code {   // 显式 return：tvOS 上前面多一条语句，switch 不再是隐式返回的单表达式，成员推不出类型（11-19 tvOS 壳编不过）
         case 1: .needsCertificate(.missing)
@@ -285,6 +285,7 @@ public final class S2ArmShellHostModel {
         case 3: .needsCertificate(.replaced)
         case 4: .needsCertificate(.oldSignature)
         case 5: .needsGameUpdate
+        case 6: .needsCertificate(.notInstallerCertificate)
         default: listed
         }
     }

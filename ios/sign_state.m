@@ -11,7 +11,7 @@
 #include <time.h>
 #include <sys/stat.h>
 
-enum { S2A_SIGN_OK = 0, S2A_SIGN_NO_CERT = 1, S2A_SIGN_OTHER_TEAM = 2, S2A_SIGN_REPLACED = 3, S2A_SIGN_OLD_FORMAT = 4, S2A_SIGN_COMPUTER = 5 };
+enum { S2A_SIGN_OK = 0, S2A_SIGN_NO_CERT = 1, S2A_SIGN_OTHER_TEAM = 2, S2A_SIGN_REPLACED = 3, S2A_SIGN_OLD_FORMAT = 4, S2A_SIGN_COMPUTER = 5, S2A_SIGN_NOT_APP_CERT = 6 };
 
 static NSString *idir(const char *home) { return [@(home) stringByAppendingPathComponent:@"Library/Application Support/S2Arm/identity"]; }
 static NSDictionary *read_json(NSString *p) {
@@ -160,7 +160,8 @@ int s2a_cert_settle(const char *home) {
 
 // 这款的签名状态（游戏库列出时判，见文件头）：catalogue = 这款程序包清单的路径；rejected = 点开始时系统拒过它的签名、之后程序包和证书都没变。
 //   0 可玩；1 要手机签、手机上没有证书；2 手机上只有别的团队的证书；3 同团队证书已换 / 吊销；4 电脑签的签名本机不认（格式老）、手机上没证书重签；
-//   5 手机上有能用的证书、重签了仍被拒：只能回电脑重装（原「需要在电脑上更新」）
+//   5 手机上有能用的证书、重签了仍被拒：只能回电脑重装（原「需要在电脑上更新」）；
+//   6 判不了 App 团队（App 包里没有描述文件：第三方签名工具 / ad-hoc 装的）、用导入的证书重签了仍被拒：这张证书不是装 App 用的那张（D-QFVY），手机上换一张能修
 int s2a_sign_state_at(const char *home, const char *catalogue, int rejected) {
     @autoreleasepool {
         if (!home || !catalogue) return S2A_SIGN_OK;
@@ -168,7 +169,10 @@ int s2a_sign_state_at(const char *home, const char *catalogue, int rejected) {
         // LiveContainer 里没有 app.json（App 是 LiveContainer 装的、不经电脑），团队判不了；它存的证书又用不上时（#502 / D-92TD：-1 / -26275），
         //   起局只能用导入进 S2Arm 的那张：一张都没有就是 1「需要签名证书」（卡片上直接导入），原先这里一律判 5「去电脑更新」，玩家照做无效
         if (!app.team && lc_usable() < 0 && s2a_cert_pick(home, NULL, 0, NULL, 0) == 1) return S2A_SIGN_NO_CERT;
-        if (!app.team) return rejected ? S2A_SIGN_COMPUTER : S2A_SIGN_OK;   // 判不了团队：不预判，被拒的照旧回电脑
+        if (!app.team) {   // 判不了团队：不预判；被拒了——用的是导入的证书就点明「不是装 App 的那张」，LiveContainer 自己的证书签的照旧回电脑
+            if (!rejected) return S2A_SIGN_OK;
+            return lc_usable() <= 0 && s2a_cert_pick(home, NULL, 0, NULL, 0) == 0 ? S2A_SIGN_NOT_APP_CERT : S2A_SIGN_COMPUTER;
+        }
         NSDictionary *cat = read_json(@(catalogue)); if (!cat) return rejected ? S2A_SIGN_COMPUTER : S2A_SIGN_OK;
         NSDictionary *signer = [cat[@"signer"] isKindOfClass:NSDictionary.class] ? cat[@"signer"] : nil;
         NSString *ssha = str(signer[@"cert_sha1"]).lowercaseString, *steam = str(signer[@"team"]) ?: str(cat[@"team"]);

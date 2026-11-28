@@ -640,6 +640,12 @@ int s2a_prov_signing_ids_self(char *team, size_t team_n, char *appid, size_t app
 int s2a_prov_app_json_self(const char *home) __attribute__((weak_import));   // ios/prov_expiry.m（只在 iOS App 里）
 void s2a_selfsign_probe(void) {
     if (s2a_prov_app_json_self && s2a_prov_app_json_self(getenv("HOME"))) LOG("【黄】本 App 的签名身份写不进 identity/app.json（电脑推送前核团队用）");
+    // 起局记本 App 的签名团队（D-QFVY：导入的证书重签被拒时，诊断要对得上「装 App 的是哪个团队」）。读不出 = 包里没有描述文件（第三方签名工具 / ad-hoc 装的）
+    if (s2a_prov_signing_ids_self) {
+        char team[64] = "", appid[512] = ""; int r = s2a_prov_signing_ids_self(team, sizeof team, appid, sizeof appid);
+        if (r < 0 || !team[0]) LOG("本 App 签名团队：读不出（包里没有可读的描述文件：第三方签名工具 / ad-hoc 装的）");
+        else LOG("本 App 签名团队：%s（App ID %s%s）", team, appid, r == 1 ? "，描述文件的 App ID 与包名不符" : "");
+    }
     s2a_identity_import(getenv("HOME"));   // 电脑交来的签名身份（有才做；没有立即返回）
     const char *p12 = getenv("S2A_SELFSIGN_P12"), *in = getenv("S2A_SELFSIGN_IN"), *out = getenv("S2A_SELFSIGN_OUT");
     if (!p12 || !in || !out) return;
