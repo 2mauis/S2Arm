@@ -520,6 +520,7 @@ extension GameState {
             case .otherTeam: ShellStrings.text("Certificate is from another Apple ID")
             case .replaced: ShellStrings.text("Signing certificate has changed")
             case .oldSignature: ShellStrings.text("Needs signing on this iPhone")
+            case .notInstallerCertificate: ShellStrings.text("Certificate doesn't match this app")
             }
         case .broken(let reason, _, _): reason.isEmpty ? ShellStrings.text("Unavailable") : reason
         case .installing(let stage):
@@ -571,6 +572,7 @@ extension GameState {
             case .otherTeam: ShellStrings.text("The signing certificate on this iPhone is from a different Apple ID than the one S2Arm was installed with, so games signed with it won't open. Import the certificate from the app you installed S2Arm with. The other certificate stays as it is.")
             case .replaced: ShellStrings.text("The certificate S2Arm was installed with has been replaced or revoked, for example when another computer refreshed it, so the one on this iPhone no longer works. Export the current certificate from the app you installed S2Arm with and import it again.")
             case .oldSignature: ShellStrings.text("This game was signed in a way this iPhone doesn't accept. Import your signing certificate and S2Arm signs it again on this iPhone when you play.")
+            case .notInstallerCertificate: ShellStrings.text("Games signed with the certificate on this iPhone are rejected because it isn't the one S2Arm was installed with. Import the certificate from the tool you installed S2Arm with, or install S2Arm again with this certificate.")
             }
         case .sourceOffline: ShellStrings.text("This game is in a game source folder S2Arm can’t reach right now, such as an external drive that isn’t connected. Connect the drive or put the folder back, and the game is ready again by itself. Your saves are in this app and aren’t affected. To stop using that folder, remove it under Game sources in Settings.")
         case .broken(_, let detail, _): detail
