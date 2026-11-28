@@ -890,13 +890,19 @@ void s2a_track_set_walias(int on) { g_walias = on; }
 // 宿主替游戏写内存（服务 / DSP 改共享结构的一个字）：1 / 2 / 4 / 8 字节且自然对齐时一条存储写完，游戏线程并发读不会读到半截值；其余照旧 memcpy。
 //   11-06 超级舞动 瓦力欧制造：音频 DSP 改 32 位写偏移经这里 memcpy，macOS 小于 8 字节的 memcpy 逐字节升序写，游戏线程读到低字节新、高字节旧的
 //   0x0380 / 0x0740（真值 0x03C0→0x0780 / 0x0780→0x0B40），混响回调读量 896 不是 960 的整数倍 → abort（sdk+0x158b40）。真机上这类字一次写完
-//   S2A_TRACK_TEST_OLD_STORE：单测反证用旧写法
+//   S2A_TRACK_TEST_OLD_STORE：单测反证用旧写法——小于 8 字节按上面实测的 memcpy 行为逐字节升序写，每写完一个字节调一次 s2a_track_test_byte_hook，
+//   单测在钩子里读这个字，确定地读到中间状态（不靠并发碰窗口：机器忙时 2000 万次并发读一次没碰上，反证假红）
+#ifdef S2A_TRACK_TEST_OLD_STORE
+void (*s2a_track_test_byte_hook)(void);
+#endif
 static inline void guest_store(void *d, const void *s, size_t n) {
 #ifndef S2A_TRACK_TEST_OLD_STORE
     uintptr_t p = (uintptr_t)d;
     if (n == 4 && !(p & 3)) { uint32_t v; memcpy(&v, s, 4); __atomic_store_n((uint32_t *)d, v, __ATOMIC_RELAXED); return; }
     if (n == 8 && !(p & 7)) { uint64_t v; memcpy(&v, s, 8); __atomic_store_n((uint64_t *)d, v, __ATOMIC_RELAXED); return; }
     if (n == 2 && !(p & 1)) { uint16_t v; memcpy(&v, s, 2); __atomic_store_n((uint16_t *)d, v, __ATOMIC_RELAXED); return; }
+#else
+    if (n < 8) { for (size_t i = 0; i < n; i++) { ((volatile uint8_t *)d)[i] = ((const uint8_t *)s)[i]; if (s2a_track_test_byte_hook) s2a_track_test_byte_hook(); } return; }
 #endif
     memcpy(d, s, n);
 }
