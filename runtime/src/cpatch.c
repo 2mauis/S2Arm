@@ -312,13 +312,11 @@ static void cpatch_load_stream(module_t *m, FILE *f) {
     g_boot_file = f;
     const char *on = getenv("S2A_CPATCH_ON");
     uint64_t mask = 0; int n = 0, cheat_mods = 0, ch0 = g_nch, fu0 = g_nfu;
-    static char line[1 << 16];
-    if (!fgets(line, sizeof line, f)) { fclose(f); g_boot_file = NULL; return; }   // 表头
-    while (fgets(line, sizeof line, f)) {
-        if (!strchr(line, '\n') && !feof(f)) {   // 不能把截断的前半行当完整份准入
-            int ch; while ((ch = fgetc(f)) != '\n' && ch != EOF) {}
-            LOG("【红】社区补丁 %s：表行过长，不开", m->name); continue;
-        }
+    // 行按需变长（getline）：一份补丁一行，改字库 / 文本的大补丁（汉化等 exefs 补丁）十六进制一行超过 64 KB（D-DMJS 11-28：原先定长 64 KB 行缓冲，
+    //   main / subsdk0 / subsdk1 三个模块整份报「表行过长，不开」，汉化没生效、中文花字）
+    char *line = NULL; size_t cap = 0;
+    if (getline(&line, &cap, f) < 0) { free(line); fclose(f); g_boot_file = NULL; return; }   // 表头
+    while (getline(&line, &cap, f) >= 0) {
         line[strcspn(line, "\r\n")] = 0;
         char *c[14] = {0}; char *s = line; for (int i = 0; i < 14 && s; i++) { c[i] = s; s = strchr(s, '\t'); if (s) *s++ = 0; }   // 第 10 列目标帧率、第 11 列画幅、第 13 列组、第 14 列方向（pack/cpatch.py，旧表没有）
         if (!c[8] || strcmp(c[1], m->name)) continue;
@@ -409,7 +407,7 @@ static void cpatch_load_stream(module_t *m, FILE *f) {
         LOG("社区补丁：%s %s（%s · %s · 许可 %s）%s", m->name, c[0], c[3], c[4], c[5][0] ? c[5] : "未声明", en ? "开" : "关");
         if (!fps) st_put(c[0], en ? "开" : "关");   // 帧率类跟 60 帧开关（s2a_cpatch_fps_follow 定开关时记）
     }
-    fclose(f); g_boot_file = NULL;
+    free(line); fclose(f); g_boot_file = NULL;
     pthread_mutex_lock(&g_st_lock); if (g_nst) st_flush_locked(); pthread_mutex_unlock(&g_st_lock);
     if (!n) return;
     uint8_t *page = m->base + m->key_page_off;   // 键页（宽屏点同样把它改成可写：命中槽要写）
@@ -520,8 +518,8 @@ static int ws_scan(const char *dir, int need_docked) {
     const char *on = getenv("S2A_CPATCH_ON");
     if (on && !strcmp(on, "none")) return 0;
     char p[1100]; snprintf(p, sizeof p, "%s/cpatch.tsv", dir); FILE *f = fopen(p, "r"); if (!f) return 0;
-    static char line[1 << 16]; int any = 0, fixed = 0, ad_docked = 0, ad_both = 0;
-    while (fgets(line, sizeof line, f)) {
+    char *line = NULL; size_t cap = 0; int any = 0, fixed = 0, ad_docked = 0, ad_both = 0;   // 同 cpatch_load_stream：行按需变长，超长行不被拆成两行误读
+    while (getline(&line, &cap, f) >= 0) {
         char *c[12] = {0}; char *s = line; for (int i = 0; i < 12 && s; i++) { c[i] = s; s = strchr(s, '\t'); if (s) *s++ = 0; }
         if (!c[1]) continue;
         int ad = !strncmp(line, "wsauto:", 7);
@@ -531,7 +529,7 @@ static int ws_scan(const char *dir, int need_docked) {
         any = 1;
         if (!ad) fixed = 1; else if (c[11] && !strncmp(c[11], "docked", 6)) ad_docked = 1; else ad_both = 1;
     }
-    fclose(f);
+    free(line); fclose(f);
     return need_docked ? ad_docked || (fixed && !ad_both) : any;
 }
 // 60 帧开关（fps.c 起局一次、运行中每次切换调）：帧率类各位一起置开 / 关；它们的数据写入写补丁值 / 写回原值（原值在装载时核过）

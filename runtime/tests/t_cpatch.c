@@ -197,8 +197,30 @@ int main(void) {
         CHECK(!strcmp(got, want[k]), "⑮ 降负载画面补丁%s：期望 %s，实得 %s", k == 0 ? "（没选过）" : k == 1 ? "（玩家开了）" : "（全关）", want[k], got);
       }
       unlink(q); rmdir(ld); }
+    // ⑯ 超长表行（D-DMJS 11-28：汉化这类改字库 / 文本的大补丁一行十六进制超过 64 KB，原先定长 64 KB 行缓冲整份报「表行过长，不开」）。期望手算：
+    //   a 一行 gfx:L 位 3、数据 20:11:99、缺省开，段名约 70 KB → 照常装载：掩码 8、0x20 = 99、0x40 = 00（旧代码：不开 → 0 11 00）
+    //   b 一行 gfx:X 段名填到第 65535 字节处正好接上「widescreen:Q…」，表里没有真的宽屏行 → 宽屏开关 0（旧代码：fgets 把它拆成两行，后半行被当成宽屏行 → 1）
+    { char ld[] = "/tmp/t_cpatch_long_XXXXXX"; if (!mkdtemp(ld)) return 2;
+      char q[400]; snprintf(q, sizeof q, "%s/cpatch.tsv", ld); FILE *g = fopen(q, "w");
+      fprintf(g, "编号\t模块\t位\t类别\t段名\t许可\t来源\t数据写入\t缺省开\t目标帧率\n");
+      fprintf(g, "gfx:L\tmain\t3\tother-gfx\t"); for (int i = 0; i < 70000; i++) fputc('a', g); fprintf(g, "\t\tl.pchtxt\t20:11:99\t1\n");
+      fclose(g);
+      int pp[2]; pipe(pp); pid_t c = fork(); g_source = 0; g_nul = 0;
+      if (c == 0) { dup2(pp[1], 1); close(pp[0]); run(ld, NULL); _exit(0); }
+      close(pp[1]); char buf[4096] = {0}; size_t n = 0; ssize_t r; while ((r = read(pp[0], buf + n, sizeof buf - 1 - n)) > 0) n += (size_t)r; close(pp[0]); waitpid(c, NULL, 0);
+      char *res = strstr(buf, "RESULT "); char got[256] = "?"; if (res) { sscanf(res + 7, "%255[^\n]", got); }
+      CHECK(!strcmp(got, "8 99 00"), "⑯a 超过 64 KB 的表行照常装载：期望 8 99 00，实得 %s", got);
+      g = fopen(q, "w");
+      fprintf(g, "编号\t模块\t位\t类别\t段名\t许可\t来源\t数据写入\t缺省开\t目标帧率\n");
+      const char *pre = "gfx:X\tmain\t1\tother-gfx\t"; fputs(pre, g); for (size_t i = strlen(pre); i < 65535; i++) fputc('b', g);
+      fprintf(g, "widescreen:Q\tmain\t2\twidescreen\tq\t\tq.pchtxt\t\t1\t\t2.0000\n");
+      fclose(g);
+      unsetenv("S2A_CPATCH_ON");
+      int ws = s2a_cpatch_ws_enabled(ld);
+      CHECK(ws == 0, "⑯b 超长行不被拆成两行误读成宽屏行：期望宽屏开关 0，实得 %d", ws);
+      unlink(q); rmdir(ld); }
     unlink(p); rmdir(dir);
     if (fails) { printf("✗ t_cpatch：%d 项红\n", fails); return 1; }
-    printf("✓ t_cpatch：27 项（目录装载与 APK 内存表各 9 项 + 内存表带 NUL 报红：没选过 = 包里全开 / 只开 A / 全关 / 原值不符不开 / 帧率类跟 60 帧开关 / 金手指逐条开关 / 自适应画幅 / 定画幅变体 / 列表外帧率补丁目标照取 / 自适应开着时定画幅变体让位 / 两档齐的自适应在时不强制主机档）\n");
+    printf("✓ t_cpatch：29 项（超长表行 2 项、目录装载与 APK 内存表各 9 项 + 内存表带 NUL 报红：没选过 = 包里全开 / 只开 A / 全关 / 原值不符不开 / 帧率类跟 60 帧开关 / 金手指逐条开关 / 自适应画幅 / 定画幅变体 / 列表外帧率补丁目标照取 / 自适应开着时定画幅变体让位 / 两档齐的自适应在时不强制主机档）\n");
     return 0;
 }
