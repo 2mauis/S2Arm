@@ -27,6 +27,10 @@ static int ladder_on(void) {
 }
 static const char *tier_name(int t) { return t ? "30 帧" : "60 帧"; }
 static int g_ready, g_idle, g_hold_last = -1, g_nogpu_said;   // g_idle：帧率归游戏，梯子没有可调的
+static uint64_t g_t_first;   // 第一次上屏的时刻：「这一局没有 GPU 读数」要过了 S2A_QL_NOGPU_SAY_NS 还没有才说
+// 逐帧 GPU 时间晚 8 帧入账（graphics/nvn hle_nvn.c），s2a_gpu_busy_ms 在第一笔读数之前报 -1（#48 P8 起不再从 0 起）：起局头几帧苹果端也是 -1，
+//   那不是「这一局没有读数」。10 秒还没有才说——判定层本来就对 -1 不降不升，只是这一行不在每局开头误报
+#define S2A_QL_NOGPU_SAY_NS 10000000000ull
 static _Atomic int g_retry;   // 玩家要再试 60 帧（任意线程置位，上屏线程下一帧执行）
 static void apply(int t, int quiet) {
     int hold = !s2a_ql_fps60(t), note = s2a_ql_fps_note(quiet, g_hold_last, hold, s2a_fps_enabled(), s2a_unattended());
@@ -38,7 +42,7 @@ void s2a_ql_retry60(void) { atomic_store(&g_retry, 1); }
 // 每次上屏（qprompt_host.c s2a_qp_frame）调：game = 这一帧是局内游戏画面（s2a_qp_game）；dt 与上一帧间隔；game_itv 游戏自设交换间隔
 void s2a_ql_host_frame(uint64_t now, int game, uint64_t dt, int game_itv) {
     if (!ladder_on() || g_idle) return;
-    if (!g_ready) { g_ready = 1;
+    if (!g_ready) { g_ready = 1; g_t_first = now;
         if (!(s2a_fps_real_source() && s2a_fps_enabled())) { g_idle = 1; LOG("档位梯子：帧率归游戏（没有 60 帧补丁或 60 帧没开），没有可调的，不跑"); return; }
         s2a_ql_setup(); apply(0, 1);
         LOG("档位梯子：两档（60 帧 → 30 帧，本款靠 60 帧补丁；不改运行模式），每局从 60 帧起");
@@ -48,7 +52,7 @@ void s2a_ql_host_frame(uint64_t now, int game, uint64_t dt, int game_itv) {
     if (!s2a_host_focused() || s2a_host_sleeping()) { s2a_ql_away(now); return; }
     static unsigned rf; if (rf++ % 300 == 0) s2a_ql_set_refresh_hz(nvn_be_display_hz());   // #1857 慢帧按刷新拍取整（换屏 / 外接显示器时 300 帧内跟上）
     double gpu = s2a_gpu_busy_ms();
-    if (gpu < 0 && !g_nogpu_said) { g_nogpu_said = 1; LOG("档位梯子：这一局没有 GPU 读数，判不了是不是跑不动，不降档，照玩家选的 60 帧跑"); }
+    if (gpu < 0 && !g_nogpu_said && now - g_t_first >= S2A_QL_NOGPU_SAY_NS) { g_nogpu_said = 1; LOG("档位梯子：这一局没有 GPU 读数，判不了是不是跑不动，不降档，照玩家选的 60 帧跑"); }
     int t = s2a_ql_frame(now, game, dt, gpu, dm_thermal_now(), game_itv, s2a_frame_hitch_take());
     if (t < 0) return;
     double fps, slow, gp; int th; s2a_ql_last(&fps, &slow, &gp, &th); int why = s2a_ql_why();

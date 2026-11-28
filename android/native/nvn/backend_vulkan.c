@@ -383,6 +383,9 @@ struct nvn_gpu_cmd_s {
     VkQueryPool tsq;                         // 调试读数 nvk_gputime：段首尾各一个 GPU 时间戳，后面每个通道首尾各一个（没开就是空）
     struct { uint16_t w, h, draws; uint8_t ncol, ds; } tsp[TS_PASS_MAX];
     uint32_t ntsp;
+    VkQueryPool gtq;                         // 逐帧 GPU 时间（#48 P8）：段首尾各一个时间戳（设备支持时间戳时每段都有；开着 nvk_gputime 时改用 tsq 的 0 / 1 两槽，不另建）
+    uint64_t gt_commit_ns, gt_ns;            // 交给队列前的主机时刻；完成后算出的本段 GPU 独占时长（纳秒，gpu_time_take）
+    uint8_t gt_ok;                           // 1 = gt_ns 可信：完成回调按 NVN_GPU_TIME_DURATION 报给回放层
     VkCommandBuffer init_cb;                 // 本池复用的前置命令缓冲；本段需要时录入图像转布局 / 时间戳重置
     struct nvn_gpu_tex_s **newimg;           // 上面那个命令缓冲转的图像（各持一份引用，段完成时归还；段没执行则放回待转表）
     uint32_t n_newimg;
@@ -509,6 +512,11 @@ struct nvn_gpu_vk {
     float report_period;
     int64_t report_corr_ticks;   // 自校修正（计数）：驱动校准对的 DEVICE 值与查询计数器零点不一致时从校准 GPU 值里减掉（见 report_self_calibrate）
     uint64_t report_corr_dev;    // 自校修正附带的不确定度（探针窗口半宽）
+    uint32_t gt_bits;            // 逐帧 GPU 时间（gpu_time_open）：图形队列时间戳有效位；0 = 不打时间戳，完成回调报 NVN_GPU_TIME_NONE
+    float gt_period;             // 每个计数多少纳秒（limits.timestampPeriod）
+    uint64_t gt_prev_end;        // [worker] 上一段的 GPU 结束计数（gt_have_prev = 1 时有效）：本段与它重叠的部分不算，见 gpu_time_take
+    int gt_have_prev;
+    uint64_t gt_bad;             // [worker] 时间戳不可用或时长不可能、没报时长的段数
     pthread_t worker;
     int worker_started;
     int closing;
@@ -1758,6 +1766,38 @@ static void report_timestamp_open(void) {
     report_self_calibrate();
 }
 
+// 逐帧 GPU 时间（#48 P8，维护者 issuecomment-7236819314 定）：每段首尾各写一个时间戳，段完成时把它在 GPU 上的时长报给回放层
+//   （nvn_gpu_done.time_kind = DURATION，gpu_dur_ns），回放层按帧累计成 nvn_be_gpu_ms，前端的档位梯子 / 帧步 / 长帧行用它。
+//   只报时长、不报主机时刻，所以不要校准扩展：图形队列的 timestampValidBits 非 0、timestampPeriod 有效就开。
+//   不支持时间戳时一段也不打，完成回调恒报 NONE，回放层每帧都是「没有读数」（-1），梯子按没有读数不降不升。
+//   开关 nvk_gpu_time（缺省 1；0 = 不打时间戳，同不支持，只给对照和驱动出问题时退回）
+static void gpu_time_open(void) {
+    const struct s2a_vk_device *d = g.dev;
+    g.gt_bits = 0; g.gt_period = 0; g.gt_prev_end = 0; g.gt_have_prev = 0; g.gt_bad = 0;
+    const float period = d->properties.limits.timestampPeriod;
+    uint32_t n = 0, bits = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(d->physical, &n, NULL);
+    VkQueueFamilyProperties *q = n ? calloc(n, sizeof *q) : NULL;
+    if (q) {
+        vkGetPhysicalDeviceQueueFamilyProperties(d->physical, &n, q);
+        if (d->queue_family < n) bits = q[d->queue_family].timestampValidBits;
+        free(q);
+    }
+    const char *why = !nvn_plat_flag("nvk_gpu_time", 1) ? "开关 nvk_gpu_time 关" :
+                      !bits ? "图形队列不支持时间戳（timestampValidBits = 0）" : bits > 64 ? "时间戳有效位超过 64" :
+                      !isfinite(period) || period <= 0 ? "timestampPeriod 无效" : NULL;
+    char line[200];
+    if (why) {
+        snprintf(line, sizeof line, "GPU 时间：%s，逐帧 GPU 时间没有读数（档位梯子按没有读数，不降不升）", why);
+        nvn_plat_log(NVN_PLAT_LOG_INFO, "gpu", line);
+        return;
+    }
+    g.gt_bits = bits;
+    g.gt_period = period;
+    snprintf(line, sizeof line, "GPU 时间：每段首尾各一个时间戳（有效位 %u、每计数 %.3f 纳秒）", bits, (double)period);
+    nvn_plat_log(NVN_PLAT_LOG_INFO, "gpu", line);
+}
+
 static void fill_caps(struct nvn_gpu_vk *vk, const nvn_gpu_open_desc *d) {
     const VkPhysicalDeviceProperties *p = &vk->dev->properties;
     const VkPhysicalDeviceLimits *l = &p->limits;
@@ -1879,6 +1919,10 @@ static void segment_done(struct vk_segment *s, int status, int code, const char 
     d.rc = rc(code);
     d.why = why;
     d.time_kind = NVN_GPU_TIME_NONE;
+    if (status != NVN_GPU_DONE_FAILED && s->cmd && s->cmd->gt_ok) {   // 逐帧 GPU 时间：本段在 GPU 上的独占时长（gpu_time_take）
+        d.time_kind = NVN_GPU_TIME_DURATION;
+        d.gpu_dur_ns = s->cmd->gt_ns;
+    }
     d.occlusion = NULL;
     d.nocclusion = 0;
     if (status != NVN_GPU_DONE_FAILED && s->cmd && s->cmd->land_slot) {
@@ -2036,6 +2080,7 @@ static void finish_cmd(struct nvn_gpu_cmd_s *c, int executed) {
     free(c->dpools_full);
     dset_release(c, executed);   // 按布局回收的描述符组：执行过的段放回空闲串，放弃的段还给池（#1096）
     seg_give_q(c->report_ts, NVN_GPU_TIMESTAMP_SLOTS, VK_QUERY_TYPE_TIMESTAMP);   // 段已完成或放弃，GPU 不再写它；取用方照新建同样重置
+    seg_give_q(c->gtq, 2, VK_QUERY_TYPE_TIMESTAMP);   // 逐帧 GPU 时间的两槽池：同上
     if (c->tsq) vkDestroyQueryPool(g.d, c->tsq, NULL);
         seg_give_q(c->qpool, c->qcount, VK_QUERY_TYPE_OCCLUSION);
     for (uint32_t k = 0; k < c->qnchunk; k++) seg_give_q(c->qchunk[k], OCC_CHUNK, VK_QUERY_TYPE_OCCLUSION);   // 续段块：同大小的池回收表里再用
@@ -2104,6 +2149,40 @@ static VkResult land_readback_invalidate(struct nvn_gpu_vk *vk, const struct nvn
     return vkInvalidateMappedMemoryRanges(vk->d, 1, &range);
 }
 
+// 逐帧 GPU 时间：段的栅栏已等到时读首尾两个时间戳，算这一段在 GPU 上的独占时长，由 segment_done 报给回放层（gpu_time_open）。
+//   独占：本段开始早于本队列上一段结束（排队、相邻两段在 GPU 上交叠）时，重叠的那部分已经算在上一段里，这里只算之后的
+//   （同 Metal nvn_mtl.m gpu_tag_done 的独占时间：一帧切成多段时各段首尾相加会重复计）。段按提交顺序在 worker 上完成，上一段就是刚处理完的那段。
+//   拿不到就不报（这一段所在的帧没有读数）：结果不可用、开始晚于结束、或首尾跨度比提交到现在的墙钟还长（不可能，计数器或驱动出错）
+static void gpu_time_take(struct vk_segment *s) {
+    struct nvn_gpu_cmd_s *c = s->cmd;
+    VkQueryPool q = c ? (c->tsq ? c->tsq : c->gtq) : VK_NULL_HANDLE;
+    if (!q || !g.gt_bits) return;
+    uint64_t r[2][2] = {{0, 0}, {0, 0}};   // [槽][值, 可用]
+    const VkResult qr = vkGetQueryPoolResults(g.d, q, 0, 2, sizeof r, r, sizeof r[0], VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+    const uint64_t mask = s2a_ts_valid_mask(g.gt_bits), t0 = r[0][0] & mask, t1 = r[1][0] & mask, wall = now_ns() - c->gt_commit_ns;
+    const int64_t span = s2a_ts_wrap_diff(t1, t0, g.gt_bits);
+    const double span_ns = (double)span * g.gt_period;
+    if (qr != VK_SUCCESS || !r[0][1] || !r[1][1] || span < 0 || span_ns > (double)wall + 1e6) {
+        const uint64_t n = ++g.gt_bad;
+        if (!(n & (n - 1))) {   // 第 1、2、4、8… 次各打一行，带全部输入
+            char line[240];
+            snprintf(line, sizeof line, "GPU 时间：这一段不报时长（第 %llu 次）qr=%d 可用=%llu/%llu 首=%llu 尾=%llu 跨度 %.3f 毫秒、提交到完成 %.3f 毫秒",
+                     (unsigned long long)n, (int)qr, (unsigned long long)r[0][1], (unsigned long long)r[1][1], (unsigned long long)t0, (unsigned long long)t1,
+                     span_ns / 1e6, (double)wall / 1e6);
+            nvn_plat_log(NVN_PLAT_LOG_INFO, "gpu", line);
+        }
+        return;
+    }
+    int64_t ticks = span;
+    if (g.gt_have_prev) {
+        const int64_t overlap = s2a_ts_wrap_diff(g.gt_prev_end, t0, g.gt_bits);   // > 0：上一段结束晚于本段开始
+        if (overlap > 0) ticks = overlap >= span ? 0 : span - overlap;
+    }
+    if (!g.gt_have_prev || s2a_ts_wrap_diff(t1, g.gt_prev_end, g.gt_bits) > 0) { g.gt_prev_end = t1; g.gt_have_prev = 1; }
+    c->gt_ns = (uint64_t)((double)ticks * g.gt_period);
+    c->gt_ok = 1;
+}
+
 static void process_segment(struct nvn_gpu_vk *vk, struct vk_segment *s) {
     int failed = s->failed;
     nvn_gpu_rc code = s->rc;
@@ -2149,6 +2228,7 @@ static void process_segment(struct nvn_gpu_vk *vk, struct vk_segment *s) {
             int terminal = vk->failed && s->signal >= vk->failed;
             pthread_mutex_unlock(&g_mu);
             bc_time_finish(s->cmd, 1);
+            if (!s->internal) gpu_time_take(s);
             if (s->cmd && s->cmd->tsq && !s->internal) {   // 调试读数：这一段在 GPU 上首尾相隔多久；相邻两段之间 GPU 空了多久
                 static double period; static uint64_t n, sum, mx, last_end, gap, t_first;
                 if (period == 0) { VkPhysicalDeviceProperties pp; vkGetPhysicalDeviceProperties(g.phys, &pp); period = pp.limits.timestampPeriod > 0 ? pp.limits.timestampPeriod : 1; }
@@ -2674,6 +2754,7 @@ nvn_gpu_rc nvn_gpu_open(const nvn_gpu_open_desc *d, nvn_gpu_err *err) {
                           nvn_plat_flag("nvk_host_query_reset", 1) != 0) ? dev->reset_query_pool : NULL;
     bc_time_open();
     report_timestamp_open();
+    gpu_time_open();
     fill_caps(&g, d);
     g_ref_n = g_ref_hit = 0;
     __atomic_store_n(&g_border_nearest_said, 0, __ATOMIC_RELAXED);   // 边框色就近那一行每局首个打一次
@@ -9439,10 +9520,23 @@ nvn_gpu_rc nvn_gpu_cmd_begin(const nvn_gpu_cmd_desc *d, nvn_gpu_cmd *out, nvn_gp
         c->qcount = d->occlusion_slots;
         query_pool_reset(c->cb, c->qpool, 0, c->qcount);
     }
+    if (!c->tsq && g.gt_bits) {   // 逐帧 GPU 时间（gpu_time_open）：两槽时间戳池，段首写 0 号、段末写 1 号；同大小的池段间回收，免每段建池
+        c->gtq = seg_reuse_on() ? seg_take_q(2, VK_QUERY_TYPE_TIMESTAMP) : VK_NULL_HANDLE;
+        if (!c->gtq) {
+            VkQueryPoolCreateInfo qi; memset(&qi, 0, sizeof qi);
+            qi.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO; qi.queryType = VK_QUERY_TYPE_TIMESTAMP; qi.queryCount = 2;
+            if (vkCreateQueryPool(g.d, &qi, NULL, &c->gtq) != VK_SUCCESS) c->gtq = VK_NULL_HANDLE;   // 建不出来：这一段不报时长，它那一帧没有读数
+        }
+        if (c->gtq) {
+            query_pool_reset(c->cb, c->gtq, 0, 2);
+            vkCmdWriteTimestamp(c->cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, c->gtq, 0);
+        }
+    }
     pthread_mutex_lock(&g_mu);
     if (g.closing) {
         pthread_mutex_unlock(&g_mu);
         if (c->tsq) vkDestroyQueryPool(g.d, c->tsq, NULL);
+        if (c->gtq) vkDestroyQueryPool(g.d, c->gtq, NULL);
         if (c->qpool) vkDestroyQueryPool(g.d, c->qpool, NULL);
         free(c->q_used);
         vkDestroyCommandPool(g.d, c->pool, NULL);
@@ -9632,6 +9726,7 @@ static nvn_gpu_rc commit_impl(nvn_gpu_cmd ch, uint64_t signal, nvn_gpu_done_fn d
     mem_barrier(c, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
                 VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT | VK_ACCESS_HOST_WRITE_BIT);
     if (c->tsq) vkCmdWriteTimestamp(c->cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, c->tsq, 1);
+    else if (c->gtq) vkCmdWriteTimestamp(c->cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, c->gtq, 1);   // 逐帧 GPU 时间：段末
     // 结束录制并提交。
     VkResult r = vkEndCommandBuffer(c->cb);
     if (r == VK_SUCCESS) {
@@ -9650,6 +9745,7 @@ static nvn_gpu_rc commit_impl(nvn_gpu_cmd ch, uint64_t signal, nvn_gpu_done_fn d
             r = VK_ERROR_OUT_OF_HOST_MEMORY;
             if (si.commandBufferCount) {
                 atomic_store(&g.submitting, s);
+                c->gt_commit_ns = now_ns();   // 逐帧 GPU 时间：本段在 GPU 上不可能早于此刻开始（gpu_time_take 的上限）
                 r = vkQueueSubmit(g.queue, 1, &si, fence);
             }
             if (r == VK_SUCCESS) {

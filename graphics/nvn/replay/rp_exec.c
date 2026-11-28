@@ -8,6 +8,7 @@
 #include "nvn_plat.h"
 #include "nvn_backend.h"
 #include "nvn_mtl.h"   // 上沿声明（nvn_be_* 与 NVN_EV_WAIT；文件名是历史名，内容与 Metal 无关）
+#include "rp_gpu_time.h"   // 逐帧 GPU 时间：各交段处经 rp_gt_commit 记帧号，完成回调的时长累计到那一帧（nvn_be_gpu_ms）
 #include <limits.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -475,7 +476,7 @@ static void submit_pre(nvn_gpu_err *err) {
     nvn_gpu_cmd pc = g_pre;
     g_pre = NULL;
     pf_add(RP_PERF_SEG_PRE, 1);
-    if (!nvn_gpu_ok(nvn_gpu_cmd_commit(pc, g_fence + ++g_mid, pre_done, pre_note_make(), err))) {
+    if (!nvn_gpu_ok(rp_gt_commit(pc, g_fence + ++g_mid, pre_done, pre_note_make(), rp_frame(), err))) {
         rp_res_xfer_aborted(g_sub_serial);
         red("前置段提交失败：%s", err->why);
     }
@@ -493,7 +494,7 @@ static void seg_cut(int next_occ) {
     if (g_occ_seg && !g_sub->oc) g_sub->oc = calloc(2048, sizeof *g_sub->oc);
     __atomic_add_fetch(&g_sub->refs, 1, __ATOMIC_ACQ_REL); m->counted = 1;
     g_sub->ts_current = NULL;
-    if (!nvn_gpu_ok(nvn_gpu_cmd_commit(c, g_fence + ++g_mid, mid_done, m, &err))) red("中途交段失败：%s", err.why);
+    if (!nvn_gpu_ok(rp_gt_commit(c, g_fence + ++g_mid, mid_done, m, rp_frame(), &err))) red("中途交段失败：%s", err.why);
     pf_add(RP_PERF_SUBS, 1);
     g_occ_base = g_occ_next; g_occ_cur = -1; g_seg_serial++;
     g_occ_seg = next_occ;
@@ -525,7 +526,7 @@ static uint64_t sub_commit_body(void) {
         const uint64_t f = g_fence + SUB_STEP;
         nvn_gpu_err err = {0}; nvn_gpu_cmd_desc d = {0, "nvn submit (light fence)"}; nvn_gpu_cmd ec = NULL;
         if (!nvn_gpu_ok(nvn_gpu_cmd_begin(&d, &ec, &err)) || !ec) { static int said; if (!said++) red("开段失败后补点亮栅栏的空段也开不出来（之后同样的失败不再逐条报）：%s", err.why); }
-        else if (!nvn_gpu_ok(nvn_gpu_cmd_commit(ec, f, light_done, NULL, &err))) red("补点亮栅栏的空段提交失败：%s", err.why);
+        else if (!nvn_gpu_ok(rp_gt_commit(ec, f, light_done, NULL, rp_frame(), &err))) red("补点亮栅栏的空段提交失败：%s", err.why);
         else pf_add(RP_PERF_SEG_LIGHT, 1);
         g_fence = f;
         return g_fence;
@@ -544,7 +545,7 @@ static uint64_t sub_commit_body(void) {
     if (s && (s->n || s->noe || s->ngw)) { pf_add(RP_PERF_FX_SUBS, 1); pf_add(RP_PERF_FX_OCC, (uint64_t)s->noe); pf_add(RP_PERF_FX_GW, (uint64_t)s->ngw); }   // 这次提交做完时有东西要写回游戏内存（事件、计数器报告、遮挡结果、GPU 写的缓冲）
     rc_commit(f);
     sub_record_readback(s, c);
-    if (!nvn_gpu_ok(nvn_gpu_cmd_commit(c, f, sub_done, s, &err))) red("提交失败：%s", err.why);
+    if (!nvn_gpu_ok(rp_gt_commit(c, f, sub_done, s, rp_frame(), &err))) red("提交失败：%s", err.why);
     pf_add(RP_PERF_SEG_MAIN, 1);
     pf_add(RP_PERF_COMMIT_NS, now_ns() - t0); pf_add(RP_PERF_SUBS, 1);
     g_fence = f;
@@ -580,10 +581,12 @@ uint64_t rp_side_commit(nvn_gpu_cmd c) {
     const uint64_t f = g_fence + SUB_STEP;
     nvn_gpu_err err = {0};
     g_fence = f;   // 先推进：提交失败时后端也已按这个值记了失败段，下一次提交必须取更大的值
-    if (!nvn_gpu_ok(nvn_gpu_cmd_commit(c, f, side_done, (void *)(uintptr_t)f, &err))) { red("旁路段提交失败：%s", err.why); return 0; }
+    if (!nvn_gpu_ok(rp_gt_commit(c, f, side_done, (void *)(uintptr_t)f, rp_frame(), &err))) { red("旁路段提交失败：%s", err.why); return 0; }
     pf_add(RP_PERF_SEG_SIDE, 1);
     return f;
 }
+// 第 f 帧在 GPU 上的时间（毫秒，rp_gpu_time.h）；这一帧还有段没完成、有段没给时长、或没交段时 -1。rp_entry.c 的 nvn_be_gpu_ms 调
+double rp_gpu_frame_ms(uint64_t f) { return rp_gt_frame_ms(f); }
 uint64_t rp_sub_fence(void) { return g_fence + SUB_STEP; }   // 正在回放的这次提交最后一段的栅栏值（它中途先交的段取的值都比这个小）
 int rp_fence_done(uint64_t f) { return __atomic_load_n(&g_done_fence, __ATOMIC_ACQUIRE) >= f; }
 // 游戏调 QueueFinish 时要等到哪个栅栏值（前端在提交锁里取值，出了锁再等）。
