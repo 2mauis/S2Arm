@@ -184,11 +184,15 @@ def main():
         gone = [d for d in had if d.name.upper() not in got]
         # 一次撤掉一个来源绝大多数条目（11-29：上游改了文件格式，0 款 → 213 份全撤并发布出去，玩家少了随包预编管线）：不当真，
         #   不删、照用上一轮的文件、报红退 1，等人核是上游真删了还是我方解析口径没跟上
-        if len(had) >= MASS_MIN and len(gone) * 2 > len(had):
-            notes.append(f'【红】{s["name"]}@{commit}：这一轮只认出 {len(got)} 款，要撤 {len(gone)} / {len(had)} 份（超过一半）——多半是上游改了目录或文件格式、我方解析没跟上；'
+        # 只数「这个来源这轮一行都解析不出」的款（lost）：解析得出、只是行全被前面的来源收过（covered）的照撤——行还在，署名归前面那个来源
+        #   （11-29 06:23：派生仓 aethernx 同步了 nxnative 重录的内容，nxnative 排在前面，aethernx 名下 111 款被同键挤掉，玩家一行没少，旧口径误报红）
+        lost = [d for d in gone if d.name.upper() not in per]
+        if len(had) >= MASS_MIN and len(lost) * 2 > len(had):
+            notes.append(f'【红】{s["name"]}@{commit}：这一轮只认出 {len(per)} 款，要撤 {len(lost)} / {len(had)} 份（超过一半）——多半是上游改了目录或文件格式、我方解析没跟上；'
                          f'这次不撤、照用上一轮的文件，请核 {s["repo"]} 后再定'); mass = True; continue
         for d in gone: (d / f'ext_{s["name"]}.tsv').unlink()
-        notes.append(f'{s["name"]}@{commit}：{len(got)} 款 {n} 行（其中 R 行转换收 {conv["R"]}；改写 {changed} 份、撤 {len(gone)} 份）' + (f'；不收 {dict(why)}' if why else ''))
+        cov = len(gone) - len(lost)
+        notes.append(f'{s["name"]}@{commit}：{len(got)} 款 {n} 行（其中 R 行转换收 {conv["R"]}；改写 {changed} 份、撤 {len(gone)} 份' + (f'，其中 {cov} 份的行已全由前面的来源收' if cov else '') + '）' + (f'；不收 {dict(why)}' if why else ''))
     print('外部管线清单：' + '；'.join(notes))
     if mass: sys.exit(1)
 
