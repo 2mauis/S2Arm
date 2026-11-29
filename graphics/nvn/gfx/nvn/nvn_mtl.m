@@ -23689,6 +23689,7 @@ void mtl_wait_state_dump(void) {
 void nvn_be_alloc_stats(uint64_t *waits, uint64_t *grown, int *n) { *waits = g_alloc_waits; *grown = g_alloc_grown; *n = g_alloc_n; }   // Main submit allocator pool: how many times it waited, how many times it grew, how many exist now
 #include "nvn_session.inc"
 // 弱链接[nvntest]：s2a_window_get（帧录放 nvn_frame_rec.inc 引用、原生层提供；NVN 单测不链原生层，链接行按这行放行未定义，runtime/build.mk 自动收）
+// 弱链接[nvntest]：s2a_window_extend_up（帧回放 nvn_frame_rec.inc 引用、runtime/src/vawin.c 提供；同上）
 // 弱链接[nvntest]：s2a_frame_replay_screen（同上，runtime/src/widen.c）
 // 弱链接[nvntest]：s2a_npdm_program_id_set（同上，runtime/src/gfxmode.c）
 #include "nvn_frame_rec.inc"   // 帧录放（graphics/nvn/docs/frame_replay.md）

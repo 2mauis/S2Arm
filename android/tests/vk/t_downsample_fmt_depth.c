@@ -5,6 +5,7 @@
 // 2. D32F / D16 / D24 4x MSAA -> 1x 精确读回，sample 0 深度与其他样本不同；
 // 3. 异尺寸角裁切 4x MSAA -> 1x（8x8 -> 4x4 颜色与 D32F 深度）；
 // 4. 不支持边缘组合（整数 MSAA / D24S8 MSAA / 放大 MSAA / 跨格式 MSAA / 1x->4x / 整数 1x 换格式）显式记账拒收。
+// 5. 退回的 16 位打包源走真实颜色拷贝：偏移区域、缩放/镜像、线性过滤及错误通道负控。
 #define main backend_fixture_main
 #include "t_backend_vk.c"
 #undef main
@@ -19,6 +20,20 @@ int rp_tm_on;
 static nvn_gpu_cmd active;
 static uint64_t fence_signal;
 static int g_skip_for_neg;
+static int g_wrong_packed_channels;
+
+extern __typeof__(vkCreateImageView) __real_vkCreateImageView;
+VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkCreateImageView(VkDevice device, const VkImageViewCreateInfo *info,
+                                                        const VkAllocationCallbacks *allocator, VkImageView *out) {
+    if (g_wrong_packed_channels && info->subresourceRange.aspectMask == VK_IMAGE_ASPECT_COLOR_BIT &&
+        (info->components.r || info->components.g || info->components.b || info->components.a)) {
+        VkImageViewCreateInfo wrong = *info;
+        wrong.components.r = info->components.b ? info->components.b : VK_COMPONENT_SWIZZLE_B;
+        wrong.components.b = info->components.r ? info->components.r : VK_COMPONENT_SWIZZLE_R;
+        return __real_vkCreateImageView(device, &wrong, allocator, out);
+    }
+    return __real_vkCreateImageView(device, info, allocator, out);
+}
 
 void rp_perf_add(int index, uint64_t value) { (void)index; (void)value; }
 uint64_t rp_seg_serial(void) { return 1; }
@@ -44,7 +59,7 @@ uint64_t rp_side_commit(nvn_gpu_cmd cmd) {
     return OK(rc) ? fence : 0;
 }
 
-enum { POOL_STRIDE = 65536, MAX_TEX = 25 };
+enum { POOL_STRIDE = 65536, MAX_TEX = 41 };
 static uint8_t storage[MAX_TEX * POOL_STRIDE];
 static pool_t pool = {.mem = storage, .size = sizeof storage, .flags = NVN_MEMORY_POOL_FLAGS_CPU_CACHED};
 
@@ -170,6 +185,104 @@ static void test_1x_color_format_convert(void) {
                first[0], first[1], first[2], first[3], 16-bad);
         nvn_gpu_buf_release(rb_srgb_back, NULL, NULL);
     }
+}
+
+// Guest little-endian layouts, independent of the Vulkan format or view swizzle.
+static const struct { int format; const char *name; unsigned shift[4], bits[4]; } packed_sources[] = {
+    {NVN_FORMAT_RGBA4,  "RGBA4",  {0, 4,  8, 12}, {4, 4, 4, 4}},
+    {NVN_FORMAT_RGB5,   "RGB5",   {0, 5, 10, 15}, {5, 5, 5, 0}},
+    {NVN_FORMAT_RGB5A1, "RGB5A1", {0, 5, 10, 15}, {5, 5, 5, 1}},
+    {NVN_FORMAT_RGB565, "RGB565", {0, 5, 11,  0}, {5, 6, 5, 0}},
+    {NVN_FORMAT_A1BGR5, "A1BGR5", {11, 6, 1,  0}, {5, 5, 5, 1}},
+};
+
+static void test_packed16_blit(void) {
+    enum { EDGE = 6, SOURCE_COUNT = sizeof packed_sources / sizeof packed_sources[0] };
+    const uint8_t fields[4][4] = {{1, 3, 7, 0}, {4, 11, 13, 1}, {8, 9, 5, 2}, {10, 2, 14, 3}};
+    const uint8_t sentinel[4] = {7, 33, 61, 129};
+    const unsigned weights[4] = {0, 1, 3, 4};  // Linear 2 -> 4 with edge clamp, in quarters.
+    const uint32_t saved_mask = nvn_vk_format_p16_fallback();
+    nvn_vk_format_set_p16_fallback(0xffu);
+    for (unsigned i = 0; i < SOURCE_COUNT + 3; i++) {
+        const int native = i == SOURCE_COUNT + 2;
+        const int linear = i == SOURCE_COUNT + 1;
+        const int mirror = i == SOURCE_COUNT;
+        const unsigned side = (linear || mirror) ? 4 : 2;
+        const unsigned source = i < SOURCE_COUNT ? i : 0;
+        const char *name = native ? "native-BGRA8" : linear ? "linear" : mirror ? "nearest-mirror" : packed_sources[source].name;
+        tex_t src = make_guest_tex(26 + i * 2, native ? NVN_FORMAT_BGRA8 : packed_sources[source].format, 2, 2, 1);
+        tex_t dst = make_guest_tex(27 + i * 2, NVN_FORMAT_RGBA8, EDGE, EDGE, 1);
+        src.set_swz = 1;  // R/B exchange in guest texture state must not affect this copy.
+        src.swz = 4 | (3 << 3) | (2 << 6) | (5 << 9);
+        uint16_t packed[4] = {0};
+        uint8_t expected[4][4], bgra[4][4];
+        for (unsigned px = 0; px < 4; px++) {
+            for (unsigned channel = 0; channel < 4; channel++) {
+                const unsigned bits = packed_sources[source].bits[channel];
+                const unsigned max = (1u << bits) - 1;
+                if (!max) { expected[px][channel] = 255; continue; }
+                const unsigned value = channel == 3 ? (fields[px][3] * max + 1) / 3 : fields[px][channel];
+                packed[px] |= (uint16_t)(value << packed_sources[source].shift[channel]);
+                expected[px][channel] = (uint8_t)((255 * value + max / 2) / max);
+            }
+            bgra[px][0] = expected[px][2]; bgra[px][1] = expected[px][1];
+            bgra[px][2] = expected[px][0]; bgra[px][3] = expected[px][3];
+        }
+        uint8_t map[4];
+        CHECK(nvn_vk_format_chanmap(src.d.format, map) == !native, "packed16 %s route not selected", name);
+        nvn_gpu_tex gs = rp_tex_resolve_plain(&src, active);
+        CHECK(gs != NULL, "packed16 %s source unavailable", name);
+        if (!gs) break;
+        nvn_gpu_tex_upload(active, gs, 0, 0, NULL, native ? (const void *)bgra : (const void *)packed,
+                           native ? 8 : 4, native ? sizeof bgra : sizeof packed);
+        rp_tex_mark_gpu_written(&src);
+        clear_color_rt(&dst, sentinel[0] / 255.0f, sentinel[1] / 255.0f,
+                       sentinel[2] / 255.0f, sentinel[3] / 255.0f);
+        const p_copy_t2t op = {
+            .src = &src, .dst = &dst, .sr = {0, 0, 0, 2, 2, 1}, .dr = {1, 1, 0, side, side, 1},
+            .flags = linear ? NVN_COPY_FLAGS_LINEAR_FILTER_BIT : mirror ? NVN_COPY_FLAGS_MIRROR_X_BIT | NVN_COPY_FLAGS_MIRROR_Y_BIT : 0,
+        };
+        rp_op_copy_t2t(active, &op, &op);
+        nvn_gpu_buf rb = make_buf(EDGE * EDGE * 4, NVN_GPU_MEM_SHARED, NULL);
+        if (!rb) break;
+        readback_tex(&dst, rb, EDGE * 4, EDGE * EDGE * 4);
+        nvn_gpu_err err = {0};
+        const uint64_t fence = ++fence_signal;
+        nvn_gpu_rc result = nvn_gpu_cmd_commit(active, fence, on_done, NULL, &err);
+        active = NULL;
+        if (OK(result)) result = nvn_gpu_fence_wait(fence, 5000000000ull, &err);
+        CHECK(OK(result), "packed16 %s replay submit: rc=%d %s", name, result.code, err.why);
+        if (!OK(result)) { nvn_gpu_buf_release(rb, NULL, NULL); break; }
+        const uint8_t *pixels = buf_cpu(rb);
+        unsigned inside_bad = 0, outside_bad = 0;
+        for (unsigned y = 0; y < EDGE; y++) for (unsigned x = 0; x < EDGE; x++) {
+            const uint8_t *p = pixels + (y * EDGE + x) * 4;
+            if (x < 1 || x > side || y < 1 || y > side) {
+                outside_bad += memcmp(p, sentinel, sizeof sentinel) != 0;
+                continue;
+            }
+            const unsigned sx = (x - 1) * 2 / side, sy = (y - 1) * 2 / side;
+            const unsigned quadrant = sx + 2 * sy;
+            unsigned bad = 0;
+            for (unsigned channel = 0; channel < 4; channel++) {
+                unsigned want = expected[mirror ? (quadrant ^ 3) : quadrant][channel];
+                if (linear) {
+                    const unsigned wx = weights[x - 1], wy = weights[y - 1];
+                    const unsigned top = (4 - wx) * expected[0][channel] + wx * expected[1][channel];
+                    const unsigned bot = (4 - wx) * expected[2][channel] + wx * expected[3][channel];
+                    want = ((4 - wy) * top + wy * bot + 8) / 16;
+                }
+                bad |= abs((int)p[channel] - (int)want) > 1;
+            }
+            inside_bad += bad;
+        }
+        printf("PACKED16 %s inside=%u/%u outside=%u/%u\n", name, side * side - inside_bad, side * side,
+               EDGE * EDGE - side * side - outside_bad, EDGE * EDGE - side * side);
+        CHECK(!inside_bad && !outside_bad, "packed16 %s pixels: inside bad=%u outside bad=%u", name, inside_bad, outside_bad);
+        nvn_gpu_buf_release(rb, NULL, NULL);
+        if (i + 1 < SOURCE_COUNT + 3) active = begin_cmd();
+    }
+    nvn_vk_format_set_p16_fallback(saved_mask);
 }
 
 static void fill_depth_quadrants(const tex_t *t, float d0, float d1, float d2, float d3) {
@@ -389,8 +502,10 @@ static void test_unsupported_rejects(void) {
 }
 
 int main(int argc, char **argv) {
+    g_wrong_packed_channels = argc == 3 && !strcmp(argv[2], "--negative-packed16");
+    const int packed_only = g_wrong_packed_channels || (argc == 3 && !strcmp(argv[2], "--packed16-only"));
     if (argc == 3 && !strcmp(argv[2], "--negative")) g_skip_for_neg = 1;
-    else if (argc != 2) return 64;
+    else if (argc != 2 && !packed_only) return 64;
 
     char why[256] = {0};
     if (s2a_vk_device_create(&g_dev, why, sizeof why)) { fprintf(stderr, "device: %s\n", why); return 2; }
@@ -399,11 +514,14 @@ int main(int argc, char **argv) {
     if (!open_backend()) return 2;
 
     active = begin_cmd();
-    test_1x_color_format_convert();
-    test_msaa_depth_resolve(argv[1]);
-    if (!g_skip_for_neg) test_unsupported_rejects();
-    commit_and_wait();
-    nvn_gpu_cmd_abort(active);
+    if (!packed_only) {
+        test_1x_color_format_convert();
+        test_msaa_depth_resolve(argv[1]);
+        if (!g_skip_for_neg) test_unsupported_rejects();
+        commit_and_wait();
+    }
+    if (!g_skip_for_neg) test_packed16_blit();
+    if (active) nvn_gpu_cmd_abort(active);
     active = NULL;
 
     rp_pass_reset();

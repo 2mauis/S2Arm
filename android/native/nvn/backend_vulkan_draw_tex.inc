@@ -15,6 +15,7 @@ static struct {
     VkShaderModule vs, fs;
     VkDescriptorSetLayout dsl;
     VkPipelineLayout layout;
+    nvn_gpu_samp blit_sampler[2];  // 由会话的采样器表回收
     struct { struct dtx_key k; VkPipeline pipe; VkRenderPass pass; } p[DTX_MAX];
     uint32_t n;
 } g_dtx;
@@ -209,4 +210,80 @@ void nvn_gpu_draw_tex(nvn_gpu_cmd ch, const nvn_gpu_draw_tex_desc *d) {
     vkCmdPushConstants(c->cb, layout, VK_SHADER_STAGE_VERTEX_BIT, 0, 16, d->uv);
     vkCmdDraw(c->cb, 4, 1, 0, 0);
     c->desc_layout = VK_NULL_HANDLE; c->desc_dirty = 0xfu;   // 改绑了描述符组：下一笔全部重建（同 clear_rect）
+}
+
+// VkImage blit 不应用视图的通道补偿。经采样读取打包源的 NVN 分量，仍按目标的原生格式写入。
+static void packed16_blit_draw(struct nvn_gpu_cmd_s *c, nvn_gpu_view sv, nvn_gpu_view dv,
+                               const VkImageBlit *region, int linear) {
+    struct nvn_gpu_tex_s *s = sv->tex, *d = dv->tex;
+    VkFormatProperties properties;
+    s2a_vk_format_properties(g.phys, s->format, &properties);
+    const VkFormatFeatureFlags needed = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+        (linear ? VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT : 0);
+    if (!(s->usage & VK_IMAGE_USAGE_SAMPLED_BIT) || (properties.optimalTilingFeatures & needed) != needed ||
+        !exact_color_view(d, d->nvn_format, d->format)) {
+        set_sticky(c, NVN_GPU_E_UNSUPPORTED, "blit：16 位打包退回源缺采样/过滤能力或目标不可渲染");
+        return;
+    }
+
+    nvn_gpu_err err = {0};
+    const samp_par params = {
+        .minf = linear ? NVN_MIN_FILTER_LINEAR : NVN_MIN_FILTER_NEAREST,
+        .magf = linear ? NVN_MAG_FILTER_LINEAR : NVN_MAG_FILTER_NEAREST,
+        .ws = NVN_WRAP_MODE_CLAMP_TO_EDGE, .wt = NVN_WRAP_MODE_CLAMP_TO_EDGE, .wr = NVN_WRAP_MODE_CLAMP_TO_EDGE,
+        .aniso = 1,
+    };
+    pthread_mutex_lock(&g_dtx_mu);
+    nvn_gpu_rc status = rc(NVN_GPU_OK);
+    if (!g_dtx.blit_sampler[linear]) status = nvn_gpu_samp_create(&params, &g_dtx.blit_sampler[linear], &err);
+    nvn_gpu_samp sampler = g_dtx.blit_sampler[linear];
+    pthread_mutex_unlock(&g_dtx_mu);
+    if (!rc_is(status, NVN_GPU_OK)) {
+        set_sticky(c, status.code, "blit：16 位打包退回源采样器：%s", err.why);
+        return;
+    }
+
+    // 拷贝按存储语义：保留格式补偿，忽略游戏单独为采样设置的 swizzle。
+    view_t view = {.set_target = 1, .target = NVN_TEXTURE_TARGET_2D,
+                   .set_levels = 1, .base_level = sv->base_level, .nlevels = 1,
+                   .set_layers = 1, .min_layer = sv->base_layer, .nlayers = 1,
+                   .set_swizzle = 1, .swz = {2, 3, 4, 5}};
+    nvn_gpu_view source = NULL, target = NULL;
+    status = nvn_gpu_view_create(s, &view, &source, &err);
+    if (rc_is(status, NVN_GPU_OK)) {
+        view.base_level = dv->base_level;
+        view.min_layer = dv->base_layer;
+        status = nvn_gpu_view_create_color_attachment(d, &view, &target, &err);
+    }
+    if (!rc_is(status, NVN_GPU_OK)) {
+        set_sticky(c, status.code, "blit：16 位打包退回源视图：%s", err.why);
+        goto release;
+    }
+
+    nvn_gpu_pass_desc pass = {.w = d->w >> dv->base_level, .h = d->h >> dv->base_level, .layers = 1, .ncolor = 1};
+    if (!pass.w) pass.w = 1;
+    if (!pass.h) pass.h = 1;
+    pass.color[0] = (nvn_gpu_att){.view = target, .load = NVN_GPU_LOAD_LOAD, .store = NVN_GPU_STORE_STORE};
+    const float sw = fmaxf(s->w >> sv->base_level, 1.0f);
+    const float sh = fmaxf(s->h >> sv->base_level, 1.0f);
+    const VkOffset3D *src = region->srcOffsets, *dst = region->dstOffsets;
+    const nvn_gpu_draw_tex_desc draw = {
+        .src = source, .samp = sampler, .color_mask = 0xf,
+        .dst = {dst[0].x, dst[0].y, dst[1].x - dst[0].x, dst[1].y - dst[0].y},
+        .uv = {src[0].x / sw, src[0].y / sh, src[1].x / sw, src[1].y / sh},
+    };
+    full_barrier(c);
+    image_barrier(c, s, VK_IMAGE_LAYOUT_GENERAL);
+    nvn_gpu_pass_begin(c, &pass);
+    if (c->in_pass) {
+        nvn_gpu_draw_tex(c, &draw);
+        nvn_gpu_pass_end(c);
+    }
+    if (rc_is(c->sticky, NVN_GPU_OK)) {
+        image_barrier(c, d, VK_IMAGE_LAYOUT_GENERAL);
+        full_barrier(c);
+    }
+release:
+    nvn_gpu_view_release(target);
+    nvn_gpu_view_release(source);
 }

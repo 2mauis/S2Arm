@@ -1087,8 +1087,31 @@ void s2a_shell_restore_snapshot(const char *gid) {   // 主线程
     UIViewController *p = sd.window.rootViewController; while (p.presentedViewController) p = p.presentedViewController; [p presentViewController:a animated:YES completion:nil];
 }
 extern NSString *g_s2a_prev_last_game;   // ios/save_transfer.m 定义。多款容器：这次点开始之前上一局是哪款（library_play_go 覆盖 S2ALastGameId 前记下）；单款 App 一直 nil
+// 首装级冷启动（测试契约 tests/真机契约.md §1 的第 2 级，S2A_COLD_START=2；只有执行器经 devicectl 起局能带环境变量，玩家点开不会有）：
+//   卸载重装会清掉 App 的联网权限、重装后必弹系统授权框（11-27 首装对照）。所以不卸载，在点开始之后、取云端种子之前，把首装时还不存在的东西清掉：
+//   这一款的 wire/（预热完成标记 warm_done、本机见过的管线 pso_user.tsv、云端种子 pso_cloud.tsv、设备管线归档 pipelines/、兜底现编 shaders/、图形模式记录）
+//   与容器里 Metal 自己的着色器 / 管线缓存（Library/Caches/com.apple.metal，及带包名的那一层）。存档、资源包、壳不动。清完打一行（个数 / 字节）
+static void cold_first_install_wipe(const char *gid) {
+    const char *c = getenv("S2A_COLD_START"); if (!c || strcmp(c, "2")) return;
+    char d[1024]; s2a_container_docs(d, sizeof d);
+    NSFileManager *fm = NSFileManager.defaultManager; NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+    NSArray<NSString *> *dirs = @[[NSString stringWithFormat:@"%s/games/%s/wire", d, gid], [caches stringByAppendingPathComponent:@"com.apple.metal"],
+                                  [[caches stringByAppendingPathComponent:NSBundle.mainBundle.bundleIdentifier ?: @"-"] stringByAppendingPathComponent:@"com.apple.metal"]];
+    // S2A_COLD_KEEP_CLOUD=1（测试用，11-28）：保留这一款的云端种子 pso_cloud.tsv，模拟「第一次打开、清单满」（玩家电脑出的包随包种子是满的）
+    NSString *keep = getenv("S2A_COLD_KEEP_CLOUD") && !strcmp(getenv("S2A_COLD_KEEP_CLOUD"), "1") ? [NSString stringWithFormat:@"%s/games/%s/wire/%s/pso_cloud.tsv", d, gid, gid] : nil;
+    NSData *kept = keep ? [NSData dataWithContentsOfFile:keep] : nil;
+    for (NSString *dir in dirs) {
+        unsigned long long n = 0, b = 0; NSDirectoryEnumerator *en = [fm enumeratorAtPath:dir]; NSString *f;
+        while ((f = en.nextObject)) { NSDictionary *a = en.fileAttributes; if ([a.fileType isEqual:NSFileTypeRegular]) { n++; b += a.fileSize; } }
+        NSError *e = nil; BOOL had = [fm fileExistsAtPath:dir], ok = !had || [fm removeItemAtPath:dir error:&e];
+        LOG("首装级冷启动：%s %s（%llu 个文件 %llu KB）%s", dir.UTF8String, !had ? "本来没有" : ok ? "已清" : "【红】清不掉", n, b >> 10, ok ? "" : e.localizedDescription.UTF8String);
+    }
+    if (kept) { [fm createDirectoryAtPath:keep.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+        BOOL w = [kept writeToFile:keep atomically:YES]; LOG("首装级冷启动：保留云端种子 %s（%lu 字节）%s", keep.UTF8String, (unsigned long)kept.length, w ? "" : "【红】写不回"); }
+}
 static void library_play_now(const char *gid, S2ASceneDelegate *sd) {
     if (!atomic_load(&g_game_picked)) crash_auto_off(gid);
+    cold_first_install_wipe(gid);
     { char d[1024]; s2a_container_docs(d, sizeof d); s2a_cloud_seed_fetch(d, gid, 0); }   // 首次开这一款（别的路子导入的、导入时没取到的）：后台补取云端管线种子，不等它
     library_play_go(gid, sd);
 }

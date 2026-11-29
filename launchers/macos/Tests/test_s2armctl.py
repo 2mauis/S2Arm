@@ -666,6 +666,11 @@ class LaunchArgsTests(unittest.TestCase):
         self.assertEqual(posted, [("/install", {"gameId": "0100535012974000"}), ("/install", {"gameId": "0100535012974000", "acceptDropped": True}),
                                   ("/uninstall", {"gameId": "0100535012974000", "acceptDropped": True})])
 
+# 与真实 /state 同形的空快照（Mac S2ArmControl / Windows ControlCommands 都固定带 games、tasks、phoneConsole）：device 先查共享 App 模式要读 /state，
+#   用例不替换 call 就会去连本机真在跑的启动器——有启动器的机器上碰巧绿、没有的红（11-28 门禁机与开发机结论相反）
+STATE_EMPTY = {"games": [], "tasks": [], "phoneConsole": []}
+
+
 class DeviceBundleTests(unittest.TestCase):
     """#642：包里是占位名 io.s2arm.games，手机上装的是 io.s2arm.games.<团队>[.后缀]，device 要按前缀认"""
     def test_container_match(self):
@@ -683,8 +688,9 @@ class DeviceBundleTests(unittest.TestCase):
             return subprocess.CompletedProcess(args, 0, "", "")
         gid = "0100000000000000"
         for status, text in (("present", "已在手机上"), ("unknown", "暂时无法确认"), ("pending", "待导入")):
-            snapshot = {"phoneConsole": [{"device": "U1", "installed": {"bundleId": "lc:guest"},
-                                          "games": [{"gameId": gid, "state": status}]}]}
+            # 与真实 /state 同形（Mac S2ArmControl / Windows ControlCommands 都固定带 games、tasks）：原先只放 phoneConsole，device 先查共享模式（ipa_of 读 tasks）时 KeyError
+            snapshot = {"games": [], "tasks": [], "phoneConsole": [{"device": "U1", "installed": {"bundleId": "lc:guest"},
+                                                                  "games": [{"gameId": gid, "state": status}]}]}
             buf = io.StringIO()
             with mock.patch.object(ctl, "game_bundle", return_value=("x.ipa", "io.s2arm.games")), \
                  mock.patch.object(ctl, "iphone", return_value=[dev]), mock.patch.object(ctl, "dctl", side_effect=fake_dctl), \
@@ -704,7 +710,7 @@ class DeviceBundleTests(unittest.TestCase):
         buf = io.StringIO()
         with mock.patch.object(ctl, "game_bundle", return_value=("x.ipa", "io.s2arm.games")), \
              mock.patch.object(ctl, "iphone", return_value=[dev]), mock.patch.object(ctl, "dctl", side_effect=fake_dctl), \
-             contextlib.redirect_stdout(buf), self.assertRaises(SystemExit):
+             mock.patch.object(ctl, "call", return_value=STATE_EMPTY), contextlib.redirect_stdout(buf), self.assertRaises(SystemExit):
             ctl.device("0100000000000000")
         self.assertIn("已装 io.s2arm.games.7r5l7ty4r7", buf.getvalue())
         self.assertNotIn("没装", buf.getvalue())
@@ -721,7 +727,7 @@ class DeviceBundleTests(unittest.TestCase):
         buf = io.StringIO()
         with mock.patch.object(ctl, "game_bundle", return_value=(ipa, "org.example.downstream")), \
              mock.patch.object(ctl, "iphone", return_value=[dev]), mock.patch.object(ctl, "dctl", side_effect=fake_dctl), \
-             contextlib.redirect_stdout(buf), self.assertRaises(SystemExit):
+             mock.patch.object(ctl, "call", return_value=STATE_EMPTY), contextlib.redirect_stdout(buf), self.assertRaises(SystemExit):
             ctl.device("0100000000000000")
         self.assertIn("已装 io.s2arm.ds.d2r-mobile.z6563uvhkk", buf.getvalue())
         self.assertNotIn("other", buf.getvalue()); self.assertNotIn("没装", buf.getvalue())
