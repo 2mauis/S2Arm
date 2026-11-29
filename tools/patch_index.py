@@ -340,13 +340,18 @@ NXN_EXCLUDE = {'0100726014352000': '放行在线账号验证（30 天内登录�
 
 
 
-def nxn_alternates(rows):
+def nxn_alternates(rows, fix_dir=None):
     """→ (发布的行, 备选不发布的 nxnative 行)。同一构建号库里已有别的上游的帧率补丁（或我方已有修补表）时，nxnative 生成的帧率条目是「备选，不发布」：
     同一款游戏并排两个 60 帧补丁玩家看不懂该选哪个（维护者 11-20「只留一种方案」）；玩家已用、已验过的那份不替换，
     要换须先在我方宿主上实测更好、再换且只留一份（届时改这里）。按构建号前 16 位比（FPSLocker 文件名只有 16 位）"""
     have = {b[:16].upper() for r in rows if r['repo'] != NXNATIVE and r['cat'] == 'fps' for b in r['bids']}
     # 修复类同理：我方已有这个构建号的修补表（runtime/fix/<构建号前 16 位>.tsv，缺省就打）时，库里再给一个缺省关的同类选项是重复
-    fixed = lambda b: os.path.isfile(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'runtime', 'fix', b[:16].lower() + '.tsv'))
+    #   修补表目录看不到时（发布任务只导出了 tools/ 的快照之类）不能当「没有修补表」：报红，nxnative 修复类一律不发布（11-29 一次发布因此多发了一份重复的）
+    fixdir = fix_dir if fix_dir is not None else os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'runtime', 'fix')
+    seen = os.path.isdir(fixdir)
+    if not seen:
+        print(f'【红】nxnative：看不到我方修补表目录 {fixdir}，判不了修复类是否重复，修复类全部不发布', file=sys.stderr)
+    fixed = lambda b: not seen or os.path.isfile(os.path.join(fixdir, b[:16].lower() + '.tsv'))
     alt = [r for r in rows if r['repo'] == NXNATIVE and ((r['cat'] == 'fps' and any(b[:16].upper() in have for b in r['bids']))
                                                       or (r['cat'] == 'other' and any(fixed(b) for b in r['bids'])))]
     ids = {id(r) for r in alt}

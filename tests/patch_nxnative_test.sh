@@ -68,6 +68,11 @@ items = json.load(gzip.open(T + '/out/g/0100000000A10000.json.gz'))['items']
 ck('⑫ 同构建号库里已有别的帧率补丁：nxnative 那份备选、不进发布包，只留原有一份', [i['source']['repo'] for i in items if i['cat'] == 'fps'], ['zzz/fps'])
 ck('⑫b 备选的只是撞构建号的那份：别款修复照发', [i['source']['repo'] for i in json.load(gzip.open(T + '/out/g/0100000000A20000.json.gz'))['items']], [P.NXNATIVE])
 ck('⑫c 我方已有这个构建号的修补表（runtime/fix/909e904af78ac1b8.tsv）：nxnative 同构建号修复备选、不发布', os.path.exists(T + '/out/g/0100000000A90000.json.gz'), False)
+import io as _io, contextlib as _cl
+_e = _io.StringIO()
+with _cl.redirect_stderr(_e):
+    pub_nd, alt_nd = P.nxn_alternates([dict(repo=P.NXNATIVE, cat='other', bids=[B2], gids=['0100000000A20000'])], fix_dir=T + '/no_such_dir')
+ck('⑫d 看不到我方修补表目录：修复类一律不发布、报红（不当「没有修补表」）', (len(pub_nd), len(alt_nd), '【红】' in _e.getvalue()), (0, 1, True))
 items_b = json.load(gzip.open(T + '/out/g/0100000000A20000.json.gz'))['items']
 ck('⑬ 统一包条目字节 = 生成的 pchtxt', [i['sha256'] for i in items_b], [by[('0100000000A20000', 'other')]['sha256']])
 sys.exit(1 if bad else 0)
