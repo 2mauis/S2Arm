@@ -278,6 +278,12 @@ import XCTest
         try JSONSerialization.data(withJSONObject: ["token": "t2", "state": "request", "min": 1, "max": 4]).write(to: request)
         game.checkGameRequest(); game.cancelAssign()
         XCTAssertEqual(state()["state"] as? String, "cancel", "取消：游戏照旧自动应答")
+        try JSONSerialization.data(withJSONObject: ["token": "t3", "state": "request", "min": 1, "max": 4]).write(to: request)
+        game.checkGameRequest()
+        XCTAssertTrue(game.assigning && state()["state"] as? String == "open", "关闭面板前：分配进行中且请求为 open")
+        game.panelDidClose()
+        XCTAssertFalse(game.assigning, "面板关闭后：结束分配模式")
+        XCTAssertEqual(state()["state"] as? String, "cancel", "面板关闭后：写 cancel 让游戏继续")
         try? FileManager.default.removeItem(at: dir)
         // 没连着手柄：上次存的分配不显示（#520 讨论「没有手柄怎么会有玩家位」）
         let suite = "s2arm-stale-" + UUID().uuidString

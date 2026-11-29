@@ -66,7 +66,7 @@ void s2a_clock_catchup(void);   // runtime/src/os.c（接口 v2.14）
 uint64_t now_ns(void);
 // AppKit events publish on the main thread; the display-link thread never
 // reads NSApplication/NSWindow. This is separate from input's focused state.
-static _Atomic int display_focused;
+static _Atomic int display_focused, g_front_shutting_down;
 static _Atomic uint64_t display_focus_since;
 int dm_focus_now(void) { return atomic_load(&display_focused); }
 uint64_t dm_focus_in_since(void) { return atomic_load(&display_focus_since); }
@@ -1399,9 +1399,11 @@ __attribute__((visibility("default"), used)) int s2a_vpad_assign(int min_players
     NSData *request = [NSJSONSerialization dataWithJSONObject:@{@"token": token, @"state": @"request", @"min": @(min_players), @"max": @(max_players), @"styles": @(styles)} options:0 error:nil];
     if (![request writeToFile:path atomically:YES]) return 0;
     fprintf(stderr, "[s2a] 游戏的手柄设置画面：交给 S2Arm 面板分配玩家（%d–%d 人）\n", min_players, max_players);
-    int players = 0; BOOL opened = NO;
+    int players = 0; BOOL opened = NO, saw_blur = NO; int refocused_ticks = 0;
     for (int tick = 0; tick < 3000; tick++) {   // 100 ms 一次：3 秒没接就放弃，接了最多等 5 分钟
+        if (atomic_load(&g_front_shutting_down)) break;
         usleep(100 * 1000);
+        if (atomic_load(&g_front_shutting_down)) break;
         NSDictionary *now = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:path] ?: [NSData data] options:0 error:nil];
         if (![now isKindOfClass:NSDictionary.class] || ![now[@"token"] isEqual:token]) break;   // 被删 / 被别的请求盖掉
         NSString *state = now[@"state"];
@@ -1409,6 +1411,13 @@ __attribute__((visibility("default"), used)) int s2a_vpad_assign(int min_players
         else if ([state isEqual:@"done"]) { players = [now[@"players"] intValue]; break; }
         else if ([state isEqual:@"cancel"]) break;
         if (!opened && tick >= 30) { fprintf(stderr, "[s2a] S2Arm 面板没接手柄设置画面，照旧自动应答\n"); break; }
+        if (opened) {
+            if (dm_focus_now() == 0) { saw_blur = YES; refocused_ticks = 0; }
+            else if (saw_blur && ++refocused_ticks >= 5) {
+                fprintf(stderr, "[s2a] 游戏窗口已回到焦点但面板仍未结束分配，改走自动应答\n");
+                break;
+            }
+        }
     }
     [NSFileManager.defaultManager removeItemAtPath:path error:nil];
     if (players > 0) { atomic_store(&g_order_force, 1); usleep(150 * 1000); }   // 等主线程照新顺序表排好槽位
@@ -2199,6 +2208,7 @@ void s2a_mic_notice(int reason) {
     if (lan) [self.banner showTitle:@"本地联机" body:lan accept:nil decline:nil seconds:15];
 }
 - (void)shutdown {
+    atomic_store(&g_front_shutting_down, 1);
     display_focus_publish_ex(NO, NO);
     set_mouse_capture(NO); focused = NO; input_mute_refresh(); s2a_pad_set_active(0); reset_input();
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ s2a_mac_ns2_detach(); s2a_host_shutdown("Mac 窗口关闭"); });
@@ -2279,7 +2289,7 @@ static void snap_mac_restart(int result, const char *detail, void *ctx) {
 // 失去 key：本机键鼠照旧停喂、复位；报给游戏的焦点看 key window 落到哪（AppKit 发这条通知时 NSApp.keyWindow 已是新窗口，sheet 也一样）
 - (void)windowDidResignKey:(NSNotification *)note { (void)note; display_focus_publish(game_window_focused(self.window)); set_mouse_capture(NO); focused = NO; input_mute_refresh(); s2a_pad_set_active(pads_live()); reset_input(); }
 - (void)applicationDidResignActive:(NSNotification *)note { (void)note; display_focus_publish(NO); set_mouse_capture(NO); focused = NO; input_mute_refresh(); s2a_pad_set_active(pads_live()); reset_input(); }
-- (void)applicationDidBecomeActive:(NSNotification *)note { (void)note; display_focus_publish(game_window_focused(self.window)); focused = self.window.isKeyWindow; input_mute_refresh(); }
+- (void)applicationDidBecomeActive:(NSNotification *)note { (void)note; display_focus_publish(game_window_focused(self.window)); focused = self.window.isKeyWindow; input_mute_refresh(); s2a_pad_set_active(pads_live()); }
 @end
 
 // 确认条：打开时游戏失焦（同 Switch 的 HOME 菜单）、不收手柄输入；A / 点「退出」走关窗同一条收尾（等存档写完），B / Home / 点「回到游戏」/ 30 秒没理会收起
@@ -2327,6 +2337,7 @@ static void home_quit_ui(s2a_hq_action action) {
 
 void s2a_front_run(void (*guest_main)(void)) {
     (void)guest_main;
+    atomic_store(&g_front_shutting_down, 0);
     @autoreleasepool {
         keys = [NSMutableSet set]; mouse = [NSMutableSet set];
         s2a_input_config decoded;
