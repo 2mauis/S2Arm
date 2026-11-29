@@ -123,6 +123,7 @@ src/hook/adreno_binder_compat.c 来自 BananaNative（MIT）。只进安卓 APK�
 着色器清单数据（社区补丁统一包里 kind = pso 的 ext_<来源>.tsv：管线预建种子，只有着色器键与管线描述，不含游戏数据；
 由 tools/ext_pso_collect.py 按 tools/ext_pso_sources.tsv 定期从各来源取，每份首行记来源库与提交，出包时按本包直连库的键滤）
 nxnative（https://github.com/seedds/nxnative，dm/games/<程序号>/pso_manifest.tsv）
+nxnative_1128（同上仓库 seedds/nxnative 提交 9647b57bcdfb 时的 dm/games/<程序号>/pso_manifest.tsv，11-28 23:30 那轮已发布的数据原样冻结，与当前版取并集）
 Copyright (c) 2026 seedds
 MIT License. 许可全文：graphics/nvn/LICENSE
 MacNativeGames（https://github.com/ly05010419/MacNativeGames，games/<款>/assets/shader_list.tsv 与 games/<款>/runtime/games/<程序号>/pso_manifest.tsv）
