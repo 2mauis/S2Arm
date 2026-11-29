@@ -17,13 +17,22 @@ MODE=${1:?snap / move / speed / perf}; G=${2:?款}; SNAP=${3:?快照目录}; shi
 R=$(cd "$(dirname "$0")/.." && pwd); PY=${S2A_PY:-$HOME/.s2arm/venv/bin/python3}; [ -x "$PY" ] || PY=python3
 : "${S2A_PRIVATE_TOOLS:?要设 S2A_PRIVATE_TOOLS（entry_check 所在目录）}"
 LOOP=${S2A_LOOP_SEC:-1800}
-run() {   # run <局目录> <环境…>：起一局，没到 MARK / 回放没放成退 3
+REF=   # 本次第一局（起点核对的基准：恢复后第 1 秒截图与它比）
+run() {   # run <局目录> <环境…>：起一局，没到 MARK / 回放没放成退 3；从快照恢复的局起局前声明起点、收局后核（tools/ab_origin.py），不计入的局记进 BAD
     local d=$1; shift; mkdir -p "$(dirname "$d")"
+    local src; src=$(printf '%s\n' "$@" | sed -n 's/^S2A_SNAP_RESTORE=//p' | tail -1)
+    if [ -n "$src" ]; then "$PY" "$R/tools/ab_origin.py" declare "$d" snapshot "$src" || exit 3; fi
     env "$@" S2A_LOOP_SEC="$LOOP" S2A_AP_LOOP_S="$LOOP" S2A_LOOP_CAP=$((LOOP + 335)) bash "$S2A_PRIVATE_TOOLS/entry_check.sh" "$G" handheld "$d" > "$d.entry.out" 2>&1
     local rc=$?
     if [ $rc != 0 ] || ! LC_ALL=C grep -aq "S2A 标记 MARK" "$d/host.log" 2>/dev/null || LC_ALL=C grep -aq "回放没放成" "$d/host.log" 2>/dev/null; then
         echo "🔴 $d 没跑成（entry_check 退出 ${rc}；见 $d.entry.out），不判"; exit 3; fi
+    if [ -n "$src" ]; then
+        "$PY" "$R/tools/ab_origin.py" verify "$d" ${REF:+--ref "$REF"} || BAD+=("$d")
+        [ -n "$REF" ] || REF=$d
+    fi
 }
+BAD=()
+counted() { local x b; for x in "$@"; do for b in ${BAD[@]+"${BAD[@]}"}; do [ "$x" = "$b" ] && continue 2; done; echo "$x"; done; }   # 起点核对计入的局
 case $MODE in
   snap)
     D=${1:-${S2A_RUN_ROOT:-$HOME/.s2arm/run}/s2arm/ab_fixed/${G}_snap_$(date +%m%d%H%M)}
@@ -53,6 +62,8 @@ case $MODE in
     for f in 0 1; do LC_ALL=C grep -a "固定路线录像：\|the game sets present interval" "$D/fps$f/host.log" | sed "s/^/[fps$f] /"; done
     f0=$(LC_ALL=C grep -a -o "录像期间出图 [0-9.]*" "$D/fps0/host.log" | tail -1 | awk '{print $2}'); f1=$(LC_ALL=C grep -a -o "录像期间出图 [0-9.]*" "$D/fps1/host.log" | tail -1 | awk '{print $2}')
     q=$("$PY" -c "print(round($f1/$f0,3))" 2>/dev/null) || { echo "🔴 录像期间出图帧率读不到"; exit 2; }
+    [ ${#BAD[@]} = 0 ] || { echo "🔴 起点核对不计入：${BAD[*]}（见各局 origin.json），两局对照不判"; exit 3; }
+    "$PY" "$R/tools/ab_origin.py" head "$D/fps0" "$D/fps1"
     "$PY" "$R/tools/route_speed.py" "$D/fps0.route" "$D/fps1.route" --q "$q"; rc=$?
     exit $rc;;
   perf)
@@ -67,6 +78,10 @@ case $MODE in
             if [ $arm = a ]; then AS+=("$D/a$i"); else BS+=("$D/b$i"); fi
         done
     done
+    "$PY" "$R/tools/ab_origin.py" head "${AS[@]}" "${BS[@]}"
+    x=(); while IFS= read -r l; do x+=("$l"); done < <(counted "${AS[@]}"); AS=(${x[@]+"${x[@]}"})   # /bin/bash 3.2 没有 mapfile
+    x=(); while IFS= read -r l; do x+=("$l"); done < <(counted "${BS[@]}"); BS=(${x[@]+"${x[@]}"})
+    [ ${#AS[@]} -gt 0 ] && [ ${#BS[@]} -gt 0 ] || { echo "🔴 起点核对后 A 或 B 组一局不剩（不计入：${BAD[*]}），不判"; exit 3; }
     "$PY" "$R/tools/ab_fixed_perf.py" --a "${AS[@]}" --b "${BS[@]}"; exit $?;;
   *) echo "🔴 模式只认 snap / move / speed / perf"; exit 2;;
 esac
