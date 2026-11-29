@@ -1,5 +1,5 @@
 diff --git a/src/Ryujinx.Audio.Backends.Apple/ApplePullHardwareDeviceSession.cs b/src/Ryujinx.Audio.Backends.Apple/ApplePullHardwareDeviceSession.cs
-index f0a9999bc75926dcb9ec754457e4077e251f9018..4bebbb4d95b8e15ae277448bdcf1679e3131626e 100644
+index f0a9999bc75926dcb9ec754457e4077e251f9018..2b01fc2bbaeadf6da8053d8e838a815235f7272e 100644
 --- a/src/Ryujinx.Audio.Backends.Apple/ApplePullHardwareDeviceSession.cs
 +++ b/src/Ryujinx.Audio.Backends.Apple/ApplePullHardwareDeviceSession.cs
 @@ -23,14 +23,20 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
@@ -20,7 +20,7 @@ index f0a9999bc75926dcb9ec754457e4077e251f9018..4bebbb4d95b8e15ae277448bdcf1679e
 +        //   GC 停顿不再挡住设备取数。_sh->Suspended:置位后 render 回调不读环、直接填零返回,pace 不动环。
 +        //   _sh 与它的叫醒信号量不随会话释放(释放后迟到的 QueueBuffer / 看门狗还会摸到,104 字节);环内存在 pace 退出、器件销毁后释放
 +        private readonly S2APullShared* _sh = (S2APullShared*)NativeMemory.AllocZeroed((nuint)sizeof(S2APullShared));
-+        private nint _nativeProc;   // 原生回调入口(0 = 用托管回调 RenderCallback);SetupAudioUnit 定一次,本会话不再变
++        private nint _nativeProc;   // 原生回调入口(runtime/src/aout_pull.c;唯一实现,取不到 = 构建错误);SetupAudioUnit 定一次
 +        private readonly System.Collections.Generic.List<(nint Ptr, long Bytes)> _oldRings = new();   // 换下来的环(只增不减地换):释放时一起还
  
          private const int NumBuffers = 32;   // 无设备播放的虚拟槽位数(平移现有 NumBuffers 口径,只做墙钟记账)
@@ -62,21 +62,48 @@ index f0a9999bc75926dcb9ec754457e4077e251f9018..4bebbb4d95b8e15ae277448bdcf1679e
          private long _renderedAckFrames;       // 已喂 PlaybackCredit.Returned 的帧数(pace 单写者;恢复重置时看门狗在 _writeLock 内代写)
 -        private long _renderMaxTicks;          // 单次回调耗时的最大值(对齐 #1598「单次卡 ≥250 ms」的判定语义,非累计;看门狗 Exchange 取走清零)
 -        private long _callbackDepth;           // 在飞回调计数(Dispose/恢复的「Stop 后回调计数静止确认」兜底,§5.5)
-+        // _sh->RenderMaxTicks:单次回调耗时的最大值(对齐 #1598「单次卡 ≥250 ms」的判定语义,非累计;看门狗 Exchange 取走清零)
++        // _sh->RenderMaxNs:单次回调耗时的最大值(纳秒,原生回调写的近似值;对齐 #1598「单次卡 ≥250 ms」的判定语义,非累计;看门狗 Exchange 取走清零)
 +        // _sh->CallbackDepth:在飞回调计数(Dispose/恢复的「Stop 后回调计数静止确认」兜底,§5.5)
  
          private readonly AppleHardwareDeviceDriver _driver;   // 平台例外：Apple 后端平台实现（拉取会话，#2157）
          // S2Arm: queued buffers as (identifier, sample count) in a ring under _queueLock(平移 AppleHardwareDeviceSession.cs:38-45)
-@@ -98,7 +104,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -79,7 +85,6 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+         // S2Arm (11-02 Pokopia iPhone 断续 → 拉取档): 播放信用整类不改——地板从「设备交还」换成「设备已渲染」,
+         //   pace 唤醒粒度 ≈ 一个设备拍,lead 自动学到 ≈ 一个拍(每拍一个 burst)
+         private PlaybackCredit _credit;
+-        private readonly AutoResetEvent _paceEvent = new(false);
+         private Thread _paceThread;   // 唯一环写者(复用现有 PaceLoop 线程形态,:66,294-295)
+         /// <summary>S2Arm (11-19): the pace thread is still running after Dispose (stuck reading a hung game's buffer).
+         /// The driver then keeps the shared update / pause events instead of disposing them.</summary>
+@@ -87,10 +92,6 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+ 
+         private nint _unit;
+         private bool _unitRunning;
+-        private readonly AudioUnitInterop.AURenderCallback _renderDelegate;
+-        // Free must clear the actual field: calling it on a readonly GCHandle frees
+-        // a defensive copy, leaving a stale slot that another object can reuse.
+-        private GCHandle _gcHandle;
+         private bool _disposed;
+         private bool _closedStuck;   // S2Arm (11-14): Dispose left the unit allocated (TryEnter failed): pace returning later submits nothing
+         private ulong _playedSampleCount;
+@@ -98,7 +99,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
          private bool _primeConfigured;   // 首个缓冲生产方定性(拉取档只给播完唤醒门用,§4.2;不再驱动门槛,§4.3)
          private bool _rendererProducer;
          private long _startTicks;
 -        private long _lastRenderTicks;
-+        // _sh->LastRenderTicks:最近一次回调进入的时刻(停播看门狗)
++        // _sh->LastRenderNs:最近一次回调进入的时刻(停播看门狗;原生时钟 S2APullNative.NowNs,C# 写这个字段也一律用它)
          private float _volume = 1f;
          private readonly object _lock = new();
  
-@@ -295,10 +301,9 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -234,7 +235,6 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+         {
+             _driver = driver;
+             _updateRequiredEvent = driver.GetUpdateRequiredEvent();
+-            _renderDelegate = RenderCallback;
+             _guestBytesPerFrame = BackendHelper.GetSampleSize(requestedSampleFormat) * (int)requestedChannelCount;
+             _deviceChannelCount = (int)requestedChannelCount;
+ 
+@@ -295,17 +295,15 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
  
              _bytesPerFrame = BackendHelper.GetSampleSize(requestedSampleFormat) * _deviceChannelCount;
              _deviceIOFrames = S2AProbeDeviceIOFrames();
@@ -90,7 +117,22 @@ index f0a9999bc75926dcb9ec754457e4077e251f9018..4bebbb4d95b8e15ae277448bdcf1679e
              _diag = S2AOutputDiag.Create(_bytesPerFrame, _deviceChannelCount, (int)requestedSampleRate, BackendHelper.GetSampleSize(requestedSampleFormat) * 8);
              Console.Error.WriteLine(_deviceIOFrames > 0
                  ? $"[声] 输出 #{_diag.Index}：设备 IO 周期 {_deviceIOFrames} 帧 ≈ {_deviceIOFrames * 1000.0 / requestedSampleRate:F1} ms → 拉取环 {_ringFrames} 帧 ≈ {_ringFrames * 1000.0 / requestedSampleRate:F1} ms、配速水位 {S2ADeriveDepthFrames(_deviceIOFrames, _ringFrames)} 帧（S2Arm #2157 评审 #15）"
-@@ -401,7 +406,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+                 : $"[声] 输出 #{_diag.Index}：设备 IO 周期读不到（iOS / tvOS 无 HAL 属性 / 读取失败）→ 拉取环按缺省 {_ringFrames} 帧");
+             _convertingReader = _processor != null ? new ConvertingReader(this, _processor) : null;
+ 
+-            _gcHandle = GCHandle.Alloc(this, GCHandleType.Normal);
+             try
+             {
+                 SetupAudioUnit();
+@@ -320,7 +318,6 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+                     _unit = nint.Zero;
+                 }
+                 _diag.Dispose();
+-                _gcHandle.Free();
+                 throw;
+             }
+ 
+@@ -401,7 +398,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
                      {
                          int routeIO = S2AProbeDeviceIOFrames();
  
@@ -99,7 +141,7 @@ index f0a9999bc75926dcb9ec754457e4077e251f9018..4bebbb4d95b8e15ae277448bdcf1679e
                          {
                              s.S2ARecover($"路由切换后设备 IO 周期 {routeIO} 帧(环 {s._ringFrames} 帧不够)", false, now, false);
                          }
-@@ -424,7 +429,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -424,7 +421,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
          // S2Arm (#189): frame count of a queued buffer in device bytes(平移 AppleHardwareDeviceSession.cs:807)
          private ulong GetFrameCount(AudioBuffer buffer) => buffer.DataSize / (ulong)_bytesPerFrame;
  
@@ -108,34 +150,77 @@ index f0a9999bc75926dcb9ec754457e4077e251f9018..4bebbb4d95b8e15ae277448bdcf1679e
  
          // 测试钩子(缺省全关): S2A_AUDIO_TEST_STALL_AT 外部停器件(模拟系统悄悄停播,拉取档 = AudioOutputUnitStop);
          //   S2A_AUDIO_TEST_NOTE_AT 模拟一次中断;S2A_AUDIO_TEST_RESET_AT 投递一次媒体服务重置(平移 :366-416)
-@@ -548,7 +553,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -548,7 +545,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
          // S2Arm (拉取档 §4.4): 停播 / 回调卡死的兜底判定(单写者指针之外的全部读数都在看门狗线程上)
          private void S2ACheckStall(long now)
          {
 -            long renderMax = Interlocked.Exchange(ref _renderMaxTicks, 0);
-+            long renderMax = Interlocked.Exchange(ref _sh->RenderMaxTicks, 0);
++            long renderMax = Interlocked.Exchange(ref _sh->RenderMaxNs, 0);   // 纳秒
  
              if (!_started || !Volatile.Read(ref _unitRunning))
              {
-@@ -564,7 +569,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -564,15 +561,15 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
                                        ref _graceSeq, ref _thawTicks, now, Stopwatch.Frequency, out bool rebase);
                  if (rebase)
                  {
 -                    Volatile.Write(ref _lastRenderTicks, now);   // 冻结 / 挂起的时间不算「设备没有回调」
-+                    Volatile.Write(ref _sh->LastRenderTicks, now);   // 冻结 / 挂起的时间不算「设备没有回调」
++                    Volatile.Write(ref _sh->LastRenderNs, S2APullNative.NowNs());   // 冻结 / 挂起的时间不算「设备没有回调」
                  }
              }
  
-@@ -594,7 +599,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+             // #1598 → 拉取档: 单次 render 回调卡 ≥ 250 ms = 输出器件卡死,与停播路径同一个动作(停 → 收回 → 重建开播)。
+             //   各平台都接,退避同下;解冻宽限内一次慢按过渡处理、不重启(对齐 :491-504)
+-            if (!grace && renderMax * 1000 >= (long)EnqueueStuckMs * Stopwatch.Frequency && _healOn && now - _lastHealTicks >= (long)HealBackoffMs * Stopwatch.Frequency / 1000)
++            if (!grace && renderMax >= (long)EnqueueStuckMs * 1_000_000 && _healOn && now - _lastHealTicks >= (long)HealBackoffMs * Stopwatch.Frequency / 1000)
+             {
+-                S2ARecover($"兜底：单次拉取回调卡了 {renderMax * 1000 / Stopwatch.Frequency} ms，输出器件卡死", false, now, true);
++                S2ARecover($"兜底：单次拉取回调卡了 {renderMax / 1_000_000} ms，输出器件卡死", false, now, true);
+ 
+                 return;
+             }
+@@ -594,12 +591,12 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
                  return;
              }
  
 -            long stall = now - Volatile.Read(ref _lastRenderTicks);
-+            long stall = now - Volatile.Read(ref _sh->LastRenderTicks);
++            long stall = S2APullNative.NowNs() - Volatile.Read(ref _sh->LastRenderNs);   // 纳秒(回调写的原生时钟)
              long buffered = RingBytes + _samples.Length;
  
              // 停播:开播且环+排队非空,render 回调停 ≥ VirtualAfterMs(拉取档没有 iOS 时间轴跑前检测,§4.4)。
-@@ -674,9 +679,9 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+             //   「在途数据」在拉取档 = 环内 + ASQ 排队(原 AudioQueue 会话的泵在途,一一对位)
+-            if (stall < (long)VirtualAfterMs * Stopwatch.Frequency / 1000 || buffered == 0)
++            if (stall < (long)VirtualAfterMs * 1_000_000 || buffered == 0)
+             {
+                 return;
+             }
+@@ -608,7 +605,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+             {
+                 if (_heals++ == 0)
+                 {
+-                    Console.Error.WriteLine($"[声] 【红】输出 #{_diag.Index}：器件 {stall * 1000 / Stopwatch.Frequency} ms 没有回调（在途 {buffered / _bytesPerFrame} 帧），自愈已关（S2A_AUDIO_HEAL=0）");
++                    Console.Error.WriteLine($"[声] 【红】输出 #{_diag.Index}：器件 {stall / 1_000_000} ms 没有回调（在途 {buffered / _bytesPerFrame} 帧），自愈已关（S2A_AUDIO_HEAL=0）");
+                 }
+ 
+                 return;
+@@ -618,7 +615,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+             {
+                 try
+                 {
+-                    s2a_dump_threads($"声音器件 {stall * 1000 / Stopwatch.Frequency} ms 没有回调");
++                    s2a_dump_threads($"声音器件 {stall / 1_000_000} ms 没有回调");
+                 }
+                 catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
+                 {
+@@ -629,7 +626,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+             // 交还永不停(见 VirtualAfterMs,移植自 7d090b2cb 的原 AudioQueue 会话):不论系统中断、路由切换还是别的原因,
+             //   先改走无设备播放让游戏照常收到交还,回设备交给 S2AVirtualProbe(中断进入者等「中断结束」/ 每 10 秒重激活,
+             //   非中断进入者 VirtualProbeMs 后就试回设备)——原先「中断分支 / 退避 / 直接重启」的三段尾巴删除,机制归一
+-            S2AEnterVirtual($"兜底：器件 {stall * 1000 / Stopwatch.Frequency} ms 没有回调{(S2AAudioNotes.Interrupted ? "（系统中断中）" : "")}，最近系统通知 {S2AAudioNotes.Last}");
++            S2AEnterVirtual($"兜底：器件 {stall / 1_000_000} ms 没有回调{(S2AAudioNotes.Interrupted ? "（系统中断中）" : "")}，最近系统通知 {S2AAudioNotes.Last}");
+         }
+ 
+         private static readonly bool s_stallDumpOn = Environment.GetEnvironmentVariable("S2A_AUDIO_STALL_DUMP") == "1";
+@@ -674,9 +671,9 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
              return true;
          }
  
@@ -148,7 +233,7 @@ index f0a9999bc75926dcb9ec754457e4077e251f9018..4bebbb4d95b8e15ae277448bdcf1679e
          private void S2ARecover(string why, bool rebuild, long now, bool red)
          {
              if (!_healOn)
-@@ -705,7 +710,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -705,7 +702,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
                  {
                      try
                      {
@@ -157,7 +242,7 @@ index f0a9999bc75926dcb9ec754457e4077e251f9018..4bebbb4d95b8e15ae277448bdcf1679e
                          // 退出无设备播放(见 _virtual):真器件进入时已停空,此后没交过,无设备在途的记录随环账目一并清
                          if (wasVirtual)
                          {
-@@ -737,7 +742,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -737,7 +734,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
                      }
                      finally
                      {
@@ -166,7 +251,7 @@ index f0a9999bc75926dcb9ec754457e4077e251f9018..4bebbb4d95b8e15ae277448bdcf1679e
                          Monitor.Exit(_writeLock);
                      }
                  }
-@@ -760,7 +765,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -760,7 +757,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
                  // 游戏自己停着播(Stop)就只恢复好器件,等它 Start;环此刻可能空——pace 醒来即补,欠载拍填零(§4.3)
                  if (_started && stopped && _unit != nint.Zero && newRc == 0)
                  {
@@ -175,16 +260,16 @@ index f0a9999bc75926dcb9ec754457e4077e251f9018..4bebbb4d95b8e15ae277448bdcf1679e
                      startRc = AudioUnitInterop.AudioOutputUnitStart(_unit);
                      _unitRunning = startRc == 0;
                  }
-@@ -769,7 +774,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -769,7 +766,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
                  _verifyTicks = startRc == 0 ? Stopwatch.GetTimestamp() : 0;
                  _verifyPlayed0 = _diag.FramesPlayed;
                  _verifySeq = Interlocked.Read(ref Ryujinx.Audio.Integration.S2AGuestFreeze.Seq);
 -                Volatile.Write(ref _lastRenderTicks, Stopwatch.GetTimestamp());
-+                Volatile.Write(ref _sh->LastRenderTicks, Stopwatch.GetTimestamp());
++                Volatile.Write(ref _sh->LastRenderNs, S2APullNative.NowNs());
  
                  Console.Error.WriteLine($"[声] {(red ? "【红】" : "")}输出 #{_diag.Index}：{why}（在途 {inFlightFrames} 帧{(wasVirtual ? $"；结束无设备播放，期间按采样率交还 {virtualFrames} 帧" : "")}）→ {(rebuild ? "重建" : "重启")}输出器件（第 {++_heals} 次）：" +
                      $"{((OperatingSystem.IsIOS() || OperatingSystem.IsTvOS()) ? $"重新激活音频会话 {(active ? "成功" : "失败")}、" : "")}停器件 rc={stopRc}、收回 {reclaimed / _bytesPerFrame} 帧" +   // 平台例外：Apple 后端平台实现（拉取会话，#2157）
-@@ -784,17 +789,85 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -784,17 +781,61 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
              }
          }
  
@@ -227,34 +312,10 @@ index f0a9999bc75926dcb9ec754457e4077e251f9018..4bebbb4d95b8e15ae277448bdcf1679e
 +            _oldRings.Clear();
 +        }
 +
-+        // pace 线程的叫醒 / 等待:原生回调时走原生信号量(回调不进托管、叫不了 AutoResetEvent),否则照旧
-+        private void S2APaceWake()
-+        {
-+            if (_nativeProc != 0)
-+            {
-+                S2APullNative.Wake(_sh);
-+            }
-+            else
-+            {
-+                _paceEvent.Set();
-+            }
-+        }
++        // pace 线程的叫醒 / 等待:原生信号量(回调在原生,叫不了 AutoResetEvent)
++        private void S2APaceWake() => S2APullNative.Wake(_sh);
 +
-+        private void S2APaceWait(int ms)
-+        {
-+            if (_nativeProc != 0)
-+            {
-+                S2APullNative.Wait(_sh, ms);
-+            }
-+            else if (ms < 0)
-+            {
-+                _paceEvent.WaitOne();
-+            }
-+            else
-+            {
-+                _paceEvent.WaitOne(ms);
-+            }
-+        }
++        private void S2APaceWait(int ms) => S2APullNative.Wait(_sh, ms);
 +
          // _writeLock 内、器件已停、回调计数已静止:已渲染未记账部分照记交还(它们真播过了);环内未渲染样本丢弃、
 -        //   记作播完(Reclaimed,丢不到环容量 21 ms);读写指针归零(静默方代写,pace 回来后看到 _suspended 丢弃本轮)
@@ -274,7 +335,13 @@ index f0a9999bc75926dcb9ec754457e4077e251f9018..4bebbb4d95b8e15ae277448bdcf1679e
  
              if (unackedBytes > 0)
              {
-@@ -815,7 +888,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -811,21 +852,30 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+ 
+         // Stop 后回调计数静止确认(§5.5 实现顺序的兜底):AudioOutputUnitStop 返回后不再有新的回调调用这一同步语义
+         //   是类比 AudioQueueDispose 的未验证推断,以计数 + 有界等待兜底;非实时路径
+-        private void S2AWaitCallbacksQuiet()
++        //   返回 true = 在飞回调已归零;false = 200 ms 内没归零(回调还可能在读环:调用方不许释放环)
++        private bool S2AWaitCallbacksQuiet()
          {
              long deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency / 5;   // 有界 200 ms
  
@@ -283,20 +350,25 @@ index f0a9999bc75926dcb9ec754457e4077e251f9018..4bebbb4d95b8e15ae277448bdcf1679e
              {
                  Thread.Sleep(1);
              }
-@@ -826,6 +899,12 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
++
++            return Interlocked.Read(ref _sh->CallbackDepth) == 0;
+         }
+ 
++        private bool _callbacksQuiet;   // 释放时 Stop 后在飞回调确认归零:环才能还(见 Dispose)
++
+         // 建立序列(§3.1,会话构造线程):找器件 → 建实例 → 设备 IO 缓冲请求('bsiz' 在初始化前发出)→ input scope
+         //   element 0 设 StreamFormat(设备字节格式,折后 2ch)→ 设 render callback → MaximumFramesPerSlice=环容量帧数
          //   → AudioUnitInitialize。任一步 rc≠0 → 红字一行 + 抛 InvalidOperationException(驱动捕获后退 AudioQueue)
          private unsafe void SetupAudioUnit()
          {
-+            // S2Arm (11-29 爆音根因): 回调放原生(pace 线程起来之前定,本会话不再变)
++            // S2Arm (11-29 爆音根因): 回调在原生(唯一实现;pace 线程起来之前定,本会话不再变)
 +            _nativeProc = S2APullNative.RenderProc(_sh);
-+            Console.Error.WriteLine(_nativeProc != 0
-+                ? $"[声] 输出 #{_diag.Index}：拉取回调在原生（GC 停顿不挡设备取数，环 {_ringFrames} 帧）"
-+                : $"[声] 输出 #{_diag.Index}：拉取回调在托管（{S2APullNative.Why}）——GC 停顿会挡住设备取数");
++            Console.Error.WriteLine($"[声] 输出 #{_diag.Index}：拉取回调在原生（GC 停顿不挡设备取数，环 {_ringFrames} 帧）");
 +
              int result = CreateUnit();
  
              if (result != 0)
-@@ -836,7 +915,8 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -836,7 +886,8 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
              // S2Arm (§4.2 ASQ 容量耦合修复): AudioSampleQueue 容量取 max(环字节, 4 × RingFrames × bytesPerFrame)——
              //   audout 深度上限 4 块、块长 = 测试夹具口径;原先「ASQ 容量 = 环字节」(≈21.3 ms)把多块 flush 的
              //   Release 拷入与渲染器深度截断成静音(AudioSampleQueue 超容量按静音播),max 后消除截断
@@ -306,19 +378,19 @@ index f0a9999bc75926dcb9ec754457e4077e251f9018..4bebbb4d95b8e15ae277448bdcf1679e
              _credit = new PlaybackCredit(_bytesPerFrame, (long)_bytesPerFrame * RequestedSampleRate,
                                           (long)_bytesPerFrame * RequestedSampleRate * CreditMaxLeadMilliseconds / 1000,
                                           Stopwatch.Frequency * CreditBurstGapMicroseconds / 1_000_000);
-@@ -917,8 +997,9 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -917,8 +968,9 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
  
              AudioUnitInterop.AURenderCallbackStruct callback = new()
              {
 -                InputProc = Marshal.GetFunctionPointerForDelegate(_renderDelegate),   // 实例委托由会话字段持留 + GCHandle 防 GC(同 :290 先例)
 -                InputProcRefCon = GCHandle.ToIntPtr(_gcHandle),
-+                // S2Arm (11-29): 原生回调读 _sh(GC 停顿不挡设备取数);原生层不在时用托管委托(会话字段持留 + GCHandle 防 GC,同 :290 先例)
-+                InputProc = _nativeProc != 0 ? _nativeProc : Marshal.GetFunctionPointerForDelegate(_renderDelegate),
-+                InputProcRefCon = _nativeProc != 0 ? (nint)_sh : GCHandle.ToIntPtr(_gcHandle),
++                // S2Arm (11-29): 原生回调读 _sh(GC 停顿不挡设备取数;_sh 不随会话释放,迟到回调读得到)
++                InputProc = _nativeProc,
++                InputProcRefCon = (nint)_sh,
              };
  
              result = AudioUnitInterop.AudioUnitSetProperty(_unit, AudioUnitInterop.kAudioUnitProperty_SetRenderCallback, AudioUnitInterop.kAudioUnitScope_Input, 0,
-@@ -1054,6 +1135,25 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -1054,6 +1106,25 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
              return ring;
          }
  
@@ -339,12 +411,12 @@ index f0a9999bc75926dcb9ec754457e4077e251f9018..4bebbb4d95b8e15ae277448bdcf1679e
 +            return ring;
 +        }
 +
-+        public bool S2AGcTolerant => _nativeProc != 0;
++        public bool S2AGcTolerant => true;   // 回调在原生:GC 停顿不挡设备取数
 +
          internal static int S2ADeriveDepthFrames(int ioFrames, int ringFrames)
          {
              if (ioFrames <= 0)
-@@ -1067,7 +1167,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -1067,7 +1138,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
          }
  
          // S2Arm (#2157 评审 #15): 按读到的设备 IO 周期自适应环(只增不减)。调用点都在安全临界段——S2ARecover 的
@@ -353,7 +425,7 @@ index f0a9999bc75926dcb9ec754457e4077e251f9018..4bebbb4d95b8e15ae277448bdcf1679e
          //   (pace 尚未启动):环三字段成组换
          private void S2ARingAdaptToIO(int ioFrames)
          {
-@@ -1076,14 +1176,13 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -1076,14 +1147,13 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
                  return;
              }
  
@@ -372,92 +444,106 @@ index f0a9999bc75926dcb9ec754457e4077e251f9018..4bebbb4d95b8e15ae277448bdcf1679e
              }
              else if (ioFrames != _deviceIOFrames)
              {
-@@ -1143,12 +1242,12 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
-         private unsafe int RenderCallback(nint inRefCon, nint ioActionFlags, nint inTimeStamp, uint inBusNumber, uint inNumberFrames, nint ioData)
-         {
-             Ryujinx.Common.S2AThreadAlloc.Tick("CoreAudio 拉取回调"); // S2Arm: per-thread allocation accounting
+@@ -1136,98 +1206,6 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+             Console.Error.WriteLine($"[声] 输出 #{_diag.Index}：系统默认输出设备 {device}，传输方式 {transport}、IO 周期 {frames ?? "读不到"} 帧、标称采样率 {rateText}（本会话 {RequestedSampleRate} Hz）、静音 {mute ?? "读不到"}、音量 {volText}");
+         }
+ 
+-        // S2Arm (11-14 → 拉取档 §3.3): 设备 render 回调——唯一环读者。零锁(SPSC 指针各单写者)、零分配(Tick 首行 +
+-        //   栈上操作)、不读客机内存(重活全在 pace 线程)、不调系统 API(只 memcpy + 计时 + 事件置位)。
+-        //   环里只会有排队样本(写者从不写零),欠载部分 ioData 清零(SDK AudioUnitProperties.h:318-320 明文要求)、
+-        //   记欠载计数,不进账目;回调只记「消费了多少帧」,#769 评论预告的「交还回调只记槽位、收回挪到节拍线程」正是本形态
+-        private unsafe int RenderCallback(nint inRefCon, nint ioActionFlags, nint inTimeStamp, uint inBusNumber, uint inNumberFrames, nint ioData)
+-        {
+-            Ryujinx.Common.S2AThreadAlloc.Tick("CoreAudio 拉取回调"); // S2Arm: per-thread allocation accounting
 -            Interlocked.Increment(ref _callbackDepth);
-+            Interlocked.Increment(ref _sh->CallbackDepth);
-             long t0 = Stopwatch.GetTimestamp();
- 
-             try
-             {
+-            long t0 = Stopwatch.GetTimestamp();
+-
+-            try
+-            {
 -                Volatile.Write(ref _lastRenderTicks, t0); // S2Arm: 停播看门狗(S2ACheckStall)
-+                Volatile.Write(ref _sh->LastRenderTicks, t0); // S2Arm: 停播看门狗(S2ACheckStall)
- 
-                 if (ioData == nint.Zero)
-                 {
-@@ -1161,10 +1260,10 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
-                 long read = 0;
- 
-                 // 静默机制(§5.1):置位后回调不读环、直接填零返回(停 / 重建 / Dispose 期间的防写穿)
+-
+-                if (ioData == nint.Zero)
+-                {
+-                    return 0;
+-                }
+-
+-                AudioConverterInterop.AudioBuffer* buffer = (AudioConverterInterop.AudioBuffer*)(ioData + AudioConverterInterop.AudioBufferListBuffersOffset);
+-                int need = (int)Math.Min((long)inNumberFrames * _bytesPerFrame, (long)buffer->DataByteSize);
+-                int take = 0;
+-                long read = 0;
+-
+-                // 静默机制(§5.1):置位后回调不读环、直接填零返回(停 / 重建 / Dispose 期间的防写穿)
 -                if (!Volatile.Read(ref _suspended))
-+                if (!Volatile.Read(ref _sh->Suspended))
-                 {
+-                {
 -                    long write = Volatile.Read(ref _ringWrite);
 -                    read = _ringRead;   // 唯一读者:本回调(帧偏移)
-+                    long write = Volatile.Read(ref _sh->RingWrite);
-+                    read = _sh->RingRead;   // 唯一读者:本回调(帧偏移)
-                     long availFrames = write - read;
- 
-                     // 帧域寻址(§4.2):环内恒为整帧,消费按帧粒度;字节落点 = (帧下标 & mask) × _bytesPerFrame
-@@ -1173,7 +1272,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
- 
-                     if (take > 0)
-                     {
+-                    long availFrames = write - read;
+-
+-                    // 帧域寻址(§4.2):环内恒为整帧,消费按帧粒度;字节落点 = (帧下标 & mask) × _bytesPerFrame
+-                    int takeFrames = (int)Math.Min(availFrames, need / _bytesPerFrame);
+-                    take = takeFrames * _bytesPerFrame;
+-
+-                    if (take > 0)
+-                    {
 -                        byte[] ring = _ring;
-+                        byte* ring = _sh->Ring;
-                         int mask = _ringMask;
-                         int off = 0;
- 
-@@ -1181,7 +1280,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
-                         {
-                             int fIdx = (int)((read + off / _bytesPerFrame) & mask);
-                             int n = Math.Min((_ringFrames - fIdx) * _bytesPerFrame, take - off);
+-                        int mask = _ringMask;
+-                        int off = 0;
+-
+-                        while (off < take)   // 环回绕:帧粒度两段拷贝(段长 = 到环尾的整帧数)
+-                        {
+-                            int fIdx = (int)((read + off / _bytesPerFrame) & mask);
+-                            int n = Math.Min((_ringFrames - fIdx) * _bytesPerFrame, take - off);
 -                            new Span<byte>(ring, fIdx * _bytesPerFrame, n).CopyTo(new Span<byte>((byte*)buffer->Data + off, n));
-+                            new Span<byte>(ring + (long)fIdx * _bytesPerFrame, n).CopyTo(new Span<byte>((byte*)buffer->Data + off, n));
-                             off += n;
-                         }
-                     }
-@@ -1190,7 +1289,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
-                 if (need > take)
-                 {
-                     new Span<byte>((byte*)buffer->Data + take, need - take).Clear();
+-                            off += n;
+-                        }
+-                    }
+-                }
+-
+-                if (need > take)
+-                {
+-                    new Span<byte>((byte*)buffer->Data + take, need - take).Clear();
 -                    Interlocked.Increment(ref _ringUnderruns);
-+                    Interlocked.Increment(ref _sh->Underruns);
-                 }
- 
-                 if (buffer->DataByteSize > (uint)need)   // 设备给的槽大于本拍帧数:声明余量清零(SDK 要求填满 ioData)
-@@ -1208,9 +1307,9 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
- 
-                 if (take > 0)
-                 {
+-                }
+-
+-                if (buffer->DataByteSize > (uint)need)   // 设备给的槽大于本拍帧数:声明余量清零(SDK 要求填满 ioData)
+-                {
+-                    new Span<byte>((byte*)buffer->Data + need, (int)(buffer->DataByteSize - (uint)need)).Clear();
+-                }
+-
+-                // 测试钩子:开播后到点,一次回调在计时窗口里睡这么久(模拟输出器件卡死,服务层单测 --apple-audio-enqueue-stuck 的等价物)
+-                if (_testEnqStall.AtS > 0 && !_testEnqStallDone && _started && t0 - _startTicks >= (long)_testEnqStall.AtS * Stopwatch.Frequency)
+-                {
+-                    _testEnqStallDone = true;
+-                    Console.Error.WriteLine($"[声] 测试钩子：输出 #{_diag.Index} 开播后第 {_testEnqStall.AtS} 秒一次拉取回调卡 {_testEnqStall.Ms} ms（模拟输出器件卡死）");
+-                    Thread.Sleep(_testEnqStall.Ms);
+-                }
+-
+-                if (take > 0)
+-                {
 -                    Volatile.Write(ref _ringRead, read + take / _bytesPerFrame);   // 消费完才发布读者指针(单写者,帧偏移);欠载零不进账目
 -                    Interlocked.Add(ref _renderedFrames, take / _bytesPerFrame);
 -                    _paceEvent.Set();   // 记账、下混、补环全在 pace 线程(#769)
-+                    Volatile.Write(ref _sh->RingRead, read + take / _bytesPerFrame);   // 消费完才发布读者指针(单写者,帧偏移);欠载零不进账目
-+                    Interlocked.Add(ref _sh->RenderedFrames, take / _bytesPerFrame);
-+                    S2APaceWake();   // 记账、下混、补环全在 pace 线程(#769)
-                 }
- 
-                 return 0;
-@@ -1219,12 +1318,12 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
-             {
-                 long dt = Stopwatch.GetTimestamp() - t0;
- 
+-                }
+-
+-                return 0;
+-            }
+-            finally
+-            {
+-                long dt = Stopwatch.GetTimestamp() - t0;
+-
 -                if (dt > Volatile.Read(ref _renderMaxTicks))   // 单次最大(判定语义是「单次卡 ≥250 ms」,对齐 :1042-1044)
-+                if (dt > Volatile.Read(ref _sh->RenderMaxTicks))   // 单次最大(判定语义是「单次卡 ≥250 ms」,对齐 :1042-1044)
-                 {
+-                {
 -                    Volatile.Write(ref _renderMaxTicks, dt);
-+                    Volatile.Write(ref _sh->RenderMaxTicks, dt);
-                 }
- 
+-                }
+-
 -                Interlocked.Decrement(ref _callbackDepth);
-+                Interlocked.Decrement(ref _sh->CallbackDepth);
-             }
-         }
- 
-@@ -1237,9 +1336,17 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+-            }
+-        }
+-
+         // S2Arm (11-02 → 拉取档): 送数线程——每轮先把手环以来回调消费的帧数喂播放信用(对应 _pump.Returned 的交还喂入点
+         //   :1242),再补环、放回。等待节拍与现有 PaceLoop 相同:头一块缓冲的余量何时被播放头越过(PlaybackCredit.TicksUntil),
+         //   每块一次唤醒(放回节拍跟墙钟,不跟回调粒度)
+@@ -1237,9 +1215,17 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
  
              while (!Volatile.Read(ref _disposed))
              {
@@ -475,7 +561,7 @@ index f0a9999bc75926dcb9ec754457e4077e251f9018..4bebbb4d95b8e15ae277448bdcf1679e
  
                  if (Volatile.Read(ref _virtual))
                  {
-@@ -1263,19 +1370,61 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -1263,19 +1249,56 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
  
                  if (ticks == long.MaxValue)
                  {
@@ -513,16 +599,11 @@ index f0a9999bc75926dcb9ec754457e4077e251f9018..4bebbb4d95b8e15ae277448bdcf1679e
 +            _underrunsLogTicks = now;
 +        }
 +
-+        // S2Arm (11-29 第二轮): 原生的长帧计数(一帧 ≥ 200 ms)变了 → 渲染器先抬预存(S2AGcDepth.Hint)。只在回调在原生时:托管回调下抬了也没用
++        // S2Arm (11-29 第二轮): 原生的长帧计数(一帧 ≥ 200 ms)变了 → 渲染器先抬预存(S2AGcDepth.Hint)
 +        private uint _stallSeq;
 +
 +        private void S2AForwardStallHint()
 +        {
-+            if (_nativeProc == 0)
-+            {
-+                return;
-+            }
-+
 +            uint seq = S2APullNative.StallSeq();
 +
 +            if (seq != _stallSeq)
@@ -540,7 +621,7 @@ index f0a9999bc75926dcb9ec754457e4077e251f9018..4bebbb4d95b8e15ae277448bdcf1679e
              long delta = rendered - _renderedAckFrames;
  
              if (delta <= 0)
-@@ -1312,7 +1461,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -1312,7 +1335,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
                  return long.MinValue;
              }
  
@@ -549,7 +630,7 @@ index f0a9999bc75926dcb9ec754457e4077e251f9018..4bebbb4d95b8e15ae277448bdcf1679e
              long written = Interlocked.Read(ref _ringSampleWritten) / _bytesPerFrame;   // 后读已入环(帧)
  
              return rendered - written;
-@@ -1323,22 +1472,22 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -1323,22 +1346,22 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
          //   「pace 卡在读客机内存」表现为持锁,TryEnter 可检测,§5.1);欠载不在此补(回调里填零,§3.4)
          private void FillRing()
          {
@@ -576,7 +657,7 @@ index f0a9999bc75926dcb9ec754457e4077e251f9018..4bebbb4d95b8e15ae277448bdcf1679e
                      long freeFrames = _ringFrames - (write - read);   // 写者读指针只取可见量(保守:宁可少写,不越未读)
  
                      if (freeFrames <= 0)
-@@ -1370,13 +1519,13 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -1370,13 +1393,13 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
                      {
                          int fIdx = (int)((write + off / _bytesPerFrame) & _ringMask);
                          int c = Math.Min((_ringFrames - fIdx) * _bytesPerFrame, bytes - off);
@@ -592,7 +673,7 @@ index f0a9999bc75926dcb9ec754457e4077e251f9018..4bebbb4d95b8e15ae277448bdcf1679e
                      Interlocked.Add(ref _ringSampleWritten, bytes);   // Interlocked:S2AQueuePastSubmitted 在别的线程读,先读已渲染后读这里
                      _diag.OnSubmit(_fill.AsSpan(0, bytes), ((write + framesWritten) - read) * _bytesPerFrame - bytes);
  
-@@ -1391,14 +1540,14 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -1391,14 +1414,14 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
          // 无设备播放中(见 _virtual):pace 读出样本、按墙钟逐块记「播完」时刻(不进环)。锁结构与 FillRing 一致
          private void FillVirtual()
          {
@@ -609,7 +690,7 @@ index f0a9999bc75926dcb9ec754457e4077e251f9018..4bebbb4d95b8e15ae277448bdcf1679e
                  {
                      return;
                  }
-@@ -1492,10 +1641,10 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -1492,10 +1515,10 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
              //   线程时丢了这把锁:与 Stop 交错会把器件在停播后重新开起来(环+排队照播,MaybeStartUnit 只开不停);
              //   与 Dispose / S2ARecover(rebuild) 交错,_unit 的检查与使用之间会被换成 nint.Zero——对已释放的 CoreAudio
              //   实例调 Start。pace 与看门狗的锁序 _lock→_writeLock 只在看门狗侧嵌套,pace 侧两把锁从不嵌套,无死锁。
@@ -622,7 +703,7 @@ index f0a9999bc75926dcb9ec754457e4077e251f9018..4bebbb4d95b8e15ae277448bdcf1679e
                  {
                      return;
                  }
-@@ -1504,7 +1653,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -1504,7 +1527,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
  
                  if (_primeMs == 0)
                  {
@@ -631,16 +712,16 @@ index f0a9999bc75926dcb9ec754457e4077e251f9018..4bebbb4d95b8e15ae277448bdcf1679e
                  }
                  else
                  {
-@@ -1519,7 +1668,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -1519,7 +1542,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
                  }
  
                  _unitRunning = true;
 -                Volatile.Write(ref _lastRenderTicks, Stopwatch.GetTimestamp()); // S2Arm: 停播看门狗从真开播起算
-+                Volatile.Write(ref _sh->LastRenderTicks, Stopwatch.GetTimestamp()); // S2Arm: 停播看门狗从真开播起算
++                Volatile.Write(ref _sh->LastRenderNs, S2APullNative.NowNs()); // S2Arm: 停播看门狗从真开播起算
                  int rc = AudioUnitInterop.AudioOutputUnitStart(_unit);
  
                  if (rc != 0)
-@@ -1651,7 +1800,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -1651,7 +1674,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
              _samples.Enqueue(buffer);
  
              // 唯一环写者是 pace 线程:补环、起播、放回都由它做(现有 QueueBuffer 直接 Pump 的差异,§3.2 单写者不变量)
@@ -649,22 +730,24 @@ index f0a9999bc75926dcb9ec754457e4077e251f9018..4bebbb4d95b8e15ae277448bdcf1679e
          }
  
          public override void Start()
-@@ -1665,7 +1814,13 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -1665,7 +1688,15 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
                  _diag.SetStarted(true);
                  _startTicks = Stopwatch.GetTimestamp();
  
 -                Volatile.Write(ref _lastRenderTicks, _startTicks); // S2Arm: 停播看门狗从开播时刻起算
-+                if (_testEnqStall.AtS > 0 && _sh->TestStallDone == 0)   // 测试钩子在原生回调里的等价物(托管回调用自己的判断)
++                long startNs = S2APullNative.NowNs();
++
++                if (_testEnqStall.AtS > 0 && _sh->TestStallDone == 0)   // 测试钩子:原生回调到点睡一次(模拟输出器件卡死)
 +                {
 +                    _sh->TestStallMs = _testEnqStall.Ms;
-+                    Volatile.Write(ref _sh->TestStallAtTicks, _startTicks + (long)_testEnqStall.AtS * Stopwatch.Frequency);
++                    Volatile.Write(ref _sh->TestStallAtNs, startNs + (long)_testEnqStall.AtS * 1_000_000_000);
 +                }
 +
-+                Volatile.Write(ref _sh->LastRenderTicks, _startTicks); // S2Arm: 停播看门狗从开播时刻起算
++                Volatile.Write(ref _sh->LastRenderNs, startNs); // S2Arm: 停播看门狗从开播时刻起算
  
                  if (Volatile.Read(ref _virtual))
                  {
-@@ -1684,7 +1839,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -1684,7 +1715,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
                      }
                  }
  
@@ -673,7 +756,7 @@ index f0a9999bc75926dcb9ec754457e4077e251f9018..4bebbb4d95b8e15ae277448bdcf1679e
              }
          }
  
-@@ -1752,7 +1907,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -1752,7 +1783,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
              }
  
              Interlocked.Add(ref _virtualSampleWritten, bytes);   // 虚拟读出计入「已提交」(见 S2ACredit):无设备期间 Take 照常放行
@@ -682,16 +765,16 @@ index f0a9999bc75926dcb9ec754457e4077e251f9018..4bebbb4d95b8e15ae277448bdcf1679e
          }
  
          // 送数线程:到点的无设备块交还(同设备回调:记播放信用、刷新回调时刻);返回下一块还要等的刻数(平移 :1087-1106)
-@@ -1772,7 +1927,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -1772,7 +1803,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
                      frames += _virtualSlot[_virtualHead];
                      _virtualHead = (_virtualHead + 1) % NumBuffers;
                      _virtualCount--;
 -                    Volatile.Write(ref _lastRenderTicks, now);
-+                    Volatile.Write(ref _sh->LastRenderTicks, now);
++                    Volatile.Write(ref _sh->LastRenderNs, S2APullNative.NowNs());
                  }
  
                  if (frames > 0)
-@@ -1849,7 +2004,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -1849,7 +1880,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
                  _virtualEnd = _virtualCount > 0 ? _virtualEnd + shift : 0;
              }
  
@@ -700,7 +783,7 @@ index f0a9999bc75926dcb9ec754457e4077e251f9018..4bebbb4d95b8e15ae277448bdcf1679e
          }
  
          // 进入无设备播放(见 _virtual):停真器件、环内样本当播完(静默序列),之后 pace 往无设备交。停不下来(泄漏路径)就不进
-@@ -1870,7 +2025,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -1870,7 +1901,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
                  {
                      try
                      {
@@ -709,7 +792,7 @@ index f0a9999bc75926dcb9ec754457e4077e251f9018..4bebbb4d95b8e15ae277448bdcf1679e
                          stopRc = AudioUnitInterop.AudioOutputUnitStop(_unit);
                          S2AWaitCallbacksQuiet();
  
-@@ -1886,7 +2041,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -1886,7 +1917,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
                      }
                      finally
                      {
@@ -718,7 +801,7 @@ index f0a9999bc75926dcb9ec754457e4077e251f9018..4bebbb4d95b8e15ae277448bdcf1679e
                          Monitor.Exit(_writeLock);
                      }
                  }
-@@ -1900,7 +2055,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -1900,7 +1931,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
  
                  _unitRunning = false;
                  _lastHealTicks = Stopwatch.GetTimestamp();
@@ -727,16 +810,24 @@ index f0a9999bc75926dcb9ec754457e4077e251f9018..4bebbb4d95b8e15ae277448bdcf1679e
                  Console.Error.WriteLine($"[声] 输出 #{_diag.Index}：{why}（在途 {inFlightFrames} 帧）→ 停输出器件、环内样本当播完，改走无设备播放" +
                      "（游戏的声音按采样率当作播完交还，没声；设备能用了再回到设备）");
              }
-@@ -1931,7 +2086,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -1931,9 +1962,14 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
                          {
                              try
                              {
 -                                Volatile.Write(ref _suspended, true);
 +                                Volatile.Write(ref _sh->Suspended, true);
                                  AudioUnitInterop.AudioOutputUnitStop(_unit);
-                                 S2AWaitCallbacksQuiet();   // Stop 后回调计数静止确认(§5.5 顺序)
+-                                S2AWaitCallbacksQuiet();   // Stop 后回调计数静止确认(§5.5 顺序)
++                                _callbacksQuiet = S2AWaitCallbacksQuiet();   // Stop 后回调计数静止确认(§5.5 顺序)
++
++                                if (!_callbacksQuiet)
++                                {
++                                    Console.Error.WriteLine($"[声] 【红】输出 #{_diag.Index}：停器件后 200 ms 在飞回调没归零（{Interlocked.Read(ref _sh->CallbackDepth)} 个），环不释放（留到进程结束，防回调读已释放的内存）");
++                                }
                                  int result = AudioUnitInterop.AudioComponentInstanceDispose(_unit);
-@@ -1941,7 +2096,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+                                 if (result != 0)
+                                     throw new InvalidOperationException($"AudioComponentInstanceDispose failed: {result}; callback handle retained");
+@@ -1941,7 +1977,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
                              }
                              finally
                              {
@@ -745,7 +836,7 @@ index f0a9999bc75926dcb9ec754457e4077e251f9018..4bebbb4d95b8e15ae277448bdcf1679e
                                  Monitor.Exit(_writeLock);
                              }
                          }
-@@ -1963,7 +2118,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -1963,7 +1999,7 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
                          }
  
                          _processor?.Dispose();   // S2Arm (#189): the explicit downmix stage goes with the unit
@@ -754,13 +845,13 @@ index f0a9999bc75926dcb9ec754457e4077e251f9018..4bebbb4d95b8e15ae277448bdcf1679e
  
                          if (underruns > 0)
                          {
-@@ -1972,11 +2127,11 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -1971,12 +2007,9 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+                         }
                      }
  
-                     // 器件销毁 + 回调计数静止之后才 Free(Synchronous disposal completes callbacks before their
+-                    // 器件销毁 + 回调计数静止之后才 Free(Synchronous disposal completes callbacks before their
 -                    //   handle is released 的类比推断,§5.5/§8;_suspended 兜底迟到回调)
-+                    //   handle is released 的类比推断,§5.5/§8;_sh->Suspended 兜底迟到回调)
-                     if (_gcHandle.IsAllocated && !leaked) _gcHandle.Free();
+-                    if (_gcHandle.IsAllocated && !leaked) _gcHandle.Free();
                      _diag.Dispose();
                      Volatile.Write(ref _disposed, true);
 -                    _paceEvent.Set();
@@ -768,12 +859,12 @@ index f0a9999bc75926dcb9ec754457e4077e251f9018..4bebbb4d95b8e15ae277448bdcf1679e
                  }
  
                  // S2Arm (11-19): wait for the pace thread to leave before returning(平移 :1641-1655)
-@@ -1988,6 +2143,11 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
+@@ -1988,6 +2021,11 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
                  else
                  {
                      _driver.Unregister(this);
 +
-+                    if (_unit == nint.Zero)   // 器件已销毁、pace 已退:没有人再读写环(器件卡死泄漏路径不还)
++                    if (_unit == nint.Zero && _callbacksQuiet)   // 器件已销毁、在飞回调归零、pace 已退:没有人再读写环(泄漏 / 没归零的路径不还)
 +                    {
 +                        S2AFreeRings();
 +                    }
@@ -814,10 +905,10 @@ index a6527fd767375c045a93f891a16765ea97a21cf8..6eef1294390ede8fbb65e5040dbe06f9
                      S2AOutputDiag d = Volatile.Read(ref _all[i]);
 diff --git a/src/Ryujinx.Audio.Backends.Apple/S2APullShared.cs b/src/Ryujinx.Audio.Backends.Apple/S2APullShared.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..04f66a640f663c1ec5360e9fe6b215cb1a835f9f
+index 0000000000000000000000000000000000000000..f20bc41e4407048214d4354a7673bcd295612a45
 --- /dev/null
 +++ b/src/Ryujinx.Audio.Backends.Apple/S2APullShared.cs
-@@ -0,0 +1,173 @@
+@@ -0,0 +1,79 @@
 +using System;
 +using System.Diagnostics;
 +using System.Runtime.InteropServices;
@@ -837,10 +928,10 @@ index 0000000000000000000000000000000000000000..04f66a640f663c1ec5360e9fe6b215cb
 +        [FieldOffset(8)] public long RingRead;
 +        [FieldOffset(16)] public long RingWrite;
 +        [FieldOffset(24)] public long RenderedFrames;
-+        [FieldOffset(32)] public long LastRenderTicks;   // Stopwatch 刻度（苹果系统上 = CLOCK_UPTIME_RAW 纳秒，见 ClockMatches）
-+        [FieldOffset(40)] public long RenderMaxTicks;
++        [FieldOffset(32)] public long LastRenderNs;      // 原生时钟 s2a_aout_now_ns（CLOCK_UPTIME_RAW 纳秒）：两边都用它，不跟 Stopwatch 比
++        [FieldOffset(40)] public long RenderMaxNs;
 +        [FieldOffset(48)] public long CallbackDepth;
-+        [FieldOffset(56)] public long TestStallAtTicks;
++        [FieldOffset(56)] public long TestStallAtNs;
 +        [FieldOffset(64)] public int RingMask;
 +        [FieldOffset(68)] public int RingFrames;
 +        [FieldOffset(72)] public int BytesPerFrame;
@@ -865,130 +956,36 @@ index 0000000000000000000000000000000000000000..04f66a640f663c1ec5360e9fe6b215cb
 +        [DllImport("s2a_native")] private static extern void s2a_aout_mlock(void* p, nuint n);
 +        [DllImport("s2a_native")] private static extern void s2a_aout_munlock(void* p, nuint n);
 +
-+        // S2A_AUDIO_NATIVE_CB=0：退回托管回调（A/B 诊断用；缺省开）
-+        private static readonly bool _wanted = Environment.GetEnvironmentVariable("S2A_AUDIO_NATIVE_CB") != "0";
-+        private static int _state;   // 0 没试过、1 可用、-1 不可用
-+        private static string _why = "";
-+
-+        public static string Why => _why;
-+
-+        // 原生回调可用：导出在、两边时钟同源（只查一次，全进程共用）；本会话的叫醒信号量每次都建（已建过的照用）
-+        public static nint RenderProc(S2APullShared* probe)
++        // 原生回调入口 + 本会话的叫醒信号量（已建过的照用）。原生回调是唯一实现：导出取不到属于构建错误（宿主 DirectPInvoke 静态链，
++        //   缺符号链接期就报），这里不退路；信号量建不起来抛异常，驱动照常按建会话失败处理
++        public static nint RenderProc(S2APullShared* s)
 +        {
-+            if (Volatile.Read(ref _state) < 0)
++            nint proc = s2a_aout_render_proc();
++
++            if (proc == 0 || s2a_aout_shared_open(s) == 0)
 +            {
-+                return 0;
++                throw new InvalidOperationException("原生拉取回调：取不到回调入口或叫醒信号量");
 +            }
 +
-+            try
-+            {
-+                if (Volatile.Read(ref _state) == 0)
-+                {
-+                    if (!_wanted)
-+                    {
-+                        Fail("S2A_AUDIO_NATIVE_CB=0");
-+
-+                        return 0;
-+                    }
-+
-+                    if (!ClockMatches())
-+                    {
-+                        Fail($"时钟不同源（Stopwatch 频率 {Stopwatch.Frequency}）");
-+
-+                        return 0;
-+                    }
-+                }
-+
-+                nint proc = s2a_aout_render_proc();
-+
-+                if (proc == 0 || s2a_aout_shared_open(probe) == 0)
-+                {
-+                    Fail("原生层没给回调 / 信号量");
-+
-+                    return 0;
-+                }
-+
-+                Volatile.Write(ref _state, 1);
-+
-+                return proc;
-+            }
-+            catch (Exception e) when (e is DllNotFoundException || e is EntryPointNotFoundException)
-+            {
-+                Fail($"原生层没有这些导出（{e.GetType().Name}）");
-+
-+                return 0;
-+            }
++            return proc;
 +        }
 +
-+        private static void Fail(string why)
-+        {
-+            _why = why;
-+            Volatile.Write(ref _state, -1);
-+        }
++        // 写进共享结构的时刻一律用原生时钟（与回调同一个 CLOCK_UPTIME_RAW），不跟 Stopwatch 比
++        public static long NowNs() => s2a_aout_now_ns();
 +
-+        // Stopwatch 与原生 CLOCK_UPTIME_RAW 纳秒同源（停播看门狗拿回调写的时刻跟托管的 now 相减）
-+        private static bool ClockMatches()
-+        {
-+            if (Stopwatch.Frequency != 1_000_000_000)
-+            {
-+                return false;
-+            }
-+
-+            long a = Stopwatch.GetTimestamp(), n = s2a_aout_now_ns(), b = Stopwatch.GetTimestamp();
-+
-+            return n >= a - 1_000_000 && n <= b + 1_000_000;
-+        }
-+
-+        public static void Close(S2APullShared* s)
-+        {
-+            if (Volatile.Read(ref _state) > 0)
-+            {
-+                s2a_aout_shared_close(s);
-+            }
-+        }
++        public static void Close(S2APullShared* s) => s2a_aout_shared_close(s);
 +
 +        public static bool Wait(S2APullShared* s, int ms) => s2a_aout_wait(s, ms) != 0;
 +
 +        public static void Wake(S2APullShared* s) => s2a_aout_wake(s);
 +
-+        // 环页锁 / 解锁（runtime/src/aout_pull.c）：原生层没有导出就不锁
-+        private static bool _noLock;
++        // 环页锁 / 解锁（runtime/src/aout_pull.c；锁失败照用）
++        public static void Lock(byte* p, long bytes) => s2a_aout_mlock(p, (nuint)bytes);
 +
-+        public static void Lock(byte* p, long bytes)
-+        {
-+            if (_noLock) return;
-+            try { s2a_aout_mlock(p, (nuint)bytes); }
-+            catch (Exception e) when (e is DllNotFoundException || e is EntryPointNotFoundException) { _noLock = true; }
-+        }
++        public static void Unlock(byte* p, long bytes) => s2a_aout_munlock(p, (nuint)bytes);
 +
-+        public static void Unlock(byte* p, long bytes)
-+        {
-+            if (_noLock) return;
-+            try { s2a_aout_munlock(p, (nuint)bytes); }
-+            catch (Exception e) when (e is DllNotFoundException || e is EntryPointNotFoundException) { _noLock = true; }
-+        }
-+
-+        // 长帧计数（runtime/src/aout_pull.c）：原生层旧、没有这个导出就一直 0（不预抬，别的照常）
-+        private static bool _noStallSeq;
-+
-+        public static uint StallSeq()
-+        {
-+            if (_noStallSeq)
-+            {
-+                return 0;
-+            }
-+
-+            try
-+            {
-+                return s2a_aout_stall_seq();
-+            }
-+            catch (EntryPointNotFoundException)
-+            {
-+                _noStallSeq = true;
-+
-+                return 0;
-+            }
-+        }
++        // 长帧计数（runtime/src/aout_pull.c：一帧 ≥ 200 ms 记一笔）
++        public static uint StallSeq() => s2a_aout_stall_seq();
 +    }
 +}
 diff --git a/src/Ryujinx.Audio/Backends/CompatLayer/CompatLayerHardwareDeviceSession.cs b/src/Ryujinx.Audio/Backends/CompatLayer/CompatLayerHardwareDeviceSession.cs
@@ -1084,10 +1081,10 @@ index b04698f9ab2832d53f0fcbe6e56d7e35cf374f3c..23b0cd2261f6b36b27e7ae61734f9958
          {
 diff --git a/src/Ryujinx.Audio/Renderer/Dsp/S2AGcDepth.cs b/src/Ryujinx.Audio/Renderer/Dsp/S2AGcDepth.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..20549afcff00d0f5fb244f1308b9aa4855d25c7d
+index 0000000000000000000000000000000000000000..50c7d4562b6c43fe3578db43fdd8422f79d5025f
 --- /dev/null
 +++ b/src/Ryujinx.Audio/Renderer/Dsp/S2AGcDepth.cs
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,122 @@
 +using System;
 +using System.Threading;
 +
@@ -1107,8 +1104,8 @@ index 0000000000000000000000000000000000000000..20549afcff00d0f5fb244f1308b9aa48
 +    /// <summary>
 +    /// S2Arm (11-29 爆音根因): the render loop's depth floor follows the GC pauses it has just lived through.
 +    /// The render thread is managed, so every GC pause freezes it; the output (native callback) keeps playing what is
-+    /// buffered, so the buffer must outlast the pause. A pause of P raises the target to P × 1.25 + 10 ms (capped,
-+    /// S2A_AUDIO_GC_DEPTH_MAX_MS, default 150 ms, 0 = off); the extra depth is built up at 1.25 × real time (no burst of
++    /// buffered, so the buffer must outlast the pause. A pause of P raises the target to P × 1.25 + 10 ms (capped at
++    /// 150 ms); the extra depth is built up at 1.25 × real time (no burst of
 +    /// renders), held 60 s after the last pause that came close to it, then let down by 2 ms per second.
 +    /// A long frame (≥ 200 ms, scene load / shader compile burst, <see cref="Hint"/>) raises the target to the cap before any pause:
 +    /// the first long GC pause of such a burst came right after it (11-29 round 2: 152.86 ms, the only gap of the run).
@@ -1118,7 +1115,7 @@ index 0000000000000000000000000000000000000000..20549afcff00d0f5fb244f1308b9aa48
 +    /// </summary>
 +    public static class S2AGcDepth
 +    {
-+        public static readonly long CapMs = ParseCap(Environment.GetEnvironmentVariable("S2A_AUDIO_GC_DEPTH_MAX_MS"));
++        public const long CapMs = 150;
 +        public const long MarginMs = 10;
 +        public const long HoldMs = 60_000;
 +        public const long DecayMsPerSecond = 2;
@@ -1128,8 +1125,6 @@ index 0000000000000000000000000000000000000000..20549afcff00d0f5fb244f1308b9aa48
 +        public static long Hints;
 +        public static long MaxPauseUs;
 +        public static long CurrentMs;
-+
-+        private static long ParseCap(string v) => long.TryParse(v, out long ms) && ms >= 0 ? Math.Min(ms, 1000) : 150;
 +
 +        public static long CapFrames(int sampleRate) => CapMs * sampleRate / 1000;
 +

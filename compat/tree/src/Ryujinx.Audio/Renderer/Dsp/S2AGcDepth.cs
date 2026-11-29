@@ -17,8 +17,8 @@ namespace Ryujinx.Audio.Renderer.Dsp
     /// <summary>
     /// S2Arm (11-29 爆音根因): the render loop's depth floor follows the GC pauses it has just lived through.
     /// The render thread is managed, so every GC pause freezes it; the output (native callback) keeps playing what is
-    /// buffered, so the buffer must outlast the pause. A pause of P raises the target to P × 1.25 + 10 ms (capped,
-    /// S2A_AUDIO_GC_DEPTH_MAX_MS, default 150 ms, 0 = off); the extra depth is built up at 1.25 × real time (no burst of
+    /// buffered, so the buffer must outlast the pause. A pause of P raises the target to P × 1.25 + 10 ms (capped at
+    /// 150 ms); the extra depth is built up at 1.25 × real time (no burst of
     /// renders), held 60 s after the last pause that came close to it, then let down by 2 ms per second.
     /// A long frame (≥ 200 ms, scene load / shader compile burst, <see cref="Hint"/>) raises the target to the cap before any pause:
     /// the first long GC pause of such a burst came right after it (11-29 round 2: 152.86 ms, the only gap of the run).
@@ -28,7 +28,7 @@ namespace Ryujinx.Audio.Renderer.Dsp
     /// </summary>
     public static class S2AGcDepth
     {
-        public static readonly long CapMs = ParseCap(Environment.GetEnvironmentVariable("S2A_AUDIO_GC_DEPTH_MAX_MS"));
+        public const long CapMs = 150;
         public const long MarginMs = 10;
         public const long HoldMs = 60_000;
         public const long DecayMsPerSecond = 2;
@@ -38,8 +38,6 @@ namespace Ryujinx.Audio.Renderer.Dsp
         public static long Hints;
         public static long MaxPauseUs;
         public static long CurrentMs;
-
-        private static long ParseCap(string v) => long.TryParse(v, out long ms) && ms >= 0 ? Math.Min(ms, 1000) : 150;
 
         public static long CapFrames(int sampleRate) => CapMs * sampleRate / 1000;
 

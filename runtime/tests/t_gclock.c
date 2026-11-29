@@ -1,9 +1,10 @@
 // 托管堆锁页单测（runtime/src/gclock.c，11-29 爆音根因）。用一块自己保留的区间仿 GC：开局整块不可访问，提交 = mprotect 成可读写，归还 = mmap 覆盖成不可访问。期望按规则手写：
 //   ① 只锁可读写的段，不可访问的不锁（不替 GC 提交内存）；② 已锁的再走一遍不重复锁、读数不变；③ 归还（mmap 覆盖）后锁自动没了、读数跟着降；
-//   ④ 到上限的段跳过不锁、记进「没锁」；⑤ 区间外的可读写映射不碰
+//   ④ 到上限的段跳过不锁、记进「没锁」；⑤ 区间外的可读写映射不碰；⑥ GC 的 reset（MADV_FREE）对锁住的页：仍常驻、仍锁
 #include <mach/mach.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #include <sys/mman.h>
 
 typedef struct s2a_gclock { uint64_t lo, hi, cap, locked, skipped; int fails, err; } s2a_gclock;
@@ -45,6 +46,16 @@ int main(void) {
     g.cap = 4 * MB;
     got = s2a_gclock_pass(&g);
     CHECK(got == 2 * MB && g.skipped == 6 * MB && wired(base + 40 * MB) == 0, "④ 上限 4 MB：已锁 %llu MB、没锁 %llu MB", (unsigned long long)(got / MB), (unsigned long long)(g.skipped / MB));
+
+    // ⑥ GC 的 reset（madvise MADV_FREE）对锁住的页：调用成功，但页仍常驻、仍锁（不还给系统；要等 decommit 解锁）
+    {
+        size_t n = 4 * MB; uint8_t *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+        memset(p, 1, n); mlock(p, n);
+        int rc = madvise(p, n, MADV_FREE);
+        char v[512]; int res = 0; mincore(p, n, v); for (size_t k = 0; k < n / 16384; k++) res += (v[k] & MINCORE_INCORE) != 0;
+        CHECK(rc == 0 && wired(p) > 0 && res == (int)(n / 16384), "⑥ reset 后：rc %d、锁计数 %u、常驻 %d / %d 页", rc, wired(p), res, (int)(n / 16384));
+        munmap(p, n);
+    }
 
     printf("%s t_gclock：%d 处不符\n", bad ? "✗" : "✓", bad);
     return bad != 0;

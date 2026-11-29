@@ -22,7 +22,7 @@ typedef struct s2a_aout_shared {
     int64_t ring_write;         // 16 单调递增帧偏移；唯一写者 = pace 线程
     int64_t rendered_frames;    // 24 回调消费的环帧数（欠载补的零不进账）
     int64_t last_render_ns;     // 32 最近一次回调进入的时刻（停播看门狗）
-    int64_t render_max_ns;      // 40 单次回调耗时最大值（看门狗取走清零）
+    int64_t render_max_ns;      // 40 单次回调耗时最大值（近似值：先读后写、不是原子取大，只作诊断；看门狗取走清零）
     int64_t callback_depth;     // 48 在飞回调数（停器件后等它归零）
     int64_t test_stall_at_ns;   // 56 测试钩子 S2A_AUDIO_TEST_ENQ_STALL_AT：到这个时刻一次回调睡 test_stall_ms（0 = 关）
     int32_t ring_mask;          // 64

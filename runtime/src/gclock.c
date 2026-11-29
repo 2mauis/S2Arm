@@ -4,8 +4,10 @@
 //   GC 停顿期间声音渲染、游戏的服务调用全停，停多久就卡多久。
 // 做法：托管堆整个保留区间 [g_lowest_address, g_highest_address)（NativeAOT 写屏障用的两个全局；本宿主带 GC 硬上限，开局一次保留、之后不变）
 //   里，GC 已提交（可读写）的段每秒 mlock 一遍（已锁的跳过，按 vm_region 的 user_wired_count 看）。托管堆已提交一般 50–150 MB，
-//   锁住的页不进压缩区，回收时不再缺页读盘。GC 归还内存（mmap 覆盖成不可访问）时锁自动解除，下次提交的新段下一秒再锁。
-//   上限 S2A_GC_LOCK_MAX_MB（缺省 1024 MB，只锁到这么多）；S2A_GC_LOCK=0 关。锁失败（系统锁页上限等）照常玩、只打一行，不拦。
+//   锁住的页不进压缩区，回收时不再缺页读盘。GC 归还内存（decommit：mmap 覆盖成不可访问）时锁自动解除，下次提交的新段下一秒再锁。
+//   GC 对已提交但空闲的页做 reset（本运行时 VirtualReset = madvise(MADV_FREE)）：锁住的页 reset 后不会还给系统（实测仍常驻、仍锁，
+//   t_gclock ⑥），要等 decommit；所以锁住的常驻 ≤ 已提交，上限 1024 MB。
+//   上限 1024 MB（只锁到这么多）。锁失败（系统锁页上限等）照常玩、只打一行，不拦。
 //   只在 Mac：iPhone 的锁页算进 jetsam 额度，那边不锁。
 #include "native.h"
 #if defined(__APPLE__)
@@ -20,6 +22,8 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
+
+#define S2A_GC_LOCK_CAP_MB 1024   // 锁页上限：托管堆已提交一般 50–150 MB，留足余量
 
 typedef struct s2a_gclock {
     uint64_t lo, hi, cap;   // 区间、锁的上限（字节）
@@ -58,14 +62,15 @@ extern uint8_t *g_highest_address __attribute__((weak_import));
 static void *gclock_thread(void *arg) {
     s2a_thread_name("s2a-gc-lock");
     s2a_gclock g = *(s2a_gclock *)arg; free(arg);
-    uint64_t shown = 0; int shown_err = 0, first = 1;
+    uint64_t shown = 0; int shown_err = 0, first = 1, pass = 0;
     for (;;) {
         uint8_t *lo = __atomic_load_n(&g_lowest_address, __ATOMIC_ACQUIRE), *hi = __atomic_load_n(&g_highest_address, __ATOMIC_ACQUIRE);
         if (lo && hi > lo) {
             g.lo = (uint64_t)lo; g.hi = (uint64_t)hi;
             s2a_gclock_pass(&g);
             uint64_t d = g.locked > shown ? g.locked - shown : shown - g.locked;
-            if (first || d >= (64ull << 20) || (g.fails && g.err != shown_err) || (g.skipped && first)) {
+            // 每 30 秒一行（与 [S2A 内存] 的「已提交」同节拍，好对齐成两条曲线），中间变化 ≥ 64 MB 或锁失败也打
+            if (first || ++pass % 30 == 0 || d >= (64ull << 20) || (g.fails && g.err != shown_err)) {
                 LOG("托管堆锁页：区间 %#llx +%llu MB，已锁 %llu MB%s%s%s", (unsigned long long)g.lo, (unsigned long long)((g.hi - g.lo) >> 20), (unsigned long long)(g.locked >> 20),
                     g.skipped ? "（到上限，其余没锁）" : "", g.fails ? "；【黄】有段锁不上：" : "", g.fails ? strerror(g.err) : "");
                 shown = g.locked; shown_err = g.fails ? g.err : shown_err; first = 0;
@@ -78,12 +83,9 @@ static void *gclock_thread(void *arg) {
 
 // 起局时 C# 运行时初始化之后调一次（host_main.c，GC 已保留好区间）
 void s2a_gc_lock_start(void) {
-    const char *e = getenv("S2A_GC_LOCK");
-    if (e && *e == '0') { LOG("托管堆锁页：关（S2A_GC_LOCK=0）"); return; }
     if (!&g_lowest_address || !&g_highest_address) { LOG("托管堆锁页：不锁（运行时没给托管堆区间）"); return; }
-    const char *m = getenv("S2A_GC_LOCK_MAX_MB"); long mb = m && *m ? strtol(m, NULL, 10) : 1024;
     s2a_gclock *g = calloc(1, sizeof *g); if (!g) return;
-    g->cap = (uint64_t)(mb > 0 ? mb : 1024) << 20;
+    g->cap = (uint64_t)S2A_GC_LOCK_CAP_MB << 20;
     pthread_t t; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
     if (pthread_create(&t, &at, gclock_thread, g) != 0) { free(g); LOG("【黄】托管堆锁页：起不了线程，不锁"); }
     pthread_attr_destroy(&at);

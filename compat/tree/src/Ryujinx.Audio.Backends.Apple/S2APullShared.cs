@@ -17,10 +17,10 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
         [FieldOffset(8)] public long RingRead;
         [FieldOffset(16)] public long RingWrite;
         [FieldOffset(24)] public long RenderedFrames;
-        [FieldOffset(32)] public long LastRenderTicks;   // Stopwatch 刻度（苹果系统上 = CLOCK_UPTIME_RAW 纳秒，见 ClockMatches）
-        [FieldOffset(40)] public long RenderMaxTicks;
+        [FieldOffset(32)] public long LastRenderNs;      // 原生时钟 s2a_aout_now_ns（CLOCK_UPTIME_RAW 纳秒）：两边都用它，不跟 Stopwatch 比
+        [FieldOffset(40)] public long RenderMaxNs;
         [FieldOffset(48)] public long CallbackDepth;
-        [FieldOffset(56)] public long TestStallAtTicks;
+        [FieldOffset(56)] public long TestStallAtNs;
         [FieldOffset(64)] public int RingMask;
         [FieldOffset(68)] public int RingFrames;
         [FieldOffset(72)] public int BytesPerFrame;
@@ -45,129 +45,35 @@ namespace Ryujinx.Audio.Backends.Apple   // 平台例外：Apple 后端平台实
         [DllImport("s2a_native")] private static extern void s2a_aout_mlock(void* p, nuint n);
         [DllImport("s2a_native")] private static extern void s2a_aout_munlock(void* p, nuint n);
 
-        // S2A_AUDIO_NATIVE_CB=0：退回托管回调（A/B 诊断用；缺省开）
-        private static readonly bool _wanted = Environment.GetEnvironmentVariable("S2A_AUDIO_NATIVE_CB") != "0";
-        private static int _state;   // 0 没试过、1 可用、-1 不可用
-        private static string _why = "";
-
-        public static string Why => _why;
-
-        // 原生回调可用：导出在、两边时钟同源（只查一次，全进程共用）；本会话的叫醒信号量每次都建（已建过的照用）
-        public static nint RenderProc(S2APullShared* probe)
+        // 原生回调入口 + 本会话的叫醒信号量（已建过的照用）。原生回调是唯一实现：导出取不到属于构建错误（宿主 DirectPInvoke 静态链，
+        //   缺符号链接期就报），这里不退路；信号量建不起来抛异常，驱动照常按建会话失败处理
+        public static nint RenderProc(S2APullShared* s)
         {
-            if (Volatile.Read(ref _state) < 0)
+            nint proc = s2a_aout_render_proc();
+
+            if (proc == 0 || s2a_aout_shared_open(s) == 0)
             {
-                return 0;
+                throw new InvalidOperationException("原生拉取回调：取不到回调入口或叫醒信号量");
             }
 
-            try
-            {
-                if (Volatile.Read(ref _state) == 0)
-                {
-                    if (!_wanted)
-                    {
-                        Fail("S2A_AUDIO_NATIVE_CB=0");
-
-                        return 0;
-                    }
-
-                    if (!ClockMatches())
-                    {
-                        Fail($"时钟不同源（Stopwatch 频率 {Stopwatch.Frequency}）");
-
-                        return 0;
-                    }
-                }
-
-                nint proc = s2a_aout_render_proc();
-
-                if (proc == 0 || s2a_aout_shared_open(probe) == 0)
-                {
-                    Fail("原生层没给回调 / 信号量");
-
-                    return 0;
-                }
-
-                Volatile.Write(ref _state, 1);
-
-                return proc;
-            }
-            catch (Exception e) when (e is DllNotFoundException || e is EntryPointNotFoundException)
-            {
-                Fail($"原生层没有这些导出（{e.GetType().Name}）");
-
-                return 0;
-            }
+            return proc;
         }
 
-        private static void Fail(string why)
-        {
-            _why = why;
-            Volatile.Write(ref _state, -1);
-        }
+        // 写进共享结构的时刻一律用原生时钟（与回调同一个 CLOCK_UPTIME_RAW），不跟 Stopwatch 比
+        public static long NowNs() => s2a_aout_now_ns();
 
-        // Stopwatch 与原生 CLOCK_UPTIME_RAW 纳秒同源（停播看门狗拿回调写的时刻跟托管的 now 相减）
-        private static bool ClockMatches()
-        {
-            if (Stopwatch.Frequency != 1_000_000_000)
-            {
-                return false;
-            }
-
-            long a = Stopwatch.GetTimestamp(), n = s2a_aout_now_ns(), b = Stopwatch.GetTimestamp();
-
-            return n >= a - 1_000_000 && n <= b + 1_000_000;
-        }
-
-        public static void Close(S2APullShared* s)
-        {
-            if (Volatile.Read(ref _state) > 0)
-            {
-                s2a_aout_shared_close(s);
-            }
-        }
+        public static void Close(S2APullShared* s) => s2a_aout_shared_close(s);
 
         public static bool Wait(S2APullShared* s, int ms) => s2a_aout_wait(s, ms) != 0;
 
         public static void Wake(S2APullShared* s) => s2a_aout_wake(s);
 
-        // 环页锁 / 解锁（runtime/src/aout_pull.c）：原生层没有导出就不锁
-        private static bool _noLock;
+        // 环页锁 / 解锁（runtime/src/aout_pull.c；锁失败照用）
+        public static void Lock(byte* p, long bytes) => s2a_aout_mlock(p, (nuint)bytes);
 
-        public static void Lock(byte* p, long bytes)
-        {
-            if (_noLock) return;
-            try { s2a_aout_mlock(p, (nuint)bytes); }
-            catch (Exception e) when (e is DllNotFoundException || e is EntryPointNotFoundException) { _noLock = true; }
-        }
+        public static void Unlock(byte* p, long bytes) => s2a_aout_munlock(p, (nuint)bytes);
 
-        public static void Unlock(byte* p, long bytes)
-        {
-            if (_noLock) return;
-            try { s2a_aout_munlock(p, (nuint)bytes); }
-            catch (Exception e) when (e is DllNotFoundException || e is EntryPointNotFoundException) { _noLock = true; }
-        }
-
-        // 长帧计数（runtime/src/aout_pull.c）：原生层旧、没有这个导出就一直 0（不预抬，别的照常）
-        private static bool _noStallSeq;
-
-        public static uint StallSeq()
-        {
-            if (_noStallSeq)
-            {
-                return 0;
-            }
-
-            try
-            {
-                return s2a_aout_stall_seq();
-            }
-            catch (EntryPointNotFoundException)
-            {
-                _noStallSeq = true;
-
-                return 0;
-            }
-        }
+        // 长帧计数（runtime/src/aout_pull.c：一帧 ≥ 200 ms 记一笔）
+        public static uint StallSeq() => s2a_aout_stall_seq();
     }
 }

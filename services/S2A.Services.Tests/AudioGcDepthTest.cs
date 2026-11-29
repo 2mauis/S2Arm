@@ -19,7 +19,7 @@ namespace S2A.Services.Tests
     // ④ 之后 59 秒没有停顿：仍 60 ms；过了 60 秒每秒降 2 ms：再 10 秒 → 40 ms，再 20 秒 → 0
     // ⑤ 续期：第 59 秒来一次 30 ms 停顿（目标 47.5 ms ≥ 现目标一半）→ 不往下放，从这次起再保持 60 秒
     // ⑥ 太小的停顿不续期：5 ms（16.25 ms < 60 的一半）→ 到点照降
-    // ⑦ 上限 0（S2A_AUDIO_GC_DEPTH_MAX_MS=0 = 关）：停顿多大都 0
+    // ⑦ 上限 0（Step 的内部重载，单测验关闭语义）：停顿多大都 0
     // ⑧ 环留出加深余量（加深叠在水位上）：环 ≥ 水位（IO + IO/4 + 1024，至少 2048）+ 上限 7200 帧 + 一个 IO 周期（至少 512），取 2 的幂：
 //    IO 0 / 512 → 9760 → 16384，IO 4096 → 17440 → 32768，IO 5120 → 19744 → 32768；且不小于原派生
 // ⑩ 长帧预抬（第二轮）：没有停顿、长帧计数变一次 → 目标直接到上限 150 ms，照 1.25 倍实时往上爬（120 拍 = 600 ms 到顶）；
@@ -100,19 +100,12 @@ namespace S2A.Services.Tests
             for (int i = 0; i < 200; i++) r = Step(0);
             Row("⑦ 上限 0", "0 ms", $"{r} ms", r == 0);
 
-            // ⑧ 环余量（缺省上限 150 ms = 7200 帧；本测试进程不设 S2A_AUDIO_GC_DEPTH_MAX_MS）
-            if (S2AGcDepth.CapMs == 150)
+            // ⑧ 环余量（上限 150 ms = 7200 帧）
+            foreach ((int io, int want) in new[] { (0, 16384), (512, 16384), (4096, 32768), (5120, 32768) })
             {
-                foreach ((int io, int want) in new[] { (0, 16384), (512, 16384), (4096, 32768), (5120, 32768) })
-                {
-                    int ring = ApplePullHardwareDeviceSession.S2ARingFramesWithGcHeadroom(io);
-                    Row($"⑧ IO {io}", $"环 {want} 帧（≥ 原派生 {ApplePullHardwareDeviceSession.S2ADeriveRingFrames(io)}）", $"{ring} 帧",
-                        ring == want && ring >= ApplePullHardwareDeviceSession.S2ADeriveRingFrames(io));
-                }
-            }
-            else
-            {
-                Row("⑧ 环余量", "缺省上限 150 ms", $"本进程上限 {S2AGcDepth.CapMs} ms（设了环境变量，跳过）", true);
+                int ring = ApplePullHardwareDeviceSession.S2ARingFramesWithGcHeadroom(io);
+                Row($"⑧ IO {io}", $"环 {want} 帧（≥ 原派生 {ApplePullHardwareDeviceSession.S2ADeriveRingFrames(io)}）", $"{ring} 帧",
+                    ring == want && ring >= ApplePullHardwareDeviceSession.S2ADeriveRingFrames(io));
             }
 
             // ⑩ 长帧预抬
