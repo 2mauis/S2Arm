@@ -323,6 +323,102 @@ def companion(base, dirpath, dirs, roots):
 
 HAMLET = re.compile(r'^cheats/(01[0-9A-Fa-f]{14})\.json$')   # 金手指汇总库：每款一份 JSON，键 = 构建号前 16 位，值 = {条目名: 整段代码}
 
+# nxnative（seedds/nxnative，MIT）：单款原生移植档案 dm/games/<程序号>/patches.py 的 CUTS = {主程序构建号: [(映像偏移, 原字节, 新字节, 说明), …]}
+#   （11-28 维护者「他们已经实测好用的咱们直接用」）。它没有补丁文件，这里静态解析 CUTS（ast.literal_eval，不执行对方代码），每款每个构建号
+#   生成一份 pchtxt（@nsobid 精确到构建号，偏移带 offset_shift 0x100 = 映像偏移，行尾注释记它核对用的原字节），按内容定编号：同输入同输出。
+#   只收 CUTS（按构建号登记的原位改字）；MATCH_*（对方的函数指纹）、FRAME_STEP / STUBS（调对方宿主状态页的桩）在我们这边换不过来，不收。
+#   按说明分类：缩小游戏地址空间预留的（60 GB → 4 GB 一类）绕的是平台单块预留上限，属通用层，不按款收；帧率类 cat = fps；其余（游戏缺陷修复）cat = other，缺省关。
+NXNATIVE = 'seedds/nxnative'
+NXN_PY = re.compile(r'^dm/games/(01[0-9A-Fa-f]{14})/patches\.py$')
+NXN_ADDR = re.compile(r'address (?:region|space)|AllocateAddressRegion|arena|node pool|slot pool|stack region|GMalloc|\bGB\b', re.I)
+NXN_FPS = re.compile(r'\bfps\b|frame (?:limiter|step|interval|update)|present interval|interval controller|candidate interval|step-down|stepping down|'
+                     r'per-render-mode|render thread (?:forced interval|wait)|dynamic resolution|vsync', re.I)
+# 不引入（永久，自动同步同样跳过）：放行在线账号验证的改字——绕开账号验证不是兼容修复（维护者 11-27 定、11-28 重申）。
+#   按说明认这一类（NXN_AUTH），另把已知的款按程序号钉住（0100726014352000：两条改字放行「30 天内登录过服务器」的要求）
+NXN_AUTH = re.compile(r'offline allowed|authenticat|last online|online (?:check|login)|account verif', re.I)
+NXN_EXCLUDE = {'0100726014352000': '放行在线账号验证（30 天内登录过服务器的要求）'}
+
+
+
+def nxn_alternates(rows):
+    """→ (发布的行, 备选不发布的 nxnative 行)。同一构建号库里已有别的上游的帧率补丁（或我方已有修补表）时，nxnative 生成的帧率条目是「备选，不发布」：
+    同一款游戏并排两个 60 帧补丁玩家看不懂该选哪个（维护者 11-20「只留一种方案」）；玩家已用、已验过的那份不替换，
+    要换须先在我方宿主上实测更好、再换且只留一份（届时改这里）。按构建号前 16 位比（FPSLocker 文件名只有 16 位）"""
+    have = {b[:16].upper() for r in rows if r['repo'] != NXNATIVE and r['cat'] == 'fps' for b in r['bids']}
+    # 修复类同理：我方已有这个构建号的修补表（runtime/fix/<构建号前 16 位>.tsv，缺省就打）时，库里再给一个缺省关的同类选项是重复
+    fixed = lambda b: os.path.isfile(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'runtime', 'fix', b[:16].lower() + '.tsv'))
+    alt = [r for r in rows if r['repo'] == NXNATIVE and ((r['cat'] == 'fps' and any(b[:16].upper() in have for b in r['bids']))
+                                                      or (r['cat'] == 'other' and any(fixed(b) for b in r['bids'])))]
+    ids = {id(r) for r in alt}
+    if alt:
+        print(f'nxnative：同构建号已有别的上游帧率补丁 / 我方修补表、备选不发布 {len(alt)} 份：' + '，'.join(f"{r['gids'][0]}@{r['bids'][0][:8]}" for r in alt), file=sys.stderr)
+    return [r for r in rows if id(r) not in ids], alt
+
+def nxn_cuts(src):
+    """patches.py 源码 → {构建号: [(偏移, 原字节 hex, 新字节 hex, 说明)]}；CUTS 不是字面量或行形不对的整组跳过（不猜）；源码语法错或 CUTS 不是字面量 → None"""
+    import ast
+    out = {}
+    try:
+        body = ast.parse(src).body
+    except (SyntaxError, ValueError):   # 上游一份坏了不拖垮整库：这款不收，调用方记一行
+        return None
+    for n in body:
+        if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name) and n.targets[0].id == 'CUTS':
+            try:
+                d = ast.literal_eval(n.value)
+            except (ValueError, SyntaxError):   # CUTS 里有表达式（不是字面量）：不求值、整款不收，调用方报一行
+                return None
+            for bid, rows in (d.items() if isinstance(d, dict) else ()):
+                ok = isinstance(bid, str) and re.fullmatch(r'[0-9A-Fa-f]{32}', bid) and all(
+                    isinstance(r, (list, tuple)) and len(r) >= 3 and isinstance(r[0], int) and r[0] >= 0
+                    and all(isinstance(x, str) and re.fullmatch(r'(?:[0-9A-Fa-f]{2})+', x) for x in r[1:3]) and len(r[1]) == len(r[2]) for r in rows)
+                if ok and rows:
+                    out[bid.upper()] = [(r[0], r[1].upper(), r[2].upper(), str(r[3]) if len(r) > 3 else '') for r in rows]
+    return out
+
+
+def nxn_pchtxt(tid, name, bid, cuts, what):
+    lines = [f'@nsobid-{bid}', '', f'// nxnative {tid} {name}: {what} (CUTS, main {bid})', '@flag offset_shift 0x100', '@enabled']
+    for off, old, new, why in sorted(cuts):
+        lines.append(f'{off:08X} {new} // orig {old}' + (f': {" ".join(why.split())[:160]}' if why else ''))
+    return ('\n'.join(lines) + '\n@stop\n').encode()
+
+
+def nxnative_rows(root, commit, lic):
+    """nxnative 镜像 → 行（内容是生成的 pchtxt，放 _data；path 记 patches.py 原处，致谢与追溯用）"""
+    rows, skipped, held = [], [], []   # held：不引入的（NXN_EXCLUDE / NXN_AUTH）
+    games = os.path.join(root, 'dm', 'games')
+    for tid in sorted(os.listdir(games)) if os.path.isdir(games) else ():
+        rel = f'dm/games/{tid}/patches.py'
+        if not NXN_PY.match(rel) or not os.path.isfile(os.path.join(root, rel)):
+            continue
+        name = ''
+        gt = os.path.join(games, tid, 'game.tsv')
+        if os.path.isfile(gt):
+            name = next((l.split('\t', 1)[1].strip() for l in open(gt, encoding='utf-8', errors='replace') if l.startswith('name\t')), '')
+        if tid.upper() in NXN_EXCLUDE:
+            held.append(f'{tid.upper()}（{NXN_EXCLUDE[tid.upper()]}）'); continue
+        parsed = nxn_cuts(open(os.path.join(root, rel), encoding='utf-8', errors='replace').read())
+        if parsed is None:
+            print(f'nxnative：{rel} 解析不了（语法错或 CUTS 不是字面量），这款不收', file=sys.stderr); continue
+        for bid, cuts in sorted(parsed.items()):
+            # 一个构建号的 CUTS 整组全有全无（同 fn_match 组口径）：拆开打半套最危险（01006A800016E000 的 11 条地址改动里有 2 条说明不带地址字样）
+            if any(NXN_ADDR.search(c[3]) for c in cuts):
+                skipped.append((tid, bid, len(cuts))); continue
+            if any(NXN_AUTH.search(c[3]) for c in cuts):
+                held.append(f'{tid.upper()}@{bid[:8]}（说明里有放行在线账号验证）'); continue
+            cat = 'fps' if any(NXN_FPS.search(c[3]) for c in cuts) else 'other'
+            data = nxn_pchtxt(tid, name, bid, cuts, '60 FPS' if cat == 'fps' else 'fixes')
+            rows.append(dict(repo=NXNATIVE, commit=commit, path=rel, size=len(data), sha256=hashlib.sha256(data).hexdigest(), kind='pchtxt', cat=cat,
+                             target_fps='60' if cat == 'fps' else '', aspect='', gids=[tid.upper()], bids=[bid], license=lic, author='nxnative contributors',
+                             member=f'{bid}.{cat}.pchtxt', _data=data))
+    if skipped:
+        print(f'nxnative：带缩小地址空间预留改字的 {len(skipped)} 组整组不收（平台通用限制，归通用层）：'
+              + '，'.join(f'{t}@{b[:8]}（{n} 条）' for t, b, n in skipped), file=sys.stderr)
+    if held:
+        print(f'nxnative：不引入（绕开在线账号验证）{"，".join(held)}', file=sys.stderr)
+    return rows
+
 
 def scan(mirror, keep_local=False, cheat_libs=False):
     """keep_local：每行另记 _local（镜像里的本地相对路径，tools/patch_pack.py 取字节用；不进索引）；汇总库 JSON 拆出的金手指另记 _data（内容是拼出来的，按路径取不回）。
@@ -374,6 +470,10 @@ def scan(mirror, keep_local=False, cheat_libs=False):
             if keep_local:
                 rows[-1]['_local'] = local
                 if rows[-1].get('adjusted'): rows[-1]['_data'] = data   # 改过分辨率的字节（tools/patch_pack.py content 取它，不再读镜像原件）
+        if repo == NXNATIVE:   # 内容是由 patches.py 生成的：只有统一包（字节随包分发）能发，老的元数据索引让客户端按路径去上游取，取到的是 .py，不收
+            if keep_local:
+                rows.extend(nxnative_rows(root, commit, lic))
+            continue
         tree = true_paths(repo, commit) if os.environ.get('S2A_PATCH_INDEX_NO_GH') != '1' else None
         if tree is None:
             print(f'{d}：取不到上游文件树，路径按本地（只差大小写的目录会 404）', file=sys.stderr)

@@ -88,7 +88,8 @@ def seed_rows(seeds):
 
 
 def build(mirror, out, seeds=None):
-    rows = patch_index.dedupe(patch_index.scan(mirror, keep_local=True, cheat_libs=True)) + seed_rows(seeds)
+    rows, _alt = patch_index.nxn_alternates(patch_index.dedupe(patch_index.scan(mirror, keep_local=True, cheat_libs=True)))   # nxnative 备选不发布
+    rows += seed_rows(seeds)
     groups, upstreams, bad = {}, {}, 0
     for r in rows:
         if r['kind'] != 'pso' or r['repo'] != 'S2Arm/pso-seeds':   # 我方种子不算上游；外部公开清单（ext_*.tsv）算，清单里列它的库与提交
