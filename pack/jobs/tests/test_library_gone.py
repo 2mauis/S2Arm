@@ -66,3 +66,39 @@ class MakeDirsEquivalenceTests(JobCase):
             (ref / "等价" / "a").mkdir(parents=True, exist_ok=False)
         new = make_dirs(lib / "等价" / "新" / "一级", exist_ok=False)   # 不存在时 exist_ok=False 照常建
         self.assertTrue(new.is_dir())
+
+
+class SetupDoesNotRecreateTests(JobCase):
+    def test_setup_on_a_vanished_known_library_reports_offline(self):
+        """Windows 启动器每次打开都对记下的库走一次 setup（Mac 换库也走 setup）：记下的库被挪走 / 改名 / 删掉后再走一次 setup，
+        期望（手写）：报 library_offline、原路径不被建出来——Mac 记法（preferences.json 的 library）、Windows 记法（library-location.txt）各一遍；
+        玩家选一个从没记下过的新文件夹，setup 照常建出来、写库标识"""
+        import json
+        import library
+        for how, record in (("moved", "mac"), ("renamed", "win"), ("deleted", "mac"), ("deleted", "win")):
+            with self.subTest(how=how, record=record):
+                lib = self.c.library
+                (self.c.private / "preferences.json").unlink(missing_ok=True); (self.c.private / "library-location.txt").unlink(missing_ok=True)
+                if record == "mac":
+                    (self.c.private / "preferences.json").write_text(json.dumps({"library": str(lib), "libraryId": self.request["libraryId"]}), encoding="utf-8")
+                else:
+                    (self.c.private / "library-location.txt").write_text(str(lib), encoding="utf-8")
+                self.assertTrue((lib / ".s2arm-library.json").is_file())
+                gone(lib, how)
+                for library_id in ("", self.request["libraryId"]):   # 前端换库时带空库号、重连时带记下的库号：两种都不建
+                    c = Context(dict(self.request, taskId=f"setup-{how}-{record}-{library_id[:4]}", operation="setup", libraryId=library_id))
+                    with self.assertRaises(Failure) as e:
+                        library.setup(c)
+                    self.assertEqual(e.exception.code, "library_offline")
+                    self.assertFalse(lib.exists())
+                fresh = self.root / f"新库-{how}-{record}"
+                c = Context(dict(self.request, taskId=f"setup-new-{how}-{record}", operation="setup", library=str(fresh), libraryId=""))
+                library.setup(c)
+                self.assertTrue((fresh / ".s2arm-library.json").is_file())
+                self.c = Context(dict(self.request, taskId=f"back-{how}-{record}", library=str(fresh), libraryId=read_id(fresh)))
+                self.request.update(library=str(fresh), libraryId=read_id(fresh))
+
+
+def read_id(lib):
+    import json
+    return json.loads((lib / ".s2arm-library.json").read_text(encoding="utf-8"))["id"]

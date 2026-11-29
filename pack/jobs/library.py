@@ -26,7 +26,7 @@ import zlib
 import uuid
 import zipfile
 from errors import explain
-from core import Failure, atomic, contained, digest, prune_jobs, read, resolve_path, task_of_log
+from core import Failure, atomic, contained, digest, prune_jobs, read, resolve_path, task_of_log, make_dirs
 import toolchain
 import winproc
 import filelock
@@ -1052,7 +1052,9 @@ def _setup(c):
     #   这个库确认过（标识里 cloudAccepted）就不再问——启动时连已保存的库也走 setup，否则每次打开都问一遍
     if not c.r.get("acceptCloud") and not libloc.cloud_accepted(str(c.library)):
         require_local(c.library)
-    c.library.mkdir(parents=True, exist_ok=True)
+    # 库根只在玩家新建库 / 选了新位置时才建：这个路径就是启动器记下的那个库（layout.saved_library）却不在了——被挪走 / 改名 / 删掉 / 盘没接上——
+    #   报 library_offline，不在原处悄悄建出一个空库（11-29 新候选「游戏库离线」验收；Windows 启动器每次打开都对记下的库走一次 setup）
+    make_dirs(c.library, create_root=not layout.saved_library(c, c.library))
     marker = c.library / ".s2arm-library.json"
     if marker.exists():
         info = read(marker)

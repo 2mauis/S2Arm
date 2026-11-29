@@ -76,6 +76,23 @@ def _index_path(c):
     return (getattr(c, "private", None) or c.library) / "library-index.json"
 
 
+def saved_library(c, root):
+    """root 是不是启动器记下的那个游戏库（Mac preferences.json 的 library、Windows library-location.txt；同 _update_settings 认的两处）。
+    Windows 启动器每次打开都对记下的库走一次 setup：库被挪走 / 删掉后，setup 不能在原处把它重新建出来"""
+    private = Path(c.private)
+    try:
+        prefs = read(private / "preferences.json", None)
+    except (OSError, ValueError):
+        prefs = None
+    if isinstance(prefs, dict) and prefs.get("library") and _same_path(prefs["library"], root):
+        return True
+    try:
+        txt = private / "library-location.txt"
+        return txt.is_file() and _same_path(txt.read_text(encoding="utf-8").strip(), root)
+    except OSError:
+        return False
+
+
 def load_index(c):
     idx = getattr(c, "_layout_idx", None)
     fresh = idx is None
