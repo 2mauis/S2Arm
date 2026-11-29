@@ -7,12 +7,13 @@
   别的长度按对方结构版本转（conv_nx / conv_mng；用我方众包种子验过命中 91–99%），转不了的按字段写原因计数；其余行类（如 V）不收、按类计数。别的游戏版本的键不在这里滤：出包时 pso_seed.py 按本包直连库的键滤。
 输出：<种子目录>/<程序号>/ext_<名字>.tsv，首行「# source: repo= commit= license= author= path=」（patch_pack.seed_source 读，致谢与追溯），行序同上游、去重；
   内容没变不重写（社区包同输入同字节）；这个来源里已没有的款，删掉它的 ext_<名字>.tsv（只删本工具写的这一种文件名）。最后一行一句读数，按来源分。"""
-import argparse, collections, json, os, re, struct, subprocess, sys
+import argparse, collections, gzip, json, os, re, struct, subprocess, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 KEY = re.compile(r'[0-9a-f]{16}(_b)?$')
 TID = re.compile(r'0[0-9A-F]{15}$')
+MASS_MIN = 10   # 一个来源原有份数不少于它、这一轮要撤超过一半时，按「一次撤掉绝大多数」处理（不删、报红）
 FULL = re.compile(r'[0-9a-f]{64}-[0-9a-f]+_b$')   # mng 的 S / C 键：完整 sha256(控制段 + 代码) + 「-<翻译链号>_b」
 
 
@@ -93,17 +94,22 @@ def sources(path):
 GAME = re.compile(r'(?:^|\s)game=(0[0-9A-Fa-f]{15})(?:\s|$)')   # 首行带程序号的清单（hermit 的 shared shader list：「# … game=<程序号> engine=…」）
 
 
+def topen(p):
+    """清单文件按扩展名读：.gz 解压（11-29：nxnative 上游 5cd9434 把 pso_manifest.tsv 改成 pso_manifest.tsv.gz，只认 .tsv 时一份都找不到、213 款全撤）"""
+    return gzip.open(p, 'rt', encoding='utf-8', errors='replace') if str(p).endswith('.gz') else open(p, encoding='utf-8', errors='replace')
+
+
 def nx_files(mirror):
     """nxnative 格式的清单在仓库里任意位置都认（11-20：MacNativeGames 的 games/*/runtime/games/<程序号>/、hermit 的 games/<名>/shader_list[-<构建>].tsv、
     各分叉与派生仓库各放各的）：「<程序号>/pso_manifest.tsv」，或首行写着 game=<程序号> 的 .tsv。→ [(程序号, 上游相对路径, 文件, 'nxnative')]"""
     out = []
-    for p in sorted(mirror.rglob('*.tsv')):
+    for p in sorted(list(mirror.rglob('*.tsv')) + list(mirror.rglob('*.tsv.gz'))):   # 压缩的同样认（上游 11-29 改 .tsv.gz）
         rel = p.relative_to(mirror)
         if rel.parts[0] == '.git' or not p.is_file(): continue
-        if p.name == 'pso_manifest.tsv' and TID.match(p.parent.name.upper()): out.append((p.parent.name.upper(), str(rel), p, 'nxnative')); continue
+        if p.name in ('pso_manifest.tsv', 'pso_manifest.tsv.gz') and TID.match(p.parent.name.upper()): out.append((p.parent.name.upper(), str(rel), p, 'nxnative')); continue
         try:
-            with open(p, encoding='utf-8', errors='replace') as fh: first = fh.readline(4096)
-        except OSError: continue
+            with topen(p) as fh: first = fh.readline(4096)
+        except (OSError, EOFError, gzip.BadGzipFile): continue
         m = GAME.search(first) if first.startswith('#') else None
         if m: out.append((m.group(1).upper(), str(rel), p, 'nxnative'))
     return out
@@ -122,7 +128,7 @@ def files(mirror, s, maps):
 
 def rows(p, rlen, why, fmt, conv):
     seen, keep = set(), []
-    for line in open(p, encoding='utf-8', errors='replace'):
+    for line in topen(p):
         if not line.strip() or line.startswith('#'): continue
         f = line.rstrip('\n').split('\t'); k = f[0]
         if k in ('S', 'C') and len(f) >= 2 and FULL.match(f[1]): f[1] = f[1][:16] + '_b'   # mng：完整 sha256 + 翻译链号 → 我方键 = 同一 sha256 前 16 位（旷野之息实测 16/26 落在同版本键表里）
@@ -145,7 +151,7 @@ def main():
     sk = subprocess.run([sys.executable, str(ROOT / 'graphics/tools/direct/pso_layout.py'), 'skey-size'], capture_output=True, text=True)
     if sk.returncode or not sk.stdout.strip().isdigit(): raise SystemExit(f'【红】量不出管线键字节数（pso_layout.py skey-size）：{sk.stderr.strip()[-200:]}')
     rlen = 2 * int(sk.stdout.strip())
-    src, maps = sources(a.sources); notes = []
+    src, maps = sources(a.sources); notes = []; mass = False
     # 跨来源去重（11-20）：按来源表先后，后面的来源只写前面没有的行——分叉 / 派生仓库多半整份带着上游的清单，只留它独有的那几行，
     #   云端包不重复存同一行，署名也只记在真正贡献这些行的来源名下
     before = collections.defaultdict(set)
@@ -172,10 +178,17 @@ def main():
             if out.is_file() and out.read_text(encoding='utf-8') == text: continue
             out.parent.mkdir(parents=True, exist_ok=True); tmp = out.with_name(out.name + f'.{os.getpid()}.tmp')
             tmp.write_text(text, encoding='utf-8'); os.replace(tmp, out); changed += 1
-        gone = [d for d in (a.seeds.iterdir() if a.seeds.is_dir() else []) if (d / f'ext_{s["name"]}.tsv').is_file() and d.name.upper() not in got]
+        had = [d for d in (a.seeds.iterdir() if a.seeds.is_dir() else []) if (d / f'ext_{s["name"]}.tsv').is_file()]
+        gone = [d for d in had if d.name.upper() not in got]
+        # 一次撤掉一个来源绝大多数条目（11-29：上游改了文件格式，0 款 → 213 份全撤并发布出去，玩家少了随包预编管线）：不当真，
+        #   不删、照用上一轮的文件、报红退 1，等人核是上游真删了还是我方解析口径没跟上
+        if len(had) >= MASS_MIN and len(gone) * 2 > len(had):
+            notes.append(f'【红】{s["name"]}@{commit}：这一轮只认出 {len(got)} 款，要撤 {len(gone)} / {len(had)} 份（超过一半）——多半是上游改了目录或文件格式、我方解析没跟上；'
+                         f'这次不撤、照用上一轮的文件，请核 {s["repo"]} 后再定'); mass = True; continue
         for d in gone: (d / f'ext_{s["name"]}.tsv').unlink()
         notes.append(f'{s["name"]}@{commit}：{len(got)} 款 {n} 行（其中 R 行转换收 {conv["R"]}；改写 {changed} 份、撤 {len(gone)} 份）' + (f'；不收 {dict(why)}' if why else ''))
     print('外部管线清单：' + '；'.join(notes))
+    if mass: sys.exit(1)
 
 
 if __name__ == '__main__':
