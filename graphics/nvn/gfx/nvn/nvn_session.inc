@@ -246,7 +246,7 @@ static int nvn_be_shutdown_session_body(void) {
     os_unfair_lock_unlock(&g_shader_lock);
     NSMutableSet<NSString *> *cached_prefetch = [NSMutableSet set];
     int depth_zero = atomic_load(&g_depth_zero);
-    os_unfair_lock_lock(&g_rmu);
+    rmu_lock();
     for (NvShader *sh in shaders.allValues) {
         sh->wsh = 0; sh->s_rec = 0;
         if (sh->size_abi) { sh->ab_buf = nil; sh->ab_gpu = sh->ab_size_sub = 0; }
@@ -259,7 +259,7 @@ static int nvn_be_shutdown_session_body(void) {
         if (st >= 0 && st != 2 && shaders[shader_identity(key, st, 0, depth_zero)] == sh)
             [cached_prefetch addObject:hash];
     }
-    os_unfair_lock_unlock(&g_rmu);
+    rmu_unlock();
     os_unfair_lock_lock(&g_shpre_mu);
     // Previously skipped cold keys may now be available. Already cached
     // libraries need no second background load just because a run restarted.
