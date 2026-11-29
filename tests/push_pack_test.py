@@ -480,6 +480,82 @@ class BigFallback(unittest.TestCase):
         self.assertIn("本机可用内存", err)
 
 
+class NoDevpush(unittest.TestCase):
+    """11-28：树里没编 s2a-devpush 时，26 GB 镜像不过上限直接整份交给 devicectl（CoreDeviceService 读进内存，换页撑满本机内置盘，另一台手机同时超时）。
+    期望手写：没有流式工具时超上限的文件具名拒推、一次 devicectl 都不调；上限内的照旧交给 devicectl；开推前就拦（机上一个文件都不写）；
+    Apple TV 只有 devicectl 一条路，照旧；Mac 实推时没有工具先按源码现编，编不出把原因带进拒推那句"""
+    def dev(self, t, cap, env=None):
+        d = push.Devicectl("C891", "io.s2arm.games.t", t, env={"S2A_DC_FALLBACK_MAX": str(cap), **(env or {})})
+        d.why = "没有 s2a-devpush，本机没有 cargo（Rust 工具链），编不了"; d.copied = []; d.put = lambda src, rel: d.copied.append(rel)
+        return d
+
+    def test_big_file_refused_without_devicectl(self):
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(push, "avail_mem", lambda: 0):
+            src = Path(t) / "romfs.img"; src.write_bytes(b"\0" * 4096); d = self.dev(t, 1024)
+            with self.assertRaises(push.Fail) as e: d.put_big(src, "Documents/资源包/romfs.img")
+            self.assertEqual(d.copied, [])
+            self.assertIn("没有流式工具 s2a-devpush", str(e.exception)); self.assertIn("本机没有 cargo", str(e.exception)); self.assertIn("不改走 devicectl", str(e.exception))
+
+    def test_small_file_still_goes_to_devicectl(self):
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(push, "avail_mem", lambda: 0):
+            src = Path(t) / "a.bin"; src.write_bytes(b"\0" * 512); d = self.dev(t, 1024)
+            d.put_big(src, "Documents/资源包/a.bin")
+            self.assertEqual(d.copied, ["Documents/资源包/a.bin"])
+
+    def test_apple_tv_keeps_devicectl(self):
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(push, "avail_mem", lambda: 0):
+            src = Path(t) / "romfs.img"; src.write_bytes(b"\0" * 4096); d = self.dev(t, 1024, {"S2A_PUSH_TV": "1"})
+            d.put_big(src, "Documents/资源包/romfs.img")
+            self.assertEqual(d.copied, ["Documents/资源包/romfs.img"])
+
+    def test_send_refuses_before_writing_anything(self):
+        # 4096 字节的直写镜像、上限 1024、没有流式工具：send 在 _send（写 .transfer / manifest.json / .applied 之前）就拒，机上一个文件都不写
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(push, "avail_mem", lambda: 0):
+            pack, work = Path(t) / "pack", Path(t) / "work"; pack.mkdir(); work.mkdir()
+            (pack / "romfs.img").write_bytes(b"\0" * 4096)
+            (work / "direct_img.tsv").write_text(f"romfs.img\t4096\t{sha(b'x')}\n", encoding="utf-8")
+            d = self.dev(t, 1024); sent = []
+            with mock.patch.object(push, "_send", lambda *a, **k: sent.append(1)), self.assertRaises(push.Fail) as e:
+                push.send(d, pack, work, say=lambda m: None)
+            self.assertEqual((sent, d.copied), ([], []))
+            self.assertIn("romfs.img 有 0.0 GB", str(e.exception))
+
+    def fake_cargo(self, t, body):
+        b = Path(t) / "bin"; b.mkdir(); c = b / "cargo"; c.write_text("#!/bin/sh\n" + body); c.chmod(0o755); return str(b)
+
+    def test_build_devpush_makes_the_tool(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t) / "repo"; (root / "pack/devpush").mkdir(parents=True); (root / "pack/devpush/Cargo.toml").write_text("")
+            # 假 cargo：按 --target-dir 写出 release/s2a-devpush（同真 cargo 的产物位置）
+            path = self.fake_cargo(t, 'while [ $# -gt 0 ]; do [ "$1" = --target-dir ] && d=$2; shift; done; /bin/mkdir -p "$d/release"; printf x > "$d/release/s2a-devpush"; /bin/chmod +x "$d/release/s2a-devpush"\n')
+            exe, why = push.build_devpush(root, env={"PATH": path, "HOME": t}, say=lambda m: None)
+            self.assertEqual((exe, why), (str(root / "build/devpush/release/s2a-devpush"), None))
+
+    def test_build_devpush_failure_is_named(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t) / "repo"; (root / "pack/devpush").mkdir(parents=True); (root / "pack/devpush/Cargo.toml").write_text("")
+            path = self.fake_cargo(t, 'echo "error: no matching package named idevice found" >&2; exit 101\n')
+            exe, why = push.build_devpush(root, env={"PATH": path, "HOME": t}, say=lambda m: None)
+            self.assertIsNone(exe); self.assertIn("退出码 101", why); self.assertIn("no matching package", why)
+            exe, why = push.build_devpush(root, env={"PATH": str(Path(t) / "nothing"), "HOME": t}, say=lambda m: None)
+            self.assertEqual((exe, why), (None, "本机没有 cargo（Rust 工具链），编不了"))
+
+    def test_device_builds_only_when_asked_and_names_failure(self):
+        calls = []
+        def fake(env=None, say=print): calls.append(1); return None, "现编失败（退出码 101）：no matching package"
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(push, "build_devpush", fake), mock.patch.object(push, "devpush_path", lambda *a, **k: None):
+            d = push.device("C891", "io.s2arm.games.t", t, via="devicectl", env={})
+            self.assertEqual((calls, d.why), ([], "没有 s2a-devpush"))   # 单测 / 只读查询不现编
+            d = push.device("C891", "io.s2arm.games.t", t, via="devicectl", env={}, build=True)
+            self.assertEqual(calls, [1]); self.assertIsNone(d.dp); self.assertEqual(d.why, "没有 s2a-devpush，现编失败（退出码 101）：no matching package")
+            core = "/Library/Developer/PrivateFrameworks/CoreDevice.framework/Versions/A/Resources/bin/devicectl"
+            push.device("C891", "io.s2arm.games.t", t, via="devicectl", env={"S2A_DEVICECTL": core}, build=True)
+            self.assertEqual(calls, [1, 1])   # 装机作业（pack/jobs/install.py）填系统 CoreDevice 里那份：照样现编
+            push.device("C891", "io.s2arm.games.t", t, via="devicectl", env={"S2A_DEVICECTL": "python3 tests/fake_devicectl.py"}, build=True)
+            push.device("C891", "io.s2arm.games.t", t, via="devicectl", env={"S2A_DEVICECTL": str(Path(t) / "devicectl")}, build=True)
+            self.assertEqual(calls, [1, 1])   # 假 devicectl（脚本 / 临时目录里同名文件）：不现编
+
+
 class NoSpace(unittest.TestCase):
     """手机写满了：同一族报错各种说法都认，按写满报，不报成连接中断（11-17 Duo 实测：AFC「No space left」被说成「devicectl 退出码 1，确认数据线插稳」）。
     原文取自真机日志与工具输出，期望手写"""
