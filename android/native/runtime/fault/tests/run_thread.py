@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-# 门禁手动：只能 Linux ARM64（真 thread/crash/fault 联合），见 android/tests/gate_not_default.tsv
+# 门禁：android/gate.sh 子项键 linux（android/linux_ctest.sh 之后跑）。真 thread/crash/fault 联合，要 Linux ARM64 内核 + 安卓 C 库头：
+#   macOS 上用 NDK 交叉编成 Bionic 静态程序（编译在宿主），进本机 colima 的 aarch64 Linux 虚拟机执行（输出目录须在家目录下，colima 只挂家目录）。
+#   11-29 起因：本套不进门禁，diag 模式自 v0.1.0 起红了一整个大版本没人发现（用例断言的是修复前的暂停语义）
 """Real Linux ARM64 thread/crash/fault integration; all mutations use private copies."""
 import argparse
 import hashlib
@@ -9,7 +11,10 @@ import re
 from pathlib import Path
 import platform
 import shutil
+import pwd
 import subprocess
+import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[5]
 FAULT = Path('android/native/runtime/fault')
@@ -24,19 +29,40 @@ def valid_output(status, text, expected_exit=0, contains=None):
 
 def sha(p): return hashlib.sha256(p.read_bytes()).hexdigest()
 def main():
-    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--out',type=Path,required=True);ap.add_argument('--cc',default='cc');args=ap.parse_args()
-    out=args.out.resolve()
-    if out==ROOT or ROOT in out.parents:ap.error('output must be outside checkout')
-    if platform.system()!='Linux' or platform.machine() not in ('aarch64','arm64'):ap.error('native Linux ARM64 execution required')
+    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--out',type=Path,required=True);ap.add_argument('--cc',default=None);args=ap.parse_args()
+    final=args.out.resolve()
+    if final==ROOT or ROOT in final.parents:ap.error('output must be outside checkout')
+    colima=platform.system()=='Darwin'   # macOS：NDK 交叉编 + colima 虚拟机里执行
+    if not colima and (platform.system()!='Linux' or platform.machine() not in ('aarch64','arm64')):ap.error('native Linux ARM64 execution (or macOS + NDK + colima) required')
+    target=[];out=final;scratch=None;cenv=None
+    if colima:
+        # colima 只挂载真实家目录（门禁里 HOME 可能是假家目录、--out 在 TMPDIR）：编译产物与日志放真实家目录下的临时目录，跑完把 results.json 拷回 --out
+        real=Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
+        cenv={**os.environ,'HOME':str(real)}   # colima 按 HOME 找实例配置：门禁的假家目录下找不到
+        if subprocess.run(['colima','status'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env=cenv).returncode:
+            print('🟡 线程联合单测：本机 colima 没在跑（bash tools/colima_setup.sh；环境未就绪）');sys.exit(75)
+        sys.path.insert(0,str(ROOT/'android/core-link'));import link_symbols   # 与同目录 run_xstack_link.py 同一固定 NDK 29.0.14206865
+        ndk=link_symbols.find_ndk()
+        if args.cc is None:
+            if ndk is None:print('🟡 线程联合单测：找不到固定 NDK 29.0.14206865（环境未就绪）');sys.exit(75)
+            args.cc=str(ndk/'toolchains/llvm/prebuilt/darwin-x86_64/bin/clang')
+        target=['--target=aarch64-linux-android34']   # 同 run_objects.py 的 Bionic API34
+        if real not in final.parents:
+            (real/'.s2arm/tmp').mkdir(parents=True,exist_ok=True);scratch=Path(tempfile.mkdtemp(prefix='run_thread-',dir=real/'.s2arm/tmp'));out=scratch
+    args.cc=args.cc or 'cc'
     out.mkdir(parents=True,exist_ok=True)
-    files=set(SOURCES+[Path('runtime/src/thread.c'),Path('runtime/src/thread_wait_diag.inc'),Path('runtime/src/native.h'),Path('platform/plat.h'),Path('graphics/track/s2a_track.h'),Path('android/native/guest_signal.h')])
-    files.update(p.relative_to(ROOT) for p in (ROOT/'runtime/include').glob('*.h'))
+    files=set(SOURCES+[Path('runtime/src/thread.c'),Path('platform/plat.h'),Path('graphics/track/s2a_track.h')])
+    # 被测源 include 的头 / .inc 按目录整份拷进变异体私有副本（逐个列会漏：redlog.h、crash_android_fatal.inc 就是这样漏的）
+    for d in ('runtime/include','runtime/src','android/native'):
+        files.update(p.relative_to(ROOT) for p in (ROOT/d).iterdir() if p.is_file() and p.suffix in ('.h','.inc'))
     files.update(p.relative_to(ROOT) for p in (ROOT/FAULT).rglob('*') if p.is_file() and '__pycache__' not in p.parts)
     hashes={str(p):sha(ROOT/p) for p in sorted(files)}
     result={'source_sha256':hashes,'commands':[],'android_executed':False,'managed_callback_executed':False,
             'fixture_boundaries':'module PC range, TSD offset, TLR allocator and tracker callback; actual thread/crash/xstack/fault sources + kernel signals'}
-    def run(cmd,name,code=0,contains=None,extra_env=None):
-        p=subprocess.run([str(x) for x in cmd],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=30,env={**os.environ,'S2A_ANDROID_WAIT_PAUSE':'0',**(extra_env or {})})
+    def run(cmd,name,code=0,contains=None,extra_env=None,guest=False):
+        env={'S2A_ANDROID_WAIT_PAUSE':'0',**(extra_env or {})}
+        if guest and colima:cmd=['colima','ssh','--','env',*(f'{k}={v}' for k,v in env.items()),*cmd]   # 程序在虚拟机里跑，环境变量显式带进去
+        p=subprocess.run([str(x) for x in cmd],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=30,env={**(cenv if guest and colima else os.environ),**env})
         (out/(name+'.log')).write_text(p.stdout);ok=valid_output(p.returncode,p.stdout,code,contains)
         result['commands'].append({'argv':[str(x) for x in cmd],'exit':p.returncode,'expected_exit':code,'pass':ok,'log':name+'.log'})
         (out/'results.json').write_text(json.dumps(result,indent=2)+'\n')
@@ -48,35 +74,42 @@ def main():
             obj=out/f'{name}-{i}.o';objects.append(obj)
             flags=['-D__ANDROID__','-I'+str(root/'runtime/include'),'-std=gnu11','-O2','-Wall','-Wextra','-Werror','-Wno-unused-parameter','-Wno-unused-function','-Wno-unused-variable','-Wno-missing-field-initializers','-Wno-misleading-indentation','-ffunction-sections','-fdata-sections','-pthread']
             if str(p) in ('runtime/src/crash.c','runtime/src/xstack.c'):flags+=['-D_GNU_SOURCE']
-            run([args.cc,*flags,'-c',root/p,'-o',obj],f'{name}-compile-{i}')
-        exe=out/name;run([args.cc,'-pthread',*objects,'-Wl,--gc-sections','-o',exe],name+'-link');return exe
-    exe=build(ROOT,'thread-test')
-    for state in ('0','1'):
-        for mode in ('','cores','claimed-signal','deadline-scope'):
-            run([exe,*([mode] if mode else [])],(mode or 'positive')+'-switch-'+state,
-                contains='PASS ',extra_env={'S2A_ANDROID_WAIT_PAUSE':state})
-    for mode in ('pause-waits','pause-vm-orders'):
-        run([exe,mode],mode+'-positive',contains='PASS ',extra_env={'S2A_ANDROID_WAIT_PAUSE':'1'})
-    run([exe,'diag'],'diagnostic-on',contains='Android-branch diagnostic checks',extra_env={'S2A_WAIT_DIAG':'1'})
-    variants=[('pause-context-clobbered',Path('runtime/src/thread.c'),'    if (!already) atomic_store(&t->pause, 1);','    if (!already) { t->pmach = 0; atomic_store(&t->pause, 1); }','FAIL rapid resume/pause keeps async context'),
-      ('offguest-false-ack',FAULT/'thread_android.inc','thread->exited || thread->vm_wait_safe','thread->exited || atomic_load(&thread->off_guest) || thread->vm_wait_safe','FAIL off_guest is not quiescence'),
-      ('host-safepoint-missing',FAULT/'thread_android.inc','    android_vm_barrier(pthread_getspecific(g_keythr));\n}','    /* deliberately omitted host safepoint park */\n}','FAIL host safepoint quiesces'),
-      ('wake-barrier-missing',FAULT/'thread_android.inc','    android_vm_barrier_poll(thread, condition!=&g_pause_cv && android_wait_pause_on()\n                           ? android_wait_pause_poll : NULL);\n    glock();','    /* deliberately omitted wait-return barrier */\n    glock();','FAIL woken waiter cannot escape'),
-      ('entry-barrier-missing',Path('runtime/src/thread.c'),'    android_vm_barrier(t);\n#endif\n    { char nm','    /* deliberately omitted entry barrier */\n#endif\n    { char nm','FAIL new entry stopped'),
-      ('vm-pause-poll-missing',FAULT/'thread_android.inc','? android_wait_pause_poll : NULL','? NULL : NULL',
-       'FAIL pause-wait VM-boundary pause acknowledged by target','pause-vm-orders'),
-      ('vm-pause-notification-missing',Path('runtime/src/thread.c'),'if (atomic_load(&t->vm_ack)) android_futex_wake(&android_vm_epoch);',
-       '/* deliberately omitted futex notification */','FAIL pause-wait VM-boundary pause acknowledged by target','pause-vm-orders')]
-    for name,path,before,after,message,*modes in variants:
-        private=out/(name+'-source');private.mkdir(exist_ok=False)
-        for p in files:(private/p).parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(ROOT/p,private/p)
-        text=(private/path).read_text()
-        if text.count(before)!=1:raise RuntimeError('mutation target '+name)
-        (private/path).write_text(text.replace(before,after));binary=build(private,name)
-        run([binary,*modes],name,1,message,extra_env={'S2A_ANDROID_WAIT_PAUSE':'1' if modes else '0'})
-    result['source_unchanged']=hashes=={str(p):sha(ROOT/p) for p in sorted(files)}
-    result['pass']=result['source_unchanged'] and all(c['pass'] for c in result['commands'])
-    (out/'results.json').write_text(json.dumps(result,indent=2)+'\n')
-    if not result['pass']:raise RuntimeError('source changed')
-    print('PASS real thread-owner integration; '+str(out/'results.json'))
+            run([args.cc,*target,*flags,'-c',root/p,'-o',obj],f'{name}-compile-{i}')
+        exe=out/name;run([args.cc,*target,*(['-static'] if colima else []),'-pthread',*objects,'-Wl,--gc-sections',*(['-ldl'] if colima else []),'-o',exe],name+'-link');return exe
+    try:
+        exe=build(ROOT,'thread-test')
+        for state in ('0','1'):
+            for mode in ('','cores','claimed-signal','deadline-scope'):
+                run([exe,*([mode] if mode else [])],(mode or 'positive')+'-switch-'+state,
+                    contains='PASS ',extra_env={'S2A_ANDROID_WAIT_PAUSE':state},guest=True)
+        for mode in ('pause-waits','pause-vm-orders'):
+            run([exe,mode],mode+'-positive',contains='PASS ',extra_env={'S2A_ANDROID_WAIT_PAUSE':'1'},guest=True)
+        run([exe,'diag'],'diagnostic-on',contains='Android-branch diagnostic checks',extra_env={'S2A_WAIT_DIAG':'1'},guest=True)
+        variants=[('pause-context-clobbered',Path('runtime/src/thread.c'),'    if (!already) atomic_store(&t->pause, 1);','    if (!already) { t->pmach = 0; atomic_store(&t->pause, 1); }','FAIL rapid resume/pause keeps async context'),
+          ('offguest-false-ack',FAULT/'thread_android.inc','thread->exited || thread->vm_wait_safe','thread->exited || atomic_load(&thread->off_guest) || thread->vm_wait_safe','FAIL off_guest is not quiescence'),
+          ('host-safepoint-missing',FAULT/'thread_android.inc','    android_vm_barrier(pthread_getspecific(g_keythr));\n}','    /* deliberately omitted host safepoint park */\n}','FAIL host safepoint quiesces'),
+          ('wake-barrier-missing',FAULT/'thread_android.inc','    android_vm_barrier_poll(thread, condition!=&g_pause_cv && android_wait_pause_on()\n                           ? android_wait_pause_poll : NULL);\n    glock();','    /* deliberately omitted wait-return barrier */\n    glock();','FAIL woken waiter cannot escape'),
+          ('entry-barrier-missing',Path('runtime/src/thread.c'),'    android_vm_barrier(t);\n#endif\n    { char nm','    /* deliberately omitted entry barrier */\n#endif\n    { char nm','FAIL new entry stopped'),
+          ('vm-pause-poll-missing',FAULT/'thread_android.inc','? android_wait_pause_poll : NULL','? NULL : NULL',
+           'FAIL pause-wait VM-boundary pause acknowledged by target','pause-vm-orders'),
+          ('vm-pause-notification-missing',Path('runtime/src/thread.c'),'if (atomic_load(&t->vm_ack)) android_futex_wake(&android_vm_epoch);',
+           '/* deliberately omitted futex notification */','FAIL pause-wait VM-boundary pause acknowledged by target','pause-vm-orders')]
+        for name,path,before,after,message,*modes in variants:
+            private=out/(name+'-source');private.mkdir(exist_ok=False)
+            for p in files:(private/p).parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(ROOT/p,private/p)
+            text=(private/path).read_text()
+            if text.count(before)!=1:raise RuntimeError('mutation target '+name)
+            (private/path).write_text(text.replace(before,after));binary=build(private,name)
+            run([binary,*modes],name,1,message,extra_env={'S2A_ANDROID_WAIT_PAUSE':'1' if modes else '0'},guest=True)
+        result['source_unchanged']=hashes=={str(p):sha(ROOT/p) for p in sorted(files)}
+        result['pass']=result['source_unchanged'] and all(c['pass'] for c in result['commands'])
+        (out/'results.json').write_text(json.dumps(result,indent=2)+'\n')
+        if not result['pass']:raise RuntimeError('source changed')
+    finally:   # 成败都把日志与 results.json 拷回 --out，再删真实家目录下的临时目录（门禁反复红也不在家目录攒变异体副本）
+        if scratch:
+            final.mkdir(parents=True,exist_ok=True)
+            for f in scratch.iterdir():
+                if f.is_file() and f.suffix in ('.log','.json'):shutil.copyfile(f,final/f.name)
+            shutil.rmtree(scratch,ignore_errors=True)
+    print('PASS real thread-owner integration; '+str(final/'results.json'))
 if __name__=='__main__':main()
