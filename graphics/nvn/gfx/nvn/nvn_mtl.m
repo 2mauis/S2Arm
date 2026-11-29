@@ -11726,13 +11726,16 @@ static int advb_state(NvShader *fs, uint32_t mode, id<MTLLibrary> *lib, NSDictio
 static uint32_t advb_mode(const pso_key *k, uint32_t pb) { uint32_t a = pb & pso_pb_adv_mask(k); return a ? k->blend[__builtin_ctz(a)].adv_mode : 0; }
 // main0 specialized with the programmable-blend switches on, together with the constants pso_desc would otherwise set (alpha test / multisampling off, output types on a fout_fc library).
 //   mode: the NVN advanced mode — the variant's main0 (advb_build), whose constants are set only where it declares them
+static NSNumber *fs_pb_key(uint32_t pb, uint32_t need, uint32_t mode, int at, int msoff) {   // fs->at_fns key of one specialization (fs_pb_fn makes it, fs_pb_peek only looks)
+    return @((uint64_t)pb << 56 | (uint64_t)(need & 0xffffffu) << 16 | (uint64_t)mode << 8 | (uint64_t)(at << 1 | (msoff != 0)) | 1ull << 63);
+}
 static id<MTLFunction> fs_pb_fn(NvShader *fs, int at, int msoff, uint32_t need, uint32_t pb, uint32_t mode) {
     id<MTLLibrary> lib = fs->has_atms ? fs->at_lib : fs->plib;
     NSString *name = fs->has_atms ? fs->at_main : fs->fn.name;
     NSDictionary *afc = nil;
     if (mode && advb_state(fs, mode, &lib, &afc) == ADVB_READY) name = @"main0"; else mode = 0;
     if (!lib || !name) return nil;
-    NSNumber *key = @((uint64_t)pb << 56 | (uint64_t)(need & 0xffffffu) << 16 | (uint64_t)mode << 8 | (uint64_t)(at << 1 | (msoff != 0)) | 1ull << 63);
+    NSNumber *key = fs_pb_key(pb, need, mode, at, msoff);
     os_unfair_lock_lock(&g_atfn_lock); id f = fs->at_fns[key]; os_unfair_lock_unlock(&g_atfn_lock);
     if (f) return f == NSNull.null ? nil : f;
     MTLFunctionConstantValues *cv = [MTLFunctionConstantValues new]; bool on = true;
@@ -11745,6 +11748,16 @@ static id<MTLFunction> fs_pb_fn(NvShader *fs, int at, int msoff, uint32_t need, 
     if (!f) { MLOG("【红】 fragment shader %s: specializing programmable blending for targets %#x failed (%s): its pipelines keep Metal's blender", fs->key, pb, e.localizedDescription.UTF8String); fs->pb_bad = 1; }
     os_unfair_lock_lock(&g_atfn_lock); if (!fs->at_fns) fs->at_fns = [NSMutableDictionary dictionary]; fs->at_fns[key] = f ? f : NSNull.null; os_unfair_lock_unlock(&g_atfn_lock);
     return f;
+}
+// What fs_pb_fn knows about one specialization without making it: 1 = made, 0 = failed (or nothing to specialize), −1 = not made yet. The draw path asks this and never
+//   specializes itself: newFunctionWithName:constantValues: is a full compile of main0, which the submit thread used to wait for at every first use of a fragment shader and blend
+//   state (11-29 0400486024DEC000 walking into new ground on a Mac: the submit thread waited in it 101 of 1,308 samples, frames up to 431 ms). pso_desc makes it where the pipeline
+//   is built (pso_pend_kick: off the submit thread), before that pipeline can be returned
+static int fs_pb_peek(NvShader *fs, int at, int msoff, uint32_t need, uint32_t pb, uint32_t mode) {
+    int adv = mode && advb_state(fs, mode, NULL, NULL) == ADVB_READY;
+    if (!adv && !((fs->has_atms ? fs->at_lib : fs->plib) && (fs->has_atms ? fs->at_main : fs->fn.name))) return 0;
+    os_unfair_lock_lock(&g_atfn_lock); id f = fs->at_fns[fs_pb_key(pb, need, adv ? mode : 0, at, msoff)]; os_unfair_lock_unlock(&g_atfn_lock);
+    return !f ? -1 : f == NSNull.null ? 0 : 1;
 }
 // The fragment output interface beyond main0: integer outputs, and PSO_FOUT_DUAL when attachment 0 blends with the second source and Metal's blender does it (blended in the shader,
 //   the second source is output 1 read there: no dual-source entry)
@@ -12572,9 +12585,14 @@ static void pso_pb_note(const pso_key *k, uint32_t pb) {
 //   and taken out of the NaN clearing before Metal's blender. Every path that fetches a render pipeline for a draw calls it (pso_get_vs_ptr, mtk_pso): slot 27 is bound from what was
 //   noted last, so a path that skipped it drew with the previous draw's states — 11-28 0400486024DEC000: the task / mesh draws of the ground blended with a bit-map-only slot 27
 //   (factors read as 0) or another draw's factors, ground missing in large hard-edged black patches. off: the draw takes another fragment function (pso_desc does not specialize it)
+static _Atomic uint64_t g_pb_unmade;   // draws whose specialization was not made yet when they asked (their pipeline is not built yet either: skipped or waited for)
 static void pso_pb_pick(const pso_key *k, NvShader *fs, int merged, int off) {
     uint32_t pb = off ? 0 : pso_pb_eff(k, fs, merged, 0);   // every draw comes here: the fallback is counted where a pipeline is built (pso_desc)
-    if (pb && !fs_pb_fn(fs, k->at, k->msoff, pso_fout_need(k, fs, 0), pb, advb_mode(k, pb))) pb = 0;   // the same specialization pso_desc takes (cached): a failure leaves both on Metal's blender
+    // The same specialization pso_desc takes, looked up only (fs_pb_peek): a failure leaves both on Metal's blender. Not made yet = the pipeline for this key is not built yet
+    //   (pso_desc makes it first), so this draw gets none from the cache: it is skipped or waits for the background build, and pso_pb_eff's answer is what that build will use
+    if (pb) { int r = fs_pb_peek(fs, k->at, k->msoff, pso_fout_need(k, fs, 0), pb, advb_mode(k, pb));
+        if (!r) pb = 0;
+        else if (r < 0) { uint64_t n = atomic_fetch_add(&g_pb_unmade, 1) + 1; if (!(n & (n - 1))) MLOG("programmable blending: %llu draws asked before their fragment specialization was made (made with the pipeline, off the submit thread)", (unsigned long long)n); } }
     if (pb) { static int once; if (!once++) MLOG("programmable blending (#674): fragment shader %s blends targets %#x in the shader (first pipeline)", fs->key, pb); }
     g_pso_color_round &= (uint16_t)~(pb << 8);   // blended in the shader: no NaN clearing before Metal's blender
     pso_pb_note(k, pb);
