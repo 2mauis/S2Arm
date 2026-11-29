@@ -46,6 +46,11 @@ static alignas(4096) unsigned char guest[4096];
 static struct rp_prog prog,graphics;static uint32_t pending;
 int rp_shader_resolve_compute(const struct rp_prog **o){*o=&prog;return 0;}
 int rp_shader_resolve(const struct rp_shader_req *q,const struct rp_prog **o){(void)q;*o=&graphics;return 0;}
+// These compute-read fixtures never bind an advanced-blend graphics program.
+void rp_pass_force_feedback(void) {
+    fprintf(stderr, "unexpected advanced-blend feedback request in compute-read fixture\n");
+    exit(2);
+}
 void rp_pass_barrier(uint32_t bits){pending|=bits;}
 uint32_t rp_pass_take_barrier(void){uint32_t b=pending;pending=0;return b;}
 uint64_t nvn_ga2ca(uint64_t a){return a;}

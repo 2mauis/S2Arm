@@ -2293,6 +2293,17 @@ draw_rebind:   // 出库回退落地：g_prog 已换现编版（pso_dirty 已置
         for (int i = 0; i < 16 && !need; i++) if (streams >> i & 1) ACCESS_READ(compute_read_buf(vb_buf[i], vb_off[i], rp_S.vbuf[i].size));
         for (int st = 0; st < RP_PROG_STAGES && !need; st++) for (uint32_t i = 0; i < g_prog->nent[st] && !need; i++) {
             const nvn_gpu_layout_ent *e = &rp_prog_ent(g_prog, st)[i];
+            if (e->src_kind == NVN_RB_CBUF) {
+                // bind_stage_at binds the prepared mirror only when its UBO offset is aligned.
+                // CPU-staged uniforms read a different buffer and do not consume this write.
+                if (i < RP_PROG_ENT_MAX && g_ub_ok[st][i]) {
+                    const nvn_gpu_caps *caps = caps_cached();
+                    const uint64_t align = caps->min_ubo_align ? caps->min_ubo_align : 256;
+                    if (!(g_ub_off[st][i] & (align - 1)))
+                        ACCESS_READ(compute_read_buf(g_ub_buf[st][i], g_ub_off[st][i], cbuf_len(&rp_S.ubo[st][e->src_reg])));
+                }
+                continue;
+            }
             if (!(e->access & NVN_GPU_ACC_R)) continue;
             if (e->src_kind == NVN_RB_SBUFP || e->src_kind == NVN_RB_UBOP) {
                 const p_bind_buf *sb = e->src_reg < 16 ? (e->src_kind == NVN_RB_UBOP ? &rp_S.ubo[st][e->src_reg] : &rp_S.ssbo[st][e->src_reg]) : NULL;

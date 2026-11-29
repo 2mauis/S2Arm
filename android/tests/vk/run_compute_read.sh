@@ -36,7 +36,7 @@ print(f"DETECTOR layer_api={layer.get('api_version', 'unknown')} supports={key}�
 DETECTOR
 headers="$repo/build/c883-ndk"
 [ -f "$headers/vulkan/vulkan_core.h" ] || { echo '【红】缺真实 NDK 29 Vulkan 头；先由宿主出料' >&2; exit 2; }
-for shader in compute_read_args.comp compute_read_readonly.comp compute_read_payload.comp compute_read_index.comp compute_read_image.comp compute_read_vertex.vert compute_read_buffer.vert compute_read_buffer.frag compute_read_texel.frag compute_read_image.frag solid_green.frag; do
+for shader in compute_read_args.comp compute_read_readonly.comp compute_read_payload.comp compute_read_index.comp compute_read_image.comp compute_read_vertex.vert compute_read_buffer.vert compute_read_buffer.frag compute_read_uniform.frag compute_read_texel.frag compute_read_image.frag solid_green.frag; do
     glslc --target-env=vulkan1.1 "$repo/android/tests/vk/shaders/$shader" -o "$out/shaders/$shader.spv"
 done
 glslc --target-env=vulkan1.1 "$repo/android/native/nvn/blit_shaders/fullscreen.vert" -o "$out/shaders/fullscreen.vert.spv"
@@ -94,7 +94,7 @@ for arm in no-producer manual automatic-env automatic manual-normalized automati
     fi
 done
 # 每个消费者都有同输入、仅关闭跟踪的负控；间接参数在 CPU 写且不相交。
-for kind in vertex index vsbuf fsbuf tbuf image image-disjoint; do
+for kind in vertex index vsbuf fsbuf cbuf cbuf-disjoint tbuf image image-disjoint; do
  for suffix in enabled disabled; do
     arm="$kind-$suffix"; log="$out/dq$dq-$arm.log"
     set +e
@@ -107,7 +107,10 @@ for kind in vertex index vsbuf fsbuf tbuf image image-disjoint; do
     marker=$(grep "^COMPUTE_RESOURCE arm=$arm " "$log" || true)
     printf '%s\n' "$marker"
     printf 'compute-resource dq=%s arm=%s rc=%s validation_lines=%s RAW=%s other=%s\n' "$dq" "$arm" "$rc" "$errors" "$hazards" "$other"
-    if [ "$suffix" = disabled ]; then
+    if [[ "$arm" == cbuf*-disabled ]]; then
+        if [ "$rc" = 0 ] && [ "$hazards" -ge 1 ] && [ "$other" = 0 ] && [ -n "$marker" ] &&
+           grep -q 'VK_ACCESS_2_UNIFORM_READ_BIT' "$log" && grep -q 'previously written by vkCmdDispatch' "$log"; then continue; fi
+    elif [ "$suffix" = disabled ]; then
         if [ "$rc" = 0 ] && [ "$hazards" -ge 1 ] && [ "$other" = 0 ] && [ -n "$marker" ]; then continue; fi
     elif [ "$rc" = 0 ] && [ "$errors" = 0 ] && [ -n "$marker" ]; then continue
     fi
@@ -143,4 +146,4 @@ for arm in env manual-env; do
     if [ "$arm" = manual-env ] && ! grep -q 'RAW=0 other_errors=0' <<< "$marker"; then failed=1; echo '【红】文件式配置屏障控制失败'; fi
 done
 [ "$failed" = 0 ] || exit 1
-echo '【绿】计算写→图形读：DQ 关/开各 14 个间接参数臂（含跨段、游戏屏障、再写、只读派发）及 7 类资源 × 开/关 14 臂，共 56 臂，4096 像素及参数正确，裸 Vulkan 检测器与文件配置对照符合断言'
+echo '【绿】计算写→图形读：DQ 关/开各 14 个间接参数臂（含跨段、游戏屏障、再写、只读派发）及 9 种资源读取场景 × 开/关 18 臂，共 64 臂，4096 像素及参数正确，裸 Vulkan 检测器与文件配置对照符合断言'

@@ -32,9 +32,10 @@ int main(int argc,char **argv){
  REQUIRE(argc==3);const char *arm=argv[2];normalize_dependencies=1;
  disable_compute_access=strstr(arm,"disabled")!=NULL;
  int vertex=strstr(arm,"vertex")!=NULL,index=strstr(arm,"index")!=NULL;
+ int cbuf = strstr(arm, "cbuf") != NULL;
  int vsbuf=strstr(arm,"vsbuf")!=NULL,fsbuf=strstr(arm,"fsbuf")!=NULL,tbuf=strstr(arm,"tbuf")!=NULL;
  int img=strstr(arm,"image")!=NULL,disjoint=strstr(arm,"disjoint")!=NULL,metadata=!strcmp(arm,"metadata");
- REQUIRE(vertex+index+vsbuf+fsbuf+tbuf+img+metadata==1);REQUIRE(!disjoint||img);
+ REQUIRE(vertex+index+vsbuf+fsbuf+tbuf+img+cbuf+metadata==1);REQUIRE(!disjoint||img||cbuf);
  struct s2a_vk_device d;char why[256];REQUIRE(!s2a_vk_device_create(&d,why,sizeof why));
  nvn_gpu_open_desc od={0};od.host_device=&d;od.app_label="replay-compute-resources";GPU(nvn_gpu_open(&od,&err));
  if(metadata){storage_spans();GPU(nvn_gpu_close(5000000000ull,&err));REQUIRE(!s2a_vk_device_destroy(&d,1));return 0;}
@@ -48,7 +49,13 @@ int main(int argc,char **argv){
  const char *vs=vertex?"compute_read_vertex.vert":vsbuf?"compute_read_buffer.vert":"fullscreen.vert";
  const char *fs=fsbuf?"compute_read_buffer.frag":tbuf?"compute_read_texel.frag":img?"compute_read_image.frag":"solid_green.frag";
  nvn_gpu_layout gl[2]={{0},{0}};
- if(vsbuf||fsbuf||tbuf||img){
+ if (cbuf) {
+  graphics.nent[1] = 1;
+  graphics.ent[1][0] = entry(NVN_GPU_RES_UBO, NVN_RB_CBUF, NVN_GPU_ACC_R, NVN_GPU_SH_FS);
+  gl[1].ent = graphics.ent[1]; gl[1].nent = 1;
+  rp_S.ubo[1][0] = (p_bind_buf){.addr = (uintptr_t)(guest + 256), .size = 64};
+  fs = "compute_read_uniform.frag";
+ } else if(vsbuf||fsbuf||tbuf||img){
   int st=vsbuf?0:1;graphics.nent[st]=1;
   graphics.ent[st][0]=entry(tbuf?NVN_GPU_RES_TBUF:img?NVN_GPU_RES_TEX_SAMP:NVN_GPU_RES_SSBO,tbuf?NVN_RB_TBUF:img?NVN_RB_TEX:NVN_RB_SBUFP,NVN_GPU_ACC_R,st?NVN_GPU_SH_FS:NVN_GPU_SH_VS);
   gl[st].ent=graphics.ent[st];gl[st].nent=1;
@@ -87,15 +94,21 @@ int main(int argc,char **argv){
  // VVL 1.4.341 对 indirect 顶点/索引访问留有 TODO，direct 提供已知范围以取得真实 RAW 阳性。
  if(vertex){dr.ind=0;dr.count=3;dr.instances=1;}
  p_draw_idx di={0};di.prim=4;di.itype=2;di.ind=(uint64_t)(uintptr_t)guest;di.ibuf=(uint64_t)(uintptr_t)(guest+256);if(index){di.ind=0;di.count=3;di.instances=1;}
- if(disjoint){rp_S.tex[1][0]=(1ull<<20)|3;rp_draw(active,&dr,NULL,&dr);rp_S.tex[1][0]=(1ull<<20)|2;}
+ if (disjoint && cbuf) {
+  rp_S.ubo[1][0].addr = (uintptr_t)(guest + 512);
+  rp_draw(active, &dr, NULL, &dr);
+  const p_bind_buf overlapping = {.stage = 1, .index = 0, .addr = (uintptr_t)(guest + 256), .size = 64};
+  REQUIRE(rp_state_op(OP_BIND_UBO, &overlapping, sizeof overlapping));
+ } else if(disjoint){rp_S.tex[1][0]=(1ull<<20)|3;rp_draw(active,&dr,NULL,&dr);rp_S.tex[1][0]=(1ull<<20)|2;}
  rp_draw(active,index?NULL:&dr,index?&di:NULL,index?(const void*)&di:(const void*)&dr);
  uint64_t draws=0,skips=0;rp_draw_stats(&draws,&skips);REQUIRE(draws==1u+(unsigned)disjoint&&skips==0);REQUIRE(!nvn_unimpl_kinds());
  rp_pass_flush(active);nvn_gpu_copy_tex_buf(active,tex,0,0,NULL,rb,0,256,16384);
  GPU(nvn_gpu_cmd_commit(active,1,done,NULL,&err));GPU(nvn_gpu_fence_wait(1,5000000000ull,&err));
  REQUIRE(ndispatch==1);REQUIRE(ndraw==1u+(unsigned)disjoint);
  unsigned before=dispatch_compute_bar[0],after=draw_compute_bar[ndraw-1];
+ fprintf(stderr, "PUBLICATION arm=%s expected=%u actual=%u\n", arm, (unsigned)!disable_compute_access, after-before);
  REQUIRE(after-before==(unsigned)!disable_compute_access);
- if(disjoint){REQUIRE(draw_compute_bar[0]==before);printf("RESOURCE_READ layer=1 overlaps_writer=0 barrier_delta=%u\n",draw_compute_bar[0]-before);}
+ if(disjoint){REQUIRE(draw_compute_bar[0]==before);printf("RESOURCE_READ %s overlaps_writer=0 barrier_delta=%u\n",cbuf?"offset=512":"layer=1",draw_compute_bar[0]-before);}
  if(img)printf("RESOURCE_READ layer=0 overlaps_writer=1 barrier_delta=%u\n",after-before);
  unsigned bad=0;const uint8_t *pixels=nvn_gpu_buf_cpu(rb);for(unsigned i=0;i<4096;i++){const uint8_t *p=pixels+i*4;if(p[0]||p[1]!=255||p[2]||p[3]!=255)bad++;}
  REQUIRE(!memcmp((const uint8_t*)nvn_gpu_buf_cpu(mirror)+off,args,sizeof args));
