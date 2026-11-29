@@ -795,6 +795,39 @@ int main(int argc, char **argv) {
       storage_is(&M7, on ? RS_BLACK : RS_NONE, W, H);
       printf("  顶点/网格精确及 rs_never（含 nts>0）放行，ts_lost / 句柄取图 / 不精确 / 几何阶段退回原尺寸\n"); }
     done();
+
+    // 34. GPU 专用可压缩内存池中不带 COMPRESSIBLE 标志的渲染目标：同样缩放，不拖累同遍其他可缩附件；CPU 可访问池中的 flags==0 仍保持原尺寸
+    phase = "34 GPU 专用可压缩池 flags==0 渲染目标";
+    { void *gpu_st = NULL; REQUIRE(posix_memalign(&gpu_st, 65536, 4 << 20) == 0); memset(gpu_st, 0, 4 << 20);
+      NVNmemoryPool gpu_pool; NVNmemoryPoolBuilder pb; API(nvnMemoryPoolBuilderSetDefaults)(&pb); API(nvnMemoryPoolBuilderSetDevice)(&pb, &device);
+      API(nvnMemoryPoolBuilderSetStorage)(&pb, gpu_st, 4 << 20);
+      API(nvnMemoryPoolBuilderSetFlags)(&pb, NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS | NVN_MEMORY_POOL_FLAGS_GPU_CACHED | NVN_MEMORY_POOL_FLAGS_COMPRESSIBLE);
+      REQUIRE(API(nvnMemoryPoolInitialize)(&gpu_pool, &pb));
+      NVNtexture C0, CZ, C_cpu; size_t off = 0;
+      NVNtexture *ts[2] = { &C0, &CZ }; NVNformat fmts[2] = { NVN_FORMAT_RGBA8, NVN_FORMAT_DEPTH32F }; int tflags[2] = { 0, NVN_TEXTURE_FLAGS_COMPRESSIBLE };
+      for (int k = 0; k < 2; k++) {
+          NVNtextureBuilder b; API(nvnTextureBuilderSetDefaults)(&b); API(nvnTextureBuilderSetDevice)(&b, &device);
+          API(nvnTextureBuilderSetTarget)(&b, NVN_TEXTURE_TARGET_2D); API(nvnTextureBuilderSetSize2D)(&b, W, H); API(nvnTextureBuilderSetLevels)(&b, 1);
+          API(nvnTextureBuilderSetFormat)(&b, fmts[k]); API(nvnTextureBuilderSetFlags)(&b, tflags[k]);
+          size_t al = API(nvnTextureBuilderGetStorageAlignment)(&b), sz = API(nvnTextureBuilderGetStorageSize)(&b);
+          off = (off + al - 1) / al * al; REQUIRE(off + sz <= (4u << 20));
+          API(nvnTextureBuilderSetStorage)(&b, &gpu_pool, (ptrdiff_t)off); off += sz;
+          REQUIRE(API(nvnTextureInitialize)(ts[k], &b));
+      }
+      make_tex(&C_cpu, NVN_FORMAT_RGBA8, 0);
+      begin();
+      { const NVNtexture *rts[1] = { &C0 }; API(nvnCommandBufferSetRenderTargets)(&commands, 1, rts, NULL, &CZ, NULL);
+        API(nvnCommandBufferSetScissor)(&commands, 0, 0, W, H);
+        float c[4] = {0, 0, 1, 1}; API(nvnCommandBufferClearColor)(&commands, 0, c, 0xf);
+        API(nvnCommandBufferClearDepthStencil)(&commands, 0.5f, 1, 0, 0xff); }
+      clear_rt(&C_cpu, NULL, 0, RED);
+      submit();
+      storage_is(&C0, SCALED_ST, SW, SH);
+      storage_is(&CZ, SCALED_ST, SW, SH);
+      storage_is(&C_cpu, on ? RS_BLACK : RS_NONE, W, H);
+      API(nvnTextureFinalize)(&C0); API(nvnTextureFinalize)(&CZ); API(nvnTextureFinalize)(&C_cpu); API(nvnMemoryPoolFinalize)(&gpu_pool); free(gpu_st);
+      printf("  GPU 专用可压缩池 flags==0 渲染目标及同遍深度正常缩放；CPU 可访问池 flags==0 不缩\n"); }
+    done();
     unlink(map); unlink(user);
     if (fails) { printf("t_nvn_rscale %s：%u 组、%u 项里 %u 项不通\n", argv[1], cases, checks, fails); return 1; }
 
