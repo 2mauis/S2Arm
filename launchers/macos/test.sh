@@ -9,6 +9,22 @@ export SWIFTPM_MODULECACHE_OVERRIDE="$R/build/macos/swift-cache"
 mkdir -p build/macos/tests
 # 两套 Python 单测与下面的 Swift 编译 / XCTest 互不依赖（不读 build/macos）：放后台同时跑，输出进日志，末尾按原顺序打印、任一不通整步不通
 trap 'kill $(jobs -p) 2> /dev/null || :' EXIT   # 中途失败退出时不留后台单测
+# 外层上限到点（tools/gate.sh 给本钩子的墙钟上限，拿锁后计时）发 TERM 时打出还没跑完的各段现场再退 124（11-28 a48f2cc7：负载 63.7 下 602 秒被停，
+#   主包 478 个用例都跑完了，前端那段的输出只在日志文件里、要等那段结束才打印，门禁日志里一行前端用例都没有，看不出卡在哪）。
+#   各段在 capped 里起止各记一行到 ${live}（后台段是子进程，变量传不回来，只能记文件）；分段用时同时打到输出里
+self_pid() { exec sh -c 'echo $PPID'; }   # 当前 shell 自己的进程号（bash 3.2 没有 BASHPID；命令替换里 exec 成 sh，它的父进程就是调用方 shell）
+live=build/macos/tests/.live; : > "$live"; main=$(self_pid)
+on_term() {   # 后台段（capped 的子 shell）也继承这个陷阱：子 shell 只停自己那条测试命令就退，现场只由主 shell 打一份
+  if [ "$(self_pid)" != "$main" ]; then [ -n "${pid:-}" ] && kill -TERM "$pid" 2> /dev/null; exit 124; fi
+  echo "【红】启动器钩子被外层上限停掉（$(date +%T)）：还没跑完的段如下"
+  local l
+  for l in $(sed -n 's/^+ //p' "$live"); do grep -qxF -- "- $l" "$live" && continue
+    echo "  段 ${l}：最后开始的用例：$(grep -a "Test Case '.*' started" "$l" 2> /dev/null | tail -1)"
+    echo "  日志尾："; tail -15 "$l" 2> /dev/null | sed 's/^/    | /'
+  done
+  exit 124
+}
+trap on_term TERM
 # 测试进程卡住有上限（11-26：门禁这一步挂了 879 秒，输出都在下面的日志文件里、门禁日志里没有一行用例名或现场，只能等无进展看门狗 300 秒来停）：
 #   日志 S2A_UI_STALL_S 秒（缺省 180，短于看门狗）没长 = 卡住 → 打现场（日志尾、最后开始的用例、各测试进程 sample 栈）→ 杀整组 → 退 124 判红。
 #   按「日志没长、进程树也没吃 CPU」判，不按总时长：负载高时测试慢但一直在出用例行、编译不出行也在吃 CPU，都不会误杀。
@@ -18,7 +34,8 @@ tree_cpu() {   # tree_cpu <pid>：这个进程连同全部子孙累计 CPU 秒�
     END { tot = 0; for (k in c) { x = k; while (x != "" && x != 0 && x != root && (x in p)) x = p[x]; if (x == root) tot += c[k] } printf "%d", tot }'
 }
 capped() {   # capped <日志> <命令…>：前台跑，输出进日志
-  local log=$1; shift; "$@" > "$log" 2>&1 & local pid=$! last=-1 lastc=-1 same=0 n cpu
+  local log=$1; shift; "$@" > "$log" 2>&1 & local pid=$! last=-1 lastc=-1 same=0 n cpu t0=$SECONDS rc
+  echo "+ $log" >> "$live"
   while kill -0 "$pid" 2> /dev/null; do
     sleep 5; n=$(wc -c < "$log" 2> /dev/null || echo 0); cpu=$(tree_cpu "$pid")
     if [ "$n" = "$last" ] && [ "$cpu" = "$lastc" ]; then same=$((same + 5)); else same=0; last=$n; lastc=$cpu; fi
@@ -27,10 +44,11 @@ capped() {   # capped <日志> <命令…>：前台跑，输出进日志
       echo "  最后开始的用例：$(grep -a "Test Case '.*' started" "$log" | tail -1)"; echo "  日志尾："; tail -15 "$log" | sed 's/^/    | /'
       local kids; kids=$(pgrep -P "$pid"; for k in $(pgrep -P "$pid"); do pgrep -P "$k"; done)
       for k in $pid $kids; do echo "  进程 ${k}：$(ps -o command= -p "$k" 2> /dev/null | cut -c1-160)"; sample "$k" 2 -file "$log.sample.$k" > /dev/null 2>&1 && grep -a -m12 -E "^ +[0-9]+ " "$log.sample.$k" | sed 's/^/    /'; done
-      kill -TERM $kids "$pid" 2> /dev/null; sleep 2; kill -KILL $kids "$pid" 2> /dev/null; wait "$pid" 2> /dev/null; return 124
+      kill -TERM $kids "$pid" 2> /dev/null; sleep 2; kill -KILL $kids "$pid" 2> /dev/null; wait "$pid" 2> /dev/null; echo "- $log" >> "$live"; return 124
     fi
   done
-  wait "$pid"
+  wait "$pid" && rc=0 || rc=$?; echo "- $log" >> "$live"   # 不写成 wait; rc=$?：后台段继承 set -e，测试失败时会在记「段已结束」之前就退出
+  echo "[分段] $log 用时 $((SECONDS - t0)) 秒 rc=$rc"; return $rc
 }
 capped build/macos/tests/py-tests.log python3 -B -m unittest discover -s launchers/macos/Tests -p 'test_*.py' -v & py_tests=$!
 capped build/macos/tests/py-gui-jobs.log python3 -B -m unittest discover -s launchers/macos/gui_jobs/tests -v & py_gui=$!
