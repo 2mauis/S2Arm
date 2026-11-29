@@ -91,6 +91,9 @@ static void run_case(struct s2a_vk_device *device,const char *dir,int which) {
     nvn_gpu_draw_args a={0};a.prim=4;a.count=3;a.instances=1;unsigned draws=which==3||which==9||which==10||which==15||which==16||which==17||which==18||which==19?2:1;
     if(which==19){const unsigned idx=1;nvn_gpu_push(cmd,NVN_GPU_SH_FS,0,&idx,sizeof idx);}   // 运行时下标 = 1：整池数组里本通道正在写的那张附件
     for(unsigned i=0;i<draws;i++){
+        // 两笔之间发一次游戏的贴图可见性屏障：反馈快照「到屏障才重拍」（t_feedback_bar.c）下，没有屏障时第二笔借第一笔的快照；
+        //   本夹具测的是每笔重拍的那条路（快照拷贝、拆通道、描述符替换），所以照游戏发屏障的写法，期望不变
+        if(i>0)nvn_gpu_note_texture_barrier(cmd);
         if(which==9&&i==1){nvn_gpu_pass_end(cmd);begin_pass(cmd,views[1],NVN_GPU_LOAD_LOAD,4);} // same bind: must restore original, now changed by draw 1
         nvn_gpu_draw(cmd,&a);
     }
@@ -164,7 +167,7 @@ static void run_depth(struct s2a_vk_device *device,const char *dir,unsigned form
     nvn_gpu_pass_begin(cmd,&p);nvn_gpu_set_pipe(cmd,pipe);
     nvn_gpu_binding b[2]={{0}};b[0].cls=NVN_GPU_RES_TEX;b[0].u.view=sample;b[1].ent=1;b[1].cls=NVN_GPU_RES_SAMP;b[1].u.samp=sampler;nvn_gpu_bind(cmd,NVN_GPU_SH_FS,b,2);
     nvn_gpu_draw_args a={0};a.prim=4;a.count=3;a.instances=1;
-    nvn_gpu_draw(cmd,&a);nvn_gpu_draw(cmd,&a);nvn_gpu_pass_end(cmd);
+    nvn_gpu_draw(cmd,&a);nvn_gpu_note_texture_barrier(cmd);nvn_gpu_draw(cmd,&a);nvn_gpu_pass_end(cmd);   // 两笔之间发游戏屏障：本案例核的是每笔重拍时深度快照读到上一笔写的值（到屏障才重拍时第二笔会借第一笔之前的快照，那是 NVN 允许的旧值）
     nvn_gpu_copy_tex_buf(cmd,images[0],0,0,NULL,rb,0,16,64);
     nvn_gpu_samp_release(sampler);nvn_gpu_view_release(sample);
     for(unsigned i=0;i<2;i++){nvn_gpu_view_release(views[i]);nvn_gpu_tex_release(images[i]);}
@@ -216,7 +219,7 @@ static void run_rec_restore(struct s2a_vk_device *device,const char *dir) {
         begin_pass(cmd,views[seg],NVN_GPU_LOAD_LOAD,4);
         nvn_gpu_set_pipe(cmd,pipe);nvn_gpu_set_dyn(cmd,&dyn);
         nvn_gpu_bind(cmd,NVN_GPU_SH_FS,&sb,1);GPU(nvn_gpu_pool_bind(cmd,NVN_GPU_SH_FS,0,pool,&err));
-        nvn_gpu_draw(cmd,&a);nvn_gpu_draw(cmd,&a);
+        nvn_gpu_draw(cmd,&a);nvn_gpu_note_texture_barrier(cmd);nvn_gpu_draw(cmd,&a);   // 两笔之间发游戏屏障：本案例核的是「每笔重拍」路径上的补丁还原（到屏障才重拍时第二笔会借第一笔的快照）
         nvn_gpu_pass_end(cmd);
         GPU(nvn_gpu_cmd_commit(cmd,1+seg,done,NULL,&err));GPU(nvn_gpu_fence_wait(1+seg,5000000000ull,&err));
     }

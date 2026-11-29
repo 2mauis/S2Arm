@@ -145,10 +145,11 @@ static void run_case(struct s2a_vk_device *device, const char *dir, const struct
     nvn_gpu_draw_args a = {0};
     a.prim = 4; a.count = 3; a.instances = 1;
     unsigned total = k->plain;
-    for (unsigned i = 0; i < k->plain; i++) nvn_gpu_draw(cmd, &a);
+    // 每笔前发一次游戏的贴图可见性屏障：本夹具测的是「每笔重拍、拆通道时遮挡查询怎么续接」，到屏障才重拍（t_feedback_bar.c）下没有屏障会借上一份快照、不拆通道
+    for (unsigned i = 0; i < k->plain; i++) { nvn_gpu_note_texture_barrier(cmd); nvn_gpu_draw(cmd, &a); }
     for (unsigned s = 0; s < k->nslot; s++) {
         nvn_gpu_occlusion(cmd, (int32_t)s);
-        for (unsigned i = 0; i < k->draws[s]; i++) nvn_gpu_draw(cmd, &a);
+        for (unsigned i = 0; i < k->draws[s]; i++) { nvn_gpu_note_texture_barrier(cmd); nvn_gpu_draw(cmd, &a); }
         nvn_gpu_occlusion(cmd, -1);
         total += k->draws[s];
     }

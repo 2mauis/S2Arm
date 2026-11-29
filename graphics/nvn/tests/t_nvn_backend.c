@@ -145,6 +145,7 @@ SIG(nvn_gpu_clear_view, void (*)(nvn_gpu_cmd, nvn_gpu_view, const float *, const
 SIG(nvn_gpu_clear_rect, void (*)(nvn_gpu_cmd, const nvn_gpu_clear *));
 SIG(nvn_gpu_draw_tex, void (*)(nvn_gpu_cmd, const nvn_gpu_draw_tex_desc *));
 SIG(nvn_gpu_barrier, void (*)(nvn_gpu_cmd, uint32_t));
+SIG(nvn_gpu_note_texture_barrier, void (*)(nvn_gpu_cmd));
 SIG(nvn_gpu_buf_access_span, int (*)(nvn_gpu_buf, uint64_t, uint64_t, nvn_gpu_access_span *));
 SIG(nvn_gpu_view_access_span, int (*)(nvn_gpu_view, nvn_gpu_access_span *));
 SIG(nvn_gpu_compute_to_graphics, void (*)(nvn_gpu_cmd));

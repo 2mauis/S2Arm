@@ -527,6 +527,10 @@ void nvn_gpu_draw_tex(nvn_gpu_cmd c, const nvn_gpu_draw_tex_desc *d);
 /* 定稿 #7：核心只表达 NVN 的顺序与访问语义（这个位、这次拷贝、这次附件写）；Vulkan 后端自己跟踪每个子资源的 layout / stage / access 并据此发屏障，
    VkImageLayout 不进核心；Metal 4 后端同理自己补编码器间屏障，Metal 3 交给自动冒险追踪。经裸 GPU 地址的写后读只有 NVN 位能表达，核心照游戏原样传。 */
 void nvn_gpu_barrier(nvn_gpu_cmd c, uint32_t nvn_barrier_bits);
+// 游戏发了让此前对贴图的写对之后采样可见的屏障（纹理失效 / 片元顺序位）：核心在这之后的第一笔绘制前告诉后端。只记账、不录命令、不拆通道。
+//   后端的反馈快照据此判断「上次快照之后有没有屏障」：没有就可以接着采样上一份快照（NVN 下没发屏障时读到旧值本来就是硬件允许的结果）。
+// 线程：[提交]。弱链接：没有实现的后端（宿主替身）不调。
+void nvn_gpu_note_texture_barrier(nvn_gpu_cmd c);
 // 核心记计算写后的读依赖：身份是后端存储的生命周期代号（同存储的不同视图相同，销毁重建不复用）。
 // 缓冲按字节；图像按面 / mip / 层的矩形（3D 层表示深度切片）。只查询元数据，不提交、不等待、不改变布局。失败返回 0。
 // 面位是契约值（COLOR=1 / DEPTH=2 / STENCIL=4），不携带平台 API 位。
