@@ -6352,6 +6352,19 @@ static void pass_prof(int i, uint64_t t0) {
         memset(g_pbp_ns, 0, sizeof g_pbp_ns); g_pbp_n = 0;
     }
 }
+// 帧缓冲受附件视图第一个 mip 的尺寸约束，每个轴最小为 1。
+static int pass_attachment_fits(struct nvn_gpu_cmd_s *c, const nvn_gpu_pass_desc *d,
+                                const struct nvn_gpu_view_s *view) {
+    uint32_t level = view->base_level;
+    uint32_t w = level < 32 ? view->tex->w >> level : 0;
+    uint32_t h = level < 32 ? view->tex->h >> level : 0;
+    if (!w) w = 1;
+    if (!h) h = 1;
+    if (d->w <= w && d->h <= h) return 1;
+    set_sticky(c, NVN_GPU_E_ARG, "pass_begin 尺寸 %ux%u 超出附件 mip %u 的尺寸 %ux%u", d->w, d->h, level, w, h);
+    return 0;
+}
+
 void nvn_gpu_pass_begin(nvn_gpu_cmd ch, const nvn_gpu_pass_desc *d) {
     struct nvn_gpu_cmd_s *c = ch;
     if (!c || !rc_is(c->sticky, NVN_GPU_OK)) return;
@@ -6364,12 +6377,15 @@ void nvn_gpu_pass_begin(nvn_gpu_cmd ch, const nvn_gpu_pass_desc *d) {
     if (d->depth.view && d->stencil.view && d->depth.view != d->stencil.view) { set_sticky(c, NVN_GPU_E_ARG, "pass_begin 的深度与模板必须是同一个视图"); return; }
     uint32_t attachment_samples = 0;
     for (uint32_t i = 0; i < d->ncolor && i < 8; i++) if (d->color[i].view) {
+        if (!pass_attachment_fits(c, d, d->color[i].view)) return;
         uint32_t n = d->color[i].view->tex->samples;
         if (attachment_samples && attachment_samples != n) { set_sticky(c, NVN_GPU_E_UNSUPPORTED, "msaa_attachment_mismatch: 颜色附件样本数不一致"); return; }
         attachment_samples = n;
     }
     if (d->depth.view || d->stencil.view) {
-        uint32_t n = (d->depth.view ? d->depth.view : d->stencil.view)->tex->samples;
+        const struct nvn_gpu_view_s *view = d->depth.view ? d->depth.view : d->stencil.view;
+        if (!pass_attachment_fits(c, d, view)) return;
+        uint32_t n = view->tex->samples;
         if (attachment_samples && attachment_samples != n) { set_sticky(c, NVN_GPU_E_UNSUPPORTED, "msaa_attachment_mismatch: 深度与颜色附件样本数不一致"); return; }
     }
     VkImageView fb_views[9];
