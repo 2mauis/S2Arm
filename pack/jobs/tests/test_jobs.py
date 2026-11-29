@@ -2766,6 +2766,30 @@ class JobsTests(unittest.TestCase):
         self.assertLessEqual(len(in_jobs), library.DIAG_JOBS + library.DIAG_FAILED + library.DIAG_PACK_GAMES + 1)
         self.assertEqual((manifest["jobs"]["failedLimit"], manifest["jobs"]["packGamesLimit"]), (library.DIAG_FAILED, library.DIAG_PACK_GAMES))
 
+    def test_idle_poll_leaves_no_job_history(self):
+        """11-29 D-3W2B：每 2 分钟一轮的 phoneKeptPull 把任务历史刷满（51 个里 45 个）。期望（手写）：
+        这一轮什么都没做 → 收尾后记录 / 请求 / 事件 / 本任务日志都不在，结果事件照发；收回了 1 个 → 记录在；
+        失败 → 记录在；空转但带了诊断 → 记录在；别的作业（saveStatus）空结果 → 记录在；别的任务的日志不动"""
+        def run(operation, state, result, diagnostic=False):
+            c = Context(dict(self.request, operation=operation, taskId=str(uuid.uuid4())))
+            (c.logs / f"{c.task}.log").write_text("x\n")
+            if diagnostic:
+                c.diagnostic("synthetic", code="synthetic", severity="warning")
+            c.finish(state, "done", result)
+            return c
+        other = self.c.logs / f"{uuid.uuid4()}.log"; other.write_text("keep\n")
+        idle = dict(device="", new=0, kept=[], shellUpdate=False, stale=[], running=False)
+        c = run("phoneKeptPull", "completed", idle)
+        self.assertEqual([p.exists() for p in (c.jobpath, c.requestpath, c.events, c.logs / f"{c.task}.log")], [False] * 4)
+        self.assertIn('"result"', self.output.getvalue().splitlines()[-1])
+        self.assertTrue(other.exists())
+        for args in (("phoneKeptPull", "completed", dict(idle, new=1)), ("phoneKeptPull", "completed", dict(idle, pushed=["0100000000010000"])),
+                     ("phoneKeptPull", "failed", idle), ("saveStatus", "completed", {})):
+            c = run(*args)
+            self.assertTrue(c.jobpath.exists(), args); self.assertTrue((c.logs / f"{c.task}.log").exists(), args)
+        c = run("phoneKeptPull", "completed", idle, diagnostic=True)
+        self.assertTrue(c.jobpath.exists())
+
     def test_diagnostics_selected_game_only_its_own_sessions(self):
         """11-29 #2354 D-3W2B：选塞尔达无双导出，最近一局是逆转裁判 123，前面 45 个 phoneKeptPull 把塞尔达那几局挤出最近 50 个，包里只剩逆转裁判那局。
         造 120 个已结束任务（新的在前）：0 号 = B 的局；1–59 号 = phoneKeptPull；60、70、80、90、100、110 号 = A 的局（6 局）；其余 catalog。
