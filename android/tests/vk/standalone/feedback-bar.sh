@@ -50,7 +50,7 @@ cp "$repo/android/native/nvn/backend_vulkan.c" "$mut/backend_vulkan.c"
 python3 - "$repo/android/native/nvn/backend_vulkan_feedback.inc" "$mut/backend_vulkan_feedback.inc" <<'PYMUT'
 import pathlib, sys
 s = pathlib.Path(sys.argv[1]).read_text()
-for a in ('return FBB_BARRIER;', 'return FBB_DIRTY;'):
+for a in ('return FBB_BARRIER;', 'return FBB_COMPUTE;', 'return FBB_DIRTY;'):
     if s.count(a) != 1: raise SystemExit('feedback-bar mutation anchor changed: ' + a)
     s = s.replace(a, '(void)0;')
 pathlib.Path(sys.argv[2]).write_text(s)

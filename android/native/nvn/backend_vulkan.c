@@ -321,7 +321,7 @@ struct feedback_copy {
     struct nvn_gpu_view_s *source;
     VkImageView view;
     struct nvn_gpu_tex_s *snap, *snap_src; // 快照图（本段 REF_TEX 保活到 fence）与它照的源图；同段同源复用，见 feedback_make
-    uint32_t epoch;    // 拍这份快照时的快照代号（c->fb_epoch，见 feedback_borrow）
+    uint32_t epoch, epoch_cs;   // 拍这份快照时的两个快照代号（c->fb_epoch / fb_epoch_cs，见 feedback_borrow）
     uint32_t pass_serial;   // 读数：拍它时的通道序号（借用跨没跨通道）
     uint64_t wseq;     // 拍完（拷贝已录）时的图写序号：之后源图 / 快照图再被写过就不借（fb_img_written_since）
     struct { VkImage img; VkImageViewType type; VkFormat format; VkComponentMapping comp; VkImageAspectFlags aspect; uint32_t bl, nl, by, ny; } id;   // 建条目时抄下的源视图身份：
@@ -348,7 +348,7 @@ struct nvn_gpu_cmd_s {
     struct feedback_copy *feedback, *feedback_stop; // 本笔 [feedback, stop)，历史项活到 fence
     int feedback_on;
     int feedback_read_on;
-    uint32_t fb_epoch;           // 反馈快照代号：游戏的贴图可见性屏障、写存储图像的计算派发加一；本段已拍的快照代号相同才可借用（见 feedback_borrow）
+    uint32_t fb_epoch, fb_epoch_cs;   // 反馈快照代号：游戏的贴图可见性屏障 / 写存储图像的计算派发各加一；本段已拍的快照两个代号都没变才可借用（见 feedback_borrow）
     uint32_t fb_pass_serial;     // 读数：通道开始次数（借用是否跨了通道）
     int fb_bar_on;               // nvk_fb_bar（开发期 A/B）：1 = 到屏障才重拍
     uint64_t fb_bar_n[2];        // 读数：本段借用上一份快照的绘制 / 重拍快照的绘制
@@ -710,7 +710,7 @@ static uint32_t g_fbpool_n;
 static uint64_t g_fbpool_bytes, g_fbpool_cap;
 static uint64_t g_fbpool_cnt[3];   // 缺省常开、只计数（只增不清零）：快照图 新建 / 池命中 / 淘汰
 void nvn_vk_fbpool_stat(uint64_t out[5]);
-void nvn_vk_fbbar_stat(uint64_t out[6]);   // 到屏障才重拍读数（backend_vulkan_feedback.inc）：借用同通道 / 跨通道、重拍原因三类、重拍绘制笔数   // 读数出口（backend_vulkan_feedback.inc）：新建 / 命中 / 淘汰 / 池里张数 / 池里字节
+void nvn_vk_fbbar_stat(uint64_t out[7]);   // 到屏障才重拍读数（backend_vulkan_feedback.inc）：借用同通道 / 跨通道、重拍原因三类、重拍绘制笔数   // 读数出口（backend_vulkan_feedback.inc）：新建 / 命中 / 淘汰 / 池里张数 / 池里字节
 static uint64_t g_draw_log_ns = 5000000000ull;         // 逐笔读数（nvn_gpu_draw 末尾）的周期，缺省 5 秒；测试钩子 nvn_gpu_vk_test_diag_timing 可缩短
 static void draw_tm_init(void) { if (!g_draw_tm) g_draw_tm = nvn_plat_flag("nvk_gputime", 0) != 0; }   // 与 GPU 时间戳同一个开关
 // 回放线程取 g_mu（nvk_gputime 开着才计）：先 trylock，没拿到的记「真等了几次、等了多久」。持 g_mu 的别的线程（游戏工作线程销毁视图、
@@ -7577,7 +7577,7 @@ void nvn_gpu_dispatch(nvn_gpu_cmd ch, nvn_gpu_pipe ph, uint32_t x, uint32_t y, u
     if (!p || p->pass) { set_sticky(c, NVN_GPU_E_ORDER, "dispatch 缺计算管线"); return; }
     for (uint32_t i = 0; i < p->stage_nent[NVN_GPU_SH_CS]; i++) {   // 计算写存储图像（具名绑定或整池图像表）：哪张图在包装层看不出，保守地作废本段全部快照（见 feedback_borrow）
         const nvn_gpu_layout_ent *e = &p->stage_ents[NVN_GPU_SH_CS][i];
-        if ((e->access & NVN_GPU_ACC_W) && e->cls == NVN_GPU_RES_IMAGE) { c->fb_epoch++; break; }
+        if ((e->access & NVN_GPU_ACC_W) && e->cls == NVN_GPU_RES_IMAGE) { c->fb_epoch_cs++; break; }
     }
     if (ind && x | y | z) { set_sticky(c, NVN_GPU_E_ARG, "间接 dispatch 与计数不能同时给"); return; }
     if (ind) { if (!buf_range(ind, off, 12)) { set_sticky(c, NVN_GPU_E_ARG, "间接 dispatch 参数越界"); return; } }

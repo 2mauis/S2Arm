@@ -231,7 +231,7 @@ static int feedback_make(struct nvn_gpu_cmd_s *c, struct feedback_copy *f) {
     }
     image_barrier(c, s, VK_IMAGE_LAYOUT_GENERAL);
     image_barrier(c, t, VK_IMAGE_LAYOUT_GENERAL);
-    f->epoch = c->fb_epoch; f->wseq = fb_img_seq_now();   // 拷贝已录（它给快照图记的那笔写在这之前）：之后再有写才算脏（见 feedback_borrow）
+    f->epoch = c->fb_epoch; f->epoch_cs = c->fb_epoch_cs; f->wseq = fb_img_seq_now();   // 拷贝已录（它给快照图记的那笔写在这之前）：之后再有写才算脏（见 feedback_borrow）
     if (fresh) nvn_gpu_tex_release(t); // cmd 引用保活到 fence；raw view 在 finish_cmd 中先释放
     return rc_is(c->sticky, NVN_GPU_OK);
 }
@@ -244,8 +244,8 @@ static int feedback_make(struct nvn_gpu_cmd_s *c, struct feedback_copy *f) {
 //   （fb_img_written），这里比源图在拍完之后有没有新的写。换存储是另一张 VkImage，视图对不上，本来就借不到。通道边界本身不算。
 // 只借本段、同一视图（同图、同类型 / 格式 / 分量 / 面 / 级层范围）最近的那一份；快照图自己拍完之后又被重拷过（同段同源的另一个视图，
 //   feedback_snap_reuse）也不借。一笔里要么全借、不拆通道，要么照旧全部重拍。
-enum { FBB_BORROW_SAME, FBB_BORROW_CROSS, FBB_FIRST, FBB_BARRIER, FBB_DIRTY, FBB_FRESH_DRAWS, FBB_N };
-static uint64_t g_fbbar[FBB_N];   // 读数（只增，按份 / 笔）：借用（同通道 / 跨通道）、重拍原因（本段没有先前快照 / 屏障或计算写 / 源图或快照图被写）、重拍的绘制
+enum { FBB_BORROW_SAME, FBB_BORROW_CROSS, FBB_FIRST, FBB_BARRIER, FBB_DIRTY, FBB_FRESH_DRAWS, FBB_COMPUTE, FBB_N };
+static uint64_t g_fbbar[FBB_N];   // 读数（只增，按份 / 笔）：借用（同通道 / 跨通道）、重拍原因（本段没有先前快照 / 游戏屏障 / 源图或快照图被写）、重拍的绘制、重拍原因之计算写存储图像
 void nvn_vk_fbbar_stat(uint64_t out[FBB_N]) { for (int i = 0; i < FBB_N; i++) out[i] = __atomic_load_n(&g_fbbar[i], __ATOMIC_RELAXED); }
 static int fb_same_view(const struct feedback_copy *a, const struct feedback_copy *b) {   // 只比建条目时抄下的身份（见 feedback_copy.id）
     return a->id.img == b->id.img && a->id.type == b->id.type && a->id.format == b->id.format && a->id.aspect == b->id.aspect &&
@@ -256,6 +256,7 @@ static int fb_borrow_why(const struct nvn_gpu_cmd_s *c, const struct feedback_co
     while (o && !fb_same_view(o, f)) o = o->next;
     if (!o || !o->view || !o->snap) return FBB_FIRST;
     if (o->epoch != c->fb_epoch) return FBB_BARRIER;
+    if (o->epoch_cs != c->fb_epoch_cs) return FBB_COMPUTE;
     if (fb_img_written_since(o->id.img, o->wseq) || fb_img_written_since(o->snap->image, o->wseq)) return FBB_DIRTY;
     *out = o; return 0;
 }
@@ -269,7 +270,7 @@ static int feedback_borrow(struct nvn_gpu_cmd_s *c) {
     }
     for (struct feedback_copy *f = c->feedback; f != c->feedback_stop; f = f->next) {
         const struct feedback_copy *o = NULL; (void)fb_borrow_why(c, f, &o);
-        f->view = o->view; f->snap = o->snap; f->snap_src = o->snap_src; f->epoch = o->epoch; f->pass_serial = o->pass_serial; f->wseq = o->wseq; f->borrowed = 1;
+        f->view = o->view; f->snap = o->snap; f->snap_src = o->snap_src; f->epoch = o->epoch; f->epoch_cs = o->epoch_cs; f->pass_serial = o->pass_serial; f->wseq = o->wseq; f->borrowed = 1;
         __atomic_fetch_add(&g_fbbar[o->pass_serial == c->fb_pass_serial ? FBB_BORROW_SAME : FBB_BORROW_CROSS], 1, __ATOMIC_RELAXED);
     }
     return 1;
