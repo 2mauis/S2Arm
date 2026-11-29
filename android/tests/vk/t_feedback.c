@@ -219,7 +219,7 @@ static void run_rec_restore(struct s2a_vk_device *device,const char *dir) {
         begin_pass(cmd,views[seg],NVN_GPU_LOAD_LOAD,4);
         nvn_gpu_set_pipe(cmd,pipe);nvn_gpu_set_dyn(cmd,&dyn);
         nvn_gpu_bind(cmd,NVN_GPU_SH_FS,&sb,1);GPU(nvn_gpu_pool_bind(cmd,NVN_GPU_SH_FS,0,pool,&err));
-        nvn_gpu_draw(cmd,&a);nvn_gpu_draw(cmd,&a);
+        nvn_gpu_draw(cmd,&a);nvn_gpu_note_texture_barrier(cmd);nvn_gpu_draw(cmd,&a);   // 两笔之间发游戏屏障：本案例核的是「每笔重拍」路径上的补丁还原（到屏障才重拍时第二笔会借第一笔的快照）
         nvn_gpu_pass_end(cmd);
         GPU(nvn_gpu_cmd_commit(cmd,1+seg,done,NULL,&err));GPU(nvn_gpu_fence_wait(1+seg,5000000000ull,&err));
     }
