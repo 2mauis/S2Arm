@@ -1,6 +1,6 @@
 // 云端管线种子（ios/cloud_seed.m）单测：统一包 g/<号>.json.gz → pso_cloud.tsv。下载站换成本地目录（S2A_PATCH_BASE=file://…），不联网。
 //   ① 只收 kind = pso 且 sha256 对得上的条目，原样拼接（缺行尾补换行），金手指等别类不收 ② 取到写进 <docs>/games/<号>/wire/<号>/pso_cloud.tsv
-//   ③ 表已在、开局（force 0）不重取；导入（force 1）重取 ④ 不是多款容器里的款（games/<号> 不在）不取 ⑤ 解不开的包不写
+//   ③ 表已在、开局（force 0）也比对：内容变了换掉、相同不改写；导入（force 1）重取 ④ 不是多款容器里的款（games/<号> 不在）不取 ⑤ 解不开的包不写
 #import <Foundation/Foundation.h>
 #include <CommonCrypto/CommonDigest.h>
 #include <zlib.h>
@@ -65,12 +65,24 @@ int main(void) { @autoreleasepool {
     s2a_cloud_seed_fetch(docs.UTF8String, G.lowercaseString.UTF8String, 0);
     CHECK([wait_file(seed, nil) isEqual:want]);
 
-    // ③ 表已在：开局不重取；导入重取
+    // ③ 表已在、开局（force 0）：也去比对（D-HA7S：下载站修掉的坏行要能到已有表的手机）。本地目录当下载站没有 ETag → 整包取、内容不同就换掉；
+    //   内容相同不改写（修改时刻不变）；导入（force 1）照样重取
     CHECK([@"# local\n" writeToFile:seed atomically:YES encoding:NSUTF8StringEncoding error:nil]);
-    s2a_cloud_seed_fetch(docs.UTF8String, G.UTF8String, 0); usleep(500000);
-    CHECK([[NSString stringWithContentsOfFile:seed encoding:NSUTF8StringEncoding error:nil] isEqual:@"# local\n"]);
+    s2a_cloud_seed_fetch(docs.UTF8String, G.UTF8String, 0);
+    CHECK([wait_file(seed, @"# local\n") isEqual:want]);
+    NSDate *m0 = [fm attributesOfItemAtPath:seed error:nil].fileModificationDate; usleep(1100000);
+    s2a_cloud_seed_fetch(docs.UTF8String, G.UTF8String, 0); usleep(800000);
+    CHECK([[fm attributesOfItemAtPath:seed error:nil].fileModificationDate isEqual:m0]);
+    CHECK([@"# local\n" writeToFile:seed atomically:YES encoding:NSUTF8StringEncoding error:nil]);
     s2a_cloud_seed_fetch(docs.UTF8String, G.UTF8String, 1);
     CHECK([wait_file(seed, @"# local\n") isEqual:want]);
+
+    // ⑥ ETag 记在表头第二行（手写期望）：插入后第二行 = 「# etag: "abc-1"」、读回原样；没有 / 空 / 含换行的不记；没记过的表读回 nil
+    NSData *wd = [want dataUsingEncoding:NSUTF8StringEncoding];
+    NSData *we = s2a_cloud_seed_with_etag(wd, @"\"abc-1\"");
+    CHECK([[[NSString alloc] initWithData:we encoding:NSUTF8StringEncoding] isEqual:[NSString stringWithFormat:@"%@# etag: \"abc-1\"\n%@%@\n", head, a, b]]);
+    CHECK([s2a_cloud_seed_etag(we) isEqual:@"\"abc-1\""] && !s2a_cloud_seed_etag(wd) && !s2a_cloud_seed_etag(nil));
+    CHECK([s2a_cloud_seed_with_etag(wd, nil) isEqual:wd] && [s2a_cloud_seed_with_etag(wd, @"") isEqual:wd] && [s2a_cloud_seed_with_etag(wd, @"x\ny") isEqual:wd]);
 
     // ⑤ 包坏了：已有的表留着
     CHECK([[@"broken" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:[NSString stringWithFormat:@"%@/g/%@.json.gz", site, G] atomically:YES]);

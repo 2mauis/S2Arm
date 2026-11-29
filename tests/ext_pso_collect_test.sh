@@ -10,6 +10,10 @@ def ck(ok, what):
     global fails; print(('通 ' if ok else '不通 ') + what); fails += 0 if ok else 1
 sk = int(subprocess.run([sys.executable, str(R / 'graphics/tools/direct/pso_layout.py'), 'skey-size'], capture_output=True, text=True).stdout)
 r_ok, r_bad = 'R\t' + 'ab' * sk, 'R\t' + 'ab' * (sk + 8)
+LAY = json.load(open(R / 'graphics/tools/direct/pso_layout.json', encoding='utf-8'))
+# 等长 R 行的附件格式要合法（D-HA7S，pso_layout.fmt_bad）：颜色槽 0xabababab 不是深度 / 模板格式；深度、模板两槽清零（= 没有）
+r_ok = r_ok[:2 + 2 * LAY['dfmt']] + '00' * 8 + r_ok[2 + 2 * LAY['dfmt'] + 16:]
+r_dep = r_ok[:2 + 2 * LAY['cfmt']] + 'fc000000' + r_ok[2 + 2 * LAY['cfmt'] + 8:]   # 颜色槽 0 = 252（Depth32Float，小端）：Metal 建管线当场中止，不收
 def repo(name, files):
     d = T / 'm' / name; d.mkdir(parents=True)
     for rel, text in files.items(): (d / rel).parent.mkdir(parents=True, exist_ok=True); (d / rel).write_text(text)
@@ -97,12 +101,13 @@ ck(fa.is_file() and fa.read_text().split('\n')[2:] == ['S\t9999888877776666_b\t2
 # ---- 单条坏数据只跳这一条（11-20 巡检：上游两份清单各有一条 841 位 R 行，截断丢一位，fromhex 抛错整份收集退出）----
 odd = (bytes(ours) + struct.pack('<II', 0, 7)).hex()[:-1]   # 880 位（440 字节）结构截掉最后一位 = 879 位
 ck(epc.conv_nx(odd) == (None, 'nxnative 不是整字节十六进制（879 位）'), '⑳ 奇数位 R 行：不抛错，返回不收原因（位数 879 = 440×2−1，手算）')
-c5 = repo('nx5', {'dm/games/0100FFFF00000000/pso_manifest.tsv': f'S\t1111222233334444_b\t0\n{r_ok}\nR\t{odd}\nR\t{h880.hex()}\n'})
+c5 = repo('nx5', {'dm/games/0100FFFF00000000/pso_manifest.tsv': f'S\t1111222233334444_b\t0\n{r_ok}\nR\t{odd}\n{r_dep}\nR\t{h880.hex()}\n'})
 src5 = T / 'src5.tsv'; src5.write_text('来源\tnx5\thttps://e.x/nx5\tMIT\tnxnative\n'); seeds5 = T / 'seeds5'
 o = subprocess.run([sys.executable, str(R / 'tools/ext_pso_collect.py'), str(T / 'm'), str(seeds5), '--sources', str(src5)], capture_output=True, text=True)
 got = (seeds5 / '0100FFFF00000000/ext_nx5.tsv').read_text().split('\n')[2:] if o.returncode == 0 else o.stderr[-300:]
-ck(o.returncode == 0 and got == ['S\t1111222233334444_b\t0', r_ok, 'R\t' + want, ''] and "'R 行（nxnative 不是整字节十六进制（879 位））': 1" in o.stdout,
-   f'㉑ 整份照收：坏的那 1 条计数跳过，好的 S / 等长 R / 880 转换 R 三条都收（{got}；{o.stdout.strip()[-200:]}）')
+ck(o.returncode == 0 and got == ['S\t1111222233334444_b\t0', r_ok, 'R\t' + want, ''] and "'R 行（nxnative 不是整字节十六进制（879 位））': 1" in o.stdout
+   and "'R 行（附件格式不合法：a colour attachment has a depth / stencil format）': 1" in o.stdout,
+   f'㉑ 整份照收：坏的 2 条（奇数位、颜色槽是深度格式）各计数跳过，好的 S / 等长 R / 880 转换 R 三条都收（{got}；{o.stdout.strip()[-200:]}）')
 # ㉒–㉔（11-29：nxnative 上游把 pso_manifest.tsv 改成 .tsv.gz，旧代码 0 款、213 份全撤并发布）
 gzd = T / 'm' / 'gzsrc'; gzd.mkdir(parents=True)
 g = gzd / 'dm/games/0100DDDD00000000/pso_manifest.tsv.gz'; g.parent.mkdir(parents=True)

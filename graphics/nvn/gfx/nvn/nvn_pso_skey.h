@@ -52,6 +52,19 @@ typedef struct {
 } pso_fz_desc;
 
 typedef struct { char vs[24], fs[24]; uint8_t vs_stage, fs_stage, merged, fz; pso_fz_desc fz_desc; pso_key k; } pso_skey;
+// 清单行的格式核对（D-HA7S：一份外部公开种子的 R 行，按本仓布局解出来颜色附件 0 是 Depth32Float——Metal 建这种管线不返回错误，直接断言中止进程）：
+//   颜色槽里不能是深度 / 模板格式，深度槽只能是深度格式，模板槽只能是带模板的格式。返回 0 = 能建；否则是第一处不合法的说明（预热丢掉这一行、计数）。
+//   只认 Metal 会当场中止的这几种，别的照旧交给 Metal 报错（建失败走原路）。MTLPixelFormat 原值：Depth16Unorm 250、Depth32Float 252、Stencil8 253、
+//   Depth24Unorm_Stencil8 255、Depth32Float_Stencil8 260、X32_Stencil8 261、X24_Stencil8 262。出包合种子（pso_seed.py）用同一判据：
+//   pso_layout_gen.m 把这两张表导出进 pso_layout.json（depth_formats / stencil_formats）。纯函数，t_nvn_warm_fmt 直接测
+static inline int pso_pf_depth(uint32_t f) { return f == 250 || f == 252 || f == 255 || f == 260; }
+static inline int pso_pf_stencil(uint32_t f) { return f == 253 || f == 255 || (f >= 260 && f <= 262); }
+static inline const char *pso_key_fmt_bad(const pso_key *k) {
+    for (int i = 0; i < 8; i++) if (pso_pf_depth(k->cfmt[i]) || pso_pf_stencil(k->cfmt[i])) return "a colour attachment has a depth / stencil format";
+    if (k->dfmt && !pso_pf_depth(k->dfmt)) return "the depth attachment has a non-depth format";
+    if (k->sfmt && !pso_pf_stencil(k->sfmt)) return "the stencil attachment has a non-stencil format";
+    return 0;
+}
 
 static inline void pso_skey_from(const pso_key *k, NvShader *vs, NvShader *fs, int merged, const pso_fz_desc *fz, pso_skey *out) {
     memset(out, 0, sizeof *out);
