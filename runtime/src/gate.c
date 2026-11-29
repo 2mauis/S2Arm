@@ -166,7 +166,15 @@ void s2a_svc_ctx_done(void);
 
 // 诊断 S2A_SVC_TRACE=1：每个进 C# 的请求打一行（线程、句柄、命令号）；sm GetService（应答带转移句柄）打服务名与返回句柄——
 // 句柄就能对上服务名。HIPC 头：字 0 低 16 位 = 类型，字 1 bit31 = 有句柄描述；CMIF 负载以「SFCI」起，命令号在其后 +8
-static int trace_on(void) { static int t = -1; if (t < 0) { const char *e = getenv("S2A_SVC_TRACE"); t = e && *e == '1'; } return t; }
+// S2A_SVC_TRACE=2：另把请求 / 应答 CMIF 负载的前 6 个数据字带上，成功的应答也每条一行（11-29 查挂 DLC 时游乐园灰：aoc / fs 成功应答里的
+//   值——GetBaseId 的号、ListAddOnContent 的个数与列表、IStorage GetSize / Read 的偏移长度——原先一律看不到）
+static int trace_on(void) { static int t = -1; if (t < 0) { const char *e = getenv("S2A_SVC_TRACE"); t = e && (*e == '1' || *e == '2') ? *e - '0' : 0; } return t; }
+static const char *cmif_words(const uint32_t *m, uint32_t magic, char *out, size_t cap) {   // SFCI / SFCO 后 +16 起 6 个数据字；找不到给空串
+    out[0] = 0;
+    for (int i = 2; i + 9 < 0x40; i++) if (m[i] == magic) {   // TLR 0x100 字节 = 0x40 字：读不出整 6 字就不打
+        snprintf(out, cap, " 数据 %08x %08x %08x %08x %08x %08x", m[i + 4], m[i + 5], m[i + 6], m[i + 7], m[i + 8], m[i + 9]); break; }
+    return out;
+}
 static int cmif_cmd(const uint32_t *m, char *name, uint32_t *dom) {   // 返回命令号（找不到 -1）；name ≠ NULL 时取 SFCI 后 +16 处 8 字节服务名（sm GetService）
     for (int i = 2; i < 0x40; i++) if (m[i] == 0x49434653) {
         if (name) { memcpy(name, &m[i + 4], 8); name[8] = 0; }
@@ -237,7 +245,10 @@ static void trace(const s2a_svc_ctx *c, const uint32_t *msg, int before) {
     char nm[9] = ""; uint32_t dom = 0; int cmd = before ? cmif_cmd(msg, nm, &dom) : -1;
     if ((msg[0] & 0xffff) >= 16) { cmd = (int)(msg[0] & 0xffff) - 16; const uint32_t *raw = msg + 2 + ((msg[1] >> 31) ? 1 : 0); if (cmd == 1) { memcpy(nm, raw, 8); nm[8] = 0; } else nm[0] = 0; }   // TIPC（sm:）：类型 = 16 + 命令号，原始数据紧跟头
     if (before) { char d[40] = ""; if (dom) snprintf(d, sizeof d, " 域对象 %u%s", dom & 0xffffff, dom >> 24 == 2 ? "（关）" : "");
-        LOG("[请求] 线程 %#x svc %#x 句柄 %#x cookie %#llx 类型 %u 命令 %d%s%s%s", c->thread, c->num, (uint32_t)(c->num == 0x21 ? c->regs[0] : c->regs[2]), (unsigned long long)c->obj, msg[0] & 0xffff, cmd, d, cmd == 1 && nm[0] ? " 名 " : "", cmd == 1 ? nm : ""); return; }
+        char w[96] = ""; if (trace_on() >= 2 && (msg[0] & 0xffff) < 16) cmif_words(msg, 0x49434653, w, sizeof w);
+        LOG("[请求] 线程 %#x svc %#x 句柄 %#x cookie %#llx 类型 %u 命令 %d%s%s%s%s", c->thread, c->num, (uint32_t)(c->num == 0x21 ? c->regs[0] : c->regs[2]), (unsigned long long)c->obj, msg[0] & 0xffff, cmd, d, cmd == 1 && nm[0] ? " 名 " : "", cmd == 1 ? nm : "", w); return; }
+    if (trace_on() >= 2 && (msg[0] & 0xffff) < 16) { uint32_t r = 0; char w[96]; cmif_result(msg, &r);
+        LOG("[应答值] 线程 %#x svc 返回 %#llx 结果 %#x%s", c->thread, (unsigned long long)c->regs[0], r, cmif_words(msg, 0x4F434653, w, sizeof w)); }
     // 应答的 CMIF 结果码非 0 就打（11-02 网球 Aces：手柄小程序每帧被创建却不启动，要看是哪条请求回了错）；svc 本身的返回值另在 regs[0]
     { uint32_t r = 0; if ((msg[0] & 0xffff) < 16 && cmif_result(msg, &r) && r) LOG("[应答错] 线程 %#x 结果 %#x（模块 %u 描述 %u）", c->thread, r, r & 0x1ff, (r >> 9) & 0x1fff); }
     if (msg[1] >> 31) { uint32_t hd = msg[2]; int ncopy = (hd >> 1) & 15, nmove = (hd >> 5) & 15; const uint32_t *h = msg + 3 + ((hd & 1) ? 2 : 0);
