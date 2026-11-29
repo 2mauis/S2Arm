@@ -10,6 +10,8 @@
 #include "nvn_mtl.h"   // 上沿声明（nvn_be_* 与 NVN_EV_WAIT；文件名是历史名，内容与 Metal 无关）
 #include "rp_gpu_time.h"   // 逐帧 GPU 时间：各交段处经 rp_gt_commit 记帧号，完成回调的时长累计到那一帧（nvn_be_gpu_ms）
 #include <limits.h>
+#include <stdatomic.h>
+#include <stdint.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -58,6 +60,10 @@ static uint64_t now_ns(void) { return s2a_rp_test_clock_ns(); }
 #else
 static uint64_t now_ns(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec; }
 #endif
+// 三条时间线（每帧：游戏线程 CPU / GPU 执行 / 谁等谁）用：本线程 CPU 时间
+static uint64_t thr_cpu_ns(void) { struct timespec ts; return clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) ? 0 : (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec; }
+static _Atomic long g_sub_tid;   // 最近一次提交所在线程（上屏处比对是不是同一条线程）
+long rp_sub_tid(void) { return atomic_load_explicit(&g_sub_tid, memory_order_relaxed); }
 static uint64_t g_pf[RP_PERF_N];
 void rp_perf_take(uint64_t out[RP_PERF_N]) {
     for (int i = 0; i < RP_PERF_N; i++) out[i] = __atomic_exchange_n(&g_pf[i], 0, __ATOMIC_ACQ_REL);
@@ -613,9 +619,10 @@ uint64_t nvn_be_finish_publish(void) {
 // 分开才知道每帧 27–38 毫秒的等围栏里各占多少——两条路的根治法不一样（见 nvn_be_finish_publish 的开关说明）。
 void nvn_be_finish_wait(uint64_t fence) {
     if (!fence) return;
-    uint64_t t0 = now_ns();
+    uint64_t t0 = now_ns(), c0 = thr_cpu_ns();
     nvn_gpu_rc r = nvn_gpu_fence_wait(fence, 5000000000ull, NULL);
     { uint64_t w = now_ns() - t0; pf_add(RP_PERF_WAIT_FIN_N, 1); pf_add(RP_PERF_WAIT_FIN_NS, w); fl_fence(w); }
+    { uint64_t c1 = thr_cpu_ns(); if (c0 && c1 >= c0) pf_add(RP_PERF_WAIT_CPU_NS, c1 - c0); }
     (void)r;   // 时间线已失败时这里也等不到：失败本身已在 sub_done 报红，Finish 不因此卡游戏线程
 }
 
@@ -661,7 +668,9 @@ int nvn_be_wait(uint64_t fence, uint64_t timeout_ns) {
             }
             if (allow) { rp_buf_frame_flip(); uint64_t w = now_ns() - t0; pf_add(RP_PERF_WAIT_NS, w); pf_add(RP_PERF_WAIT_N, 1); pf_add(RP_PERF_WAIT_FAKED_N, 1); fl_fence(w); return 1; }
         } }
+    const uint64_t c0 = thr_cpu_ns();
     nvn_gpu_rc r = nvn_gpu_fence_wait(fence, timeout_ns, NULL);
+    { uint64_t c1 = thr_cpu_ns(); if (c0 && c1 >= c0) pf_add(RP_PERF_WAIT_CPU_NS, c1 - c0); }
     __atomic_store_n(&g_wrote_since_wait, 0, __ATOMIC_RELEASE);   // 真等过：显卡写的缓冲已经落地
     { uint64_t w = now_ns() - t0; pf_add(RP_PERF_WAIT_NS, w); pf_add(RP_PERF_WAIT_N, 1); fl_fence(w); }
     // 时间线已失败：再等也不会完成。按「已结束」放行，让游戏线程不死等；失败本身已在 sub_done 报红
@@ -952,7 +961,8 @@ void nvn_be_submit(void *q, const uint64_t *h, int n) {
     __atomic_fetch_add(&g_fr_subs, 1, __ATOMIC_RELAXED);   // 帧级账：这一帧提交了几次
     g_in_submit = 1;
     nvn_hle_queue_enter(q);
-    uint64_t t0 = now_ns();
+    uint64_t t0 = now_ns(); const uint64_t c0 = thr_cpu_ns();
+    atomic_store_explicit(&g_sub_tid, (long)(uintptr_t)pthread_self(), memory_order_relaxed);
     // 一次提交拆三段记账（SUBMIT_NS 仍是含三段的整段）：开段（cmd_begin + 状态重发） / 主回放循环 / 收尾交后端
     // （收尾里含 rp_pass_flush、前置段与主段的 nvn_gpu_cmd_commit）。三段加起来与 SUBMIT_NS 的差额是取时刻本身的开销。
     nvn_be_sub_begin(); nvn_hle_piece_begun();
@@ -965,5 +975,6 @@ void nvn_be_submit(void *q, const uint64_t *h, int n) {
     uint64_t t3 = now_ns();
     pf_add(RP_PERF_SUB_PRE_NS, t1 - t0); pf_add(RP_PERF_SUB_EXEC_NS, t2 - t1); pf_add(RP_PERF_SUB_POST_NS, t3 - t2);
     pf_add(RP_PERF_SUBMIT_NS, t3 - t0);
+    { uint64_t c3 = thr_cpu_ns(); if (c0 && c3 >= c0) pf_add(RP_PERF_SUBMIT_CPU_NS, c3 - c0); }
     g_in_submit = 0;
 }

@@ -2183,6 +2183,9 @@ static void gpu_time_take(struct vk_segment *s) {
     c->gt_ok = 1;
 }
 
+// 三条时间线（回放层上屏处每 5 秒取走，rp_present.c）：调试读数 nvk_gputime 的段首尾时间戳按窗口累计——GPU 段内纳秒 / 段与段之间空着的纳秒 / 段数
+static _Atomic uint64_t g_gtw[3];
+void nvn_gpu_gputime_win_take(uint64_t out[3]) { for (int i = 0; i < 3; i++) out[i] = atomic_exchange_explicit(&g_gtw[i], 0, memory_order_relaxed); }
 static void process_segment(struct nvn_gpu_vk *vk, struct vk_segment *s) {
     int failed = s->failed;
     nvn_gpu_rc code = s->rc;
@@ -2236,7 +2239,8 @@ static void process_segment(struct nvn_gpu_vk *vk, struct vk_segment *s) {
                 if (vkGetQueryPoolResults(vk->d, s->cmd->tsq, 0, 2, sizeof ts, ts, sizeof ts[0], VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && ts[1] >= ts[0]) {
                     uint64_t d = (uint64_t)((double)(ts[1] - ts[0]) * period), b = (uint64_t)((double)ts[0] * period), e = (uint64_t)((double)ts[1] * period);
                     if (!n) t_first = b;
-                    if (last_end && b > last_end) gap += b - last_end;
+                    if (last_end && b > last_end) { gap += b - last_end; atomic_fetch_add_explicit(&g_gtw[1], b - last_end, memory_order_relaxed); }
+                    atomic_fetch_add_explicit(&g_gtw[0], d, memory_order_relaxed); atomic_fetch_add_explicit(&g_gtw[2], 1, memory_order_relaxed);
                     last_end = e; n++; sum += d; if (d > mx) mx = d;
                     if (nvn_vk_frame_log_gpu_segment) nvn_vk_frame_log_gpu_segment(d);
                     if (s2a_adpf_gpu_segment) s2a_adpf_gpu_segment(d);
