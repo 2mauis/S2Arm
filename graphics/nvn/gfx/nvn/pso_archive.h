@@ -17,6 +17,8 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <unistd.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
 #include "dmsh_chain.h"
 
 static pthread_mutex_t g_par_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -314,6 +316,46 @@ static void par_write(NSString *key, id desc) {
 #ifndef PAR_BATCH
 #define PAR_BATCH 32   // 单测反证编 -DPAR_BATCH=1
 #endif
+// 写归档崩溃现场（D-SKTJ 等：iOS 26.6–27.2 上崩在 Metal 的 serializeToURL 里，pc 在系统库内读 0x0；不经我们读 error，与 #756 的 11-23 根修不是同一处）：
+//   写每一批之前把这批是什么、写到哪先写进静态缓冲（g_par_crumb），serializeToURL 期间置 g_par_in_ser；崩溃处理器（runtime/src/crash.c）
+//   见到在序列化里就把缓冲原样写进日志（s2a_par_crash_dump：只用 write，信号处理里可调）。只记、不改行为：这一批照写，失败照旧只看返回值。
+//   error 仍不取：11-23 唯一的真崩就是读 Metal 失败路径写回的 error，取回来等于把那处崩溃放回去
+static char g_par_crumb[3072]; static _Atomic size_t g_par_crumb_n; static _Atomic int g_par_in_ser; static pthread_t g_par_ser_thr;   // g_par_ser_thr：正在序列化的线程（只认崩的就是它：别的线程崩时写盘线程恰好在写，不把这批当嫌疑）
+static const char *par_fn_name(id<MTLFunction> f) { return f ? (f.name.UTF8String ?: "?") : "-"; }
+static int par_fn_fc(id<MTLFunction> f) { return f && f.functionConstantsDictionary.count; }   // 声明了函数常量（特化版）
+// 把一批的描述写进 out（一行一条，至多 12 条，再加合计与目标路径状态）→ 写了多少字节。纯格式化，单测直接调
+static size_t par_crumb_fill(char *out, size_t cap, NSString *name, NSArray<NSArray *> *todo, NSString *dir, NSString *temp) {
+    size_t o = 0; unsigned nr = 0, nm = 0, nc = 0, nfc = 0;
+    #define PCF(...) do { int w_ = snprintf(out + o, o < cap ? cap - o : 0, __VA_ARGS__); if (w_ > 0) o += (size_t)w_; if (o >= cap) o = cap ? cap - 1 : 0; } while (0)
+    for (NSArray *it in todo) { id d = it[1];
+        if ([d isKindOfClass:MTLRenderPipelineDescriptor.class]) { MTLRenderPipelineDescriptor *r = d; nr++; nfc += par_fn_fc(r.vertexFunction) || par_fn_fc(r.fragmentFunction); }
+        else if ([d isKindOfClass:MTLMeshRenderPipelineDescriptor.class]) { MTLMeshRenderPipelineDescriptor *m = d; nm++; nfc += par_fn_fc(m.objectFunction) || par_fn_fc(m.meshFunction) || par_fn_fc(m.fragmentFunction); }
+        else { MTLComputePipelineDescriptor *c = d; nc++; nfc += par_fn_fc(c.computeFunction); } }
+    PCF("[s2a]   管线归档这一批（serializeToURL）：批 %s，%lu 条（渲染 %u、网格 %u、计算 %u，其中带函数常量 %u）\n",
+        name.UTF8String ?: "?", (unsigned long)todo.count, nr, nm, nc, nfc);
+    unsigned k = 0;
+    for (NSArray *it in todo) { if (k++ >= 12) break; NSString *key = it[0]; id d = it[1]; const char *ks = key.UTF8String ?: "?";
+        if ([d isKindOfClass:MTLRenderPipelineDescriptor.class]) { MTLRenderPipelineDescriptor *r = d;
+            PCF("[s2a]   %u 渲染 %.16s 顶点 %s%s 片元 %s%s 颜色0 %lu 深度 %lu 采样 %lu\n", k, ks, par_fn_name(r.vertexFunction), par_fn_fc(r.vertexFunction) ? "(常量)" : "",
+                par_fn_name(r.fragmentFunction), par_fn_fc(r.fragmentFunction) ? "(常量)" : "", (unsigned long)r.colorAttachments[0].pixelFormat, (unsigned long)r.depthAttachmentPixelFormat, (unsigned long)r.rasterSampleCount); }
+        else if ([d isKindOfClass:MTLMeshRenderPipelineDescriptor.class]) { MTLMeshRenderPipelineDescriptor *m = d;
+            PCF("[s2a]   %u 网格 %.16s 任务 %s 网格 %s 片元 %s\n", k, ks, par_fn_name(m.objectFunction), par_fn_name(m.meshFunction), par_fn_name(m.fragmentFunction)); }
+        else { MTLComputePipelineDescriptor *c = d; PCF("[s2a]   %u 计算 %.16s %s%s\n", k, ks, par_fn_name(c.computeFunction), par_fn_fc(c.computeFunction) ? "(常量)" : ""); } }
+    struct stat st; int de = !stat(dir.fileSystemRepresentation, &st) && S_ISDIR(st.st_mode), dw = de && !access(dir.fileSystemRepresentation, W_OK);
+    long long ts = stat(temp.fileSystemRepresentation, &st) ? -1 : (long long)st.st_size;
+    struct statfs fs; long long fr = statfs(dir.fileSystemRepresentation, &fs) ? -1 : (long long)((uint64_t)fs.f_bavail * fs.f_bsize >> 20);
+    PCF("[s2a]   写到 %s：目录%s%s，临时文件%s%lld 字节，盘剩 %lld MB\n", temp.lastPathComponent.UTF8String ?: "?", de ? "在" : "不在", dw ? "可写" : "不可写", ts < 0 ? "不在 " : "已在 ", ts < 0 ? 0 : ts, fr);
+    #undef PCF
+    return o;
+}
+// 崩溃处理器调（runtime/src/crash.c，dlsym 取一次）：崩溃时正在 serializeToURL 里才写；只用 write
+void s2a_par_crash_dump(int fd);
+__attribute__((visibility("default"), used)) void s2a_par_crash_dump(int fd) {
+    if (!atomic_load(&g_par_in_ser) || !pthread_equal(g_par_ser_thr, pthread_self())) return;
+    static const char head[] = "[s2a] 【红】 崩在 Metal 的管线归档序列化里（serializeToURL），正在写的这一批：\n";
+    size_t n = atomic_load(&g_par_crumb_n); if (n > sizeof g_par_crumb) n = sizeof g_par_crumb;
+    ssize_t w = write(fd, head, sizeof head - 1); w = write(fd, g_par_crumb, n); (void)w;
+}
 static void par_write_batch(NSArray<NSArray *> *items) {
     NSMutableArray<NSArray *> *todo = [NSMutableArray array];
     pthread_mutex_lock(&g_par_mu); for (NSArray *it in items) if (![g_par_have containsObject:it[0]]) [todo addObject:it]; pthread_mutex_unlock(&g_par_mu);
@@ -332,7 +374,10 @@ static void par_write_batch(NSArray<NSArray *> *items) {
         for (NSArray *it in todo) { id desc = it[1];
             BOOL one = a && ([desc isKindOfClass:MTLRenderPipelineDescriptor.class] ? [a addRenderPipelineFunctionsWithDescriptor:desc error:nil] : [desc isKindOfClass:MTLMeshRenderPipelineDescriptor.class] ? [a addMeshRenderPipelineFunctionsWithDescriptor:desc error:nil] : [a addComputePipelineFunctionsWithDescriptor:desc error:nil]);
             if (one) [keys addObject:it[0]]; else atomic_fetch_add(&g_par_write_failed, 1); }
-        if (keys.count && ![a serializeToURL:[NSURL fileURLWithPath:temp] error:nil]) atomic_fetch_add(&g_par_ser_failed, 1);
+        BOOL ser = YES;
+        if (keys.count) { atomic_store(&g_par_crumb_n, par_crumb_fill(g_par_crumb, sizeof g_par_crumb, name, todo, g_par_dir, temp)); g_par_ser_thr = pthread_self(); atomic_store(&g_par_in_ser, 1);
+                          ser = [a serializeToURL:[NSURL fileURLWithPath:temp] error:nil]; atomic_store(&g_par_in_ser, 0); }
+        if (keys.count && !ser) { if (atomic_fetch_add(&g_par_ser_failed, 1) < 4) MLOG("【红】 pipeline archive: Metal could not serialize a batch (the batch, as the crash handler would print it):\n%.*s", (int)atomic_load(&g_par_crumb_n), g_par_crumb); }
         else if (keys.count) ok = rename(temp.fileSystemRepresentation, path.fileSystemRepresentation) == 0;
     }
     par_ga_remove_new(before);
