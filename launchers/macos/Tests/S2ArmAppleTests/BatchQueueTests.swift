@@ -48,7 +48,8 @@ import S2ArmAppleAdapter
         model.runBatchExport()   // 批量出包：一个编排作业按批次文件出（批次清单脚本的回执本测试不关心）
         for _ in 0..<300 where runner.started("export").isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
         XCTAssertNil(model.export(b, platforms: [.ios]), "批次进行中单独点出包：排队")
-        try? await Task.sleep(for: .milliseconds(100))
+        try? await drainMainQueue()   // 排空之后还没起，才是真没起
+        XCTAssertTrue(model.exportQueue.contains { $0.game.id == b.id }, "B 在排队")
         XCTAssertEqual(runner.started("export"), ["batch"], "排队的那一款不在批次出完前起")
         runner.holdExports = false
         runner.releaseHeld()

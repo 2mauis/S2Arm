@@ -103,7 +103,7 @@ import LauncherPadBridge
         window.contentView = host
         UIStage.show(window)
         host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(300))
+        try await settledUI(window, model.gamepad)
         host.layoutSubtreeIfNeeded()
         let targets = model.gamepad.controlTargets(in: window)
         XCTAssertTrue(targets.contains { $0.id == "library.sgradeUpgrade" }, "合并主线后首页仍须提供可用手柄操作的 S 级优化升级入口")
@@ -112,7 +112,7 @@ import LauncherPadBridge
         model.phoneSession = JobSession(kind: .install, gameID: "0000000000000001", name: "Fixture")
         XCTAssertTrue(model.busy)
         host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(200))
+        try await settledUI(window, model.gamepad)
         host.layoutSubtreeIfNeeded()
         XCTAssertTrue(model.gamepad.controlTargets(in: window).contains { $0.id == "library.sgradeUpgrade" }, "装机作业在跑时 S 级优化升级入口不能置灰")
         model.phoneSession = nil
@@ -160,7 +160,7 @@ import LauncherPadBridge
         model.gamepad.handle(.right)
         XCTAssertEqual(model.selectedID, String(format: "%016X", 20), "最后一款向右不能越界")
         model.gamepad.handle(.left)
-        try await Task.sleep(for: .milliseconds(180))
+        try await waitForUI { model.selectedID == String(format: "%016X", 19) }
         XCTAssertEqual(model.selectedID, String(format: "%016X", 19))
         if let output = ProcessInfo.processInfo.environment["S2A_SNAPSHOT_OUT"] {
             let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
@@ -170,7 +170,7 @@ import LauncherPadBridge
         for size in [CGSize(width: 1120, height: 630), CGSize(width: 1000, height: 720), CGSize(width: 1920, height: 1080)] {
             window.setContentSize(size)
             host.layoutSubtreeIfNeeded()
-            try await Task.sleep(for: .milliseconds(300))
+            try await settledUI(window, model.gamepad)
             let resized = model.gamepad.controlTargets(in: window)
             XCTAssertLessThanOrEqual(host.fittingSize.height, size.height + 0.1, "内容最小高度不能撑大默认窗口")
             let screenBounds = window.convertToScreen(host.bounds)
@@ -183,15 +183,15 @@ import LauncherPadBridge
             XCTAssertTrue(window.frame.contains(settings.frame), "原生标题栏按钮必须位于窗口内")
         }
         model.home.search = String(format: "%016X", 19)
-        try await Task.sleep(for: .milliseconds(180))
+        try await waitForUI { model.gamepad.controlTargets(in: window).filter { $0.id.hasPrefix("card.") }.count == 1 }
         XCTAssertEqual(model.gamepad.controlTargets(in: window).filter { $0.id.hasPrefix("card.") }.count, 1, "搜索到单款时保留横排选择")
         model.home.search = "no-such-original-fixture"
-        try await Task.sleep(for: .milliseconds(180))
+        try await waitForUI { model.gamepad.controlTargets(in: window).contains { $0.id == "home.showAll" } }
         let empty = model.gamepad.controlTargets(in: window)
         XCTAssertTrue(empty.contains { $0.id == "home.showAll" }, "无匹配项时必须能恢复全部游戏")
         XCTAssertFalse(empty.contains { $0.id.hasPrefix("hero.") }, "没有匹配项时不能操作上一次选中的游戏")
         model.home.search = ""
-        try await Task.sleep(for: .milliseconds(180))
+        try await waitForUI { model.gamepad.controlTargets(in: window).contains { $0.id == "card." + String(format: "%016X", 19) } }
         model.gamepad.focus("card." + String(format: "%016X", 19))
         model.gamepad.handle(.confirm)
         XCTAssertNil(runner.lastLaunch, "A 只选中当前游戏，不能同时启动")
@@ -204,7 +204,7 @@ import LauncherPadBridge
         XCTAssertFalse(model.playBusy, "R2 起的那一局要先收尾")
         model.playSession = JobSession(kind: .play, gameID: firstID, name: "Fixture")   // 一局在游戏槽
         model.gamepad.handle(.back)
-        try await Task.sleep(for: .milliseconds(100))
+        try await waitForUI { model.playHidden && model.gamepad.controlTargets(in: window).contains { $0.id == "top.playTask" } }   // 模型先变、入口下一轮才画出来
         XCTAssertTrue(model.playHidden, "B 返回 Home 时运行中的一局留在后台")
         XCTAssertTrue(model.gamepad.controlTargets(in: window).contains { $0.id == "top.playTask" }, "后台的一局必须有重新进入的入口：\(model.gamepad.controlTargets(in: window).map(\.id))")
         model.gamepad.focus("top.playTask"); model.gamepad.handle(.confirm)

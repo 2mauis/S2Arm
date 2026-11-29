@@ -116,7 +116,7 @@ import XCTest
             navigation.source.controllers = { [controller] }; navigation.attach(window); navigation.source.stop()
             navigation.source.isActive = { true }; navigation.source.faceMapping = { _ in mapping }
             defer { navigation.detach(); window.close() }
-            try await Task.sleep(for: .milliseconds(100))
+            try await settledUI(window, navigation)
             var time: TimeInterval = 0
             for (round, sources) in [[0, 1, 2, 3], [0, 4, 3, 2]].enumerated() {
                 mapping = round == 0 ? .identity : .switchPosition(for: .xbox)
@@ -207,23 +207,23 @@ import XCTest
         window.isReleasedWhenClosed = false; window.contentView = host; UIStage.show(window)
         navigation.source.controllers = { [] }; navigation.attach(window); navigation.source.stop()
         defer { navigation.detach(); window.close() }
-        try await Task.sleep(for: .milliseconds(100))
+        try await settledUI(window, navigation)
         let ids = Set(navigation.controlTargets(in: window).map(\.id))
         XCTAssertTrue(ids.isSuperset(of: ["controller.face.layout", "controller.face.0", "controller.face.1", "controller.face.2", "controller.face.3"]))
         XCTAssertFalse(ids.contains("controller.face.cancel"), "不在面板浮层里：改了立刻写入，没有取消 / 确认")
         navigation.focus("controller.face.layout"); navigation.handle(.confirm)
-        try await Task.sleep(for: .milliseconds(150))
+        try await waitForUI { navigation.controlTargets(in: window).contains { $0.id == "dropdown.default" } }
         let options = Set(navigation.controlTargets(in: window).map(\.id))
         XCTAssertTrue(options.isSuperset(of: ["dropdown.default", "dropdown.xbox", "dropdown.custom"]), "任天堂手柄：默认、Xbox、自定义：\(options.sorted())")
         XCTAssertFalse(options.contains("dropdown.switch"), "任天堂手柄的默认就是 Switch 布局，不重复列")
         navigation.focus("dropdown.xbox"); navigation.handle(.confirm)
-        try await Task.sleep(for: .milliseconds(150))
+        try await waitForUI { store.mapping(for: .nintendo).code == 0xb1 && !navigation.controlTargets(in: window).contains { $0.id.hasPrefix("dropdown.") } }
         XCTAssertEqual(store.mapping(for: .nintendo).code, 0xb1)
         XCTAssertEqual(store.sharedMapping, .identity)
         navigation.focus("controller.face.layout"); navigation.handle(.confirm)
-        try await Task.sleep(for: .milliseconds(150))
+        try await waitForUI { navigation.controlTargets(in: window).contains { $0.id == "dropdown.default" } }
         navigation.focus("dropdown.default"); navigation.handle(.confirm)
-        try await Task.sleep(for: .milliseconds(150))
+        try await waitForUI { store.mapping(for: .nintendo) == .identity && !navigation.controlTargets(in: window).contains { $0.id.hasPrefix("dropdown.") } }
         XCTAssertEqual(store.mapping(for: .nintendo), .identity)
     }
 
@@ -241,12 +241,12 @@ import XCTest
             window.isReleasedWhenClosed = false; window.contentView = host; UIStage.show(window)
             navigation.source.controllers = { [] }; navigation.attach(window); navigation.source.stop()
             defer { navigation.detach(); window.close() }
-            try await Task.sleep(for: .milliseconds(100))
+            try await settledUI(window, navigation)
             navigation.focus("controller.face.0"); navigation.handle(.confirm)
-            try await Task.sleep(for: .milliseconds(150))
+            try await waitForUI { navigation.controlTargets(in: window).contains { $0.id == "dropdown.1" } }
             XCTAssertTrue(navigation.controlTargets(in: window).contains { $0.id == "dropdown.1" })
             navigation.focus("dropdown.1"); navigation.handle(.confirm)
-            try await Task.sleep(for: .milliseconds(200))
+            try await waitForUI { store.mapping(for: family).target(for: 0) == 1 && !navigation.controlTargets(in: window).contains { $0.id.hasPrefix("dropdown.") } }
             XCTAssertEqual(store.mapping(for: family).target(for: 0), 1)
             XCTAssertEqual(store.mapping(for: family).target(for: 1), 0, "改给已占用的目标时互换，保留四键可用")
             // 逐键改过 = 不等于任何预设：跨 App 重开（新建 store 读同一个文件）照样是这份自定义
@@ -254,20 +254,20 @@ import XCTest
             XCTAssertNotEqual(custom, .identity); XCTAssertNotEqual(custom, .switchPosition(for: family))
             XCTAssertEqual(ControllerFaceMapStore(fileURL: root.appendingPathComponent(family.rawValue + ".json")).mapping(for: family), custom, "自定义要跨 App 重开保存")
             navigation.focus("controller.face.layout"); navigation.handle(.confirm)
-            try await Task.sleep(for: .milliseconds(150))
+            try await waitForUI { navigation.controlTargets(in: window).contains { $0.id == "dropdown.switch" } }
             navigation.focus("dropdown.switch"); navigation.handle(.confirm)
-            try await Task.sleep(for: .milliseconds(150))
+            try await waitForUI { store.mapping(for: family).code == 0xb1 && !navigation.controlTargets(in: window).contains { $0.id.hasPrefix("dropdown.") } }
             XCTAssertEqual(store.mapping(for: family).code, 0xb1)
             if let output = ProcessInfo.processInfo.environment["S2A_SETTINGS_SHOTS"] {
-                host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(100))
+                host.layoutSubtreeIfNeeded(); try await settledUI(window, navigation)
                 let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
                 host.cacheDisplay(in: host.bounds, to: bitmap)
                 try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: output).appendingPathComponent("face-map-" + family.rawValue + ".png"))
             }
             navigation.focus("controller.face.layout"); navigation.handle(.confirm)
-            try await Task.sleep(for: .milliseconds(150))
+            try await waitForUI { navigation.controlTargets(in: window).contains { $0.id == "dropdown.default" } }
             navigation.focus("dropdown.default"); navigation.handle(.confirm)
-            try await Task.sleep(for: .milliseconds(150))
+            try await waitForUI { store.mapping(for: family) == .identity && !navigation.controlTargets(in: window).contains { $0.id.hasPrefix("dropdown.") } }
             XCTAssertEqual(store.mapping(for: family), .identity)
             XCTAssertEqual(store.sharedMapping, .identity)
         }

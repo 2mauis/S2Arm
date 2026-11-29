@@ -112,7 +112,8 @@ import S2ArmAppleAdapter
         model.clearCache(b)
         XCTAssertEqual(model.libraryNotice?.key, "s2arm.notice.waitBusy", "出包 A 时清 B 的缓存：不起（执行锁独占 + 清共用编译缓存）")
         model.importGames([root.appendingPathComponent("new.nsp")], partialResults: true)
-        try await Task.sleep(for: .milliseconds(200))
+        try await drainMainQueue(inflight: { runner.inflight })   // 排空之后还没发，才是真没发
+        XCTAssertEqual(model.mainJobs.map(\.kind), [.export], "模型只有 A 的出包，没起删 / 搬 / 清 / 导入")
         XCTAssertEqual(runner.ops.filter { !$0.hasPrefix("catalog") && !$0.hasPrefix("locations") }, [], "删 A / 搬 A / 清缓存 / 导入一个都没发给后端")
         XCTAssertEqual(model.session?.gameID, a.id); XCTAssertEqual(model.session?.phase, .running)
     }
@@ -122,7 +123,8 @@ import S2ArmAppleAdapter
         exportingA()
         model.deleteGame(a)
         model.deleteGame(a)   // 再点一次不重复排
-        try await Task.sleep(for: .milliseconds(100))
+        try await drainMainQueue(inflight: { runner.inflight })
+        XCTAssertFalse(model.mainJobs.contains { $0.kind == .delete && $0.gameID == a.id }, "模型也没起删 A")
         XCTAssertFalse(runner.ops.contains("delete:" + a.id), "A 在出包：删除先不发给后端")
         XCTAssertEqual(model.libraryNotice?.key, "s2arm.notice.delete"); XCTAssertEqual(model.libraryNotice?.kind, .queued, "提示说出完包就删（带取消）")
         XCTAssertEqual(model.libraryNotice?.gameID, a.id)
@@ -145,7 +147,8 @@ import S2ArmAppleAdapter
         model.cancelQueuedDelete()
         XCTAssertNil(model.libraryNotice, "取消：提示消失")
         model.finish(.completed, message: "", slot: .main)
-        try await Task.sleep(for: .milliseconds(200))
+        try await drainMainQueue(inflight: { runner.inflight })
+        XCTAssertFalse(model.mainJobs.contains { $0.kind == .delete && $0.gameID == a.id }, "模型也没起删 A")
         XCTAssertFalse(runner.ops.contains("delete:" + a.id), "取消后 A 出完也不删（收到的：\(runner.ops)）")
     }
 
@@ -155,7 +158,8 @@ import S2ArmAppleAdapter
         model.deleteGame(a)
         XCTAssertEqual(model.libraryNotice?.kind, .queued)
         model.batchState = ["batch": ["items": [["gameId": a.id, "platforms": ["mac"], "results": ["mac": ["state": "pending"]]]]]]
-        try await Task.sleep(for: .milliseconds(100))
+        try await drainMainQueue(inflight: { runner.inflight })
+        XCTAssertFalse(model.mainJobs.contains { $0.kind == .delete && $0.gameID == a.id }, "模型也没起删 A")
         XCTAssertFalse(runner.ops.contains("delete:" + a.id), "这批里 A 还排着：不删")
         model.batchRunning = false
         try await waitOp("delete:" + a.id)
@@ -166,7 +170,8 @@ import S2ArmAppleAdapter
         model.deleteGame(a)
         XCTAssertEqual(model.libraryNotice?.key, "s2arm.notice.waitBusy", "手机槽在装 B：删 A 不排队、当场说在等谁")
         XCTAssertEqual(model.queuedDeletes.count, 0)
-        try await Task.sleep(for: .milliseconds(100))
+        try await drainMainQueue(inflight: { runner.inflight })
+        XCTAssertFalse(model.mainJobs.contains { $0.kind == .delete && $0.gameID == a.id }, "模型也没起删 A")
         XCTAssertFalse(runner.ops.contains("delete:" + a.id))
     }
 

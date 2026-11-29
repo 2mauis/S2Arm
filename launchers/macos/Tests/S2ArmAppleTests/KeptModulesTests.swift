@@ -32,7 +32,8 @@ import S2ArmAppleAdapter
             for _ in 0..<30 where model.busy { try? await Task.sleep(for: .milliseconds(10)) }
             XCTAssertFalse(started, "第 \(round + 1) 轮：只发现、不发起装机")
         }
-        try? await Task.sleep(for: .milliseconds(100))
+        try await drainMainQueue()   // 排空之后还没发，才是真没发
+        XCTAssertNotEqual(model.phoneSession?.kind, .installUpdate, "模型也没起装机")
         XCTAssertEqual(runner.updates.count, 0, "循环跑多轮也不发 installUpdate（玩家点了才装）")
         XCTAssertGreaterThan(runner.catalogs, 0, "发现有要更新的：重读游戏库，顶栏按 phoneUpdates 亮「更新 iPhone」")
     }
@@ -60,7 +61,8 @@ import S2ArmAppleAdapter
             let started = await model.keptModulesTick()
             XCTAssertFalse(started, "开关开、没在玩、壳旧了：也只提示、不装")
         }
-        try? await Task.sleep(for: .milliseconds(100))
+        try await drainMainQueue()
+        XCTAssertNotEqual(model.phoneSession?.kind, .installUpdate, "模型也没起装机")
         XCTAssertEqual(runner.updates.count, 0)
         XCTAssertTrue(S2ArmLauncherModel.autoUpdatePhoneOn(UserDefaults(suiteName: "s2arm-fresh-" + UUID().uuidString)!), "没碰过开关：缺省开")
     }

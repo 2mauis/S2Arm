@@ -81,9 +81,9 @@ import NXLauncher
             let window = NSWindow(contentRect: CGRect(x: 100, y: 100, width: 380, height: 900), styleMask: [.borderless], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false; window.contentView = host; UIStage.show(window)
             defer { window.close() }
-            for _ in 0..<3 { host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(60)) }
+            host.layoutSubtreeIfNeeded(); try await settledUI(window, navigation)
             window.setContentSize(host.fittingSize); host.layoutSubtreeIfNeeded()
-            try await Task.sleep(for: .milliseconds(60))
+            try await settledUI(window, navigation)
             if let output = ProcessInfo.processInfo.environment["S2A_SNAPSHOT_OUT"], let cap {
                 let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
                 host.cacheDisplay(in: host.bounds, to: bitmap)
@@ -126,24 +126,25 @@ import NXLauncher
             let window = NSWindow(contentRect: CGRect(origin: CGPoint(x: 100, y: 100), size: host.fittingSize), styleMask: [.borderless], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false; window.contentView = host; UIStage.show(window)
             defer { window.close() }
-            host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(80))
+            host.layoutSubtreeIfNeeded(); try await settledUI(window, navigation)
             navigation.source.controllers = { [] }; navigation.attach(window); navigation.source.stop()
             defer { navigation.detach() }
             XCTAssertTrue(navigation.controlTargets(in: window).contains { $0.id == "controller.player.0.faceMap" },
                           "\(channel ? "专用通道" : "系统认的") 任天堂手柄也应显示四键布局方钮")
             navigation.focus("controller.player.0.faceMap"); navigation.handle(.confirm)
-            host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(80))
+            host.layoutSubtreeIfNeeded(); try await waitForUI { navigation.controlTargets(in: window).contains { $0.id == "controller.face.layout" } }
             navigation.focus("controller.face.layout"); navigation.handle(.confirm)
-            try await Task.sleep(for: .milliseconds(150))
+            try await waitForUI { navigation.controlTargets(in: window).contains { $0.id == "dropdown.xbox" } }
+            try await settledUI(window, navigation)   // 值变了再等按新值重登记，下一步手柄操作才按新值算
             let dropdownIDs = Set(navigation.controlTargets(in: window).map(\.id))
             XCTAssertTrue(dropdownIDs.contains("dropdown.xbox"), "任天堂手柄布局选单包含 Xbox 布局")
             XCTAssertFalse(dropdownIDs.contains("dropdown.switch"), "任天堂手柄布局选单不显示 Switch 布局")
             navigation.focus("dropdown.xbox"); navigation.handle(.confirm)
-            try await Task.sleep(for: .milliseconds(150))
+            try await waitForUI { controller.faceMaps.mapping(for: .nintendo).code == 0xb1 && !navigation.controlTargets(in: window).contains { $0.id.hasPrefix("dropdown.") } }
             XCTAssertEqual(controller.faceMaps.mapping(for: .nintendo).code, 0xb1, "任天堂手柄选 Xbox 布局后立刻写入独立配置")
             XCTAssertEqual(controller.faceMaps.mapping(for: .playstation), .identity, "改任天堂四键布局不能影响非任天堂手柄的共用配置")
             navigation.handle(.back)
-            host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(80))
+            host.layoutSubtreeIfNeeded(); try await waitForUI { navigation.controlTargets(in: window).contains { $0.id == "controller.player.0.faceMap" } && !navigation.controlTargets(in: window).contains { $0.id == "controller.face.layout" } }
         }
     }
 
@@ -296,10 +297,10 @@ import NXLauncher
         defer { window.close() }
         navigation.source.controllers = { [] }
         navigation.attach(window); defer { navigation.detach() }
-        host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(100))
+        host.layoutSubtreeIfNeeded(); try await settledUI(window, navigation)
         XCTAssertFalse(navigation.targets(in: window).contains { $0.id == "controller.main-action" }, "连接 / 断开只给鼠标，手柄导航（含 AX 兜底）都碰不到")
         controller.setAssignmentForTesting(.init())
-        try await Task.sleep(for: .milliseconds(150))
+        try await waitForUI { navigation.focusedID == "controller.assign.done" }
         XCTAssertEqual(navigation.focusedID, "controller.assign.done", "进分配画面焦点落在「完成」，按 A 就完成")
         navigation.handle(.left)
         XCTAssertEqual(navigation.focusedID, "controller.assign.cancel")
@@ -325,9 +326,9 @@ import NXLauncher
         window.isReleasedWhenClosed = false; window.contentView = host; UIStage.show(window)
         navigation.source.controllers = { [] }
         navigation.attach(window); navigation.source.stop(); navigation.source.isActive = { true }
-        host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(100))
+        host.layoutSubtreeIfNeeded(); try await settledUI(window, navigation)
         controller.setAssignmentForTesting(.init())
-        try await Task.sleep(for: .milliseconds(150))
+        try await waitForUI { navigation.focusedID == "controller.assign.done" }
         XCTAssertEqual(navigation.focusedID, "controller.assign.done")
         return (controller, navigation, window, host, { navigation.detach(); window.close(); defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: order) })
     }
@@ -368,7 +369,7 @@ import NXLauncher
                      "系统已整只读：HID 不再把左只的下换算成确认")
         pad.dpad.setValueForXAxis(0, yAxis: -1); navigation.source.tick(now: 0.01)
         pad.dpad.setValueForXAxis(0, yAxis: 0); navigation.source.tick(now: 0.02)
-        try await Task.sleep(for: .milliseconds(80))
+        try await settledUI(try XCTUnwrap(host.window), navigation)
         XCTAssertTrue(controller.assigning, "竖握按下不会点到「完成」")
         try shot(host, "acceptance-B9-after-down")
         // 回到「完成」再按 A：只完成一次（HID 同一下也是 nil）
