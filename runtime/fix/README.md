@@ -19,3 +19,10 @@
 - 修补表（缺陷修补）只在组里 `checked` 列出的构建号上打；别的构建号命中只报不打，人核过再把构建号加进 `checked`。帧率 / 步长表命中即打（速度比有判据可验）。
 - 从精确表生成规则：`python3 pack/fn_match.py derive runtime/fix/<bid16>.tsv <该版 exefs/main> --out runtime/fix/match/<程序号>.tsv`，
   生成时自核：规则在原版本上展开必须与精确表逐字一致，不一致不输出。带 w 行（数据段地址）的表不支持，留在精确表。
+
+## 社区实测的指纹规则（nxnative）
+
+`runtime/fix/match/<程序号>.tsv` 里带 `source nxnative <提交>` 的组由 `tools/nxn_rules.py` 从 nxnative（seedds/nxnative，MIT）单款档案的 `MATCH_CUTS` 生成，勿手改：
+指纹写 `nxn:<sha256>`，按对方的口径算（`pack/nxn_match.py`，要 capstone，没有就整组不适用）；只收对方 `BINDING` 标为 runtime / race 的缺陷修补。
+这类组不看 `checked`：指纹唯一命中 + 原字逐字全对 + 一组全有全无就打，日志标「社区实测」（维护者 11-29 定）。我方自己写的规则仍按 `checked`。
+重新生成：`python3 tools/nxn_rules.py <nxnative 检出> runtime/fix/match --only <程序号>`。

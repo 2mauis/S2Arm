@@ -335,7 +335,10 @@ NXN_FPS = re.compile(r'\bfps\b|frame (?:limiter|step|interval|update)|present in
                      r'per-render-mode|render thread (?:forced interval|wait)|dynamic resolution|vsync', re.I)
 # 不引入（永久，自动同步同样跳过）：放行在线账号验证的改字——绕开账号验证不是兼容修复（维护者 11-27 定、11-28 重申）。
 #   按说明认这一类（NXN_AUTH），另把已知的款按程序号钉住（0100726014352000：两条改字放行「30 天内登录过服务器」的要求）
-NXN_AUTH = re.compile(r'offline allowed|authenticat|last online|online (?:check|login)|account verif', re.I)
+# 界线（维护者 11-29）：绕开账号、会员、购买或授权验证的一律不收；只是让游戏别死等我们不提供的联机服务（大厅、匹配、排行榜回包）、离线单机照常能玩的，
+#   属兼容修复，可以收（这类说明里没有下面的字样）
+NXN_AUTH = re.compile(r'offline allowed|authenticat|last online|online (?:check|login)|account (?:verif|check|link)|entitle|licen[cs]e check|'
+                      r'subscription|membership|Nintendo Switch Online|\bNSO\b|purchase|ownership|\bDRM\b', re.I)
 NXN_EXCLUDE = {'0100726014352000': '放行在线账号验证（30 天内登录过服务器的要求）'}
 
 
