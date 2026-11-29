@@ -52,9 +52,10 @@ static void wsi_fbpool_report(struct nvn_gpu_surface_s *s, uint64_t now) {
              (unsigned long long)st[3], (unsigned long long)(st[4] >> 20), (unsigned long long)(g_fbpool_cap >> 20));
     nvn_plat_log(NVN_PLAT_LOG_INFO, "present", b);
     {   // 到屏障才重拍（nvk_fb_bar）：借用上一份快照的绘制 / 重拍的绘制与份数（只由上屏线程读，上次值放静态）
-        static uint64_t last[3]; uint64_t fb[3]; nvn_vk_fbbar_stat(fb);
-        snprintf(b, sizeof b, "反馈快照（每帧，近 %u 帧）：借用上一份 %.1f 笔；重拍 %.1f 笔共 %.1f 份", s->fbp_frames,
-                 (double)(fb[0] - last[0]) / fr, (double)(fb[1] - last[1]) / fr, (double)(fb[2] - last[2]) / fr);
+        static uint64_t last[6]; uint64_t fb[6]; nvn_vk_fbbar_stat(fb);
+        snprintf(b, sizeof b, "反馈快照（每帧，近 %u 帧，按份）：借用上一份 同通道 %.1f / 跨通道 %.1f；重拍原因 本段首拍 %.1f / 屏障或计算写 %.1f / 源图被写 %.1f；重拍绘制 %.1f 笔", s->fbp_frames,
+                 (double)(fb[0] - last[0]) / fr, (double)(fb[1] - last[1]) / fr, (double)(fb[2] - last[2]) / fr, (double)(fb[3] - last[3]) / fr,
+                 (double)(fb[4] - last[4]) / fr, (double)(fb[5] - last[5]) / fr);
         nvn_plat_log(NVN_PLAT_LOG_INFO, "present", b); memcpy(last, fb, sizeof last); }
     memcpy(s->fbp_last, st, sizeof s->fbp_last); s->fbp_t0 = now; s->fbp_frames = 0;
 }

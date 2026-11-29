@@ -9,7 +9,8 @@
 //   case 2 开开关、笔 / 游戏屏障 / 笔：屏障之后必须重拍，同 case 0：0.75，拷 2，通道 5。
 //   case 3 开开关、笔 / 通道内清除成 0 / 笔：清除之后必须重拍，第 2 笔读 0 写 0.25 = 64（错借会读 0.25 写 0.5 = 128）。拷 2，通道 5。
 //   case 4 开开关、三笔：后两笔都借第 1 笔的快照：0.5，拷 1，通道 4。
-//   case 5 开开关、笔 / 结束通道再 LOAD 开回同一附件 / 笔：新通道实例必须重拍：0.75，拷 2；通道 2 + 1 + 1（第 1 笔重拍）+ 1（重开）+ 1（第 2 笔重拍）= 6。
+//   case 5 开开关、笔 / 结束通道再 LOAD 开回同一附件 / 笔：通道切换不是 NVN 的可见性点、中间没有写，接着借：0.5，拷 1；通道 2 + 1 + 1（第 1 笔重拍）+ 1（重开）= 5。
+//   case 6 开开关、笔 / 结束通道、通道外把附件清成 0（清图）、再开回 / 笔：源图被写过必须重拍：读 0 写 0.25 = 64，拷 2；通道 2 + 1 + 1 + 1 + 1 = 6。
 // 每笔绘制时描述符里绑的都不能是附件本身（observed_overlap = 0），同步校验全开、零报错。
 #include "nvn_backend.h"
 #include "nvn_plat_vk.h"
@@ -43,8 +44,8 @@ static void begin_pass(nvn_gpu_cmd c,nvn_gpu_view view,int load) {
     p.color[0].store=NVN_GPU_STORE_STORE;p.color[0].clear.f[0]=.25f;p.color[0].clear.f[3]=1;
     p.w=p.h=4;p.layers=1;nvn_gpu_pass_begin(c,&p);
 }
-enum { C_OFF, C_BORROW, C_BARRIER, C_CLEAR, C_THREE, C_REPASS, C_N };
-static const char *const names[C_N]={"off","borrow","barrier","clear","three","repass"};
+enum { C_OFF, C_BORROW, C_BARRIER, C_CLEAR, C_THREE, C_REPASS, C_XCLEAR, C_N };
+static const char *const names[C_N]={"off","borrow","barrier","clear","three","repass","xclear"};
 static void run_case(struct s2a_vk_device *device,const char *dir,int which) {
     observer_reset();begins=0;ncases++;bar_mode=which!=C_OFF;
     nvn_gpu_open_desc od={0};od.host_device=device;od.app_label="feedback-bar";GPU(nvn_gpu_open(&od,&err));
@@ -77,6 +78,7 @@ static void run_case(struct s2a_vk_device *device,const char *dir,int which) {
         if(i==1&&which==C_BARRIER)nvn_gpu_note_texture_barrier(cmd);
         if(i==1&&which==C_CLEAR){nvn_gpu_clear cl={0};cl.color=0;cl.color_mask=0xf;cl.value.f[3]=1;cl.w=cl.h=4;nvn_gpu_clear_rect(cmd,&cl);}
         if(i==1&&which==C_REPASS){nvn_gpu_pass_end(cmd);begin_pass(cmd,att,NVN_GPU_LOAD_LOAD);}
+        if(i==1&&which==C_XCLEAR){const float z[4]={0,0,0,1};const uint32_t zu[4]={0,0,0,1};nvn_gpu_pass_end(cmd);nvn_gpu_clear_view(cmd,att,z,zu,0);begin_pass(cmd,att,NVN_GPU_LOAD_LOAD);}
         nvn_gpu_set_pipe(cmd,pipe);nvn_gpu_set_dyn(cmd,&dyn);nvn_gpu_bind(cmd,NVN_GPU_SH_FS,b,2);
         nvn_gpu_draw(cmd,&a);
     }
@@ -87,8 +89,8 @@ static void run_case(struct s2a_vk_device *device,const char *dir,int which) {
     const unsigned char *bytes=nvn_gpu_buf_cpu(rb);
     // 红通道期望区间（8 位 unorm 取整差 1 以内）：0.25 → 64，0.5 → 127–128，0.75 → 191–192
     unsigned lo,hi;
-    switch(which){case C_BORROW:case C_THREE:lo=127;hi=128;break;case C_CLEAR:lo=63;hi=64;break;default:lo=191;hi=192;}
-    const unsigned copies_want=which==C_BORROW||which==C_THREE?1:2,begins_want=which==C_REPASS?6:which==C_BORROW||which==C_THREE?4:5;
+    switch(which){case C_BORROW:case C_THREE:case C_REPASS:lo=127;hi=128;break;case C_CLEAR:case C_XCLEAR:lo=63;hi=64;break;default:lo=191;hi=192;}
+    const unsigned copies_want=which==C_BORROW||which==C_THREE||which==C_REPASS?1:2,begins_want=which==C_XCLEAR?6:which==C_BORROW||which==C_THREE?4:5;
     unsigned pixel_bad=0;for(unsigned i=0;i<16;i++)if(bytes[i*4]<lo||bytes[i*4]>hi||bytes[i*4+1]||bytes[i*4+2]||bytes[i*4+3]!=255)pixel_bad++;
     for(unsigned i=64;i<80;i++)if(bytes[i]!=0xa5)pixel_bad++;
     const unsigned copy_bad=observed_copies!=copies_want,begins_bad=begins!=begins_want,overlap_bad=observed_overlap!=0;

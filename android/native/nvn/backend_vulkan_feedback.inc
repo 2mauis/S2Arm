@@ -92,6 +92,8 @@ static int feedback_add(struct nvn_gpu_cmd_s *c, struct nvn_gpu_view_s *v, uint3
     struct feedback_copy *f = calloc(1, sizeof *f);
     if (!f) { set_sticky(c, NVN_GPU_E_OOM, "feedback snapshot list allocation failed"); return 0; }
     f->source = v; f->next = c->feedback; c->feedback = f;
+    f->id.img = v->tex->image; f->id.type = v->type; f->id.format = v->format; f->id.comp = v->components; f->id.aspect = v->aspect;   // 见 feedback_copy.id
+    f->id.bl = v->base_level; f->id.nl = v->levels; f->id.by = v->base_layer; f->id.ny = v->layers;
     return 1;
 }
 // 同一段里同一张源图已经有过快照：复用那张图（重新拷一遍），不再每笔新建。快照图由本段的 REF_TEX 保活到 fence，
@@ -229,35 +231,46 @@ static int feedback_make(struct nvn_gpu_cmd_s *c, struct feedback_copy *f) {
     }
     image_barrier(c, s, VK_IMAGE_LAYOUT_GENERAL);
     image_barrier(c, t, VK_IMAGE_LAYOUT_GENERAL);
+    f->epoch = c->fb_epoch; f->wseq = fb_img_seq_now();   // 拷贝已录（它给快照图记的那笔写在这之前）：之后再有写才算脏（见 feedback_borrow）
     if (fresh) nvn_gpu_tex_release(t); // cmd 引用保活到 fence；raw view 在 finish_cmd 中先释放
     return rc_is(c->sticky, NVN_GPU_OK);
 }
 // ---- 到屏障才重拍（开关 nvk_fb_bar，开发期 A/B）----
 // NVN 下游戏边写一张图边采样它、中间没发让贴图写可见的屏障（纹理失效 / 片元顺序）时，读到旧值是硬件允许的结果
-//   （Ryujinx GPU 层 ThreedClass.TextureBarrier / TextureBarrierTiled 原样转后端，后端两者同一个屏障，是唯一的可见性点）。
-//   所以上一份快照之后如果附件只被本通道的绘制写过，这一笔接着采样上一份快照就是合法结果；采样的始终是我们自己那份拷贝，没有未定义行为。
-// 必须重拍的情况全部落到快照代号 c->fb_epoch 上（代号变了就不借）：
-//   游戏发了贴图可见性屏障（nvn_gpu_note_texture_barrier）；通道结束 / 开始（重新挂附件、换目标都是新通道；拷贝、blit、解析、上传、派发只能录在
-//   通道外，所以都在通道结束之后）；通道内清除（nvn_gpu_clear_rect）。换存储是另一张 VkImage，视图对不上，本来就借不到。
-// 只借本段、同一视图（同图、同类型 / 格式 / 分量 / 面 / 级层范围）最近的那一份：任何重拍都要先结束通道、代号加一，所以能借的那份拍下之后
-//   快照图没被同段的重拷（feedback_snap_reuse）动过。一笔里要么全借、不拆通道，要么照旧全部重拍。
-static uint64_t g_fbbar[3];   // 读数（只增）：借用上一份快照的绘制 / 重拍快照的绘制 / 重拍的快照份数
-void nvn_vk_fbbar_stat(uint64_t out[3]) { for (int i = 0; i < 3; i++) out[i] = __atomic_load_n(&g_fbbar[i], __ATOMIC_RELAXED); }
-static int fb_same_view(const struct nvn_gpu_view_s *a, const struct nvn_gpu_view_s *b) {
-    return a == b || (a && b && a->tex && b->tex && a->tex->image == b->tex->image && a->type == b->type && a->format == b->format &&
-                      a->aspect == b->aspect && a->base_level == b->base_level && a->levels == b->levels && a->base_layer == b->base_layer &&
-                      a->layers == b->layers && !memcmp(&a->components, &b->components, sizeof a->components));
+//   （Ryujinx GPU 层 ThreedClass.TextureBarrier / TextureBarrierTiled 原样转后端，后端两者同一个屏障，是唯一的可见性点；通道切换不是）。
+//   所以上一份快照之后附件只被绘制写过，这一笔接着采样上一份快照就是合法结果；采样的始终是我们自己那份拷贝，没有未定义行为。
+// 必须重拍：① 游戏发了贴图可见性屏障（nvn_gpu_note_texture_barrier）或写存储图像的计算派发（不知道写了哪张图，保守），二者让 c->fb_epoch 加一；
+//   ② 快照之后源图被非绘制的方式写过：清除（通道内清除 / 清图）、拷贝 / blit / 解析的目标、缓冲到图（上传）——都在 nvn_vk_dq.inc 的包装里记写序号
+//   （fb_img_written），这里比源图在拍完之后有没有新的写。换存储是另一张 VkImage，视图对不上，本来就借不到。通道边界本身不算。
+// 只借本段、同一视图（同图、同类型 / 格式 / 分量 / 面 / 级层范围）最近的那一份；快照图自己拍完之后又被重拷过（同段同源的另一个视图，
+//   feedback_snap_reuse）也不借。一笔里要么全借、不拆通道，要么照旧全部重拍。
+enum { FBB_BORROW_SAME, FBB_BORROW_CROSS, FBB_FIRST, FBB_BARRIER, FBB_DIRTY, FBB_FRESH_DRAWS, FBB_N };
+static uint64_t g_fbbar[FBB_N];   // 读数（只增，按份 / 笔）：借用（同通道 / 跨通道）、重拍原因（本段没有先前快照 / 屏障或计算写 / 源图或快照图被写）、重拍的绘制
+void nvn_vk_fbbar_stat(uint64_t out[FBB_N]) { for (int i = 0; i < FBB_N; i++) out[i] = __atomic_load_n(&g_fbbar[i], __ATOMIC_RELAXED); }
+static int fb_same_view(const struct feedback_copy *a, const struct feedback_copy *b) {   // 只比建条目时抄下的身份（见 feedback_copy.id）
+    return a->id.img == b->id.img && a->id.type == b->id.type && a->id.format == b->id.format && a->id.aspect == b->id.aspect &&
+           a->id.bl == b->id.bl && a->id.nl == b->id.nl && a->id.by == b->id.by && a->id.ny == b->id.ny && !memcmp(&a->id.comp, &b->id.comp, sizeof a->id.comp);
+}
+static int fb_borrow_why(const struct nvn_gpu_cmd_s *c, const struct feedback_copy *f, const struct feedback_copy **out) {   // 0 = 可借（*out 为被借的那一条），否则重拍原因
+    const struct feedback_copy *o = c->feedback_stop;
+    while (o && !fb_same_view(o, f)) o = o->next;
+    if (!o || !o->view || !o->snap) return FBB_FIRST;
+    if (o->epoch != c->fb_epoch) return FBB_BARRIER;
+    if (fb_img_written_since(o->id.img, o->wseq) || fb_img_written_since(o->snap->image, o->wseq)) return FBB_DIRTY;
+    *out = o; return 0;
 }
 static int feedback_borrow(struct nvn_gpu_cmd_s *c) {
     for (struct feedback_copy *f = c->feedback; f != c->feedback_stop; f = f->next) {
-        const struct feedback_copy *o = c->feedback_stop;
-        while (o && !fb_same_view(o->source, f->source)) o = o->next;
-        if (!o || !o->view || !o->snap || o->epoch != c->fb_epoch) return 0;
+        const struct feedback_copy *o = NULL; const int why = fb_borrow_why(c, f, &o);
+        if (why) {   // 这一笔照旧重拍：按本笔第一份重拍的原因记账
+            for (struct feedback_copy *g = c->feedback; g != c->feedback_stop; g = g->next) __atomic_fetch_add(&g_fbbar[why], 1, __ATOMIC_RELAXED);
+            return 0;
+        }
     }
     for (struct feedback_copy *f = c->feedback; f != c->feedback_stop; f = f->next) {
-        const struct feedback_copy *o = c->feedback_stop;
-        while (!fb_same_view(o->source, f->source)) o = o->next;
-        f->view = o->view; f->snap = o->snap; f->snap_src = o->snap_src; f->epoch = o->epoch; f->borrowed = 1;
+        const struct feedback_copy *o = NULL; (void)fb_borrow_why(c, f, &o);
+        f->view = o->view; f->snap = o->snap; f->snap_src = o->snap_src; f->epoch = o->epoch; f->pass_serial = o->pass_serial; f->wseq = o->wseq; f->borrowed = 1;
+        __atomic_fetch_add(&g_fbbar[o->pass_serial == c->fb_pass_serial ? FBB_BORROW_SAME : FBB_BORROW_CROSS], 1, __ATOMIC_RELAXED);
     }
     return 1;
 }
@@ -283,10 +296,10 @@ static int feedback_restart(struct nvn_gpu_cmd_s *c, uint16_t read_mask, int cop
         if (!feedback_make(c, f)) return 0;
     c->feedback_read_mask = read_mask;
     nvn_gpu_pass_begin(c, &d);
-    if (copy) {   // 本笔新拍的快照记下新通道的代号（见 feedback_borrow）；读数
-        uint64_t n = 0;
-        for (struct feedback_copy *f = c->feedback; f != c->feedback_stop; f = f->next) { f->epoch = c->fb_epoch; n++; }
-        if (n) { __atomic_fetch_add(&g_fbbar[1], 1, __ATOMIC_RELAXED); __atomic_fetch_add(&g_fbbar[2], n, __ATOMIC_RELAXED); }
+    if (copy) {   // 本笔新拍的快照记下通道序号（读数）
+        int n = 0;
+        for (struct feedback_copy *f = c->feedback; f != c->feedback_stop; f = f->next) { f->pass_serial = c->fb_pass_serial; n++; }
+        if (n) __atomic_fetch_add(&g_fbbar[FBB_FRESH_DRAWS], 1, __ATOMIC_RELAXED);
     }
     if (cont_ok && rc_is(c->sticky, NVN_GPU_OK)) occl_spare_begin(c, occ, &cont);   // 新通道里接着数
     return rc_is(c->sticky, NVN_GPU_OK);
@@ -362,7 +375,7 @@ static int feedback_prepare(struct nvn_gpu_cmd_s *c, int compute) {
         return 1;
     }
     // 到屏障才重拍：本笔要的快照都能借本通道里上一份（见 feedback_borrow）、只读面也没变，就不拷、不拆通道；描述符已由 desc_dirty 换成借来的视图
-    if (c->fb_bar_on && read_mask == c->feedback_read_mask && c->feedback != c->feedback_stop && feedback_borrow(c)) {
+    if (c->fb_bar_on && read_mask == c->feedback_read_mask && c->feedback != c->feedback_stop && feedback_borrow(c)) {   // 关开关时不判、不记重拍原因（只记重拍笔数）
         __atomic_fetch_add(&g_fbbar[0], 1, __ATOMIC_RELAXED);
         if (pool_skipped) return pass_ensure_area(c, (VkRect2D){{0, 0}, {c->pass_w, c->pass_h}});
         return 1;

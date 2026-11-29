@@ -322,6 +322,10 @@ struct feedback_copy {
     VkImageView view;
     struct nvn_gpu_tex_s *snap, *snap_src; // 快照图（本段 REF_TEX 保活到 fence）与它照的源图；同段同源复用，见 feedback_make
     uint32_t epoch;    // 拍这份快照时的快照代号（c->fb_epoch，见 feedback_borrow）
+    uint32_t pass_serial;   // 读数：拍它时的通道序号（借用跨没跨通道）
+    uint64_t wseq;     // 拍完（拷贝已录）时的图写序号：之后源图 / 快照图再被写过就不借（fb_img_written_since）
+    struct { VkImage img; VkImageViewType type; VkFormat format; VkComponentMapping comp; VkImageAspectFlags aspect; uint32_t bl, nl, by, ny; } id;   // 建条目时抄下的源视图身份：
+                       // 更早条目的 source 可能已经放掉（整池表项在段内被替换），借用比对只用这份抄件，不解引用 source
     uint8_t borrowed;  // 1 = 这一条借用更早一笔的快照（view / snap 属于那一条，段收尾不销毁）
 };
 
@@ -344,7 +348,8 @@ struct nvn_gpu_cmd_s {
     struct feedback_copy *feedback, *feedback_stop; // 本笔 [feedback, stop)，历史项活到 fence
     int feedback_on;
     int feedback_read_on;
-    uint32_t fb_epoch;           // 反馈快照代号：通道开始 / 结束、通道内清除、游戏的贴图可见性屏障都加一；本段已拍的快照代号相同才可借用（见 feedback_borrow）
+    uint32_t fb_epoch;           // 反馈快照代号：游戏的贴图可见性屏障、写存储图像的计算派发加一；本段已拍的快照代号相同才可借用（见 feedback_borrow）
+    uint32_t fb_pass_serial;     // 读数：通道开始次数（借用是否跨了通道）
     int fb_bar_on;               // nvk_fb_bar（开发期 A/B）：1 = 到屏障才重拍
     uint64_t fb_bar_n[2];        // 读数：本段借用上一份快照的绘制 / 重拍快照的绘制
     int pool_fb_on;              // nvk_pool_fb：1 = 整池数组里和「本笔写着的附件」重叠的视图也拷快照（旧行为，A/B 与回退诊断用）；缺省 0 = 不拷（见 feedback_add）
@@ -705,7 +710,7 @@ static uint32_t g_fbpool_n;
 static uint64_t g_fbpool_bytes, g_fbpool_cap;
 static uint64_t g_fbpool_cnt[3];   // 缺省常开、只计数（只增不清零）：快照图 新建 / 池命中 / 淘汰
 void nvn_vk_fbpool_stat(uint64_t out[5]);
-void nvn_vk_fbbar_stat(uint64_t out[3]);   // 到屏障才重拍读数（backend_vulkan_feedback.inc）：借用 / 重拍绘制 / 重拍份数   // 读数出口（backend_vulkan_feedback.inc）：新建 / 命中 / 淘汰 / 池里张数 / 池里字节
+void nvn_vk_fbbar_stat(uint64_t out[6]);   // 到屏障才重拍读数（backend_vulkan_feedback.inc）：借用同通道 / 跨通道、重拍原因三类、重拍绘制笔数   // 读数出口（backend_vulkan_feedback.inc）：新建 / 命中 / 淘汰 / 池里张数 / 池里字节
 static uint64_t g_draw_log_ns = 5000000000ull;         // 逐笔读数（nvn_gpu_draw 末尾）的周期，缺省 5 秒；测试钩子 nvn_gpu_vk_test_diag_timing 可缩短
 static void draw_tm_init(void) { if (!g_draw_tm) g_draw_tm = nvn_plat_flag("nvk_gputime", 0) != 0; }   // 与 GPU 时间戳同一个开关
 // 回放线程取 g_mu（nvk_gputime 开着才计）：先 trylock，没拿到的记「真等了几次、等了多久」。持 g_mu 的别的线程（游戏工作线程销毁视图、
@@ -6457,7 +6462,7 @@ static int pass_attachment_fits(struct nvn_gpu_cmd_s *c, const nvn_gpu_pass_desc
 void nvn_gpu_pass_begin(nvn_gpu_cmd ch, const nvn_gpu_pass_desc *d) {
     struct nvn_gpu_cmd_s *c = ch;
     if (!c || !rc_is(c->sticky, NVN_GPU_OK)) return;
-    c->fb_epoch++;   // 新的通道实例（含重新挂附件）：之前拍的快照不再借用
+    c->fb_pass_serial++;   // 读数：借用是否跨了通道（通道边界不是 NVN 的可见性点，不作废快照）
     if (c->in_pass) { set_sticky(c, NVN_GPU_E_ORDER, "pass_begin 时已在通道里"); return; }
     struct timespec pbp_ts; clock_gettime(CLOCK_MONOTONIC, &pbp_ts);
     uint64_t pbp_t = (uint64_t)pbp_ts.tv_sec * 1000000000ull + (uint64_t)pbp_ts.tv_nsec;
@@ -6569,7 +6574,6 @@ void nvn_gpu_pass_begin(nvn_gpu_cmd ch, const nvn_gpu_pass_desc *d) {
 void nvn_gpu_pass_end(nvn_gpu_cmd ch) {
     struct nvn_gpu_cmd_s *c = ch;
     if (!c) return;
-    c->fb_epoch++;   // 通道外才能录拷贝 / blit / 解析 / 上传 / 派发：通道一结束，附件就可能被这些写过
     if (!c->in_pass) { set_sticky(c, NVN_GPU_E_ORDER, "pass_end 时不在通道里"); return; }
     if (c->q_active >= 0) { vkCmdEndQuery(c->cb, c->q_active_pool, c->q_active_idx); c->q_active = -1; }   // 查询不跨通道（后端内部拆通道要接着数的，由 occl_spare_* 在新通道里续上）
     c->pass_occl = 0;
@@ -7571,6 +7575,10 @@ void nvn_gpu_dispatch(nvn_gpu_cmd ch, nvn_gpu_pipe ph, uint32_t x, uint32_t y, u
     if (ph && c->pipe && ph != c->pipe) { set_sticky(c, NVN_GPU_E_ARG, "dispatch 管线与 bind 时的管线不一致"); return; }
     struct nvn_gpu_pipe_s *p = c->pipe;
     if (!p || p->pass) { set_sticky(c, NVN_GPU_E_ORDER, "dispatch 缺计算管线"); return; }
+    for (uint32_t i = 0; i < p->stage_nent[NVN_GPU_SH_CS]; i++) {   // 计算写存储图像（具名绑定或整池图像表）：哪张图在包装层看不出，保守地作废本段全部快照（见 feedback_borrow）
+        const nvn_gpu_layout_ent *e = &p->stage_ents[NVN_GPU_SH_CS][i];
+        if ((e->access & NVN_GPU_ACC_W) && e->cls == NVN_GPU_RES_IMAGE) { c->fb_epoch++; break; }
+    }
     if (ind && x | y | z) { set_sticky(c, NVN_GPU_E_ARG, "间接 dispatch 与计数不能同时给"); return; }
     if (ind) { if (!buf_range(ind, off, 12)) { set_sticky(c, NVN_GPU_E_ARG, "间接 dispatch 参数越界"); return; } }
     c->pipe = p;
@@ -9245,7 +9253,12 @@ void nvn_gpu_tex_upload(nvn_gpu_cmd ch, nvn_gpu_tex th, uint32_t level, uint32_t
 void nvn_gpu_clear_rect(nvn_gpu_cmd ch, const nvn_gpu_clear *d) {
     struct nvn_gpu_cmd_s *c = ch;
     if (!c || !rc_is(c->sticky, NVN_GPU_OK)) return;
-    c->fb_epoch++;   // 通道内清除也是写附件：之前拍的快照不再借用
+    {   // 通道内清除写附件：给本通道各附件的图记一笔写（反馈快照记脏，见 feedback_borrow）
+        const nvn_gpu_pass_desc *pd = &c->pass_desc;
+        for (uint32_t i = 0; i < pd->ncolor && i < 8; i++) if (pd->color[i].view && pd->color[i].view->tex) fb_img_written(pd->color[i].view->tex->image);
+        if (pd->depth.view && pd->depth.view->tex) fb_img_written(pd->depth.view->tex->image);
+        if (pd->stencil.view && pd->stencil.view->tex) fb_img_written(pd->stencil.view->tex->image);
+    }
     if (!c->in_pass) { set_sticky(c, NVN_GPU_E_ORDER, "clear_rect 在通道外"); return; }
     es_reset(c);   // 内部画一笔整屏三角形：换管线（只声明了部分动态状态）、改视口裁剪与模板、写 push；下一笔绘制全部重发（#708）
     if (!d || (d->color < 0 && !d->depth && !d->stencil)) { set_sticky(c, NVN_GPU_E_ARG, "clear_rect 什么都不清"); return; }

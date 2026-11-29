@@ -366,6 +366,29 @@ static DQ_U uint64_t vk_dq_fill_wait(uint64_t t) {
     return d;
 }
 
+// ---- 反馈快照记脏（backend_vulkan_feedback.inc feedback_borrow）：后端录的每条「写一张图」的传输命令都经过这里的包装，
+//   进来先给目标 VkImage 记一个写序号（拷贝 / blit / 解析的目标、缓冲到图、清颜色图、清深度模板图）。直接映射表，
+//   一格被别的图占了就当「写过」（只会多重拍，不会漏）。回放线程和上屏线程都调包装：表在自旋锁里动。
+enum { FBW_N = 4096 };
+static struct { VkImage img; uint64_t seq; } g_fbw[FBW_N];
+static uint64_t g_fbw_seq;
+static pthread_spinlock_t g_fbw_lk; static pthread_once_t g_fbw_once = PTHREAD_ONCE_INIT;
+static void fbw_init(void) { pthread_spin_init(&g_fbw_lk, PTHREAD_PROCESS_PRIVATE); }
+static unsigned fbw_slot(VkImage i) { uint64_t h = (uint64_t)(uintptr_t)i * 0x9E3779B97F4A7C15ull; return (unsigned)(h >> 52) & (FBW_N - 1); }
+static DQ_U void fb_img_written(VkImage i) {
+    if (!i) return;
+    pthread_once(&g_fbw_once, fbw_init); pthread_spin_lock(&g_fbw_lk);
+    const unsigned s = fbw_slot(i); g_fbw[s].img = i; g_fbw[s].seq = ++g_fbw_seq;
+    pthread_spin_unlock(&g_fbw_lk);
+}
+static DQ_U uint64_t fb_img_seq_now(void) { pthread_once(&g_fbw_once, fbw_init); pthread_spin_lock(&g_fbw_lk); const uint64_t s = g_fbw_seq; pthread_spin_unlock(&g_fbw_lk); return s; }
+// 这张图在序号 since 之后被写过没有：格里是别的图（被占了，丢了这张图的记录）也算写过；格空 = 会话里没写过
+static DQ_U int fb_img_written_since(VkImage i, uint64_t since) {
+    pthread_once(&g_fbw_once, fbw_init); pthread_spin_lock(&g_fbw_lk);
+    const unsigned s = fbw_slot(i); const int r = g_fbw[s].img ? (g_fbw[s].img != i || g_fbw[s].seq > since) : 0;
+    pthread_spin_unlock(&g_fbw_lk); return r;
+}
+
 // ---- the wrappers (the producer) ----
 #define DQ_DIRECT(f, ...) do { vk_dq_drain(); __atomic_fetch_add(&g_dq_direct, 1, __ATOMIC_RELAXED); r_##f(__VA_ARGS__); } while (0)
 #define DQ_BEGIN(op, T, extra) DQ_COUNT(op); uint8_t *base_ = DQ_ON() ? dq_rec_begin(op, cb, sizeof(T) + (extra)) : NULL; if (!base_) goto direct; T *a = (T *)base_; uint8_t *at_ = base_ + sizeof(T)
@@ -379,19 +402,20 @@ static DQ_U VKAPI_ATTR void VKAPI_CALL w_vkCmdPipelineBarrier(VkCommandBuffer cb
       dq_rec_end(base_); return; }
 direct: DQ_DIRECT(vkCmdPipelineBarrier, cb, src, dst, dep, nm, m, nb, b, ni, im);
 }
-#define W_REGIONS(f, OP, T, R, sig, init, call) \
-    static DQ_U VKAPI_ATTR void VKAPI_CALL w_##f sig { { DQ_BEGIN(OP, T, DQ_ARR(R, rg, n)); *a = init; dq_put(&at_, rg, DQ_ARR(R, rg, n)); dq_rec_end(base_); return; } direct: DQ_DIRECT call; }
+#define W_REGIONS(f, OP, T, R, sig, init, call) W_REGIONS_W(f, OP, T, R, sig, init, call, VK_NULL_HANDLE)
+#define W_REGIONS_W(f, OP, T, R, sig, init, call, dst) \
+    static DQ_U VKAPI_ATTR void VKAPI_CALL w_##f sig { if (dst) fb_img_written(dst); { DQ_BEGIN(OP, T, DQ_ARR(R, rg, n)); *a = init; dq_put(&at_, rg, DQ_ARR(R, rg, n)); dq_rec_end(base_); return; } direct: DQ_DIRECT call; }   // dst：写的目标图（反馈快照记脏）
 W_REGIONS(vkCmdCopyBuffer, OP_vkCmdCopyBuffer, a_copybuf, VkBufferCopy, (VkCommandBuffer cb, VkBuffer s, VkBuffer d, uint32_t n, const VkBufferCopy *rg), ((a_copybuf){s, d, n}), (vkCmdCopyBuffer, cb, s, d, n, rg))
-W_REGIONS(vkCmdCopyBufferToImage, OP_vkCmdCopyBufferToImage, a_b2i, VkBufferImageCopy, (VkCommandBuffer cb, VkBuffer b, VkImage i, VkImageLayout l, uint32_t n, const VkBufferImageCopy *rg),
-          ((a_b2i){b, i, l, n}), (vkCmdCopyBufferToImage, cb, b, i, l, n, rg))
+W_REGIONS_W(vkCmdCopyBufferToImage, OP_vkCmdCopyBufferToImage, a_b2i, VkBufferImageCopy, (VkCommandBuffer cb, VkBuffer b, VkImage i, VkImageLayout l, uint32_t n, const VkBufferImageCopy *rg),
+          ((a_b2i){b, i, l, n}), (vkCmdCopyBufferToImage, cb, b, i, l, n, rg), i)
 W_REGIONS(vkCmdCopyImageToBuffer, OP_vkCmdCopyImageToBuffer, a_i2b, VkBufferImageCopy, (VkCommandBuffer cb, VkImage i, VkImageLayout l, VkBuffer b, uint32_t n, const VkBufferImageCopy *rg),
           ((a_i2b){i, l, b, n}), (vkCmdCopyImageToBuffer, cb, i, l, b, n, rg))
-W_REGIONS(vkCmdCopyImage, OP_vkCmdCopyImage, a_img2, VkImageCopy, (VkCommandBuffer cb, VkImage si, VkImageLayout sl, VkImage di, VkImageLayout dl, uint32_t n, const VkImageCopy *rg),
-          ((a_img2){si, sl, di, dl, n, VK_FILTER_NEAREST}), (vkCmdCopyImage, cb, si, sl, di, dl, n, rg))
-W_REGIONS(vkCmdBlitImage, OP_vkCmdBlitImage, a_img2, VkImageBlit, (VkCommandBuffer cb, VkImage si, VkImageLayout sl, VkImage di, VkImageLayout dl, uint32_t n, const VkImageBlit *rg, VkFilter f),
-          ((a_img2){si, sl, di, dl, n, f}), (vkCmdBlitImage, cb, si, sl, di, dl, n, rg, f))
-W_REGIONS(vkCmdResolveImage, OP_vkCmdResolveImage, a_img2, VkImageResolve, (VkCommandBuffer cb, VkImage si, VkImageLayout sl, VkImage di, VkImageLayout dl, uint32_t n, const VkImageResolve *rg),
-          ((a_img2){si, sl, di, dl, n, VK_FILTER_NEAREST}), (vkCmdResolveImage, cb, si, sl, di, dl, n, rg))
+W_REGIONS_W(vkCmdCopyImage, OP_vkCmdCopyImage, a_img2, VkImageCopy, (VkCommandBuffer cb, VkImage si, VkImageLayout sl, VkImage di, VkImageLayout dl, uint32_t n, const VkImageCopy *rg),
+          ((a_img2){si, sl, di, dl, n, VK_FILTER_NEAREST}), (vkCmdCopyImage, cb, si, sl, di, dl, n, rg), di)
+W_REGIONS_W(vkCmdBlitImage, OP_vkCmdBlitImage, a_img2, VkImageBlit, (VkCommandBuffer cb, VkImage si, VkImageLayout sl, VkImage di, VkImageLayout dl, uint32_t n, const VkImageBlit *rg, VkFilter f),
+          ((a_img2){si, sl, di, dl, n, f}), (vkCmdBlitImage, cb, si, sl, di, dl, n, rg, f), di)
+W_REGIONS_W(vkCmdResolveImage, OP_vkCmdResolveImage, a_img2, VkImageResolve, (VkCommandBuffer cb, VkImage si, VkImageLayout sl, VkImage di, VkImageLayout dl, uint32_t n, const VkImageResolve *rg),
+          ((a_img2){si, sl, di, dl, n, VK_FILTER_NEAREST}), (vkCmdResolveImage, cb, si, sl, di, dl, n, rg), di)
 W_REGIONS(vkCmdSetViewport, OP_vkCmdSetViewport, a_range, VkViewport, (VkCommandBuffer cb, uint32_t first, uint32_t n, const VkViewport *rg), ((a_range){first, n}), (vkCmdSetViewport, cb, first, n, rg))
 W_REGIONS(vkCmdSetScissor, OP_vkCmdSetScissor, a_range, VkRect2D, (VkCommandBuffer cb, uint32_t first, uint32_t n, const VkRect2D *rg), ((a_range){first, n}), (vkCmdSetScissor, cb, first, n, rg))
 static DQ_U VKAPI_ATTR void VKAPI_CALL w_vkCmdFillBuffer(VkCommandBuffer cb, VkBuffer b, VkDeviceSize off, VkDeviceSize size, uint32_t data) {
@@ -399,9 +423,11 @@ static DQ_U VKAPI_ATTR void VKAPI_CALL w_vkCmdFillBuffer(VkCommandBuffer cb, VkB
 static DQ_U VKAPI_ATTR void VKAPI_CALL w_vkCmdUpdateBuffer(VkCommandBuffer cb, VkBuffer b, VkDeviceSize off, VkDeviceSize size, const void *data) {
     { DQ_BEGIN(OP_vkCmdUpdateBuffer, a_upd, (size_t)size); *a = (a_upd){b, off, size}; dq_put(&at_, data, (size_t)size); dq_rec_end(base_); return; } direct: DQ_DIRECT(vkCmdUpdateBuffer, cb, b, off, size, data); }
 static DQ_U VKAPI_ATTR void VKAPI_CALL w_vkCmdClearColorImage(VkCommandBuffer cb, VkImage i, VkImageLayout l, const VkClearColorValue *c, uint32_t n, const VkImageSubresourceRange *rg) {
+    fb_img_written(i);
     { DQ_BEGIN(OP_vkCmdClearColorImage, a_clrimg, DQ_ARR(VkImageSubresourceRange, rg, n)); memset(a, 0, sizeof *a); a->i = i; a->l = l; a->c = *c; a->n = n; dq_put(&at_, rg, DQ_ARR(VkImageSubresourceRange, rg, n)); dq_rec_end(base_); return; }
     direct: DQ_DIRECT(vkCmdClearColorImage, cb, i, l, c, n, rg); }
 static DQ_U VKAPI_ATTR void VKAPI_CALL w_vkCmdClearDepthStencilImage(VkCommandBuffer cb, VkImage i, VkImageLayout l, const VkClearDepthStencilValue *ds, uint32_t n, const VkImageSubresourceRange *rg) {
+    fb_img_written(i);
     { DQ_BEGIN(OP_vkCmdClearDepthStencilImage, a_clrimg, DQ_ARR(VkImageSubresourceRange, rg, n)); memset(a, 0, sizeof *a); a->i = i; a->l = l; a->ds = *ds; a->n = n; dq_put(&at_, rg, DQ_ARR(VkImageSubresourceRange, rg, n)); dq_rec_end(base_); return; }
     direct: DQ_DIRECT(vkCmdClearDepthStencilImage, cb, i, l, ds, n, rg); }
 static DQ_U VKAPI_ATTR void VKAPI_CALL w_vkCmdClearAttachments(VkCommandBuffer cb, uint32_t na, const VkClearAttachment *at, uint32_t nr, const VkClearRect *rc) {
