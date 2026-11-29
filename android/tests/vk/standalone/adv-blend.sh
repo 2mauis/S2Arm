@@ -13,7 +13,7 @@ repo=$(cd "$(dirname "$0")/../../../.." && pwd)
 ndk_headers="$repo/build/c883-ndk"
 [ -f "$ndk_headers/vulkan/vulkan_core.h" ] || { echo 'NDK 29 Vulkan headers not staged' >&2; exit 2; }
 mat="$repo/build/adv-blend"
-[ -f "$mat/fs_17.spv" ] && [ -f "$mat/fs_17.want" ] || { echo "【红】缺 $mat（宿主 run.sh 出料：DirectCompiler.Tests --emit-adv + adv_blend_want.py）" >&2; exit 1; }
+[ -f "$mat/fs_17.spv" ] && [ -f "$mat/fs_17.want" ] || { echo "【红】缺 ${mat}（宿主 run.sh 出料：DirectCompiler.Tests --emit-adv + adv_blend_want.py）" >&2; exit 1; }
 out="$repo/build/vk-adv-blend"
 mkdir -p "$out/shaders"
 "${GLSLC:-glslc}" --target-env=vulkan1.1 "$repo/android/native/nvn/blit_shaders/fullscreen.vert" -o "$out/shaders/fullscreen.vert.spv"
