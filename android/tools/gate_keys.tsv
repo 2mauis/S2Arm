@@ -92,6 +92,7 @@ rule	runtime-host	$out/gs-path-test-
 rule	runtime-host	android/tests/capprobe_
 rule	runtime-host	$out/fakeapk
 rule	runtime-host	android/tests/capacity/
+rule	runtime-host	android/native/runtime/fault/tests/run_thread.py
 rule	runtime-host	$out/capacity-policy-test
 rule	runtime-host	android/tests/mutex_timedlock_test.py
 rule	runtime-host	android/tests/host_output_isolation_test.py

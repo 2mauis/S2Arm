@@ -619,6 +619,11 @@ s2a_gate_step "$PY" "$android_dir/native/runtime/fault/tests/run_objects.py" --o
 # g_lazy_core / s2a_guest_return 由测试夹具补齐，生产新增外部符号时这里同步跟平。
 # NDK 由测试自己按 link_symbols.find_ndk() 固定解析 29.0.14206865，不信任只按目录判断的环境变量。
 s2a_gate_step "$PY" "$android_dir/native/runtime/fault/tests/run_xstack_link.py" --out "$out/xstack-link"
+# 真 thread / crash / fault 联合（停世界、暂停、宿主安全点、诊断记录 + 7 个变异体）：要 Linux ARM64 内核 + Bionic 头；macOS 上固定 NDK 编静态程序、进 colima aarch64 虚拟机跑（约 45 秒）。
+#   11-29 接线：原先「门禁手动」，diag 模式自 v0.1.0 起红了一整个大版本没人发现。colima 没起 / 没有 NDK 退 75（环境未就绪）
+if [ "$(uname -s)" = Darwin ]; then
+    s2a_gate_step "$PY" "$android_dir/native/runtime/fault/tests/run_thread.py" --out "$out/thread-owner"
+fi
 # Versioned managed-probe ELF contract; same pinned NDK, no AOT or device.
 s2a_gate_step "$PY" "$android_dir/cs/savecommit/tests/apk/unit/managed_elf_test.py"
 
