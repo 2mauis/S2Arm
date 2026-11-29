@@ -152,10 +152,13 @@ static void *diag_worker(void *arg) {
     pthread_cond_destroy(&t->cv);free(t);
     return NULL;
 }
+// 持 G 调：第 i 条诊断记录（先是已打出的历史，再是环里还没打出的）；共 wd_total() 条
+static size_t wd_total(void){return g_wd_test_hist_n+g_wd_used;}
+static wait_diag_record_t *wd_at(size_t i){return i<g_wd_test_hist_n?&g_wd_test_hist[i]:&g_wd[(g_wd_read+i-g_wd_test_hist_n)%WD_CAP];}
 static void diag_no_old_request(size_t from,uint64_t request) {
     glock();
-    for(size_t i=from;i<g_wd_used;i++)
-        check(!((g_wd[i].event==11||g_wd[i].event==14)&&g_wd[i].request==request),
+    for(size_t i=from;i<wd_total();i++)
+        check(!((wd_at(i)->event==11||wd_at(i)->event==14)&&wd_at(i)->request==request),
               "completed request cannot own later park or condition");
     pthread_mutex_unlock(&G);
 }
@@ -175,27 +178,30 @@ static int diag_mode(void) {
     uint64_t caller_id=caller->id,target_id=d.thread->id;
     uint64_t r[31]={d.thread->handle,1};uint64_t begin=plat_now_ns();
     svc_thread(0x32,r);
-    check(r[0]==R_TIMEOUT&&plat_now_ns()-begin>=1900000000ull,
-          "diagnostic observes original two-second EA01");
+    // 目标阻塞在系统调用等待里（G 已放、出不了 SVC）：同 Horizon（Ryujinx KThread.SetActivity）当场停在门帧、立刻成功，不等它自己确认、不 2 秒超时
+    check(r[0]==0&&plat_now_ns()-begin<1000000000ull,
+          "diagnostic pause of a thread blocked in SVC wait acknowledges at once");
     glock();
     uint64_t request=g_pd_request;
-    check(!d.thread->trace_pause&&!d.thread->trace_pause_conditions,
-          "timeout invalidates diagnostic request");
+    check(d.thread->trace_pause==request,"acknowledged pause keeps its diagnostic request");
     int ev9=0,ev10=0,ev12=0,ev13=0;unsigned seen=0,native=0;
-    for(size_t i=0;i<g_wd_used;i++) {
-        wait_diag_record_t *v=&g_wd[i];
+    for(size_t i=0;i<wd_total();i++) {
+        wait_diag_record_t *v=wd_at(i);
         if(v->request!=request)continue;
         if(v->event==9){ev9++;check(v->source_tid==caller_id&&v->object==target_id,
                                   "SVC32 begin caller and target pair");}
         if(v->event==10){ev10++;check(v->deadline_mono>v->mono,"pause has actual deadline");
             seen=v->signal_seen;native=v->signal_native;}
-        if(v->event==12){ev12++;check(v->result==R_TIMEOUT,"pause end retains R_TIMEOUT");
+        if(v->event==12){ev12++;check(v->result==0,"pause end records success");
             check(v->signal_seen>=seen&&v->signal_native>=native,"signal counters monotonic");}
-        if(v->event==13){ev13++;check(v->source_tid==caller_id&&v->object==target_id&&v->result==R_TIMEOUT,
-                                    "SVC32 final request caller target EA01 pair");}
+        if(v->event==13){ev13++;check(v->source_tid==caller_id&&v->object==target_id&&v->result==0,
+                                    "SVC32 final request caller target success pair");}
     }
     check(ev9==1&&ev10==1&&ev12==1&&ev13==1,"SVC32 diagnostic records complete");
-    size_t after_timeout=g_wd_used;
+    pthread_mutex_unlock(&G);
+    r[0]=d.thread->handle;r[1]=0;svc_thread(0x32,r);check(!r[0],"diagnostic first unpause succeeds");
+    glock();check(!d.thread->trace_pause&&!d.thread->trace_pause_conditions,"first unpause invalidates diagnostic request");
+    size_t after_timeout=wd_total();
     uint64_t suppressed=g_wd_pause_cond_suppressed;
     pthread_mutex_unlock(&G);
     s2a_event_signal(event);diag_until(&d.run,1);
@@ -223,7 +229,7 @@ static int diag_mode(void) {
     r[0]=d.thread->handle;r[1]=0;svc_thread(0x32,r);check(!r[0],"diagnostic unpause succeeds");
     glock();check(!d.thread->trace_pause&&!d.thread->trace_pause_conditions,
                   "unpause invalidates diagnostic request");
-    size_t after_unpause=g_wd_used;suppressed=g_wd_pause_cond_suppressed;
+    size_t after_unpause=wd_total();suppressed=g_wd_pause_cond_suppressed;
     pthread_mutex_unlock(&G);
     atomic_store(&d.ordinary,1);diag_until(&d.ordinary,2);
     s2a_guest_freeze(1);
@@ -237,7 +243,7 @@ static int diag_mode(void) {
     atomic_store(&d.stop,1);check(!pthread_join(worker_thread,NULL),"diagnostic worker joins");
     s2a_wait_diag_report();
     uint64_t c[31]={read};svc_thread(0x16,c);c[0]=write;svc_thread(0x16,c);s2a_event_release(event);
-    printf("PASS %d Android-branch diagnostic checks; original EA01 retained\n",checks);
+    printf("PASS %d Android-branch diagnostic checks\n",checks);
     return 0;
 }
 

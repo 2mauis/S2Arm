@@ -2970,6 +2970,7 @@ static uint32_t thr_pause(thr_t *t) {
         // svc_exit parks it if it wakes while still paused.
         if (!exited && atomic_load(&t->in_svc) && t->vm_wait_safe && t->svc_regs) {
             t->pmach = 0; t->pwait = 1; atomic_store_explicit(&t->paused_ack, 1, memory_order_release);
+            if (wait_diag_on()) pause_diag_locked(t, 12, 1, 0, deadline, sends, send_error);   // 当场停住也记暂停结果（诊断事件 12），同其它出口
             pthread_mutex_unlock(&G); return 0;
         }
         pthread_mutex_unlock(&G);
