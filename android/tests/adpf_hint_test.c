@@ -2,6 +2,7 @@
 // 生产的 system_tuning.c（本局最短周期）原样链入；/proc/self/task 读数、可选 API 能力位、日志由下面的替身给。
 #include "adpf_hint.h"
 #include "system_tuning.h"
+#include <errno.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -22,11 +23,22 @@ int32_t s2a_adpf_test_tid(void) { return thread_id; }
 static int caps;                                   // 位：1 setThreads、2 report2、4 notifyWorkloadIncrease、8 图形管线会话
 int s2a_adpf_test_caps(void) { return caps; }
 static int32_t created_tids[8]; static size_t created_n; static int created_pipeline;
-void *s2a_adpf_test_create(const int32_t *tids, size_t n, int64_t target, int *pipeline) {
+static int plain_creates, pipeline_creates, pipeline_result, pipeline_handle_on_error;
+static void record_create(const int32_t *tids, size_t n, int64_t target, int pipeline) {
     creates++; created_tid=n ? tids[0] : 0; created_target=target;
     created_n = n; memcpy(created_tids, tids, sizeof tids[0] * (n < 8 ? n : 8));
-    *pipeline = created_pipeline = (caps & 8) != 0;
+    created_pipeline = pipeline;
+}
+void *s2a_adpf_test_create(const int32_t *tids, size_t n, int64_t target) {
+    plain_creates++;
+    record_create(tids, n, target, 0);
     return fail_create ? NULL : (void *)(uintptr_t)1;
+}
+int s2a_adpf_test_create_pipeline(const int32_t *tids, size_t n, int64_t target, void **out) {
+    pipeline_creates++;
+    record_create(tids, n, target, 1);
+    *out = !pipeline_result || pipeline_handle_on_error ? (void *)(uintptr_t)2 : NULL;
+    return pipeline_result;
 }
 static int set_threads_n, set_threads_fail; static int32_t set_tids[8]; static size_t set_n;
 int s2a_adpf_test_set_threads(void *s, const int32_t *tids, size_t n) {
@@ -168,6 +180,36 @@ static void frame_us(int64_t t_us, int64_t work_us, int64_t period) {
     seqn++; clock_ns = t_us * 1000; s2a_adpf_work_begin(seqn);
     clock_ns = (t_us + work_us) * 1000; s2a_adpf_frame_end(period, seqn);
 }
+
+static void test_pipeline_refused(void) {
+    s2a_adpf_test_reset();
+    s2a_adpf_set_foreground(1);
+    s2a_adpf_set_surface(1);
+    thread_id = 42;
+    caps = 15;
+    pipeline_result = EBUSY;
+    const int plain0 = plain_creates, pipe0 = pipeline_creates;
+    const int report0 = reports, close0 = closes;
+    frame(8000, 12, 16666667);
+    CHECK(pipeline_creates == pipe0 + 1 && plain_creates == plain0);
+    CHECK(!s2a_adpf_session_active() && reports == report0 && closes == close0);
+
+    frame(8500, 12, 16666667);
+    CHECK(pipeline_creates == pipe0 + 1 && plain_creates == plain0);
+
+    // 下一次仍被拒，若平台写回了句柄，只关闭该句柄。
+    pipeline_handle_on_error = 1;
+    frame(9015, 12, 16666667);
+    CHECK(pipeline_creates == pipe0 + 2 && plain_creates == plain0);
+    CHECK(!s2a_adpf_session_active() && reports == report0 && closes == close0 + 1);
+
+    pipeline_result = pipeline_handle_on_error = 0;
+    frame(10030, 12, 16666667);
+    CHECK(pipeline_creates == pipe0 + 3 && plain_creates == plain0);
+    CHECK(s2a_adpf_session_active() && reports == report0 + 1 && created_pipeline);
+    s2a_adpf_stop();
+}
+
 static void set_tasks(const struct s2a_adpf_task *t, int n) { memcpy(tasks, t, sizeof t[0] * (size_t)n); ntasks = n; }
 
 // 本局最短周期与 ADPF 目标（手算）：16,666,667 × 3/4 = 12,500,000；33,333,334 × 3/4 = 25,000,000；8,333,333 封到 16,666,667
@@ -325,6 +367,7 @@ static void test_api33(void) {
 
 int main(void) {
     test_lifecycle();
+    test_pipeline_refused();
     test_target();
     test_pick();
     test_load();
