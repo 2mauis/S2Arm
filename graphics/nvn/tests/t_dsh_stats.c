@@ -352,6 +352,40 @@ static void scenario(int n) {
         else check(rc == 1 && atomic_load(&compiler_calls) == 0 && atomic_load(&se_calls) == 0 && atomic_load(&guest_red) == 1);
         snprintf(p, sizeof p, "%s/0000000000000000_b.json", d); unlink(p); snprintf(p, sizeof p, "%s/0000000000000000_b.metal", d); unlink(p); rmdir(d);
     }
+    if (n >= 58 && n <= 61) {   // 本机现编的客体输入 <键>_b.guest（兜底目录，S2Arm 更新后预热按它逐支重译；原先只有诊断用的补料，每款 8 MB、诊断里 83% 的键没有）
+        char d[] = "/tmp/t_dsh_guestXXXXXX", p[256], g[256]; check(mkdtemp(d) != NULL); setenv("DM_MSL_FALLBACK", d, 1); setenv("S2A_SHADER_SALVAGE_MB", "0", 1);   // 补料关：只看 .guest
+        snprintf(g, sizeof g, "%s/0000000000000000_b.guest", d);
+        for (size_t i = 0; i < sizeof code; i++) code[i] = (uint8_t)(i * 7 + 3);   // 代码区换成可辨认的字节（控制段头两个长度字段照旧）
+        uint8_t want[12 + sizeof ctl + sizeof code]; uint32_t hl[2] = {sizeof ctl, sizeof code};   // 期望手写：「S2AG」+ 两个长度 + 控制段 + 代码区
+        memcpy(want, "S2AG", 4); memcpy(want + 4, hl, 8); memcpy(want + 12, ctl, sizeof ctl); memcpy(want + 12 + sizeof ctl, code, sizeof code);
+        uint8_t got[sizeof want + 16]; size_t gn = 0; FILE *f;
+        if (n == 58) {   // 首遇现编成功 → 同时写下 .guest，内容逐字节等于交给翻译器的控制段 + 代码区
+            write_out = 1; call(); check(atomic_load(&compiler_calls) == 1);
+            check((f = fopen(g, "rb")) != NULL); gn = fread(got, 1, sizeof got, f); fclose(f); check(gn == sizeof want && !memcmp(got, want, gn));
+        }
+        if (n == 59) {   // 回填：上局（没有 .guest 的版本）现编过、本机能复用 → 不调编译器，这时控制段 / 代码区有效，补写一份
+            snprintf(p, sizeof p, "%s/0000000000000000_b.metal", d); check((f = fopen(p, "w")) != NULL); fclose(f);
+            snprintf(p, sizeof p, "%s/0000000000000000_b.json", d); check((f = fopen(p, "w")) != NULL);
+            fprintf(f, "{\n \"key\": \"0000000000000000_b\",\n \"chain\": \"%s\",\n \"xfp\": \"" XFP "\"\n}\n", DMSH_CHAIN); fclose(f);   // 同场景 10
+            check(access(g, F_OK) != 0); call(); check(atomic_load(&compiler_calls) == 0);
+            check((f = fopen(g, "rb")) != NULL); gn = fread(got, 1, sizeof got, f); fclose(f); check(gn == sizeof want && !memcmp(got, want, gn));
+        }
+        if (n == 60 || n == 61) {   // S2Arm 更新换了翻译器：上局的 json 记旧指纹。60 兜底目录有 .guest（手写，不经被测代码）→ 预热重译、交给翻译器的正是它、不问包；
+                                    //   61 反证：没有 .guest、包里没有、补料关 → 做不了（计「没有客体输入」）、不调编译器
+            write_out = 1; call(); check(atomic_load(&compiler_calls) == 1);   // 先现编一次，拿到带阶段的 json
+            snprintf(p, sizeof p, "%s/0000000000000000_b.json", d); char jb[1024]; check((f = fopen(p, "r")) != NULL); size_t jn = fread(jb, 1, sizeof jb - 1, f); fclose(f); jb[jn] = 0;
+            char *x = strstr(jb, XFP); check(x != NULL); x[15] = 'e';   // 指纹改成旧的
+            check((f = fopen(p, "w")) != NULL); fputs(jb, f); fclose(f);
+            snprintf(p, sizeof p, "%s/0000000000000000_b.metal", d); check((f = fopen(p, "w")) != NULL); fputs("// old translator\n", f); fclose(f);
+            unlink(g); if (n == 60) { check((f = fopen(g, "wb")) != NULL); fwrite(want, 1, sizeof want, f); fclose(f); }
+            int asks0 = atomic_load(&pkg_asks); memset(got_in, 0, sizeof got_in); got_nt = got_nc = 0;
+            int r = dm_shader_refresh("0000000000000000"); uint64_t rf[6]; dm_shader_refresh_stats(rf);   // 项数同 dm.h DM_RF_STATS（本测不含 dm.h）
+            if (n == 60) check(r == 3 && atomic_load(&compiler_calls) == 2 && got_nt == sizeof ctl && got_nc == sizeof code && !memcmp(got_in, want + 12, sizeof ctl + sizeof code)
+                               && atomic_load(&pkg_asks) == asks0 && rf[1] == 1 && rf[2] == 0);
+            if (n == 61) check(r == 0 && atomic_load(&compiler_calls) == 1 && rf[2] == 1 && rf[1] == 0);
+        }
+        char mk[300]; snprintf(mk, sizeof mk, "rm -rf '%s'", d); system(mk);
+    }
     if (n == 42) {   // 审计 #1646 P1-123：后台预编在编片元 0 时来一支输出类型变体（同键）：变体要的源码走同一把锁、锁里复查，不并发进 C# 现编入口、不重编
         //   修前（三处直接调 comp）反证：overlap 1、compiler_calls 2
         const uint8_t magic[] = {0x78,0x56,0x34,0x12}; memcpy(code, magic, 4); uint32_t ps = 5 << 10; memcpy(code + 0x30, &ps, 4);
@@ -416,10 +450,14 @@ int main(void) {
         "成功 1、失败 0、跳过 0、复用上局 0、输出类型变体 0（正常收局）",   // 54 NVN2 阶段字节 1、代码没有 SPH（计算着色器）：按计算现编
         "成功 1、失败 0、跳过 0、复用上局 0、输出类型变体 0（正常收局）",   // 55 负对照：阶段字节 1、代码带像素 SPH：仍按像素
         "成功 0、失败 0、跳过 0、复用上局 0、输出类型变体 0（正常收局）",   // 56 包内计算着色器反射失效按种类 56 重译
-        "成功 0、失败 0、跳过 0、复用上局 0、输出类型变体 0（正常收局）"    // 57 反证：无种类 56 时返回 0
+        "成功 0、失败 0、跳过 0、复用上局 0、输出类型变体 0（正常收局）",   // 57 反证：无种类 56 时返回 0
+        "成功 1、失败 0、跳过 0、复用上局 0、输出类型变体 0（正常收局）",   // 58 首遇现编同时写下 <键>_b.guest
+        "成功 0、失败 0、跳过 0、复用上局 1、输出类型变体 0（正常收局）",   // 59 复用上局时回填 .guest
+        "成功 1、失败 0、跳过 0、复用上局 0、输出类型变体 0（正常收局）",   // 60 翻译器更新后按 .guest 重译
+        "成功 1、失败 0、跳过 0、复用上局 0、输出类型变体 0（正常收局）"    // 61 反证：没有 .guest 做不了
     };
     int bad = 0;
-    for (int n = 0; n < 58; n++) {
+    for (int n = 0; n < 62; n++) {
         int fd[2]; pipe(fd); pid_t p = fork();
         if (!p) { close(fd[0]); dup2(fd[1], 1); close(fd[1]); scenario(n); }
         close(fd[1]); char buf[1024]; size_t at = 0; ssize_t got;
@@ -459,5 +497,5 @@ int main(void) {
         printf("%s 着色器覆盖计数文件：新建 %llu（期望 2）、app %s（期望 0.6.0）、再加 1 → %llu（期望 3）、别的形状返回 %d（期望 -1）且不写文件 %d（期望 1）\n", ok ? "✓" : "✗", c1, app1, c2, r3, none);
         bad += !ok; snprintf(mk, sizeof mk, "rm -rf '%s'", t); system(mk);
     }
-    printf("%s t_dsh_stats：58 场景，%d 处不符\n", bad ? "✗" : "✓", bad); return bad != 0;
+    printf("%s t_dsh_stats：62 场景，%d 处不符\n", bad ? "✗" : "✓", bad); return bad != 0;
 }

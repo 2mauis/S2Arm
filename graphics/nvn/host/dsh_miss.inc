@@ -102,6 +102,31 @@ static int dsh_have(const char *out, const char *k) {
     if (dsh_json_obj(b, "gs_slice", &g)) return 1;
     snprintf(p, sizeof p, "%s/%s_b.metal", out, k); return !access(p, R_OK);
 }
+// 本机现编的客体输入（<键>_b.guest）：交给翻译器的控制段 + 代码区，和 <键>_b.metal / .json 放在同一个兜底目录、同生同删（清缓存一起清）。
+//   S2Arm 更新换了翻译器之后，预热靠它逐支重译（dm_shader_refresh）：原先只能拿包里的（本机现编的键不在包里）或诊断用的补料
+//   （每款 8 MB 上限、满了淘汰，又是在建程序时存、多数存的是从没画过的键），诊断里本机现编的键 83% 没有料，更新后第一局首遇才现编。
+//   格式：「S2AG」+ 控制段长 u32 + 代码区长 u32（小端）+ 控制段 + 代码区。临时文件写完再改名，读到的总是完整一份
+static const char k_dsh_guest_magic[4] = {'S', '2', 'A', 'G'};
+static void dsh_guest_put(const char *out, const char *k, const void *ctl, uint32_t nctl, const void *cd, uint32_t ncode) {
+    if (!out || !*out || !ctl || !cd || !nctl || !ncode || nctl >= (1u << 20) || ncode >= (1u << 24)) return;
+    char p[1200], t[1210]; snprintf(p, sizeof p, "%s/%.16s_b.guest", out, k); snprintf(t, sizeof t, "%s.tmp", p);
+    FILE *f = fopen(t, "wb"); if (!f) return;
+    uint32_t h[2] = {nctl, ncode};
+    int ok = fwrite(k_dsh_guest_magic, 1, 4, f) == 4 && fwrite(h, 1, 8, f) == 8 && fwrite(ctl, 1, nctl, f) == nctl && fwrite(cd, 1, ncode, f) == ncode;
+    ok &= fclose(f) == 0;
+    if (!ok || rename(t, p)) unlink(t);
+}
+static int dsh_guest_has(const char *out, const char *k) { char p[1200]; snprintf(p, sizeof p, "%s/%.16s_b.guest", out, k); return !access(p, R_OK); }
+// → 0 取到（*buf 控制段在前、代码区紧随，调用方 free），1 没有 / 坏了
+static int dsh_guest_get(const char *out, const char *k, uint8_t **buf, uint32_t *nctl, uint32_t *ncode) {
+    char p[1200]; snprintf(p, sizeof p, "%s/%.16s_b.guest", out, k);
+    FILE *f = fopen(p, "rb"); if (!f) return 1;
+    char m[4]; uint32_t h[2]; uint8_t *b = NULL; int ok = fread(m, 1, 4, f) == 4 && !memcmp(m, k_dsh_guest_magic, 4) && fread(h, 1, 8, f) == 8
+        && h[0] && h[1] && h[0] < (1u << 20) && h[1] < (1u << 24) && (b = malloc((size_t)h[0] + h[1])) && fread(b, 1, (size_t)h[0] + h[1], f) == (size_t)h[0] + h[1];
+    fclose(f);
+    if (!ok) { free(b); return 1; }
+    *buf = b; *nctl = h[0]; *ncode = h[1]; return 0;
+}
 
 typedef int (*dsh_comp_fn)(const char *, int, const void *, size_t, const void *, size_t, const char *);
 static dsh_comp_fn dsh_comp(void) {
@@ -222,13 +247,14 @@ void s2a_dsh_crash_dump(void) {
 static int dsh_comp_locked(dsh_comp_fn comp, const char *k, int st, const void *cd, size_t ncode, const void *ctl, size_t nctl, const char *out) {
     pthread_mutex_lock(&g_dsh_comp_mu); dsh_fly_set(out, k, ctl, nctl, cd, ncode);
     int rc = comp(k, st, cd, ncode, ctl, nctl, out);
+    if (!rc) dsh_guest_put(out, k, ctl, (uint32_t)nctl, cd, (uint32_t)ncode);
     dsh_fly_clear(); pthread_mutex_unlock(&g_dsh_comp_mu); return rc;
 }
 // 变体要的那份源码（审计 #1646 P1-123：输出类型 / 采样器归约 / 顶点补齐三处原先直接调 comp，不拿 g_dsh_comp_mu，后台预编在编时会并发进 C# 现编入口）：
 //   锁里再查一次「兜底目录里已有本键源码」——锁外查过没有、等锁期间后台预编刚编完同一个键的，直接用，不重编。返回同 comp（0 = 成功）
 static int dsh_comp_src_locked(dsh_comp_fn comp, const char *k, int st, const void *cd, size_t ncode, const void *ctl, size_t nctl, const char *out) {
     pthread_mutex_lock(&g_dsh_comp_mu); int rc = 0;
-    if (!dsh_have(out, k)) { dsh_fly_set(out, k, ctl, nctl, cd, ncode); rc = comp(k, st, cd, ncode, ctl, nctl, out); dsh_fly_clear(); }
+    if (!dsh_have(out, k)) { dsh_fly_set(out, k, ctl, nctl, cd, ncode); rc = comp(k, st, cd, ncode, ctl, nctl, out); if (!rc) dsh_guest_put(out, k, ctl, (uint32_t)nctl, cd, (uint32_t)ncode); dsh_fly_clear(); }
     pthread_mutex_unlock(&g_dsh_comp_mu); return rc;
 }
 // 库里的着色器在本机翻基础源码（补齐变体 dm_shader_vpad_cached、采样模拟变体 dm_shader_se_cached、宿主自跑任务阶段 dm_shader_base_cached）：这几处被问到时游戏常已回收控制段
@@ -288,7 +314,8 @@ void dm_shader_miss(const uint8_t key[8], uint64_t code, const void *control) {
     if (st < 0 || !comp) { if (!atomic_fetch_add(&g_dsh_bad, 1)) LOG("【红】直连：着色器 %s 不在映射表，不能现编（阶段 %d、代码 %u 字节、控制段 %u 字节）", k, st, ncode, nctl); atomic_fetch_add_explicit(&g_dsh_skipped, 1, memory_order_relaxed); return; }
     const char *out = getenv("DM_MSL_FALLBACK"); if (!out || !*out) { atomic_fetch_add_explicit(&g_dsh_skipped, 1, memory_order_relaxed); return; }
     mkdir(out, 0755);
-    if (dsh_have(out, k)) { mtl_shmap_rt_add(k, dsh_nm[st]); atomic_fetch_add_explicit(&g_dsh_reused, 1, memory_order_relaxed); return; }   // 10-24 异度3：第二局把上局编过的键又全编了一遍
+    if (dsh_have(out, k)) { if (!dsh_guest_has(out, k)) dsh_guest_put(out, k, ctl, nctl, cd, ncode);   // 回填：在没有 <键>_b.guest 的版本上现编的键，这时控制段 / 代码区有效，补存一份（下次翻译器更新时预热能重译）
+        mtl_shmap_rt_add(k, dsh_nm[st]); atomic_fetch_add_explicit(&g_dsh_reused, 1, memory_order_relaxed); return; }   // 10-24 异度3：第二局把上局编过的键又全编了一遍
     unsigned b = dsh_bucket(key);
     pthread_mutex_lock(&g_dsh_pend_mu);
     dsh_pend *e = g_dsh_pend[b]; while (e && memcmp(e->key, key, 8)) e = e->next;
@@ -309,7 +336,7 @@ int dm_shader_reuse(const char *k16) {
 }
 // 翻译器换了（S2Arm 更新）之后，本机现编过的键按单支重译（D-NJC8 / #2158：原先兜底 json 的翻译器指纹 xfp 一变就整批作废，预热当「别的游戏版本」全跳过，
 //   更新后第一局每支都在提交线程现编——包里不带着色器的款 616 支、14 次 0.3–2.6 秒停顿）。翻译便宜（玩家机中位 9.5 ms 一支）、编译贵：预热后台线程拿这支的客体输入
-//   （包里的 mtl_guest_input，否则补料 shader_miss/ 的 dsv_material）用本机翻译器重出一份，与旧 <键>_b.metal 逐字节比：
+//   （本机现编时存的 <键>_b.guest，否则包里的 mtl_guest_input，再否则补料 shader_miss/ 的 dsv_material）用本机翻译器重出一份，与旧 <键>_b.metal 逐字节比：
 //   没变 → 编好的库（Metal 按源码缓存）与管线库（pipelines/，按函数内容认）照样命中，只换 json 的指纹；变了 → 就是新源码，预热在后台照常编。
 //   只写层的几何着色器没有源码（只有 json）：按 json 的 gs_slice 前后比，同样算没变 / 变了。
 //   → 1 本来就是本机翻译器的；2 重译后没变；3 重译后变了；0 做不了，按原因分开计（都留给首遇现编；原先一律记成「没有客体输入」，#2158 B 那 1 支其实译成了）：
@@ -345,7 +372,8 @@ static int dsh_refresh_locked(const char *k) {
     dsh_comp_fn comp = dsh_comp(); uint8_t key[8], *buf = NULL; uint32_t nctl = 0, ncode = 0;
     for (int i = 0; i < 8; i++) { unsigned v; if (sscanf(k + 2 * i, "%2x", &v) != 1) return 0; key[i] = (uint8_t)v; }
     if (!comp || st < 0) { atomic_fetch_add(&g_dsh_rf[RF_NOSTAGE], 1); return 0; }
-    if (mtl_guest_input(key, st, &buf, &nctl, &ncode) && dsv_material(k, &buf, &nctl, &ncode)) { atomic_fetch_add(&g_dsh_rf[RF_NOINPUT], 1); return 0; }
+    // 客体输入：本机现编时存下的 <键>_b.guest 优先，其次包里的（种类 56），最后诊断用的补料
+    if (dsh_guest_get(out, k, &buf, &nctl, &ncode) && mtl_guest_input(key, st, &buf, &nctl, &ncode) && dsv_material(k, &buf, &nctl, &ncode)) { atomic_fetch_add(&g_dsh_rf[RF_NOINPUT], 1); return 0; }
     uint32_t c2 = 0, n2 = 0; if ((size_t)nctl + ncode < 0x708 || dsh_stage_raw(buf + nctl, buf, &n2, &c2) != st || c2 > nctl || n2 > ncode) { free(buf); atomic_fetch_add(&g_dsh_rf[RF_BADINPUT], 1); return 0; }   // 补料文件被截断 / 不是这支的：不喂给翻译器
     const char *og; size_t ogn = dsh_json_obj(jb, "gs_slice", &og); char *oslice = ogn ? strndup(og, ogn) : NULL;   // 只写层的几何着色器：旧 json 的 gs_slice（jb 是旧 json 原文）
     size_t on = 0; snprintf(p, sizeof p, "%s/%s_b.metal", out, k); uint8_t *old = dsh_slurp(p, &on);
@@ -375,7 +403,8 @@ static int dsh_nvn2_pend(const uint8_t key[8], const char *k, uint64_t code, con
     const char *out = getenv("DM_MSL_FALLBACK");
     if (!out || !*out) { atomic_fetch_add_explicit(&g_dsh_skipped, 1, memory_order_relaxed); return -1; }
     mkdir(out, 0755);
-    if (dsh_have(out, k)) { mtl_shmap_rt_add(k, dsh_nm[st]); atomic_fetch_add_explicit(&g_dsh_reused, 1, memory_order_relaxed); return 1; }
+    if (dsh_have(out, k)) { if (!dsh_guest_has(out, k)) dsh_guest_put(out, k, control, nctl, (const void *)(uintptr_t)code, ncode);   // 回填（同 dm_shader_miss）
+        mtl_shmap_rt_add(k, dsh_nm[st]); atomic_fetch_add_explicit(&g_dsh_reused, 1, memory_order_relaxed); return 1; }
     dsh_pend *e = malloc(sizeof *e + nctl); if (!e) return -1;
     memcpy(e->key, key, 8); e->st = st; e->nctl = nctl; e->ncode = ncode; memcpy(e->ctl, control, nctl); e->next = NULL; *pe = e;
     return 0;
