@@ -281,8 +281,8 @@ _LIBRARY_ROOTS = []   # 本进程（一个作业）要守的位置根：Context 
 
 def guard_library_root(root, private=None):
     """登记一个位置根：之后 make_dirs 不在它不存在时把它建回来。落在私有目录里的（没选库时的 unconfigured 占位）不守"""
-    root = Path(os.path.abspath(Path(root).expanduser()))
-    if private is not None and root.is_relative_to(Path(os.path.abspath(private))):
+    root = Path(os.path.realpath(Path(root).expanduser()))   # 两边都按解析后的真实路径比（make_dirs 同）：/var → /private/var 这类符号链接不让守卫失效
+    if private is not None and root.is_relative_to(Path(os.path.realpath(private))):
         return
     if root not in _LIBRARY_ROOTS:
         _LIBRARY_ROOTS.append(root)
@@ -299,7 +299,7 @@ def library_offline(root):
 def make_dirs(path, *, exist_ok=True, mode=0o777, create_root=False):
     """建目录 path（同 path.mkdir(parents=True, exist_ok=…, mode=…)），但不把不在的游戏库根建回来（见上）。返回 path"""
     path = Path(path)
-    here = Path(os.path.abspath(path.expanduser()))
+    here = Path(os.path.realpath(path.expanduser()))   # 同 guard_library_root 按真实路径比：路上有符号链接时 abspath 对不上登记的根，守卫会悄悄不生效
     root = None if create_root else next((r for r in _LIBRARY_ROOTS if here == r or here.is_relative_to(r)), None)
     if root is None:
         path.mkdir(parents=True, exist_ok=exist_ok, mode=mode)
