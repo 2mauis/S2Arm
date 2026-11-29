@@ -15,6 +15,12 @@ static int checks, failures;
 static void check(int ok, const char *what) { checks++; if (!ok) { failures++; fprintf(stderr, "✗ %s\n", what); } }
 static int count_in(const char *text, const char *needle) { int n = 0; for (const char *p = text; (p = strstr(p, needle)); p += strlen(needle)) n++; return n; }
 static int after(const char *text, const char *key, const char *needle) { const char *p = strstr(text, key); return p && strstr(p, needle); }
+// HID 震动只在「没有 CoreHaptics」那一支里：s2a_mac_hid_pad_rumble( 在全文只出现一次，且落在 if (!r->device.haptics) { 与其后的 if (r->split < 0) 之间
+static int hid_only_without_haptics(const char *text) {
+    const char *g = strstr(text, "if (!r->device.haptics)"), *call = strstr(text, "s2a_mac_hid_pad_rumble(");
+    const char *end = g ? strstr(g, "if (r->split < 0)") : NULL;
+    return g && call && end && count_in(text, "s2a_mac_hid_pad_rumble(") == 1 && call > g && call < end;
+}
 static int near(float got, float want) { return fabsf(got - want) < 0.005f; }
 
 int main(int argc, char **argv) {
@@ -61,6 +67,16 @@ int main(int argc, char **argv) {
           "震动会话计数器原子递增，服务线程补建走同一原子 helper");
     check(after(source, "s2a_mac_rumble_claim_epoch", "has_pro, rumble_off())"),
           "rumble_session 调用点把关闭状态原样传给 helper，不反传");
+
+    // ---- 有 CoreHaptics 的手柄完全不进 HID 路径（维护者 11-29：这条只在无 haptics 时走，最坏照旧不震，不碰有 haptics 的手柄）----
+    check(hid_only_without_haptics(source), "HID 震动出口只在 !r->device.haptics 分支里（全文 1 处，在 split 分支之前）");
+    check(!hid_only_without_haptics("static void rumbler_play(S2ARumbler *r, s2a_pad_vibration pair[2]) {\n    if (s2a_mac_hid_pad_rumble(n, pair)) return;\n    if (!r->device.haptics) { rumbler_stop(r); return; }\n    if (r->split < 0) {"),
+          "负对照：HID 出口挪到 haptics 判断之前（有 haptics 的手柄也会进）→ 判据红");
+    {   // 行为：有 haptics 的手柄换上时 rumble_select 已给会话号（这里 7）；同名第三方 Pro 也在（has_pro = 1）时补建逻辑不另起会话、不动计数器
+        _Atomic uint64_t e7 = 7, c7 = 7;
+        check(s2a_mac_rumble_claim_epoch(&e7, &c7, 1, 0) == 7 && atomic_load(&e7) == 7 && atomic_load(&c7) == 7,
+              "有 haptics 的手柄已有会话 7：同名 HID Pro 在场也不另起会话、计数器不动");
+    }
 
     // ---- 补建会话的行为判据 ----
     _Atomic uint64_t epoch = 0, counter = 0;
