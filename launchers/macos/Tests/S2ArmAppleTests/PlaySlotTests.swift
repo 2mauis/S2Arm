@@ -30,7 +30,14 @@ import S2ArmAppleAdapter
     // 先关执行器再删目录（11-20 全套里偶发 XCTUnwrap 读不到请求文件、记在别的用例头上）：async tearDown 不在主线程，
     //   主线程上一单收尾后自动接起的作业（排队的装机、刷新）会和删目录同时进行——请求刚写进去就被删、假执行器读空。
     //   close 与读请求同一把锁：删目录一定排在进行中的读取之后；之后才到的作业按「空结果」结束，不属于任何用例
-    override func tearDown() async throws { runner.close(); try? FileManager.default.removeItem(at: root) }
+    //   11-28：只关执行器还不够——搬家搬完模型会接着重读存放位置（loadLocations），高负载下这一单排到 close 之后，按空结果结束，
+    //   模型报「读不到存放位置」走到模态提示框（门禁日志里的【红】行）。先等本用例已起的作业都回了结局（30 秒兜底）、断言没有在途，再关、再删；
+    //   搬家类用例自己等到那次重读真发出去（waitOp("locations:")），不让它落到收尾之后
+    override func tearDown() async throws {
+        for _ in 0..<1500 where runner.inflight > 0 { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(runner.inflight, 0, "tearDown 时本用例不该还有在途作业")
+        runner.close(); try? FileManager.default.removeItem(at: root)
+    }
 
     func testExportingOtherGameAllowsPlay() {
         model.session = JobSession(kind: .export, gameID: a.id, name: a.name)
@@ -94,6 +101,7 @@ import S2ArmAppleAdapter
         model.moveGame(b, to: root.appendingPathComponent("elsewhere"))
         try await waitOp("moveGame:" + b.id)
         XCTAssertEqual(model.session?.gameID, a.id); XCTAssertEqual(model.session?.phase, .running)
+        try await waitOp("locations:")   // 搬完重读存放位置
     }
 
     func testSameGameAndLibraryWideJobsWaitWhileExporting() async throws {   // ③ ④
@@ -176,6 +184,7 @@ import S2ArmAppleAdapter
         runner.releaseHeld()
         for _ in 0..<300 where model.busy { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertFalse(model.busy, "B 搬完也收尾")
+        try await waitOp("locations:")   // 搬完重读存放位置
         XCTAssertEqual(model.session?.gameID, a.id); XCTAssertEqual(model.session?.phase, .finished(.completed), "B 收尾不动 A 的结果页")
     }
 
@@ -276,6 +285,10 @@ private final class PlaySlotRunner: JobProcessRunner {
     var ops: [String] { lock.withLock { seen } }
     var heldCount: Int { lock.withLock { heldOther.count } }
     func releaseHeld() { let fs = lock.withLock { () -> [() -> Void] in let fs = heldOther; heldOther = []; return fs }; fs.forEach { $0() } }
+    private var running = 0
+    /// 已读到请求、还没回结局的作业数（扣住的 launch / 搬家也算，直到放行回结局）
+    var inflight: Int { lock.withLock { running } }
+    private func done() { lock.withLock { running -= 1 } }
 
     /// 用例收尾：之后再起的作业不读请求文件（目录要删了），当场按空结果结束
     func close() { lock.withLock { closed = true } }
@@ -290,6 +303,7 @@ private final class PlaySlotRunner: JobProcessRunner {
             return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path))) as? [String: Any])
         }
         guard let request = read else { DispatchQueue.main.async { onExit(0) }; return Handle() }
+        lock.withLock { running += 1 }
         let task = request["taskId"] ?? ""
         func line(_ e: [String: Any]) { onLine(try! JSONSerialization.data(withJSONObject: e)) }
         let op = request["operation"] as? String ?? ""
@@ -297,17 +311,17 @@ private final class PlaySlotRunner: JobProcessRunner {
         if hold.contains(op) {
             DispatchQueue.main.async { line(["schema": 1, "taskId": task, "type": "stage", "state": "running", "stage": "搬到新位置", "message": "搬到新位置"]) }
             lock.withLock {
-                heldOther.append { DispatchQueue.main.async { line(["schema": 1, "taskId": task, "type": "result", "state": "completed", "result": [:], "message": ""]); onExit(0) } }
+                heldOther.append { DispatchQueue.main.async { line(["schema": 1, "taskId": task, "type": "result", "state": "completed", "result": [:], "message": ""]); onExit(0); self.done() } }
             }
         } else if op == "launch" {
             DispatchQueue.main.async {
                 line(["schema": 1, "taskId": task, "type": "stage", "state": "running", "stage": "游戏运行中", "message": "游戏运行中"])
             }
             lock.withLock {
-                held = { DispatchQueue.main.async { line(["schema": 1, "taskId": task, "type": "result", "state": "completed", "result": [:], "message": ""]); onExit(0) } }
+                held = { DispatchQueue.main.async { line(["schema": 1, "taskId": task, "type": "result", "state": "completed", "result": [:], "message": ""]); onExit(0); self.done() } }
             }
         } else {
-            DispatchQueue.main.async { line(["schema": 1, "taskId": task, "type": "result", "state": "completed", "result": ["crashed": []], "message": ""]); onExit(0) }
+            DispatchQueue.main.async { line(["schema": 1, "taskId": task, "type": "result", "state": "completed", "result": ["crashed": []], "message": ""]); onExit(0); self.done() }
         }
         return Handle()
     }
