@@ -167,7 +167,7 @@ static void run_depth(struct s2a_vk_device *device,const char *dir,unsigned form
     nvn_gpu_pass_begin(cmd,&p);nvn_gpu_set_pipe(cmd,pipe);
     nvn_gpu_binding b[2]={{0}};b[0].cls=NVN_GPU_RES_TEX;b[0].u.view=sample;b[1].ent=1;b[1].cls=NVN_GPU_RES_SAMP;b[1].u.samp=sampler;nvn_gpu_bind(cmd,NVN_GPU_SH_FS,b,2);
     nvn_gpu_draw_args a={0};a.prim=4;a.count=3;a.instances=1;
-    nvn_gpu_draw(cmd,&a);nvn_gpu_draw(cmd,&a);nvn_gpu_pass_end(cmd);
+    nvn_gpu_draw(cmd,&a);nvn_gpu_note_texture_barrier(cmd);nvn_gpu_draw(cmd,&a);nvn_gpu_pass_end(cmd);   // 两笔之间发游戏屏障：本案例核的是每笔重拍时深度快照读到上一笔写的值（到屏障才重拍时第二笔会借第一笔之前的快照，那是 NVN 允许的旧值）
     nvn_gpu_copy_tex_buf(cmd,images[0],0,0,NULL,rb,0,16,64);
     nvn_gpu_samp_release(sampler);nvn_gpu_view_release(sample);
     for(unsigned i=0;i<2;i++){nvn_gpu_view_release(views[i]);nvn_gpu_tex_release(images[i]);}
