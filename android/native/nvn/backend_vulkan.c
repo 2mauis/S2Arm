@@ -2153,6 +2153,8 @@ static VkResult land_readback_invalidate(struct nvn_gpu_vk *vk, const struct nvn
 //   独占：本段开始早于本队列上一段结束（排队、相邻两段在 GPU 上交叠）时，重叠的那部分已经算在上一段里，这里只算之后的
 //   （同 Metal nvn_mtl.m gpu_tag_done 的独占时间：一帧切成多段时各段首尾相加会重复计）。段按提交顺序在 worker 上完成，上一段就是刚处理完的那段。
 //   拿不到就不报（这一段所在的帧没有读数）：结果不可用、开始晚于结束、或首尾跨度比提交到现在的墙钟还长（不可能，计数器或驱动出错）
+//   后端自己的段（s->internal：上屏段等，不经回放层交、没有完成回调）不调这里：不计时，也不更新 gt_prev_end——它们不是游戏的工作；
+//   和它们交叠的那部分照样算在游戏的段里（#2348 复审）
 static void gpu_time_take(struct vk_segment *s) {
     struct nvn_gpu_cmd_s *c = s->cmd;
     VkQueryPool q = c ? (c->tsq ? c->tsq : c->gtq) : VK_NULL_HANDLE;

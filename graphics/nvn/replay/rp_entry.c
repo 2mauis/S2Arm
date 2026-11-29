@@ -331,10 +331,12 @@ void nvn_be_set_origin_lower_left(int on) { g_origin_ll = on; }
 static int g_present_ll = -1;
 void nvn_be_set_present_lower_left(int on) { g_present_ll = on; }
 int rp_present_lower_left(void) { return g_present_ll >= 0 ? g_present_ll : g_origin_ll; }
-void nvn_be_set_frame(uint64_t f) { g_frame = f; }
+// 帧号：游戏线程上屏时写（hle_nvn.c），回放线程交段时读（rp_frame → 逐帧 GPU 时间 rp_gpu_time.h、首用策略 rp_draw.c），relaxed 原子读写（#2348 复审）。
+//   只要求读到一个完整的值，不要求和别的写有先后：回放落后于游戏线程时一段会记到下一帧，单帧 @gpu_ms 前后挪，累计值（梯子用的累计差）不受影响
+void nvn_be_set_frame(uint64_t f) { __atomic_store_n(&g_frame, f, __ATOMIC_RELAXED); }
 int rp_depth_zero(void) { return g_depth_zero; }
 int rp_origin_lower_left(void) { return g_origin_ll; }
-uint64_t rp_frame(void) { return g_frame; }
+uint64_t rp_frame(void) { return __atomic_load_n(&g_frame, __ATOMIC_RELAXED); }
 
 // ---------- 事件 / 跨队列：GPU 侧等事件未接（OP_SIGNAL_EVENT+WAIT），所以没有停住的队列 ----------
 void nvn_be_event_written(volatile uint32_t *val) { (void)val; }
