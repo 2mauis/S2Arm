@@ -120,6 +120,30 @@ class EngineHealTests(JobCase):
         self.assertEqual((c3.engine / ".installed.json").stat().st_ino, stamp)   # 不反复重解
         self.assertEqual(embedded.artifact(c3, "S2ArmGame.app"), c3.engine / "Binaries/S2ArmGame.app")
 
+    def test_engine_install_never_recreates_a_moved_library(self):
+        """11-29 新候选「游戏库离线」验收：预检作业起时库还在，算出 <库>/hosts/engine.noindex；几秒后库被挪走，解引擎时 mkdir(parents=True)
+        把整个库根连同 hosts/ 建回原处，启动器看到「库文件夹在」、不进离线。期望（手写）：库挪走后原路径一直不存在，
+        引擎副本改装进私有目录 engines.noindex/<号>，作业照常拿到引擎；挪走的库原样不动"""
+        from unittest.mock import patch
+        L = self.c.library
+        stale = L / "hosts" / "engine.noindex"   # 库还在时算出的位置
+        moved = L.with_name(L.name + ".moved")
+        real = embedded.engines_root
+        calls = []
+        def root(c):
+            calls.append(1)
+            if len(calls) == 1:
+                os.rename(L, moved)   # 作业算完位置、动手建目录之前，库被挪走
+                return stale
+            return real(c)
+        c = self.context()
+        with patch.object(embedded, "engines_root", side_effect=root):
+            embedded.install(c)
+        self.assertFalse(L.exists())
+        self.assertEqual(c.engine, c.private / "engines.noindex" / ("e" * 64))
+        self.assertTrue((c.engine / ".installed.json").is_file())
+        self.assertFalse((moved / "hosts" / "engine.noindex").exists())
+
 
 class SharedHostHealTests(JobCase):
     """新布局的公共宿主 hosts/mac/<摘要>/S2ArmGame.app：已有的一份被改过（文件大小变了 / 少了文件）就从内置宿主重放，没变不动"""
@@ -143,3 +167,4 @@ class SharedHostHealTests(JobCase):
         self.assertEqual(host_update.install_host(self.c, self.app), sha)
         self.assertEqual((copy / "Contents/Info.plist").read_bytes(), b"<plist/>")
         self.assertTrue((copy / "Contents/MacOS/libs2a_vaguard.dylib").is_file())
+
