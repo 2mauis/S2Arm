@@ -377,7 +377,6 @@ static int feedback_prepare(struct nvn_gpu_cmd_s *c, int compute) {
     }
     // 到屏障才重拍：本笔要的快照都能借本通道里上一份（见 feedback_borrow）、只读面也没变，就不拷、不拆通道；描述符已由 desc_dirty 换成借来的视图
     if (read_mask == c->feedback_read_mask && c->feedback != c->feedback_stop && feedback_borrow(c)) {
-        __atomic_fetch_add(&g_fbbar[0], 1, __ATOMIC_RELAXED);
         if (pool_skipped) return pass_ensure_area(c, (VkRect2D){{0, 0}, {c->pass_w, c->pass_h}});
         return 1;
     }
