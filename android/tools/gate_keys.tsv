@@ -19,6 +19,7 @@ rule	replay	graphics/nvn/tests/
 rule	replay	android/tests/tbuf_replay_core_test.py
 rule	replay	android/tests/tbuf_facts_test.py
 rule	replay	android/tests/replay_exec_time_test.py
+rule	replay	android/tests/rp_gpu_time_test.sh
 rule	replay	android/tests/w2_observation_core_test.py
 
 # —— 链接与编译链

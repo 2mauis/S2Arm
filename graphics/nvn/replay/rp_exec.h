@@ -230,3 +230,4 @@ void rp_debug_dump_poll(uint64_t *fence);
 
 // #653：无能力 / 段超 64 槽时沿用 guest_tick 的报告数（OOM 不伪造读数），取走清零。
 uint64_t rp_timestamp_fallback_take(void);
+double rp_gpu_frame_ms(uint64_t f);   // 第 f 帧的 GPU 时间（毫秒）；没有读数 -1（rp_gpu_time.h；nvn_be_gpu_ms 用）

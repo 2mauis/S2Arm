@@ -367,8 +367,11 @@ void nvn_be_create_stats(uint64_t *lib, uint64_t *pso) {
     if (pso) *pso = rp_sync_pipelines_created();
 }
 
+// 逐帧 GPU 时间（#48 P8）：后端每段首尾时间戳给的时长按帧累计（rp_exec.c / rp_gpu_time.h）。没有读数（这一帧的段没做完、设备不支持时间戳、
+//   段失败、没交段）报 -1，不报 0：前端只把 -1 当没有读数，0 会被档位梯子当成「GPU 忙 0%」
+double nvn_be_gpu_ms(uint64_t f) { return rp_gpu_frame_ms(f); }
+
 // ---------- Metal 侧诊断读数：新层没有对应账本，报 0 ----------
-double nvn_be_gpu_ms(uint64_t f) { (void)f; return 0; }
 int nvn_be_gpu_span(uint64_t f, uint64_t *t0, uint64_t *t1) { (void)f; if (t0) *t0 = 0; if (t1) *t1 = 0; return 0; }
 void nvn_be_stats(uint64_t *passes, uint64_t *draws) { if (passes) *passes = 0; if (draws) *draws = 0; }
 void nvn_be_args_stats(uint64_t *enc, uint64_t *reuse) { if (enc) *enc = 0; if (reuse) *reuse = 0; }

@@ -406,6 +406,8 @@ s2a_gate_step "$PY" "$android_dir/tests/w2_observation_core_test.py"
 # nvk 新层：首次使用的准备工作下沉（iOS 蓝本 warm_start / pso_pend）。
 # 回放计时：帧级「回放耗时」只在最外层累加一次（三层嵌套每层 1 ms 期望 3 ms，修前 6 ms）。
 s2a_gate_step "$PY" "$android_dir/tests/replay_exec_time_test.py"
+# 逐帧 GPU 时间（#48 P8）：回放层按帧累计后端报的每段 GPU 时长；没完成 / 没给时长 / 没交段的帧报 -1（没有读数），带四个变异反证。
+s2a_gate_step bash "$android_dir/tests/rp_gpu_time_test.sh"
 # 预热调度时序合同：先程序后管线、在途重试、有界 Stop、开关关时不起线程。
 s2a_gate_step bash "$android_dir/tools/nvn_warm_test.sh"
 # 真实回放/着色器收尾清掉上一局的程序预热清单；宿主两局与遗漏 reset 负对照。
