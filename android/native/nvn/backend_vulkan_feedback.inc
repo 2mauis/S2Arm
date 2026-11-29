@@ -235,7 +235,7 @@ static int feedback_make(struct nvn_gpu_cmd_s *c, struct feedback_copy *f) {
     if (fresh) nvn_gpu_tex_release(t); // cmd 引用保活到 fence；raw view 在 finish_cmd 中先释放
     return rc_is(c->sticky, NVN_GPU_OK);
 }
-// ---- 到屏障才重拍（开关 nvk_fb_bar，开发期 A/B）----
+// ---- 到屏障才重拍（11-29 真机固定起点 A/B 达标后缺省开、删开关：帧时中位 55.6 → 35.8 ms）----
 // NVN 下游戏边写一张图边采样它、中间没发让贴图写可见的屏障（纹理失效 / 片元顺序）时，读到旧值是硬件允许的结果
 //   （Ryujinx GPU 层 ThreedClass.TextureBarrier / TextureBarrierTiled 原样转后端，后端两者同一个屏障，是唯一的可见性点；通道切换不是）。
 //   所以上一份快照之后附件只被绘制写过，这一笔接着采样上一份快照就是合法结果；采样的始终是我们自己那份拷贝，没有未定义行为。
@@ -376,7 +376,7 @@ static int feedback_prepare(struct nvn_gpu_cmd_s *c, int compute) {
         return 1;
     }
     // 到屏障才重拍：本笔要的快照都能借本通道里上一份（见 feedback_borrow）、只读面也没变，就不拷、不拆通道；描述符已由 desc_dirty 换成借来的视图
-    if (c->fb_bar_on && read_mask == c->feedback_read_mask && c->feedback != c->feedback_stop && feedback_borrow(c)) {   // 关开关时不判、不记重拍原因（只记重拍笔数）
+    if (read_mask == c->feedback_read_mask && c->feedback != c->feedback_stop && feedback_borrow(c)) {
         __atomic_fetch_add(&g_fbbar[0], 1, __ATOMIC_RELAXED);
         if (pool_skipped) return pass_ensure_area(c, (VkRect2D){{0, 0}, {c->pass_w, c->pass_h}});
         return 1;

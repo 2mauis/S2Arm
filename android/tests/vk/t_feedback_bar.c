@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 S2Arm contributors
-// 反馈快照「到屏障才重拍」（nvk_fb_bar，backend_vulkan_feedback.inc feedback_borrow）的 lavapipe 夹具。
+// 反馈快照「到屏障才重拍」（backend_vulkan_feedback.inc feedback_borrow，缺省就开、没有开关）的 lavapipe 夹具。
 // 一张 4x4 RGBA8 图同时当 0 号颜色附件、又被片元着色器采样（feedback.frag：输出 = 采样值 + 0.25 红）。初始清成红 0.25。
-// 每笔绘制前后端都要给采样的那一级拍快照；开关开着时，上一份快照之后附件只被本通道的绘制写过，就借上一份，不拷、不拆通道。
+// 每笔绘制前后端都要给采样的那一级拍快照；上一份快照之后附件只被绘制写过（没有游戏屏障、没有非绘制的写），就借上一份，不拷、不拆通道。
 // 期望全部手算（红通道按 8 位取整：0.25 → 64、0.5 → 128、0.75 → 191 或 192 由驱动取整决定，用区间判）：
-//   case 0 关开关、两笔：每笔都重拍。第 1 笔读 0.25 写 0.5；第 2 笔读 0.5 写 0.75。拷 2 份，物理通道开始 2（清屏）+ 1（主）+ 2（每笔重拍一次）= 5。
-//   case 1 开开关、两笔：第 1 笔重拍（读 0.25 写 0.5），第 2 笔借第 1 笔的快照（仍读 0.25，写 0.5）。拷 1 份，通道开始 4。
-//   case 2 开开关、笔 / 游戏屏障 / 笔：屏障之后必须重拍，同 case 0：0.75，拷 2，通道 5。
-//   case 3 开开关、笔 / 通道内清除成 0 / 笔：清除之后必须重拍，第 2 笔读 0 写 0.25 = 64（错借会读 0.25 写 0.5 = 128）。拷 2，通道 5。
-//   case 4 开开关、三笔：后两笔都借第 1 笔的快照：0.5，拷 1，通道 4。
-//   case 5 开开关、笔 / 结束通道再 LOAD 开回同一附件 / 笔：通道切换不是 NVN 的可见性点、中间没有写，接着借：0.5，拷 1；通道 2 + 1 + 1（第 1 笔重拍）+ 1（重开）= 5。
-//   case 6 开开关、笔 / 结束通道、通道外把附件清成 0（清图）、再开回 / 笔：源图被写过必须重拍：读 0 写 0.25 = 64，拷 2；通道 2 + 1 + 1 + 1 + 1 = 6。
+//   borrow 两笔：第 1 笔重拍（读 0.25 写 0.5），第 2 笔借第 1 笔的快照（仍读 0.25，写 0.5）。拷 1 份，通道开始 4。
+//   barrier 笔 / 游戏屏障 / 笔：屏障之后必须重拍：第 1 笔读 0.25 写 0.5，第 2 笔读 0.5 写 0.75，拷 2，通道 2 + 1 + 2 = 5。
+//   clear 笔 / 通道内清除成 0 / 笔：清除之后必须重拍，第 2 笔读 0 写 0.25 = 64（错借会读 0.25 写 0.5 = 128）。拷 2，通道 5。
+//   three 三笔：后两笔都借第 1 笔的快照：0.5，拷 1，通道 4。
+//   repass 笔 / 结束通道再 LOAD 开回同一附件 / 笔：通道切换不是 NVN 的可见性点、中间没有写，接着借：0.5，拷 1；通道 2 + 1 + 1（第 1 笔重拍）+ 1（重开）= 5。
+//   xclear 笔 / 结束通道、通道外把附件清成 0（清图）、再开回 / 笔：源图被写过必须重拍：读 0 写 0.25 = 64，拷 2；通道 2 + 1 + 1 + 1 + 1 = 6。
 // 每笔绘制时描述符里绑的都不能是附件本身（observed_overlap = 0），同步校验全开、零报错。
 #include "nvn_backend.h"
 #include "nvn_plat_vk.h"
@@ -19,7 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 static nvn_gpu_err err;
-static int dq_mode, bar_mode;
+static int dq_mode;
 static unsigned failures, begins, ncases;
 #define REQUIRE(x) do { if(!(x)){fprintf(stderr,"fixture failed line %d: %s rc=%d why=%s\n",__LINE__,#x,err.rc.code,err.why);exit(2);} } while(0)
 #define GPU(x) REQUIRE(nvn_gpu_ok(x))
@@ -29,7 +28,7 @@ const char *const *nvn_plat_vk_instance_exts(uint32_t *n){*n=0;return NULL;}
 VkResult nvn_plat_vk_surface_create(VkInstance i,void *w,VkSurfaceKHR *s){(void)i;(void)w;*s=VK_NULL_HANDLE;return VK_ERROR_EXTENSION_NOT_PRESENT;}
 int nvn_plat_window_size(void *w,uint32_t *x,uint32_t *y){(void)w;(void)x;(void)y;return 0;}
 void nvn_plat_safepoint(void){}
-int nvn_plat_flag(const char *n,int d){if(!strcmp(n,"nvk_dq"))return dq_mode;if(!strcmp(n,"nvk_fb_bar"))return bar_mode;return d;}
+int nvn_plat_flag(const char *n,int d){if(!strcmp(n,"nvk_dq"))return dq_mode;return d;}
 void nvn_plat_log(int l,const char *c,const char *s){(void)l;fprintf(stderr,"[%s] %s\n",c?c:"",s?s:"");}
 static void done(void *u,const nvn_gpu_done *d){(void)u;REQUIRE(d->status==NVN_GPU_DONE_OK);}
 static nvn_gpu_shader shader(const char *dir,const char *name,nvn_gpu_stage stage,const nvn_gpu_layout *layout) {
@@ -44,10 +43,10 @@ static void begin_pass(nvn_gpu_cmd c,nvn_gpu_view view,int load) {
     p.color[0].store=NVN_GPU_STORE_STORE;p.color[0].clear.f[0]=.25f;p.color[0].clear.f[3]=1;
     p.w=p.h=4;p.layers=1;nvn_gpu_pass_begin(c,&p);
 }
-enum { C_OFF, C_BORROW, C_BARRIER, C_CLEAR, C_THREE, C_REPASS, C_XCLEAR, C_N };
-static const char *const names[C_N]={"off","borrow","barrier","clear","three","repass","xclear"};
+enum { C_BORROW, C_BARRIER, C_CLEAR, C_THREE, C_REPASS, C_XCLEAR, C_N };
+static const char *const names[C_N]={"borrow","barrier","clear","three","repass","xclear"};
 static void run_case(struct s2a_vk_device *device,const char *dir,int which) {
-    observer_reset();begins=0;ncases++;bar_mode=which!=C_OFF;
+    observer_reset();begins=0;ncases++;
     nvn_gpu_open_desc od={0};od.host_device=device;od.app_label="feedback-bar";GPU(nvn_gpu_open(&od,&err));
     printf("feedback-bar begin dq=%d case=%s\n",dq_mode,names[which]);
     nvn_gpu_layout_ent ent[2]={{0}};ent[0].cls=NVN_GPU_RES_TEX;ent[1].cls=NVN_GPU_RES_SAMP;ent[1].binding=1;

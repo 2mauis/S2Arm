@@ -217,6 +217,7 @@ static void read_case_run(struct s2a_vk_device *device,const char *dir,const str
     dyn.st_vmask[0]=dyn.st_vmask[1]=255;dyn.st_wmask[0]=dyn.st_wmask[1]=test->stencil==3?0:255;dyn.st_ref[0]=dyn.st_ref[1]=29;
     nvn_gpu_draw_args a={0};a.prim=4;a.count=3;a.instances=1;unsigned draws=(test->sequence==3||test->sequence==7)?3:test->sequence==5?1:2,writes=0,sampled=0;
     for(unsigned i=0;i<draws;i++){
+        if(i>0)nvn_gpu_note_texture_barrier(cmd);   // 两笔之间照游戏发屏障：本夹具测只读面 / 快照切换，到屏障才重拍（t_feedback_bar.c）下没屏障会借上一份
         if(test->sequence==4&&i==1){nvn_gpu_clear cl={0};cl.color=test->depth?-1:0;cl.color_mask=15;cl.depth=test->depth;cl.depth_value=.5f;cl.value.f[0]=.5f;cl.value.f[3]=1;cl.w=cl.h=4;nvn_gpu_clear_rect(cmd,&cl);}
         if(test->sequence==8&&i==1){nvn_gpu_pass_end(cmd);src->load=NVN_GPU_LOAD_CLEAR;src->clear.f[0]=.5f;nvn_gpu_pass_begin(cmd,&p);}
         int write=test->sequence==1||(test->sequence==2&&i==0)||((test->sequence==3||test->sequence==7)&&i==1);

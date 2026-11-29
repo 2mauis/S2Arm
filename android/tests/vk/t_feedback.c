@@ -91,6 +91,9 @@ static void run_case(struct s2a_vk_device *device,const char *dir,int which) {
     nvn_gpu_draw_args a={0};a.prim=4;a.count=3;a.instances=1;unsigned draws=which==3||which==9||which==10||which==15||which==16||which==17||which==18||which==19?2:1;
     if(which==19){const unsigned idx=1;nvn_gpu_push(cmd,NVN_GPU_SH_FS,0,&idx,sizeof idx);}   // 运行时下标 = 1：整池数组里本通道正在写的那张附件
     for(unsigned i=0;i<draws;i++){
+        // 两笔之间发一次游戏的贴图可见性屏障：反馈快照「到屏障才重拍」（t_feedback_bar.c）下，没有屏障时第二笔借第一笔的快照；
+        //   本夹具测的是每笔重拍的那条路（快照拷贝、拆通道、描述符替换），所以照游戏发屏障的写法，期望不变
+        if(i>0)nvn_gpu_note_texture_barrier(cmd);
         if(which==9&&i==1){nvn_gpu_pass_end(cmd);begin_pass(cmd,views[1],NVN_GPU_LOAD_LOAD,4);} // same bind: must restore original, now changed by draw 1
         nvn_gpu_draw(cmd,&a);
     }

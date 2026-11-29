@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 S2Arm contributors
-# 反馈快照「到屏障才重拍」（nvk_fb_bar）夹具 t_feedback_bar.c：同步校验全开、零报错；带一个变异负控（去掉屏障与记脏两条判定 → 屏障 / 通道内清除 / 通道外清除三案必须判红）。
+# 反馈快照「到屏障才重拍」夹具 t_feedback_bar.c：同步校验全开、零报错；带一个变异负控（去掉屏障与记脏两条判定 → 屏障 / 通道内清除 / 通道外清除三案必须判红）。
 # 门禁间接：android/tests/vk/run.sh 默认档按 standalone/*.sh 通配逐个跑，单独跑用 run.sh --<名>
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../../../.." && pwd)
@@ -40,11 +40,11 @@ for dq in 0 1; do
     timeout 120 "$out/test" "$out/shaders" "$dq" 2>&1 | tee "$out/dq$dq.log"
     rc=${PIPESTATUS[0]}
     set -e
-    if [ "$rc" -ne 0 ] || grep -qE 'Validation Error|VUID-' "$out/dq$dq.log" || ! grep -q 'feedback-bar cases=7 failures=0' "$out/dq$dq.log"; then
+    if [ "$rc" -ne 0 ] || grep -qE 'Validation Error|VUID-' "$out/dq$dq.log" || ! grep -q 'feedback-bar cases=6 failures=0' "$out/dq$dq.log"; then
         echo "【红】feedback-bar DQ=$dq rc=$rc 或校验报错 / 案例不符" >&2; failed=1
     fi
 done
-# 变异负控：借用时不核屏障代号、也不核源图有没有被写过。同一份夹具，只改这两行后端源码：屏障 / 通道内清除 / 通道外清除三案必须判红，其余四案照绿。
+# 变异负控：借用时不核屏障代号、也不核源图有没有被写过。同一份夹具，只改这两行后端源码：屏障 / 通道内清除 / 通道外清除三案必须判红，其余三案照绿。
 mut="$out/mut"; mkdir -p "$mut"
 cp "$repo/android/native/nvn/backend_vulkan.c" "$mut/backend_vulkan.c"
 python3 - "$repo/android/native/nvn/backend_vulkan_feedback.inc" "$mut/backend_vulkan_feedback.inc" <<'PYMUT'
@@ -63,10 +63,10 @@ set -e
 neg_ok=1
 [ "$mut_rc" -ne 0 ] || neg_ok=0
 for c in barrier clear xclear; do grep -qE "case=$c .* pixel-bad=[1-9]" "$out/neg.log" || neg_ok=0; done
-for c in off borrow three repass; do grep -qE "case=$c .* pixel-bad=0 copy-bad=0 begins-bad=0 overlap-bad=0" "$out/neg.log" || neg_ok=0; done
+for c in borrow three repass; do grep -qE "case=$c .* pixel-bad=0 copy-bad=0 begins-bad=0 overlap-bad=0" "$out/neg.log" || neg_ok=0; done
 if [ "$neg_ok" -ne 1 ]; then
     echo '【红】feedback-bar 负控：去掉屏障与记脏判定后，屏障 / 通道内清除 / 通道外清除没有全部判红（或别的案例被带红）' >&2; grep 'feedback-bar dq' "$out/neg.log" >&2 || tail -n 20 "$out/neg.log" >&2; failed=1
 else
-    echo 'feedback-bar negative: PASS（不核屏障与记脏 → 屏障 / 通道内清除 / 通道外清除三案像素判红，其余四案照绿）'
+    echo 'feedback-bar negative: PASS（不核屏障与记脏 → 屏障 / 通道内清除 / 通道外清除三案像素判红，其余三案照绿）'
 fi
 exit "$failed"
