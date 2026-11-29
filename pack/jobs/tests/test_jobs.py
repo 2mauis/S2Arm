@@ -1580,6 +1580,7 @@ class JobsTests(unittest.TestCase):
         outside = self.root / "external" / "lib"
         c = Context(self.request | dict(taskId="outside", library=str(outside)))
         self.assertEqual(c.work_root, c.private / "tool-cache")
+        outside.mkdir(parents=True)   # 建库（library.setup 带 create_root）先建出库根，再写库标识；选好的库根不在时作业不把它建回来
         atomic(outside / ".s2arm-library.json", dict(schema=1, id="x"))
         self.assertEqual(c.work_root, outside.resolve() / "tool-cache")
         env = c.env()
