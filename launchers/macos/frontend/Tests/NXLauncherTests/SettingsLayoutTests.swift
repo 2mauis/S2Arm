@@ -312,7 +312,7 @@ import S2ArmAppleAdapter
     }
 
     func testExportLocationSurvivesReopeningAndRestartingWithAnUnchangedList() async throws {
-        for language in [Lang.zh, .en] {
+        for language in [Lang.zh] {   // 断言只看状态 / 行为（不读几何、不读本地化文字）：只留中文 + 最窄宽度一个组合（11-28 维护者定的去重规则）
             let fixture = try SettingsFixture()
             defer { fixture.remove() }
             let first = "/original/storage-default"
@@ -634,7 +634,7 @@ import S2ArmAppleAdapter
         let fixture = try SettingsFixture()
         defer { fixture.remove() }
         let game = GameSummary(id: "fixture", name: "Original editable game title")
-        for language in [Lang.zh, .en] {
+        for language in [Lang.zh] {   // 断言只看状态 / 行为（不读几何、不读本地化文字）：只留中文 + 最窄宽度一个组合（11-28 维护者定的去重规则）
             let priorRequests = fixture.runner.requests.filter { $0["operation"] as? String == "customize" }.count
             let padFocus = PadFocus()
             let page = AnyView(ExportView(model: fixture.model, covers: CoverCache(), game: game)
@@ -680,8 +680,8 @@ import S2ArmAppleAdapter
         let fixture = try SettingsFixture()
         defer { fixture.remove() }
         let game = GameSummary(id: "fixture", name: "Original long game title for controller navigation")
-        for language in [Lang.zh, .en] {
-            for width: CGFloat in [800, 1120, 1440] {
+        for language in [Lang.zh] {   // 断言只看状态 / 行为（不读几何、不读本地化文字）：只留中文 + 最窄宽度一个组合（11-28 维护者定的去重规则）
+            for width: CGFloat in [800] {
                 let padFocus = PadFocus()
                 let page = AnyView(ExportView(model: fixture.model, covers: CoverCache(), game: game)
                     .environmentObject(padFocus).padScope("main", padFocus).frame(width: width, height: 810)
@@ -728,8 +728,8 @@ import S2ArmAppleAdapter
         let fixture = try SettingsFixture()
         defer { fixture.remove() }
         let game = GameSummary(id: "fixture", name: "Original long title to edit directly in the heading")
-        for language in [Lang.zh, .en] {
-            for width: CGFloat in [800, 1120, 1440] {
+        for language in [Lang.zh] {   // 断言只看状态 / 行为（不读几何、不读本地化文字）：只留中文 + 最窄宽度一个组合（11-28 维护者定的去重规则）
+            for width: CGFloat in [800] {
                 fixture.model.exportFor = game.id
                 let padFocus = PadFocus()
                 let page = AnyView(ExportView(model: fixture.model, covers: CoverCache(), game: game)
@@ -1292,6 +1292,15 @@ import S2ArmAppleAdapter
                 fixture.model.home.search = "Original"
                 try await settled(window, fixture.navigation, fixture.model.gamepad)
                 try snapshot(host, "home-search-expanded-\(language.code)-\(Int(width))")
+                let groups = try ["all", "ready", "recent", "favorites"].map { id in
+                    try XCTUnwrap(navigation.controlTargets(in: window).first { $0.id == "home.group." + id })
+                }
+                for pair in zip(groups, groups.dropFirst()) {
+                    XCTAssertLessThanOrEqual(pair.0.frame.maxX, pair.1.frame.minX, "\(language)/\(width): 分组应按全部、已就绪、最近、收藏顺序排列")
+                }
+                // 以上读几何（控件在窗口内、不被撑高、分组顺序），随宽度 / 语言变，每个组合都核；
+                //   以下是收起保留查询、清空、切分组这些行为，和宽度 / 语言无关，只在中文 + 最窄宽度核一遍（11-28 维护者定的去重规则）
+                guard language == .zh, width == 800 else { continue }
                 try await toggleSearch()
                 try await waitUntil { !navigation.controlTargets(in: window).contains { $0.id == "home.search.field" } }
                 XCTAssertFalse(navigation.controlTargets(in: window).contains { $0.id == "home.search.field" })
@@ -1306,12 +1315,6 @@ import S2ArmAppleAdapter
                 try await waitUntil { fixture.model.home.search == "" }
                 XCTAssertEqual(fixture.model.home.search, "")
                 XCTAssertTrue(navigation.controlTargets(in: window).contains { $0.id == "home.search.field" }, "清空后保持展开")
-                let groups = try ["all", "ready", "recent", "favorites"].map { id in
-                    try XCTUnwrap(navigation.controlTargets(in: window).first { $0.id == "home.group." + id })
-                }
-                for pair in zip(groups, groups.dropFirst()) {
-                    XCTAssertLessThanOrEqual(pair.0.frame.maxX, pair.1.frame.minX, "分组应按全部、已就绪、最近、收藏顺序排列")
-                }
                 navigation.focus("home.group.ready"); navigation.handle(.confirm)
                 XCTAssertEqual(fixture.model.home.group.rawValue, "ready")
                 fixture.model.home.group = .all
@@ -1359,7 +1362,7 @@ import S2ArmAppleAdapter
         for _ in 0..<100 where fixture.model.games.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         let navigation = fixture.model.gamepad
         navigation.source.controllers = { [] }
-        for language in [Lang.zh, .en] {
+        for language in [Lang.zh] {   // 断言只看状态 / 行为（不读几何、不读本地化文字）：只留中文 + 最窄宽度一个组合（11-28 维护者定的去重规则）
             navigation.source.controllers = { [] }
             let (host, window) = try await render(AnyView(LauncherView(model: fixture.model, brand: "Original search fixture")
                 .frame(width: 1120, height: 630)), fixture: fixture, language: language)
@@ -1501,7 +1504,7 @@ import S2ArmAppleAdapter
         XCTAssertEqual(fixture.model.games.first?.needsPreparation, true)
         let navigation = fixture.model.gamepad
         navigation.source.controllers = { [] }
-        for language in [Lang.zh, .en] {
+        for language in [Lang.zh] {   // 断言只看状态 / 行为（不读几何、不读本地化文字）：只留中文 + 最窄宽度一个组合（11-28 维护者定的去重规则）
             let page = AnyView(LauncherView(model: fixture.model, brand: "Original UI fixture").frame(width: 1120, height: 630))
             let (host, window) = try await render(page, fixture: fixture, language: language)
             navigation.attach(window)
