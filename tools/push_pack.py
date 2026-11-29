@@ -564,6 +564,13 @@ class Devicectl:
     say = staticmethod(lambda m: None)
 
 
+def system_devicectl(env):
+    """S2A_DEVICECTL 是系统那份 devicectl（没设 = xcrun devicectl；装机作业 / s2armctl 填 CoreDevice 框架里的）→ 真手机；
+    换成脚本（单测的 fake_devicectl）→ 不碰手机。11-28：原先「设了 S2A_DEVICECTL 就当假的」，装机作业总会设，测试链与启动器那条路从不现编"""
+    cmd = shlex.split(env.get("S2A_DEVICECTL") or "xcrun devicectl")
+    return cmd == ["xcrun", "devicectl"] or (len(cmd) == 1 and "CoreDevice.framework" in Path(cmd[0]).parts)
+
+
 def device(dev, bid, work, udid=None, devpush=None, via=None, env=None, say=print, docs=DOCS, ctx=None, pack=None, build=False):
     """按平台挑设备操作：Windows（没有 devicectl）或 via=devpush → s2a-devpush（dev 就是 UDID）；Mac → devicectl（有工具 + UDID 时借 s2a-devpush 流式）"""
     env = dict(os.environ) if env is None else env
@@ -573,8 +580,8 @@ def device(dev, bid, work, udid=None, devpush=None, via=None, env=None, say=prin
         if not exe: raise Fail("没有 s2a-devpush（cargo build --release --manifest-path pack/devpush/Cargo.toml --target-dir build/devpush）")
         d = Devpush(exe, udid or dev, bid, work, env); d.why = f"工具 {exe}"; d.docs, d.ctx, d.pack = docs, ctx, pack; return d
     built = None
-    # 实推（main 的 run / send）才现编；单测 / 只读查询、换了假 devicectl（S2A_DEVICECTL，回归测试）、Apple TV（没有流式这条路）不编
-    if build and not exe and not tv(env) and not env.get("S2A_DEVICECTL"): exe, built = build_devpush(env=env, say=say)
+    # 实推（main 的 run / send）才现编；单测 / 只读查询、换了假 devicectl（回归测试）、Apple TV（没有流式这条路）不编
+    if build and not exe and not tv(env) and system_devicectl(env): exe, built = build_devpush(env=env, say=say)
     d = Devicectl(dev, bid, work, udid, exe, env); d.say = say; d.docs, d.ctx, d.pack = docs, ctx, pack
     d.why = (f"没有 s2a-devpush，{built}" if built else "没有 s2a-devpush") if not exe else "不知道手机 UDID（S2A_PUSH_UDID）" if not udid else f"工具 {exe}"
     return d

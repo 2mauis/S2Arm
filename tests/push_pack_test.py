@@ -548,6 +548,12 @@ class NoDevpush(unittest.TestCase):
             self.assertEqual((calls, d.why), ([], "没有 s2a-devpush"))   # 单测 / 只读查询不现编
             d = push.device("C891", "io.s2arm.games.t", t, via="devicectl", env={}, build=True)
             self.assertEqual(calls, [1]); self.assertIsNone(d.dp); self.assertEqual(d.why, "没有 s2a-devpush，现编失败（退出码 101）：no matching package")
+            core = "/Library/Developer/PrivateFrameworks/CoreDevice.framework/Versions/A/Resources/bin/devicectl"
+            push.device("C891", "io.s2arm.games.t", t, via="devicectl", env={"S2A_DEVICECTL": core}, build=True)
+            self.assertEqual(calls, [1, 1])   # 装机作业（pack/jobs/install.py）填系统 CoreDevice 里那份：照样现编
+            push.device("C891", "io.s2arm.games.t", t, via="devicectl", env={"S2A_DEVICECTL": "python3 tests/fake_devicectl.py"}, build=True)
+            push.device("C891", "io.s2arm.games.t", t, via="devicectl", env={"S2A_DEVICECTL": str(Path(t) / "devicectl")}, build=True)
+            self.assertEqual(calls, [1, 1])   # 假 devicectl（脚本 / 临时目录里同名文件）：不现编
 
 
 class NoSpace(unittest.TestCase):
