@@ -754,6 +754,15 @@ static unsigned identity_stage_index(uint32_t mask, unsigned st) {
 
 static int depth_clip_cap(void);
 static int gfx_ssbo_align(const struct rp_shader_req *q, const struct s2a_direct_compile_context *pc, int nst, int count, int *any, int *un);
+// 颜色目标 0 的 NVN 高级混合事实（compile_request advancedBlend：位 0–7 模式、8–9 重叠、10 源已预乘）：目标 0 有图、开了混合、模式在片元能算的范围
+//   （同 graphics/nvn/advblend/S2AAdvancedBlend.cs Supported：0x05–0x32，含 PINLIGHT 与 HSL 族）。不在范围的照旧按普通混合函数画，
+//   回放具名记账（rp_draw.c advanced_blend_not_emulated）。input_sig 混入同一个值
+static int adv_blend_fact(const struct rp_shader_req *q) {
+    const blend_st *bl = &rp_S.blend[0];
+    const unsigned m = bl->adv_mode;
+    if (!m || !q->rt_count || !q->rt_format[0] || !(rp_S.color.blend_en & 1u) || m < 0x05u || m > 0x32u) return 0;
+    return (int)(m | (unsigned)(bl->adv_overlap & 3u) << 8 | (unsigned)(bl->adv_premul & 1u) << 10);
+}
 static void fill_facts(const struct rp_shader_req *q, const struct s2a_direct_compile_context *pc, struct facts *f, uint32_t stages, int nst) {
     memset(f, 0, sizeof *f);
     struct s2a_compile_graphics_src *g = &f->gfx;
@@ -773,6 +782,7 @@ static void fill_facts(const struct rp_shader_req *q, const struct s2a_direct_co
     g->has_origin = 1; g->origin_upper_left = 1;
     g->has_halve_primitive_id = 1; g->halve_primitive_id = g->topology && q->prim == 0x7u;
     g->has_cb_draw_params = 1; g->cb_draw_params = pc->shader_draw_parameters;
+    g->advanced_blend = adv_blend_fact(q);
     g->has_point_size = 1; g->program_point_size_enable = 1; g->point_size = 1.0f;
     // 参考值是绘制时的状态（OP_ALPHA_REF）。测试没开（函数是 ALWAYS）时固定给 0：不让同一个程序因为一个用不到的数拆成多份
     g->has_alpha_test_reference = 1; g->alpha_test_reference = rp_S.color.alpha_func >= 1 && rp_S.color.alpha_func <= 7 ? rp_S.alpha_ref : 0.0f;
@@ -847,6 +857,8 @@ static int layout_ent(const struct fd_binding *b, nvn_gpu_layout_ent *e) {
         else return 0;
         return 1;
     }
+    // 高级混合的目标快照（编译结果 kind = framebuffer）：没有客体来源，回放绑当前颜色附件 0 的视图（rp_draw.c NVN_RB_FBC）
+    if (b->kind == 2 && b->fb_color) { e->cls = NVN_GPU_RES_TEX_SAMP; e->src_kind = NVN_RB_FBC; return 1; }
     // 句柄在游戏用户常量缓冲里（iOS NVN_RB_TEXU / TBUFU）：src_reg / src_off = 句柄字所在的常量槽与字节偏移；
     //   另一半与采样器来源放进程序的 usrc 表（usrc_put，src_reg2 = 表下标），核心逐笔从常量缓冲读句柄
     if (b->kind == 2 && b->tex_ubo && b->count == 1) {
@@ -1213,6 +1225,7 @@ static struct entry *build(const uint8_t *bytes, size_t len, const struct s2a_so
             if ((le->src_kind == NVN_RB_TEXU || le->src_kind == NVN_RB_TBUFU) && !usrc_put(&e->prog, b, le)) { red1("too_many_uniform_handles", b->stage); e->failed = 1; break; }
             if (le->cls == NVN_GPU_RES_TBUF && le->src_kind != NVN_RB_TBUF) { red1("texture_buffer_replay_unsupported", b->stage); e->failed = 1; break; }
             le->stages = b->is_support ? stages : 1u << st;
+            if (le->src_kind == NVN_RB_FBC) e->prog.adv_blend = 1;   // 片元自算高级混合：管线对目标 0 不再混合（rp_draw.c）
             if (b->kind == 2) sampled_decl(fp.stage[st].spirv, fp.stage[st].spirv_bytes, (uint32_t)b->set, (uint32_t)b->binding,
                 &dtt[e->prog.nent[st]], &dcls[e->prog.nent[st]], NULL);
             // 图形阶段的存储图像（含 imageBuffer）：回放按着色器声明的目标 / 数值类 / 格式选视图（image_resolve / image_tbuf_resolve，同计算阶段 build_compute）；
@@ -1257,7 +1270,7 @@ static int depth_clip_cap(void) {   // 1 = 有；能力还没取到时按没有�
     return c;
 }
 // 状态闸：每条闸一位。非对齐若是唯一条件，可以尝试带 SSBO 窗口合同的库件。
-enum { LPG_DEPTH = 1, LPG_ORIGIN = 2, LPG_ALPHA = 4, LPG_A2C = 8, LPG_DUAL = 16, LPG_UNALIGNED = 32, LPG_N = 6 };
+enum { LPG_DEPTH = 1, LPG_ORIGIN = 2, LPG_ALPHA = 4, LPG_A2C = 8, LPG_DUAL = 16, LPG_UNALIGNED = 32, LPG_ADV = 64, LPG_N = 7 };
 static unsigned libpack_gate_mask(const struct s2a_compile_graphics_src *g) {
     unsigned m = 0;
     if (g->depth_mode && !depth_clip_cap()) m |= LPG_DEPTH;
@@ -1266,6 +1279,8 @@ static unsigned libpack_gate_mask(const struct s2a_compile_graphics_src *g) {
     if (g->alpha_to_coverage_enable) m |= LPG_A2C;
     if (g->dual_source_blend) m |= LPG_DUAL;
     if (g->has_unaligned_ssbo && g->unaligned_ssbo) m |= LPG_UNALIGNED;   // 预编库按 Metal 翻译、存储缓冲一律当对齐：Vulkan 绑定要往下对齐到 minStorageBufferOffsetAlignment，偏差只有现编（读 c0 的偏移）会补
+    // 高级混合：片元要读目标快照自算，库件没有这个变体（第一版只现编；变体键已带模式，离线库以后可按键出）
+    if (g->advanced_blend) m |= LPG_ADV;
     return m;
 }
 enum libpack_state { LIBPACK_OTHER_STATE, LIBPACK_ALIGNED, LIBPACK_SSBO_WINDOW };
@@ -1855,7 +1870,7 @@ static void prog_tally_text(char *b, size_t bn) {
 // 状态闸读数一行（与「程序累计」同一节拍）：哪几条闸把程序挡在出包预编库之外。
 //   闸位集合 → 「透明测试+存储缓冲不对齐」这样的名字；直方图按「被挡下」的份数取前 5 名（并列按位集合小的在前），0 号格是放行。
 static void lp_gate_name(unsigned mask, char *b, size_t bn) {
-    static const char *const k_name[LPG_N] = {"深度模式", "窗口原点左下", "透明测试", "透明转覆盖", "双源混合", "存储缓冲不对齐"};
+    static const char *const k_name[LPG_N] = {"深度模式", "窗口原点左下", "透明测试", "透明转覆盖", "双源混合", "存储缓冲不对齐", "高级混合"};
     size_t o = 0; b[0] = 0;
     for (int i = 0; i < LPG_N && o < bn; i++) if (mask >> i & 1) o += (size_t)snprintf(b + o, bn - o, "%s%s", o ? "+" : "", k_name[i]);
 }
@@ -2613,7 +2628,7 @@ static uint64_t input_sig(const struct rp_shader_req *q, const struct s2a_direct
     #define MIX(v) do { h ^= (uint64_t)(v); h *= 1099511628211ull; } while (0)
     // 来源登记冲突会毒化短键并推进代际；命中快表前也必须失效。
     MIX(s2a_source_epoch());
-    MIX(stages); MIX(rp_S.chmask.mask); MIX(q->prim); MIX(q->rt_count); for (int i = 0; i < 8; i++) MIX(q->rt_format[i]);
+    MIX(stages); MIX(rp_S.chmask.mask); MIX(q->prim); MIX(adv_blend_fact(q)); MIX(q->rt_count); for (int i = 0; i < 8; i++) MIX(q->rt_format[i]);
     for (int st = 0; st < RP_PROG_STAGES; st++) if (stages & (1u << st)) { uint64_t k; memcpy(&k, stage_key((unsigned)st), 8); MIX(k); }
     MIX(rp_S.color.alpha_func); { uint32_t ar; float r = rp_S.color.alpha_func >= 1 && rp_S.color.alpha_func <= 7 ? rp_S.alpha_ref : 0.0f; memcpy(&ar, &r, 4); MIX(ar); }
     MIX(rp_S.ms.a2c ? 1 : 0); MIX(rp_S.ms.a2c_dither ? 1 : 0);

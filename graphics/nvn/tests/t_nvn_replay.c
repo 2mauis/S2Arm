@@ -488,6 +488,8 @@ void nvn_gpu_pass_end(nvn_gpu_cmd c) { (void)c; g_pass_ends++; g_pass_open = 0; 
 static int g_npd_now(void) { return g_npd; } static int g_ends_now(void) { return g_pass_ends; }
 static int g_ndisp_now(void);
 static struct { uint32_t bits; int ndisp; } g_bar[8]; static int g_nbar;   // 每次屏障：交了哪些位、当时已派发几次
+static int g_fb_notes;   // 回放告诉后端「下一笔反馈快照要重拍」的次数（rp_pass_prepare_draw → nvn_gpu_note_texture_barrier）
+void nvn_gpu_note_texture_barrier(nvn_gpu_cmd c) { (void)c; g_fb_notes++; }
 void nvn_gpu_barrier(nvn_gpu_cmd c, uint32_t bits) { (void)c; g_barrier_bits |= bits; g_barrier_at = g_npd; if (g_nbar < 8) { g_bar[g_nbar].bits = bits; g_bar[g_nbar].ndisp = g_ndisp_now(); } g_nbar++; }
 static int g_compute_read_barriers;
 void nvn_gpu_compute_to_graphics(nvn_gpu_cmd c) { (void)c; CHECK(!g_pass_open); g_compute_read_barriers++; }
@@ -5005,6 +5007,35 @@ static void sw_run(int img, const struct sw_op *ops, int n, int *passes, uint64_
     *passes = g_npd; *cuts = pf[RP_PERF_P_CUT_BAR]; *bar_bits = g_barrier_bits; *bar_at = g_barrier_at; *draws = g_gdraws;
     CHECK(nvn_unimpl_kinds() == 0);
 }
+// 高级混合每笔强制重拍反馈快照（rp_draw.c rp_pass_force_feedback）：片元读「本笔之前」的颜色附件，同一通道里连着几笔，后一笔要看到前一笔，
+//   不能等游戏屏障（反馈快照到屏障才重拍，android/fb-bar）。期望手算：每笔带高级混合事实的绘制前告诉后端 1 次；普通程序不告诉；
+//   游戏发过纹理失效屏障后的那一笔照旧告诉 1 次（屏障与高级混合在同一笔只告诉一次）。
+static int afb_run(const char *seq) {   // seq：'A' = 带高级混合事实的程序画一笔，'P' = 普通程序，'b' = 游戏屏障（纹理失效）
+    static struct rp_prog adv, plain;
+    q_env(&(stream){0}); adv = g_fprog; adv.adv_blend = 1; plain = g_fprog; plain.adv_blend = 0;
+    pass_fresh(); g_gdraws = 0;
+    int nd = 0; for (const char *k = seq; *k; k++) if (*k != 'b') { CHECK(nd < 4); g_resolve_seq[nd++] = *k == 'A' ? &adv : &plain; }
+    g_resolve_seq_n = nd; g_resolve_seq_i = 0;
+    stream s = {0}; q_env(&s); nd = 0;
+    for (const char *k = seq; *k; k++) {
+        if (*k == 'b') { uint32_t bits = NVN_BARRIER_INVALIDATE_TEXTURE_BIT; uint8_t *b = put(&s, OP_BARRIER, 8); memcpy(b, &bits, 4); continue; }
+        p_draw *d = put(&s, OP_DRAW, sizeof *d); d->prim = nd++ & 1 ? 5 : 4; d->count = 3; d->instances = 1;
+    }
+    g_fb_notes = 0;
+    end(&s); submit1(&s); fake_complete(NVN_GPU_DONE_OK);
+    g_resolve_seq_n = 0;
+    CHECK(g_gdraws == nd);
+    return g_fb_notes;
+}
+static void t_adv_blend_force_feedback(void) {
+    static const struct { const char *seq; int notes; } t[] = { {"PP", 0}, {"AA", 2}, {"PA", 1}, {"AP", 1}, {"AAA", 3}, {"PbP", 1}, {"AbA", 2} };
+    for (unsigned i = 0; i < sizeof t / sizeof *t; i++) {
+        const int n = afb_run(t[i].seq);
+        if (n != t[i].notes) printf("t_adv_blend_force_feedback %s：告诉后端重拍 %d 次（期望 %d）\n", t[i].seq, n, t[i].notes);
+        CHECK(n == t[i].notes);
+    }
+    pass_fresh();
+}
 static void t_shader_write_barrier_split(void) {
     enum { BB_P = NVN_BARRIER_ORDER_PRIMITIVES_BIT, BB_F = NVN_BARRIER_ORDER_FRAGMENTS_BIT, BB_FT = NVN_BARRIER_ORDER_FRAGMENTS_TILED_BIT, BB_IND = NVN_BARRIER_ORDER_INDIRECT_DATA_BIT,
            BB_ITEX = NVN_BARRIER_INVALIDATE_TEXTURE_BIT, BB_ISH = NVN_BARRIER_INVALIDATE_SHADER_BIT, BB_ITD = NVN_BARRIER_INVALIDATE_TEXTURE_DESCRIPTOR_BIT, BB_IZ = NVN_BARRIER_INVALIDATE_ZCULL_BIT };
@@ -8756,6 +8787,7 @@ int main(int argc, char **argv) {
     t_pass_3d_slice_view();
     t_pass_layered();
     t_shader_write_barrier_split();
+    t_adv_blend_force_feedback();
     t_draw_c1_full();
     t_bind_reuse();
     t_begin_fail();

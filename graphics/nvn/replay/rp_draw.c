@@ -1179,6 +1179,7 @@ static int fast_items_ok(const struct rp_prog *pg, int pi, int st, const nvn_gpu
             break;
         case NVN_RB_UBOA: return 0;
         case NVN_RB_TBUF: return 0;  // 临时缓冲视图每笔重新建并绑定
+        case NVN_RB_FBC: return 0;   // 高级混合的目标快照：视图跟着这笔的颜色附件，后端每笔按需重拍快照
         case NVN_RB_TEXP: case NVN_RB_SAMPP: return 0;   // 池快照不在 b[] 里，每笔在普通绑定之后重发 pool_bind
         case NVN_RB_SPILL: return 0;   // 每次派发一片新的溢出缓冲
         case NVN_RB_TEX: case NVN_RB_TEXU: {
@@ -1465,6 +1466,9 @@ static int bind_stage_at(nvn_gpu_cmd c, const struct rp_prog *pg, int pi, int st
                 if (!tv[i]) return skip(st == 5 ? "compute_image_unresolved" : "graphics_image_unresolved", rec);
                 if (e->cls == NVN_GPU_RES_IMAGE_TBUF) has_tbuf = 1;   // 本笔临时建的缓冲视图：这一组不留作下一笔沿用
                 o->u.view = tv[i]; break; }
+            case NVN_RB_FBC:   // 高级混合的目标快照：当前颜色附件 0 的视图（后端反馈快照在画前拷成「本笔之前」的内容）
+                if (!tv[i] || !ts[i]) return skip("advanced_blend_target_unresolved", rec);
+                o->u.ts.view = tv[i]; o->u.ts.samp = ts[i]; break;
             case NVN_RB_TBUF: {
                 if (e->cls != NVN_GPU_RES_TBUF || !tv[i]) return skip("tbuf_view_unresolved", rec);
                 has_tbuf = 1; o->u.view = tv[i]; break; }
@@ -1716,7 +1720,14 @@ static nvn_gpu_pipe_desc replay_pipe_desc(const p_set_rt *rt, uint32_t prim, int
     pd.chmask.mask = color_write_mask;
     for (int i = 0; i < 8; i++) {
         if (!pd.cfmt[i] || !(pd.chmask.mask >> (4 * i) & 0xf)) { pd.chmask.mask &= ~(0xfu << (4 * i)); pd.color.blend_en &= (uint8_t)~(1u << i); memset(&pd.blend[i], 0, sizeof pd.blend[i]); continue; }
+        const unsigned adv = pd.blend[i].adv_mode;
         pd.blend[i].adv_mode = 0; pd.blend[i].adv_overlap = 0; pd.blend[i].adv_premul = 0; pd.blend[i].adv_normdst = 0;
+        // NVN 高级混合（只在颜色目标 0）：程序带目标快照（adv_blend）时片元已按公式算出预乘结果，管线直接写、不再混合；
+        //   没有这个变体（模式不在片元能算的范围、库件、旧程序）照旧按普通混合函数画，具名记账
+        if (adv && i == 0 && (pd.color.blend_en & 1u)) {
+            if (g_prog->adv_blend) pd.color.blend_en &= (uint8_t)~1u;
+            else if (!preview) { char nm[48]; snprintf(nm, sizeof nm, "advanced_blend_not_emulated_0x%x", adv); nvn_unimpl("draw", nm, rec); }
+        }
         // #1072：目标格式不能混合（G710 的 R32F / RGBA32F / RGBA4 / RGB5A1 等）：开着混合建管线是未定义行为。关混合、按格式具名记账。
         // 整数格式与开了逻辑运算时后端本来就不混合，不管。
         if ((pd.color.blend_en >> i & 1) && pd.color.logic_op == NVN_LOGIC_OP_COPY) {
@@ -2142,6 +2153,12 @@ draw_rebind:   // 出库回退落地：g_prog 已换现编版（pso_dirty 已置
             if (!tbuf_prepare(c, e, st, rp_prog_dtt(g_prog, st)[i], rp_prog_dcls(g_prog, st)[i], &tv[st][i], rec)) goto draw_done;
             continue;
         }
+        if (e->src_kind == NVN_RB_FBC) {   // 高级混合的目标快照：颜色目标 0 当前的视图（同挂附件的视图描述），采样器任意（片元只取纹素）
+            if (!rt->n || !rt->color[0]) { skip("advanced_blend_target_unresolved", rec); goto draw_done; }
+            tv[st][i] = rp_view_for(rt->color[0], rt->has_cview[0] ? &rt->cview[0] : NULL, c);
+            ts[st][i] = rp_sampler_for_query();
+            continue;
+        }
         if (e->src_kind == NVN_RB_TEXU) {   // 句柄在用户常量缓冲里：读句柄，取视图 / 采样器走与 NVN_RB_TEX 同一组函数
             if (e->count != 1 || e->src_reg2 >= g_prog->nusrc) { skip("uniform_handle_shape", rec); goto draw_done; }
             int tid = 0, sid = 0; const char *bad = usrc_ids(st, &g_prog->usrc[e->src_reg2], &tid, &sid);
@@ -2298,6 +2315,7 @@ draw_rebind:   // 出库回退落地：g_prog 已换现编版（pso_dirty 已置
     uint32_t color_write_mask = rp_S.chmask.mask & g_prog->color_out_mask;
     { static int fm = -1; if (fm < 0) fm = nvn_plat_flag("nvk_fullmask", 0); if (fm) color_write_mask = 0xffffffffu; }   // 既有诊断：管线与附件选择必须用同一掩码
     rp_pass_want_layered(c, g_prog->layer_out);   // 写层号的程序按分层通道画（八方旅人 32x32x32 调色 LUT：每个实例写一层）
+    if (g_prog->adv_blend) rp_pass_force_feedback();   // 高级混合：片元读本笔之前的颜色附件，快照每笔重拍（不等游戏屏障）
     rp_pass_prepare_draw(c, color_write_mask);   // 有效写掩码与像素区域共同决定这一笔的通道
     int cold_active = 0;
     if (g_prog->cold && dr && !di && !ind && !quads && !a.ibuf && count &&

@@ -80,6 +80,7 @@ struct s2a_compile_graphics_src {
     int has_alpha_test_reference;
     float alpha_test_reference;
     int has_unaligned_ssbo, unaligned_ssbo;
+    int advanced_blend;                 // 颜色目标 0 的 NVN 高级混合（位 0–7 模式、8–9 重叠、10 源已预乘；0 = 没开，不写这个键）
     int has_geometry_shader;
     int host_supports_quads;
     // 由 NVN API 面确定（不是默认值）：NVN 没有强制 early-Z 的入口，也没有视口变换开关。

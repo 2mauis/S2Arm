@@ -124,10 +124,19 @@ prep_ssbo_window_stages() {
     rm -rf "$repo/build/libpack-ssbo-window/stages"
     S2A_DSH_VK_EMIT_DIR="$repo/build/libpack-ssbo-window/stages" bash "$repo/graphics/tools/direct/tests/t_dsh_vk.sh"
 }
+# 高级混合夹具（standalone/adv-blend.sh）的料：真编译器出的片元 SPIR-V（DirectCompiler.Tests --emit-adv）+ 独立参照算的期望，要 dotnet，只能在宿主出
+prep_adv_blend() {
+    if [ -n "${S2A_VULKAN_IMAGE_ID:-}" ]; then return 0; fi
+    if [ -n "$mode" ] && [ "$mode" != "--adv-blend" ]; then return 0; fi
+    rm -rf "$repo/build/adv-blend"
+    (cd "$repo/graphics/tools/direct/tests/compiler" && dotnet run -c Release -- --emit-adv "$repo/build/adv-blend")
+    python3 "$repo/android/tests/vk/adv_blend_want.py" "$repo/build/adv-blend"
+}
 if [ "$(uname -s)" = Darwin ]; then
     export S2A_VULKAN_CACHE="$repo/build/vulkan-cache"
     if [ -z "$mode" ]; then python3 "$repo/android/tests/gs_compiler_chain_test.py"; fi
     prep_ssbo_window_stages
+    prep_adv_blend
     exec bash "$repo/tests/vulkan/run.sh" android/tests/vk/run.sh "$@"
 fi
 # 以下是 Linux：在宿主上（原生跑；缺原生工具时转容器，见下），或已在 tests/vulkan/run.sh 起的离线容器里（带 S2A_VULKAN_IMAGE_ID）。
