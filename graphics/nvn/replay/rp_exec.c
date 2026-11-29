@@ -111,6 +111,7 @@ static void fr_perf_project(int i, uint64_t v) {
 // 逐帧帧日志的 fence 字段（nvn_vk_frame_log.c，#1501 D①）：每次同步等待 / Finish 等待记一次，口径同 RP_PERF_WAIT_N + RP_PERF_WAIT_FIN_N
 //   （含「进等待时已完成」与放行的那几次）。弱引用：宿主单测 / 鸿蒙不链帧日志。开关关着时函数里只判一次缓存标志。
 // 弱链接[replay]：nvn_vk_frame_log_fence_wait
+// 弱链接[replay]：nvn_plat_safepoint_quiesce
 void nvn_vk_frame_log_fence_wait(uint64_t wait_ns) __attribute__((weak));
 static void fl_fence(uint64_t ns) { if (nvn_vk_frame_log_fence_wait) nvn_vk_frame_log_fence_wait(ns); }
 void rp_perf_add(int i, uint64_t v) { pf_add(i, v); fr_perf_project(i, v); }   // 5 秒窗口 + 帧级分项（后者只在 nvk_hitch_log 打开时记）
@@ -837,6 +838,13 @@ static void count_feed(struct rp_count_group *g, const p_draw *dr, const p_draw_
 #ifdef S2A_RP_EXEC_TEST_COUNT_EXIT
 void s2a_rp_test_count_exit(uint32_t pending);
 #endif
+// 回放循环的安全点。交给录制线程的常量缓冲拷贝（rp_draw.c alloc_fill → nvn_gpu_arena_fill）在提交返回前才保证拷完，
+//   回放线程在命令之间停驻时它们可能还在别的线程上读游戏内存；停世界只等客体线程，不等录制线程。所以真要停驻时先把它们
+//   收回（rp_ub_fill_fence 覆盖整个地址空间：还没开始的由本线程代拷，正在拷的等它拷完），再停驻。平台没有带收尾的安全点时退回原样。
+void nvn_plat_safepoint_quiesce(void (*quiesce)(void)) __attribute__((weak));
+static void replay_quiesce(void) { rp_ub_fill_fence(0, UINT64_MAX); }
+static void replay_safepoint(void) { if (nvn_plat_safepoint_quiesce) nvn_plat_safepoint_quiesce(replay_quiesce); else nvn_plat_safepoint(); }
+
 static uint64_t exec_list(const uint8_t *p) {
     static int inited; if (!inited) { inited = 1; rp_state_reset(); }
     struct rp_count_group count_group = {0};
@@ -855,7 +863,7 @@ static uint64_t exec_list(const uint8_t *p) {
     const int timed = outer || tm;
     const uint64_t t0 = timed ? now_ns() : 0;
     for (;;) {
-        nvn_plat_safepoint();   // 一次提交可连续回放数秒：让平台的停世界事务在命令之间越过本线程（nvn_plat.h）
+        replay_safepoint();   // 一次提交可连续回放数秒：让平台的停世界事务在命令之间越过本线程（nvn_plat.h）
         op_hdr h; memcpy(&h, p, sizeof h);
         if (rec_bad(h)) { count_flush(&count_group, tm); nvn_unimpl("rec", "bad_record", p); break; }   // 按这条列表的 END 处理：走下面唯一的出口
         if ((h.op != OP_DRAW && h.op != OP_DRAW_IDX && h.op != OP_JUMP) || g_rc_skip) count_flush(&count_group, tm);

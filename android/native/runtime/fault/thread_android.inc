@@ -10,6 +10,16 @@ static _Thread_local int android_vm_memory_scope;
 static pthread_once_t android_signal_once = PTHREAD_ONCE_INIT;
 static int android_signal_error;
 static unsigned android_vm_sequence;
+// 宿主参与者：不是客体线程、却在读客体内存的宿主线程（以后挪出游戏线程的图形回放线程）。停世界的全体停稳（census）除了客体线程，
+//   还要等每个登记了的参与者「空闲」或「已确认本 epoch」。参与者自己在读客体内存之前调 busy、包边界调 safepoint、读完调 idle。
+//   与客体线程不同，参与者不收停车信号（宿主 PC 上不能被打断），census 只能等它自己到包边界；卡住就按同一个预算超时、报红。
+//   次序（不靠锁）：发起方先发布 epoch、全屏障、再读 busy；参与者先写 busy、再读 epoch（都是 seq_cst）——两边至少一方看得见另一方，
+//   所以不会出现「发起方当它空闲、它却在事务里开读」。
+enum { ANDROID_VM_HOSTS = 4 };
+static struct s2a_host_participant *_Atomic android_vm_hosts[ANDROID_VM_HOSTS];
+static int android_vm_host_quiesced(const struct s2a_host_participant *p, unsigned epoch) {
+    return !__atomic_load_n(&p->busy, __ATOMIC_SEQ_CST) || __atomic_load_n(&p->ack, __ATOMIC_SEQ_CST) == epoch;
+}
 enum { ANDROID_VM_MAX_THREADS = 1024 };
 static thr_t *android_vm_pins[ANDROID_VM_MAX_THREADS];
 static size_t android_vm_pin_count;
@@ -460,9 +470,59 @@ static int android_vm_wait_census(unsigned epoch, uint64_t started, uint64_t dea
             return error;
         }
         pthread_mutex_unlock(&G);
+        if (complete && epoch) {
+            atomic_thread_fence(memory_order_seq_cst);   // 发布 epoch 与读参与者 busy 之间（见 android_vm_hosts）
+            for (int h = 0; h < ANDROID_VM_HOSTS; h++) {
+                struct s2a_host_participant *p = atomic_load(&android_vm_hosts[h]);
+                if (p && !android_vm_host_quiesced(p, epoch)) complete = 0;
+            }
+            if (!complete && plat_now_ns() + 200000ull >= deadline) {   // 客体都停稳了，只剩参与者没到包边界：按同一预算到期报红
+                for (int h = 0; h < ANDROID_VM_HOSTS; h++) {
+                    struct s2a_host_participant *p = atomic_load(&android_vm_hosts[h]);
+                    if (p && !android_vm_host_quiesced(p, epoch))
+                        LOG("【红】writer协调到期：宿主参与者「%s」没停稳（忙、还没在包边界确认 epoch %u）", p->name ? p->name : "?", epoch);
+                }
+                return ETIMEDOUT;
+            }
+        }
         if (complete) return 0;
         usleep(100);
     }
+}
+// 宿主参与者接口（见 android_vm_hosts）。登记满了返回 ENOSPC。
+int s2a_android_host_participant_register(struct s2a_host_participant *p) {
+    __atomic_store_n(&p->busy, 0, __ATOMIC_SEQ_CST); __atomic_store_n(&p->ack, 0u, __ATOMIC_SEQ_CST);
+    for (int h = 0; h < ANDROID_VM_HOSTS; h++) {
+        struct s2a_host_participant *z = NULL;
+        if (atomic_compare_exchange_strong(&android_vm_hosts[h], &z, p)) return 0;
+    }
+    return ENOSPC;
+}
+void s2a_android_host_participant_unregister(struct s2a_host_participant *p) {
+    for (int h = 0; h < ANDROID_VM_HOSTS; h++) {
+        struct s2a_host_participant *q = p;
+        atomic_compare_exchange_strong(&android_vm_hosts[h], &q, NULL);
+    }
+}
+// 有事务时确认并停到事务结束（同客体线程的 android_vm_park_poll：等 epoch 变）
+static void android_vm_host_park(struct s2a_host_participant *p) {
+    for (;;) {
+        unsigned epoch = atomic_load(&android_vm_epoch);
+        if (!epoch) break;
+        __atomic_store_n(&p->ack, epoch, __ATOMIC_SEQ_CST);
+        syscall(SYS_futex, &android_vm_epoch, FUTEX_WAIT_PRIVATE, epoch, NULL, NULL, 0);
+    }
+    __atomic_store_n(&p->ack, 0u, __ATOMIC_SEQ_CST);
+}
+void s2a_android_host_participant_busy(struct s2a_host_participant *p) {
+    __atomic_store_n(&p->busy, 1, __ATOMIC_SEQ_CST);   // 先标忙、再看 epoch（见 android_vm_hosts 的次序说明）
+    if (atomic_load(&android_vm_epoch)) android_vm_host_park(p);
+}
+void s2a_android_host_participant_safepoint(struct s2a_host_participant *p) {
+    if (atomic_load(&android_vm_epoch)) android_vm_host_park(p);
+}
+void s2a_android_host_participant_idle(struct s2a_host_participant *p) {
+    __atomic_store_n(&p->busy, 0, __ATOMIC_SEQ_CST);
 }
 int s2a_android_guest_writers_begin(void) {
     if (!s2a_android_guest_writers_ready()) return ENOTSUP;
@@ -696,6 +756,17 @@ void s2a_android_guest_host_poll(void) {
 void s2a_android_guest_host_safepoint(void) {
     if (!atomic_load_explicit(&android_vm_epoch, memory_order_acquire)) return;
     android_vm_barrier(pthread_getspecific(g_keythr));
+}
+// 同上，另带「停驻前收尾」：本线程交给别的宿主线程、还在读客体内存的异步活（图形回放交给录制线程的常量缓冲拷贝），
+//   停世界不等那些线程（它们不是客体线程）。真要停驻时先调 quiesce 把这些活做完或收回，再确认停驻——之后事务改映射时
+//   没有宿主线程在读。没有事务、或本线程就是事务发起者时不调 quiesce（不白付）。事务在检查之后才发布的，这一次不停驻，
+//   下一个安全点再收尾，不会漏。quiesce 卡住时本线程迟迟不确认，发起方照常按预算超时、报红（android_vm_report_timeout），不死锁。
+void s2a_android_guest_host_safepoint_quiesce(void (*quiesce)(void)) {
+    if (!atomic_load_explicit(&android_vm_epoch, memory_order_acquire)) return;
+    thr_t *thread = pthread_getspecific(g_keythr);
+    if (!thread || atomic_load(&android_vm_owner) == thread) return;
+    if (quiesce) quiesce();
+    android_vm_barrier(thread);
 }
 
 // Called only by gate.c's terminal shutdown park, never by a live native
