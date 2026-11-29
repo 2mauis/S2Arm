@@ -1073,6 +1073,29 @@ internal static unsafe class Program
             return;
         }
 
+        // 安卓高级混合 lavapipe 夹具（android/tests/vk/standalone/adv-blend.sh）的料：真编译器出带 / 不带 advancedBlend 的片元 SPIR-V，
+        //   片元写常量源色 (1, 0.5, 0, 0.5)；每份写 fs_<事实十六进制>.spv 与 .bind（目标快照的 set binding，没有为空），不带事实的叫 fs_0。
+        //   期望值由 android/tests/vk/adv_blend_want.py 用独立参照 nv_blend_advanced_ref.py 算，不在这里算
+        if (args.Length == 2 && args[0] == "--emit-adv")
+        {
+            Directory.CreateDirectory(args[1]);
+            foreach (int adv in new[] { 0, 0x17, 0x116, 0x21B, 0x2A, 0x31, 0x1D, 0x12, 0x417 })
+            {
+                var req = System.Text.Json.Nodes.JsonNode.Parse(Encoding.UTF8.GetString(RequestJson(profile, "graphics", 1, 1, "adv-emit-" + adv,
+                    Guest(false, new[] { Ald4(0), Ast4Pos(0) }),
+                    Guest(true, new[] { Fadd32i(0, 1f), Fadd32i(1, 0.5f), Fadd32i(2, 0f), Fadd32i(3, 0.5f) }))));
+                if (adv != 0) req["program"]["graphicsState"]["advancedBlend"] = adv;
+                using JsonDocument doc = ParseResult(DirectShaderCompiler.Compile(Encoding.UTF8.GetBytes(req.ToJsonString())));
+                JsonElement content = doc.RootElement.GetProperty("content");
+                var fsBindings = content.GetProperty("bindings").EnumerateArray().Where(b => b.GetProperty("stage").GetString() == "fs").ToList();
+                if (fsBindings.Any(b => b.GetProperty("kind").GetString() != "framebuffer"))
+                    throw new InvalidOperationException("adv fixture fragment has bindings other than the color snapshot");
+                string bind = string.Join("\n", fsBindings.Select(b => b.GetProperty("set").GetInt32() + " " + b.GetProperty("binding").GetInt32()));
+                File.WriteAllBytes(Path.Combine(args[1], $"fs_{adv:x}.spv"), content.GetProperty("stages")[1].GetProperty("spirv").GetBytesFromBase64());
+                File.WriteAllText(Path.Combine(args[1], $"fs_{adv:x}.bind"), bind);
+            }
+            return;
+        }
         if (args.Length == 2 && args[0] == "--emit-requests")
         {
             string directory = Path.GetFullPath(args[1]);
