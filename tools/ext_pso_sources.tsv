@@ -4,8 +4,11 @@
 # 入选（11-20）：MIT（或同等宽松许可，读 LICENSE 原文定）、只含键与管线描述、对已收来源有增量；GPL / 没有许可的不收。按表中先后跨来源去重：后面的来源只留前面没有的行
 #   普查与证据：维护方私有的上游普查报告（11-20，按款列出各来源独有行数）
 # 映射行（mng 格式的目录名 → 程序号；登记不到的目录不收）：映射	名字	目录	程序号
+# 冻结行：冻结	名字	上游提交	说明——这个来源不再拉上游，镜像是按当时已发布的数据原样建的本地库；种子首行的 commit 记这里的上游提交（不记本地库的提交号）
 # NOTICE「着色器清单数据」按这里的来源署名；改这张表同笔改 NOTICE
 来源	nxnative	https://github.com/seedds/nxnative	MIT	nxnative
+来源	nxnative_1128	https://github.com/seedds/nxnative	MIT	nxnative
+冻结	nxnative_1128	9647b57bcdfb	11-28 23:30 那轮已发布的 nxnative 种子原样冻结（上游 5cd9434 起改 .tsv.gz 并重录，王国之泪等款 R 键从 5.8 万降到 2.4 万、7 款清空；维护方 11-29 定：玩家不卡优先，旧行照留、与当前版取并集）
 来源	macnativegames	https://github.com/ly05010419/MacNativeGames	MIT	mng
 来源	hermit	https://github.com/azmasm/hermit	MIT	nxnative
 来源	plumber_racer_2	https://github.com/cheemu21/plumber-racer-2	MIT	nxnative

@@ -128,5 +128,18 @@ for q in md.glob('dm/games/*/renamed_format.bin'): q.rename(q.with_name('pso_man
 for c in (['add', '-A'], ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'z']): subprocess.run(['git', '-C', str(md)] + c, check=True)
 o = run4(); n2 = len(list(seeds4.glob('*/ext_mass.tsv')))
 ck(o.returncode == 0 and n2 == 11 and '撤 1 份' in o.stdout, f'㉔ 正常下架 1/12：照撤、退 0（n2={n2} rc={o.returncode}）')
-print(f'ext_pso_collect：{24 - fails}/24 通过'); sys.exit(1 if fails else 0)
+# ㉕（11-29：冻结来源 nxnative_1128——旧种子原样建本地库、与当前版取并集）
+cur = T / 'm' / 'cur'; fr = T / 'm' / 'cur_1128'
+for d, files in ((cur, {'dm/games/0100FFFF00000001/pso_manifest.tsv': 'S\t000000000000000a_b\t0\n'}),
+                 (fr, {'dm/games/0100FFFF00000001/pso_manifest.tsv': 'S\t000000000000000a_b\t0\nS\t000000000000000b_b\t0\n',
+                       'dm/games/0100FFFF00000002/pso_manifest.tsv': 'S\t000000000000000c_b\t0\n'})):
+    for rel, text in files.items(): (d / rel).parent.mkdir(parents=True, exist_ok=True); (d / rel).write_text(text)
+    for c in (['init', '-q'], ['add', '-A'], ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'x']): subprocess.run(['git', '-C', str(d)] + c, check=True)
+src5 = T / 'src5.tsv'; src5.write_text('来源\tcur\thttps://e.x/cur\tMIT\tnxnative\n来源\tcur_1128\thttps://e.x/cur\tMIT\tnxnative\n冻结\tcur_1128\t9647b57bcdfb\t说明\n'); seeds5 = T / 'seeds5'
+o = subprocess.run([sys.executable, str(R / 'tools/ext_pso_collect.py'), str(T / 'm'), str(seeds5), '--sources', str(src5)], capture_output=True, text=True)
+a1 = (seeds5 / '0100FFFF00000001/ext_cur_1128.tsv').read_text().split('\n'); a2 = (seeds5 / '0100FFFF00000002/ext_cur_1128.tsv').read_text().split('\n')
+ck(o.returncode == 0 and 'commit=9647b57bcdfb ' in a1[0] and a1[2:] == ['S\t000000000000000b_b\t0', ''] and a2[2:] == ['S\t000000000000000c_b\t0', '']
+   and (seeds5 / '0100FFFF00000001/ext_cur.tsv').read_text().split('\n')[2:] == ['S\t000000000000000a_b\t0', ''],
+   f'㉕ 冻结来源：首行记登记的上游提交、只写当前版没有的行（并集去重）、当前版没有的款照留旧行（{a1[:1]} {a1[2:]} {a2[2:]}）')
+print(f'ext_pso_collect：{25 - fails}/25 通过'); sys.exit(1 if fails else 0)
 PY

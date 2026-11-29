@@ -13,6 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 KEY = re.compile(r'[0-9a-f]{16}(_b)?$')
 TID = re.compile(r'0[0-9A-F]{15}$')
+FROZEN = {}   # 冻结来源（来源表「冻结」行）：名字 → 上游提交；镜像是本地原样建的库，种子首行记上游提交
 MASS_MIN = 10   # 一个来源原有份数不少于它、这一轮要撤超过一半时，按「一次撤掉绝大多数」处理（不删、报红）
 FULL = re.compile(r'[0-9a-f]{64}-[0-9a-f]+_b$')   # mng 的 S / C 键：完整 sha256(控制段 + 代码) + 「-<翻译链号>_b」
 
@@ -88,6 +89,7 @@ def sources(path):
         f = line.rstrip('\n').split('\t')
         if f[0] == '来源' and len(f) == 5: src.append(dict(name=f[1], repo=f[2], license=f[3], fmt=f[4]))
         elif f[0] == '映射' and len(f) == 4: maps[f[1]][f[2]] = f[3].upper()
+        elif f[0] == '冻结' and len(f) >= 3: FROZEN[f[1]] = f[2]
     return src, maps
 
 
@@ -159,7 +161,7 @@ def main():
         mirror = a.mirror_root / s['name']
         head = subprocess.run(['git', '-C', str(mirror), 'rev-parse', 'HEAD'], capture_output=True, text=True)
         if head.returncode: notes.append(f'{s["name"]}：没有本地检出（{mirror}），跳过'); continue
-        commit = head.stdout.strip()[:12]; why = collections.Counter(); conv = collections.Counter(); n = changed = 0; got = set()
+        commit = FROZEN.get(s['name']) or head.stdout.strip()[:12]; why = collections.Counter(); conv = collections.Counter(); n = changed = 0; got = set()
         per = {}   # 程序号 → ([上游相对路径…], [行…])：同一款多份文件（hermit 按引擎 / 构建分份、MacNativeGames 两种路径）合成一份，按行去重、保留先后
         for tid, rel, p, fmt in files(mirror, s, maps):
             keep = rows(p, rlen, why, fmt, conv)
