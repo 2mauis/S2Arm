@@ -5,24 +5,30 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.widget.TextView;
-import java.util.Locale;
 
-/** One lightweight UI refresh per second, independent of the diagnostic panel. */
+/**
+ * One lightweight UI refresh per second, independent of the diagnostic panel.
+ * 一行「NN 帧 · X.X GB」（#528 第 15 项第二片，写法同 iOS / Mac 简版性能浮层，PerfBrief）：帧数每秒算一次，
+ * 内存是 PssSampler 后台每 5 秒读的本进程 PSS，取最近一次的值；浮层关着或游戏在后台时不读。
+ */
 final class FrameRateOverlay extends TextView {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final FrameRateSample sample = new FrameRateSample();
+    private final PssSampler pss = PssSampler.forSelf();
+    private final String format;
     private boolean resumed, enabled;
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             if (!resumed || !enabled) return;
             double fps = sample.sample(NativeBridge.gamePresentCount(), SystemClock.elapsedRealtimeNanos());
-            setText(Double.isNaN(fps) ? "FPS —" : String.format(Locale.ROOT, "FPS %.1f", fps));
+            setText(PerfBrief.line(format, fps, pss.latestKb()));
             handler.postDelayed(this, 1000);
         }
     };
 
     FrameRateOverlay(Context context) {
         super(context);
+        format = context.getString(R.string.fps_overlay_brief);
         setTextColor(0xFFFFFFFF);
         setTextSize(14);
         setTypeface(android.graphics.Typeface.MONOSPACE);
@@ -46,7 +52,8 @@ final class FrameRateOverlay extends TextView {
     private void refresh() {
         handler.removeCallbacks(tick);
         sample.reset();
-        setText("FPS —");
-        if (enabled && resumed) handler.post(tick);
+        setText(PerfBrief.line(format, Double.NaN, -1));
+        if (enabled && resumed) { pss.start(); handler.post(tick); }
+        else pss.stop();
     }
 }
