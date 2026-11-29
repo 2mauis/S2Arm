@@ -55,6 +55,7 @@ int nvn_plat_flag(const char *name, int dflt) {
     return dflt;
 }
 void nvn_plat_safepoint(void) {}
+void rp_ub_fill_fence(uint64_t addr, uint64_t len) { (void)addr; (void)len; }   // 停驻前收尾（replay_quiesce）：本单测不跑异步常量缓冲填充
 static const char *g_unimpl_name;
 uint64_t nvn_unimpl(const char *cls, const char *name, const void *site) { (void)cls; (void)site; g_unimpl_name = name; return 1; }
 
