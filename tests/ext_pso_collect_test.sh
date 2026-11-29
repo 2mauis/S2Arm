@@ -141,5 +141,18 @@ a1 = (seeds5 / '0100FFFF00000001/ext_cur_1128.tsv').read_text().split('\n'); a2 
 ck(o.returncode == 0 and 'commit=9647b57bcdfb ' in a1[0] and a1[2:] == ['S\t000000000000000b_b\t0', ''] and a2[2:] == ['S\t000000000000000c_b\t0', '']
    and (seeds5 / '0100FFFF00000001/ext_cur.tsv').read_text().split('\n')[2:] == ['S\t000000000000000a_b\t0', ''],
    f'㉕ 冻结来源：首行记登记的上游提交、只写当前版没有的行（并集去重）、当前版没有的款照留旧行（{a1[:1]} {a1[2:]} {a2[2:]}）')
-print(f'ext_pso_collect：{25 - fails}/25 通过'); sys.exit(1 if fails else 0)
+# ㉖（11-29 06:23：派生仓同步了上游内容、上游排在前面，派生仓 12 款的行全被上游收过——行没少，照撤、不报红）
+for name in ('up', 'dup'):
+    d = T / 'm' / name
+    for i in range(12):
+        q = d / f'dm/games/0100ABAB000000{i:02d}/pso_manifest.tsv'; q.parent.mkdir(parents=True); q.write_text(f'S\t{i + 100:016x}_b\t0\n')
+    for c in (['init', '-q'], ['add', '-A'], ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'x']): subprocess.run(['git', '-C', str(d)] + c, check=True)
+src6 = T / 'src6.tsv'; seeds6 = T / 'seeds6'
+run6 = lambda: subprocess.run([sys.executable, str(R / 'tools/ext_pso_collect.py'), str(T / 'm'), str(seeds6), '--sources', str(src6)], capture_output=True, text=True)
+src6.write_text('来源\tdup\thttps://e.x/dup\tMIT\tnxnative\n'); run6(); m0 = len(list(seeds6.glob('*/ext_dup.tsv')))
+src6.write_text('来源\tup\thttps://e.x/up\tMIT\tnxnative\n来源\tdup\thttps://e.x/dup\tMIT\tnxnative\n'); o = run6()
+m1, u1 = len(list(seeds6.glob('*/ext_dup.tsv'))), len(list(seeds6.glob('*/ext_up.tsv')))
+ck(m0 == 12 and o.returncode == 0 and m1 == 0 and u1 == 12 and '【红】' not in o.stdout and '撤 12 份，其中 12 份的行已全由前面的来源收' in o.stdout,
+   f'㉖ 派生仓 12 款全被前面来源同键收过：照撤 12、署名归前面来源 12 份、不报红退 0（m0={m0} m1={m1} u1={u1} rc={o.returncode}）')
+print(f'ext_pso_collect：{26 - fails}/26 通过'); sys.exit(1 if fails else 0)
 PY
