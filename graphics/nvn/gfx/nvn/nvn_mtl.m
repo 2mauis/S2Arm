@@ -12692,7 +12692,9 @@ static void *pso_get_vs_ptr(NvProg *pr, NvShader *vs) {   // borrowed: g_pso hol
     // 混合管线（nvn_hybrid.inc）：精确管线后台编着、这一笔用拉取管线先画——比跳过（少画一帧）和当场等都好。拉取基础管线还没建好就照旧往下走（跳过或等）
     if (!g_pso_lmap && !ms_fn && !g_pso_fsfn && !k.fc && vs == pr->sh[0] && vs->has_pull && hybrid_on()) {
         if (!pso_pend_state(&k)) pso_pend_kick(&k, vs, fs);
-        if (pso_pend_state(&k) != 2) { __unsafe_unretained id<MTLRenderPipelineState> h = hybrid_get(&k, vs, fs); if (h) { g_pso_pull = 1; PSO_WHY("drawn with the pulling pipeline while its own compiles"); return (__bridge void *)h; } } }
+        if (pso_pend_state(&k) != 2) { __unsafe_unretained id<MTLRenderPipelineState> h = hybrid_get(&k, vs, fs); if (h) { g_pso_pull = 1; PSO_WHY("drawn with the pulling pipeline while its own compiles"); return (__bridge void *)h; }
+            hy_why_note(g_hy_last); } }
+    else hy_why_note(g_pso_lmap ? HYW_LMAP : ms_fn ? HYW_MSFN : g_pso_fsfn ? HYW_FSFN : k.fc ? HYW_FC : vs != pr->sh[0] ? HYW_NOTVS0 : !vs->has_pull ? HYW_NOPULL : HYW_OFF);   // 首遇没顶上：按原因记（nvn_hybrid.inc hy_why_note）
     if (!g_pso_lmap && !ms_fn && !g_pso_fsfn && first_skip_ok(&k, vs, fs)) { PSO_WHY("compiling in the background (first-use skip)"); return NULL; }   // S2Arm first-use skip: no stand-in, the full pipeline compiles in the background (draw counts it)
     id<MTLRenderPipelineState> ps;
     NSError *e = nil; uint64_t bt = bp_now();

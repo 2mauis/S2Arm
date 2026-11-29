@@ -139,7 +139,10 @@ static int run(int hybrid) {
     memset(&g_pass, 0, sizeof g_pass); g_pass.cfmt[0] = (uint32_t)MTLPixelFormatRGBA32Float; g_pass.samples = 1;
 
     // ① 第一次首遇：基础管线还没有
-    uint64_t kick0 = g_hy_kicked; id ps1 = hybrid ? get_held(pr) : pso_get_(pr, nil); int pull1 = g_pso_pull;
+    uint64_t kick0 = g_hy_kicked, wf0 = g_hy_why[HYW_FIRST], wo0 = g_hy_why[HYW_OFF]; id ps1 = hybrid ? get_held(pr) : pso_get_(pr, nil); int pull1 = g_pso_pull;
+    // 首遇没顶上按原因记账（hy_why_note）：开着混合管线 = 「基础管线还没建、刚踢到后台」+1；DM_PSO_HYBRID=0 = 「混合管线关」+1。期望按规则手写
+    VERIFY(hybrid ? g_hy_why[HYW_FIRST] - wf0 == 1 && g_hy_why[HYW_OFF] == wo0 : g_hy_why[HYW_OFF] - wo0 == 1 && g_hy_why[HYW_FIRST] == wf0,
+           "① 首遇没顶上的原因：基础还没建 +%llu、混合关 +%llu（期望 %s）", (unsigned long long)(g_hy_why[HYW_FIRST] - wf0), (unsigned long long)(g_hy_why[HYW_OFF] - wo0), hybrid ? "1 / 0" : "0 / 1");
     if (hybrid) VERIFY(ps1 && !pull1 && g_hy_kicked - kick0 == 1, "① 第一次首遇：拿到精确管线 %d、g_pso_pull %d（期望 0）、后台踢出基础管线 %llu 条（期望 1）", ps1 != nil, pull1, (unsigned long long)(g_hy_kicked - kick0));
     if (hybrid) REQUIRE(wait_bases(1));
     // ② 同一对、换画布格式：新键

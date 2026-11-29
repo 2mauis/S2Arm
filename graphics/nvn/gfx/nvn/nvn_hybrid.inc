@@ -216,13 +216,29 @@ static dispatch_queue_t hybrid_q(void) {
     dispatch_once(&once, ^{ q = dispatch_queue_create("dm.nvn.hybrid", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0)); });
     return q;
 }
+// 首遇没顶上的原因（pso_get_vs_ptr 收账，hy_why_note）：hybrid_get 给 nil 时写这一项。HYW_* 的前几项是顶上路的前提没满足，后几项是 hybrid_get 自己给的
+enum { HYW_LMAP, HYW_MSFN, HYW_FSFN, HYW_FC, HYW_NOTVS0, HYW_NOPULL, HYW_OFF, HYW_NOCOMP, HYW_NOFIT, HYW_FIRST, HYW_BUILDING, HYW_SPECFAIL, HYW_N };
+static int g_hy_last;   // 提交线程：最近一次 hybrid_get 给 nil 的原因
+// 首遇没顶上（精确管线没好、也没用拉取管线画）按原因计数，2 的幂次打一行：拆账「基础版本顶不上」是哪一类（维护者 11-29：首遇三层处理，拉取管线顶上 → 等 → 跳过）
+static uint64_t g_hy_why[HYW_N], g_hy_why_n;
+static void hy_why_note(int why) {
+    static const char *const nm[HYW_N] = {"merged pass", "MAGSCAN fragment", "substitute fragment", "sampler-reduction variant", "vertex stage not the program's own",
+        "vertex shader has no pulling entry", "hybrid off (OS / Metal 3 / DM_PSO_HYBRID=0)", "no hybrid compiler", "descriptor does not fit (layer output, padding, tessellation, …)",
+        "base not built yet: kicked to the background now", "base still being built", "specialization failed"};
+    if (why < 0 || why >= HYW_N) return;
+    g_hy_why[why]++; uint64_t n = ++g_hy_why_n;
+    if (n & (n - 1)) return;
+    char b[1400]; size_t o = 0;
+    for (int i = 0; i < HYW_N; i++) if (g_hy_why[i]) o += (size_t)snprintf(b + o, o < sizeof b ? sizeof b - o : 0, "%s%s %llu", o ? ", " : "", nm[i], (unsigned long long)g_hy_why[i]);
+    MLOG("hybrid pipelines: %llu first uses not drawn with a pulling pipeline (they waited or were skipped), by reason: %s", (unsigned long long)n, b);
+}
 static __unsafe_unretained id<MTLRenderPipelineState> hybrid_get(const pso_key *k, NvShader *vs, NvShader *fs) {
     __unsafe_unretained id h = hm_get_id(&g_pso_hy, k);
-    if (h) return h == (id)NSNull.null ? nil : h;   // NSNull：特化失败过，这个键不再试
+    if (h) { if (h == (id)NSNull.null) g_hy_last = HYW_SPECFAIL; return h == (id)NSNull.null ? nil : h; }   // NSNull：特化失败过，这个键不再试
     if (@available(macOS 26.0, iOS 26.0, *)) {
-        if (!hybrid_comp()) return nil;
+        if (!hybrid_comp()) { g_hy_last = HYW_NOCOMP; return nil; }
         MTLRenderPipelineDescriptor *d = pso_desc(k, vs, fs, nil, 0);
-        if (!hybrid_fits(d, vs, fs)) return nil;
+        if (!hybrid_fits(d, vs, fs)) { g_hy_last = HYW_NOFIT; return nil; }
         // 基底键认着色器对象（D-92BW）：原先认函数指针，预热后放掉的着色器补回后函数是新对象，旧键不再命中；放掉的旧函数地址还可能被别的新函数占去、撞出错的基底。
         //   着色器对象常驻：同一对着色器 → 同一拉取入口（pull_fn 按 vs 的键与入口名载）与同一片元主入口
         pbase_key bk = pbase_key_of(d, vs, fs);
@@ -237,17 +253,17 @@ static __unsafe_unretained id<MTLRenderPipelineState> hybrid_get(const pso_key *
                 if (!ps) ps = [g_hy_comp newRenderPipelineStateWithDescriptor:bd compilerTaskOptions:nil error:&e];
                 if (ps) { os_unfair_lock_lock(&g_pbase_lock); pb_base_put_locked(&bk, ps); os_unfair_lock_unlock(&g_pbase_lock); g_hy_bases++; }
                 else { uint64_t n = ++g_hy_base_fail; if (n <= 8) MLOG("【红】 hybrid pipelines: pulling base for vertex %s fragment %s failed: %s (that pair's first uses wait)", vs->key, fs->key, e.localizedDescription.UTF8String); } } });
-            g_hy_none++; return nil;
+            g_hy_none++; g_hy_last = HYW_FIRST; return nil;
         }
-        if (base == NSNull.null) { g_hy_none++; return nil; }   // 还在建，或建不出
+        if (base == NSNull.null) { g_hy_none++; g_hy_last = HYW_BUILDING; return nil; }   // 还在建，或建不出
         NSError *e = nil; uint64_t t0 = bp_now();
         id<MTLRenderPipelineState> ps = [g_hy_comp newRenderPipelineStateBySpecializationWithDescriptor:pull_desc4(d, vs, fs, 0) pipeline:base error:&e];
         g_hy_spec_ns += bp_now() - t0;
-        if (!ps) { static int n; if (n++ < 8) MLOG("【红】 hybrid pipelines: specializing the pulling base for vertex %s fragment %s failed: %s", vs->key, fs->key, e.localizedDescription.UTF8String); hm_put_id(&g_pso_hy, k, NSNull.null); return nil; }
+        if (!ps) { static int n; if (n++ < 8) MLOG("【红】 hybrid pipelines: specializing the pulling base for vertex %s fragment %s failed: %s", vs->key, fs->key, e.localizedDescription.UTF8String); hm_put_id(&g_pso_hy, k, NSNull.null); g_hy_last = HYW_SPECFAIL; return nil; }
         uint64_t m = ++g_hy_made; hm_put_id(&g_pso_hy, k, ps);
         if (!(m & (m - 1))) MLOG("hybrid pipelines: %llu made by specializing a pulling base (mean %.2f ms), %llu draws with them; %llu first uses found no base ready (%llu bases built, %llu failed)",
                                  (unsigned long long)m, g_hy_spec_ns / 1e6 / m, (unsigned long long)g_hy_draws, (unsigned long long)g_hy_none, (unsigned long long)g_hy_bases, (unsigned long long)g_hy_base_fail);
         return ps;
     }
-    return nil;
+    g_hy_last = HYW_OFF; return nil;
 }
