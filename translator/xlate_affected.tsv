@@ -6,6 +6,7 @@
 release	0.6.8	a7f9c8b11e6ecc8c
 release	0.6.9	3df54e2d87614291
 release	0.6.10	e6602649572e4e8e
+release	0.6.11	2d7c7840aeaebd07
 step	de2015271873c372	2d7c7840aeaebd07	7	#2294 BranchElimination 遇目标块 Phi 冲突时保留分支（7 款 101449 键新旧各翻一遍，变了 70 键；0400486024DEC000 单键入口只翻出 4116 / 41984 键，其余没比到）
 key	2d7c7840aeaebd07	045e089491ff0827
 key	2d7c7840aeaebd07	0a1e1cf4c63cf215
