@@ -700,16 +700,20 @@ static float rumble_scale(void) {
     return scale;
 }
 static BOOL rumble_off(void) { const char *e = getenv("S2A_RUMBLE"); return e && !strcmp(e, "0"); }
-// 游戏给的原始振幅（换算前、两侧取大）按档计数，近 30 秒有非零提交就记一行，用来看下限 S2A_HP_FLOOR 卡在哪（只在 g_rumble_q 上调）
+// 诊断开关 S2A_RUMBLE_STATS=1：游戏给的原始振幅（换算前、两侧取大）按档计数，近 30 秒有非零提交就记一行，
+//   用来看下限 S2A_HP_FLOOR 卡在哪；缺省不记（只在 g_rumble_q 上调）
 static void rumble_stats(float raw) {
-    static const float edges[] = {0.004f, 0.01f, 0.02f, 0.05f, 0.1f};
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("S2A_RUMBLE_STATS"); on = e && !strcmp(e, "1"); }
+    if (!on) return;
+    static const float edges[] = {0.004f, 0.01f, 0.02f, 0.04f, 0.1f};
     static uint64_t since; static unsigned bins[6]; static float peak;
     uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     if (!since) since = now;
     if (raw > 0) { int b = 0; while (b < 5 && raw >= edges[b]) b++; bins[b]++; peak = fmaxf(peak, raw); }
     if (now - since < 30ull * NSEC_PER_SEC) return;
     if (peak > 0)
-        fprintf(stderr, "手柄震动统计：近 %.0f 秒游戏振幅 <0.004 %u 次、<0.01 %u 次、<0.02 %u 次、<0.05 %u 次、<0.1 %u 次、≥0.1 %u 次（<%.3f 不播），最大 %.4f\n",
+        fprintf(stderr, "手柄震动统计：近 %.0f 秒游戏振幅 <0.004 %u 次、<0.01 %u 次、<0.02 %u 次、<0.04 %u 次、<0.1 %u 次、≥0.1 %u 次（≤%.3f 不播、到 2 倍渐强），最大 %.4f\n",
                 (now - since) / 1e9, bins[0], bins[1], bins[2], bins[3], bins[4], bins[5], S2A_HP_FLOOR, peak);
     since = now; memset(bins, 0, sizeof bins); peak = 0;
 }
