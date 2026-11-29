@@ -11,6 +11,9 @@ case "$(uname -s)/$(uname -m)" in
   *) echo "apple_audio_lifecycle：Apple 音频后端要 macOS，本机 $(uname -s) 没跑（环境未就绪）"; exit 75 ;;
 esac
 P=$H/services/AppleAudio.Lifecycle.Tests/AppleAudio.Lifecycle.Tests.csproj
-o=$(MSBUILDDISABLENODEREUSE=1 timeout 600 "$DN" publish "$P" -c Release -r $RID --artifacts-path "$T/a" -o "$T/pub" 2>&1 < /dev/null) && o=$(timeout 60 "$T/pub/Ryujinx.Audio.Backends.Apple" 2>&1 < /dev/null); r=$?
+# 拉取输出的原生回调（runtime/src/aout_pull.c，宿主里静态链）：产物按名 s2a_native 运行期找，编成动态库放在产物旁（同 services/test.sh）
+o=$(MSBUILDDISABLENODEREUSE=1 timeout 600 "$DN" publish "$P" -c Release -r $RID --artifacts-path "$T/a" -o "$T/pub" 2>&1 < /dev/null) \
+  && o=$(${CC:-clang} -dynamiclib -O2 -Wall -o "$T/pub/libs2a_native.dylib" "$H/runtime/src/aout_pull.c" 2>&1) \
+  && o=$(timeout 60 "$T/pub/Ryujinx.Audio.Backends.Apple" 2>&1 < /dev/null); r=$?
 if [ $r = 0 ]; then echo "通 ${P#$H/}（NativeAOT）：$(tail -1 <<< "$o" | cut -c1-120)"; echo "apple_audio_lifecycle 单测全过"; exit 0; fi
 echo "不通 ${P#$H/}（NativeAOT，rc=${r}）：$(tail -3 <<< "$o" | tr '\n' ' ' | cut -c1-300)"; echo "apple_audio_lifecycle 单测有不通"; exit 1
