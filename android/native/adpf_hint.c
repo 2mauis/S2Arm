@@ -5,9 +5,10 @@
 // or, in synchronous mode, the submit caller) may differ from the presenter.
 // 补齐（参照 nx2android perf_android.c、BananaNative vka_perf.c、BOTWRecompAndroid，均 MIT）：多线程入会（API 34 setThreads）、
 // 带 GPU 时长上报（API 35 reportActualWorkDuration2）、负载上升信号（API 36 notifyWorkloadIncrease）、图形管线会话
-// （API 36 ASessionCreationConfig_setGraphicsPipeline）。符号全部运行时查，缺哪个就退回现状那一步，不报错不拦。
+// （API 36 ASessionCreationConfig_setGraphicsPipeline）。符号全部运行时查，缺哪个就用对应的旧接口。
 #include "adpf_hint.h"
 #include "system_tuning.h"
+#include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdatomic.h>
@@ -28,7 +29,6 @@
 enum { ADPF_MAX_THREADS = 5, ADPF_MAX_PINNED = 4, ADPF_SCAN_FRAMES = 300, ADPF_MAX_TASKS = 512 };
 // 运行时探到的可选能力（backend_caps）：缺哪一位就走那一步的旧行为
 enum { CAP_THREADS = 1, CAP_REPORT2 = 2, CAP_INCREASE = 4, CAP_PIPELINE = 8 };
-typedef void *(*create_fn)(const int32_t *, size_t, int64_t, int *);
 typedef int (*duration_fn)(void *, int64_t);
 typedef void (*close_fn)(void *);
 typedef int (*threads_fn)(void *, const int32_t *, size_t);
@@ -37,7 +37,8 @@ typedef int (*increase_fn)(void *, int, int);
 #ifdef S2A_ADPF_TEST
 extern uint64_t s2a_adpf_test_now(void);
 extern int32_t s2a_adpf_test_tid(void);
-extern void *s2a_adpf_test_create(const int32_t *, size_t, int64_t, int *);
+extern void *s2a_adpf_test_create(const int32_t *, size_t, int64_t);
+extern int s2a_adpf_test_create_pipeline(const int32_t *, size_t, int64_t, void **);
 extern int s2a_adpf_test_update(void *, int64_t);
 extern int s2a_adpf_test_report(void *, int64_t);
 extern void s2a_adpf_test_close(void *);
@@ -51,7 +52,8 @@ extern void s2a_adpf_test_log(const char *, ...) __attribute__((format(printf, 1
 #define ADPF_LOG(...) s2a_adpf_test_log(__VA_ARGS__)
 static uint64_t monotonic_ns(void) { return s2a_adpf_test_now(); }
 static int32_t current_tid(void) { return s2a_adpf_test_tid(); }
-static create_fn backend_create = s2a_adpf_test_create;
+#define backend_create_plain s2a_adpf_test_create
+#define backend_create_pipeline s2a_adpf_test_create_pipeline
 static duration_fn backend_update = s2a_adpf_test_update, backend_report = s2a_adpf_test_report;
 static close_fn backend_close = s2a_adpf_test_close;
 static threads_fn backend_set_threads = s2a_adpf_test_set_threads;
@@ -109,24 +111,21 @@ static int32_t current_tid(void) {
     return (int32_t)syscall(SYS_gettid);
 #endif
 }
-// API 36 先建「图形管线」会话（平台把上报的 GPU 时长也当 GPU 调频输入，参照 BananaNative vka_perf.c），被拒就建普通会话
-static void *backend_create_real(const int32_t *tids, size_t n, int64_t target, int *pipeline) {
+static void *backend_create_plain(const int32_t *tids, size_t n, int64_t target) {
     struct APerformanceHintManager *manager = get_manager();
-    *pipeline = 0;
-    if (!manager) return NULL;
-    if (caps & CAP_PIPELINE) {
-        struct ASessionCreationConfig *c = cfg_create();
-        if (c) {
-            struct APerformanceHintSession *s = NULL;
-            cfg_tids(c, tids, n); cfg_target(c, target); cfg_pipeline(c, 1);
-            const int r = create_with_cfg(manager, c, &s);
-            cfg_release(c);
-            if (!r && s) { *pipeline = 1; return s; }
-            static int logged;
-            if (logged++ < 2) ADPF_LOG("[s2a-adpf] graphics pipeline session refused (%d); plain session", r);
-        }
-    }
-    return create_session(manager, tids, n, target);
+    return manager ? create_session(manager, tids, n, target) : NULL;
+}
+static int backend_create_pipeline(const int32_t *tids, size_t n, int64_t target, void **out) {
+    struct APerformanceHintManager *manager = get_manager();
+    if (!manager) return ENODEV;
+    struct ASessionCreationConfig *c = cfg_create();
+    if (!c) return ENOMEM;
+    struct APerformanceHintSession *s = NULL;
+    cfg_tids(c, tids, n); cfg_target(c, target); cfg_pipeline(c, 1);
+    const int r = create_with_cfg(manager, c, &s);
+    cfg_release(c);
+    *out = s;
+    return r;
 }
 static int backend_update_real(void *s, int64_t ns) { return update_session(s, ns); }
 static int backend_report_real(void *s, int64_t ns) { return report_session(s, ns); }
@@ -140,7 +139,6 @@ static int backend_report2_real(void *s, int64_t start, int64_t total, int64_t c
 // 停局：释放复用的 AWorkDuration（mu 里调）
 static void backend_release(void) { if (work_duration && wd_release) wd_release(work_duration); work_duration = NULL; }
 static int backend_increase_real(void *s, int cpu, int gpu) { return increase_session(s, cpu != 0, gpu != 0, "s2a frame over period"); }
-static create_fn backend_create = backend_create_real;
 static duration_fn backend_update = backend_update_real, backend_report = backend_report_real;
 static close_fn backend_close = backend_close_real;
 static threads_fn backend_set_threads = backend_set_threads_real;
@@ -228,6 +226,22 @@ static int backend_init(void) {
     return api_supported;
 }
 #endif
+static void *backend_create(int cap, const int32_t *tids, size_t n, int64_t target, int *pipeline) {
+    *pipeline = 0;
+    if (!(cap & CAP_PIPELINE)) return backend_create_plain(tids, n, target);
+
+    void *s = NULL;
+    const int r = backend_create_pipeline(tids, n, target, &s);
+    if (!r && s) { *pipeline = 1; return s; }
+    if (s) backend_close(s);
+    // 图形会话建不成时跳过 ADPF：普通会话接管图形负载曾伴随 GPU 降频。
+    static int logged;
+    if (logged < 2) {
+        logged++;
+        ADPF_LOG("[s2a-adpf] graphics pipeline session refused (%d); ADPF skipped", r ? r : EIO);
+    }
+    return NULL;
+}
 // ---- 纯函数 ----
 int64_t s2a_adpf_target_ns(int64_t frame_period_ns) {
     // 目标收紧到当前周期的 3/4（参照 BOTWRecompAndroid）：给满整个周期时，21 ms 的帧在 33 ms 目标下显得宽裕，调度器把频率压到
@@ -448,7 +462,7 @@ void s2a_adpf_frame_end(int64_t target_ns, uint64_t seq) {
         int32_t list[ADPF_MAX_THREADS];
         const int n = build_members_locked(tid, list);
         int pipeline = 0;
-        session = backend_create(list, (size_t)n, adpf_target, &pipeline);
+        session = backend_create(cap, list, (size_t)n, adpf_target, &pipeline);
         if (!session) { fail_locked(now); pthread_mutex_unlock(&mu); return; }
         session_tid = tid; session_target = adpf_target;
         memcpy(members, list, sizeof list[0] * (size_t)n); nmembers = n;
