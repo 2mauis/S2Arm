@@ -3355,8 +3355,19 @@ static VkPipelineStageFlags pd_prefrag_stages(void) {
     return st;
 }
 static uint64_t g_pd_bars[3];   // 读数：开通道前补 / 通道里重开补 / 该补却重开不了（不该有）
-static void pd_vertex_barrier(struct nvn_gpu_cmd_s *c) {
-    mem_barrier(c, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT, pd_prefrag_stages(), VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+// 屏障的源阶段按待可见写的种类收窄：只罩 pd 负责的写。源写成 ALL_COMMANDS 会顺带罩住回放派发的计算写（那类由回放核心按范围发布、pd 不记），
+//   回放核心漏发时就被兜住、抓不到，有跟踪时还多一道重复屏障（11-29 lavapipe compute-resource 图像两档）。段首 / 查不到的命令缓冲是全部待可见：ALL_COMMANDS。
+static VkPipelineStageFlags pd_src_stages(uint32_t pend) {
+    if ((pend & PD_ALL) == PD_ALL) return VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    VkPipelineStageFlags st = 0;
+    if (pend & NVK_PD_W_XFER) st |= VK_PIPELINE_STAGE_TRANSFER_BIT;
+    if (pend & NVK_PD_W_COMPUTE) st |= VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;   // 后端内部派发（BC / ASTC 解码、D24 回读、解排、冷路径守卫）
+    if (pend & NVK_PD_W_GSTORE) st |= VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT;      // 图形着色器存储写、变换反馈
+    if (pend & NVK_PD_W_ATTACH) st |= VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    return st ? st : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+}
+static void pd_vertex_barrier(struct nvn_gpu_cmd_s *c, uint32_t pend) {
+    mem_barrier(c, pd_src_stages(pend), VK_ACCESS_MEMORY_WRITE_BIT, pd_prefrag_stages(), VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
     pd_clear(c->cb);
 }
 // 开通道前（通道外）：还没对顶点阶段可见的写里有传输 / 计算 / 图形存储写——顶点输入、间接参数、顶点读的缓冲都可能是它们写的——就在这里补；
@@ -3366,7 +3377,7 @@ static void pd_pass_begin(struct nvn_gpu_cmd_s *c, int occlusion) {
     uint32_t pend = pd_get(c->cb);
     if (c->pd_reopen_bar || (pend & ~(uint32_t)NVK_PD_W_ATTACH) || (pend && occlusion)) {
         if (c->pd_reopen_bar) __atomic_fetch_add(&g_pd_bars[1], 1, __ATOMIC_RELAXED); else __atomic_fetch_add(&g_pd_bars[0], 1, __ATOMIC_RELAXED);
-        pd_vertex_barrier(c); pend = 0; c->pd_reopen_bar = 0;
+        pd_vertex_barrier(c, c->pd_reopen_bar ? (pend | NVK_PD_W_ATTACH) : pend); pend = 0; c->pd_reopen_bar = 0;
     }
     c->pd_begin = pend;
 }
