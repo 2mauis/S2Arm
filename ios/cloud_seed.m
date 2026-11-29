@@ -3,8 +3,10 @@
 //   导入这一款 / 开局时，按程序号取下载站 g/<程序号>.json.gz（同 pack/jobs/patches.py 的统一包），收其中 kind = pso 的条目（每条核 sha256），
 //   原样拼成 <各款文档>/wire/<程序号>/pso_cloud.tsv（与本机清单 pso_user.tsv 同目录、同行格式），宿主预热时作第二张清单读
 //   （graphics/nvn/gfx/nvn/nvn_mtl.m warm_paths；别的版本的键、旧结构的行由 warm_parse 按本包库滤掉，第 1 代键经 key_alias.tsv 换代）。
-//   云端这款没有种子（包不存在 / 没有 pso 条目）：写一张只有表头的表记下「问过了」，开局不再每次去问；导入时总是重取（新导入的包可能换了版本）。
-//   联网失败 / 内容核不过：什么都不写（已有的表留着），只记日志，开局照常。不在后台批量取：只取导入的、点开的这一款。
+//   云端这款没有种子（包不存在 / 没有 pso 条目）：写一张只有表头的表。导入时总是整包重取（新导入的包可能换了版本）。
+//   开局 / 游戏库出现（force 0）本机已有表也要问一次（D-HA7S：下载站删掉的坏管线行原先永远到不了已有表的手机）：表里记着上次的 ETag
+//   （第二行「# etag: …」），带 If-None-Match 问，没变（304）什么都不做；变了才收新包、内容与本机不同才改写并交给直连层另起一批预热。
+//   联网失败 / 内容核不过：什么都不写（已有的表留着），只记日志，开局照常、不等它。
 #import <Foundation/Foundation.h>
 #include <CommonCrypto/CommonDigest.h>
 #include <zlib.h>
@@ -44,6 +46,22 @@ static NSData *gunzip(NSData *gz) {
     out.length = n; return out;
 }
 
+// 表里记的 ETag：第二行「# etag: <原样>」（s2a_cloud_seed_with_etag 写）。没有 = nil
+NSString *s2a_cloud_seed_etag(NSData *tsv) {
+    NSString *t = tsv ? [[NSString alloc] initWithData:[tsv subdataWithRange:NSMakeRange(0, MIN(tsv.length, (NSUInteger)4096))] encoding:NSUTF8StringEncoding] : nil;
+    NSArray<NSString *> *ls = [t componentsSeparatedByString:@"\n"];
+    if (ls.count < 3 || ![ls[1] hasPrefix:@"# etag: "]) return nil;
+    NSString *e = [ls[1] substringFromIndex:8]; return e.length ? e : nil;
+}
+// 表头第一行之后插入「# etag: <原样>」（etag 空 = 原样返回）。ETag 里不该有换行：有就不记（下次整包重取）
+NSData *s2a_cloud_seed_with_etag(NSData *tsv, NSString *etag) {
+    if (!tsv || !etag.length || [etag rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound) return tsv;
+    const char *b = tsv.bytes; const char *nl = memchr(b, '\n', tsv.length); if (!nl) return tsv;
+    NSMutableData *o = [NSMutableData dataWithBytes:b length:(NSUInteger)(nl - b + 1)];
+    [o appendData:[[NSString stringWithFormat:@"# etag: %@\n", etag] dataUsingEncoding:NSUTF8StringEncoding]];
+    [o appendBytes:nl + 1 length:tsv.length - (NSUInteger)(nl - b + 1)]; return o;
+}
+
 int s2a_cloud_seed_build(NSData *gz, const char *gid, NSData **out, int *items) {
     *out = nil; *items = 0;
     NSData *raw = gunzip(gz); if (!raw) return -1;
@@ -77,29 +95,38 @@ void s2a_cloud_seed_fetch(const char *docs, const char *gid, int force) {
     NSString *g = @(gid).uppercaseString, *path = seed_path(docs, g);
     BOOL dir = NO;   // 只给多款容器里的款（<Documents>/games/<程序号> 在）：单款 App 由电脑出包，种子已随包，宿主也不读这个位置
     if (![NSFileManager.defaultManager fileExistsAtPath:[NSString stringWithFormat:@"%s/games/%@", docs, g] isDirectory:&dir] || !dir) return;
-    if (!force && [NSFileManager.defaultManager fileExistsAtPath:path]) return;
+    NSData *have = [NSData dataWithContentsOfFile:path];   // 本机已有的表（没有 = nil）
+    NSString *etag = force ? nil : s2a_cloud_seed_etag(have);
     const char *b = getenv("S2A_PATCH_BASE");   // 同 pack/jobs/patches.py：换来源（单测指本地目录 file://）
     NSString *base = b && *b ? @(b) : kBase;
     NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"%@/g/%@.json.gz", base, g]];
     if (!url) return;
     NSURLSessionConfiguration *cfg = NSURLSessionConfiguration.ephemeralSessionConfiguration;
     cfg.timeoutIntervalForRequest = 10; cfg.timeoutIntervalForResource = 30;
+    cfg.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;   // 比对只认下载站：不用本机 HTTP 缓存
     NSURLSession *s = [NSURLSession sessionWithConfiguration:cfg];
+    NSMutableURLRequest *rq = [NSMutableURLRequest requestWithURL:url];
+    if (etag) [rq setValue:etag forHTTPHeaderField:@"If-None-Match"];
     NSString *gs = g;
-    [[s dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *resp, NSError *e) {
-        NSInteger st = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : (data ? 200 : 0);
-        if (st == 404) {   // 下载站没有这款的包 = 云端没有种子
+    [[s dataTaskWithRequest:rq completionHandler:^(NSData *data, NSURLResponse *resp, NSError *e) {
+        NSHTTPURLResponse *hr = [resp isKindOfClass:NSHTTPURLResponse.class] ? (NSHTTPURLResponse *)resp : nil;
+        NSInteger st = hr ? hr.statusCode : (data ? 200 : 0);
+        if (st == 304) { LOG("云端管线种子：%s 下载站没变（ETag 同本机），不重取", gs.UTF8String); return; }
+        if (st == 404) {   // 下载站没有这款的包 = 云端没有种子（原先有、后来撤掉的，本机那张也换成空表）
             NSData *none = [[NSString stringWithFormat:@"# Cloud pipeline seed for %@: the download site has none\n", gs] dataUsingEncoding:NSUTF8StringEncoding];
+            if ([have isEqual:none]) return;
             BOOL ok = write_atomic(path, none);
-            LOG("云端管线种子：%s 下载站没有（HTTP %ld）%s", gs.UTF8String, (long)st, ok ? "，记下不再每局去问" : "；【红】记录写不进");
+            LOG("云端管线种子：%s 下载站没有（HTTP %ld）%s", gs.UTF8String, (long)st, ok ? "，记下空表" : "；【红】记录写不进");
             return;
         }
         if (e || st != 200 || !data) { LOG("云端管线种子：%s 没取到（%s），开局照常，首遇的管线现编", gs.UTF8String, e ? e.localizedDescription.UTF8String : [NSString stringWithFormat:@"HTTP %ld", (long)st].UTF8String); return; }
         if (data.length > kMaxBytes) { LOG("【黄】云端管线种子：%s 的包 %lu 字节超过上限，不收", gs.UTF8String, (unsigned long)data.length); return; }
         NSData *tsv = nil; int n = 0;
         if (s2a_cloud_seed_build(data, gs.UTF8String, &tsv, &n)) { LOG("【黄】云端管线种子：%s 的包解不开，不收", gs.UTF8String); return; }
+        tsv = s2a_cloud_seed_with_etag(tsv, [hr valueForHTTPHeaderField:@"ETag"]);
+        if ([have isEqual:tsv]) { LOG("云端管线种子：%s 内容同本机，不改写", gs.UTF8String); return; }
         BOOL ok = write_atomic(path, tsv);
-        LOG("云端管线种子：%s 收 %d 条（%lu 字节）%s %s", gs.UTF8String, n, (unsigned long)tsv.length, ok ? "→" : "【红】写不进", path.UTF8String);
+        LOG("云端管线种子：%s 收 %d 条（%lu 字节）%s %s%s", gs.UTF8String, n, (unsigned long)tsv.length, ok ? "→" : "【红】写不进", path.UTF8String, have ? "（替换本机旧表：下载站有更新）" : "");
         // 本局已在跑时种子才到（首装：起局后十几秒）：交给直连层另起一批后台预热（graphics/nvn nvn_mtl.m s2a_warm_cloud_arrived；没链直连层 / 本局没起 = 不做，下次起局清单自然带上）
         if (ok) { void (*arrived)(const char *) = (void (*)(const char *))dlsym(RTLD_DEFAULT, "s2a_warm_cloud_arrived"); if (arrived) arrived(path.fileSystemRepresentation); }
     }] resume];
