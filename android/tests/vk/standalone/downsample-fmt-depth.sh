@@ -29,7 +29,7 @@ src=(
 )
 cc -D_DEFAULT_SOURCE -D_POSIX_C_SOURCE=200809L -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter \
     -ffunction-sections -fdata-sections -DS2A_ANDROID_VK_BACKEND_NVN_VK=1 \
-    "${inc[@]}" "${src[@]/#/$repo/}" -Wl,--gc-sections -lvulkan -lpthread -lm -o "$out/test"
+    "${inc[@]}" "${src[@]/#/$repo/}" -Wl,--wrap=vkCreateImageView -Wl,--gc-sections -lvulkan -lpthread -lm -o "$out/test"
 
 export VK_DRIVER_FILES="$S2A_LAVAPIPE_ICD" VK_LAYER_PATH="$S2A_VK_LAYER_DIR"
 export VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
@@ -44,6 +44,33 @@ rc=0
 timeout 120 "$out/test" "$out" > "$log" 2>&1 || rc=$?
 cat "$log"
 [ "$rc" = 0 ] && no_validation_errors "$log" && grep -qx 'downsample-fmt-depth: failures=0' "$log" || exit 1
+
+packed_pixels_ok() {
+    for name in RGBA4 RGB5 RGB5A1 RGB565 A1BGR5 native-BGRA8; do
+        grep -qx "PACKED16 $name inside=4/4 outside=32/32" "$1" || return 1
+    done
+    for name in nearest-mirror linear; do
+        grep -qx "PACKED16 $name inside=16/16 outside=20/20" "$1" || return 1
+    done
+}
+packed_pixels_ok "$log"
+dq="$out/packed16-dq.log"
+S2A_TEST_NVK_DQ=1 timeout 120 "$out/test" "$out" --packed16-only > "$dq" 2>&1 || { cat "$dq"; exit 1; }
+no_validation_errors "$dq" && packed_pixels_ok "$dq" || { cat "$dq"; exit 1; }
+
+packed_neg="$out/packed16-wrong-channels.log"
+rc=0
+timeout 120 "$out/test" "$out" --negative-packed16 > "$packed_neg" 2>&1 || rc=$?
+if [ "$rc" != 1 ] || ! no_validation_errors "$packed_neg" ||
+   ! grep -qx 'downsample-fmt-depth: failures=7' "$packed_neg" ||
+   ! grep -qx 'PACKED16 native-BGRA8 inside=4/4 outside=32/32' "$packed_neg" ||
+   [ "$(grep -c 'packed16 .* pixels: inside bad=[1-9][0-9]* outside bad=0$' "$packed_neg")" != 7 ]; then
+    cat "$packed_neg"; exit 1
+fi
+echo '【负对照开始】'
+grep 'packed16 .* pixels:' "$packed_neg"
+echo '【负对照结束】'
+echo '【绿】打包源换格式：两档各 8 例、288 像素全对，错通道负控 7 红、原生 blit 绿，Vulkan 校验 0 条'
 
 neg="$out/negative.log"
 rc=0
