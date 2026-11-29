@@ -16,7 +16,10 @@
 规则文件（runtime/fix/match/<程序号>.tsv、runtime/fps/match/<程序号>.tsv）：
   group <组名>                         组内的函数要么全部恰好命中一个、全部核过原字，要么整组不打
   checked <bid16> [<bid16> …]          这一组在哪些构建号上人核过（缺陷修补类只在这些构建号上打；帧率 / 步长类命中即打）
+  source <来源> [<提交>]               这一组来自社区实测（目前只有 nxnative，tools/nxn_rules.py 生成）：缺陷修补也在「指纹唯一命中 + 原字逐字全对 + 一组全有全无」
+                                       时就打，日志标「社区实测」（维护者 11-29 定）；没有 source 的是我方规则，仍按 checked
   match <规则名> <模块> <函数大小> <指纹> 定位一个函数；后面的 c 行属于它
+                                       指纹写 nxn:<sha256> 时按 nxnative 的口径算（pack/nxn_match.py，要 capstone；本机没有 → 整组不适用）
   c <模块> +<相对偏移> <种类> <原字> …   同精确表 c 行，偏移相对函数起点；跳板体里 bl:@<规则名>+<相对偏移> 换算成模块偏移
   end                                  组结束
   when fix <组名>                      （只帧率表）文件里的非 c 行（build / present / speed / slot …）只在这一修补组打上时随包
@@ -262,6 +265,9 @@ def parse(text):
         elif k == 'end':
             if not cur: raise MatchError(f'第 {n} 行：end 前没有 group')
             groups.append(cur); cur = rule = None
+        elif k == 'source':
+            if not cur or len(body) < 2: raise MatchError(f'第 {n} 行：source 要在组里，写 source <来源> [<提交>]')
+            cur['source'] = ' '.join(body[1:])
         elif k == 'checked':
             if not cur: raise MatchError(f'第 {n} 行：checked 要在组里')
             cur['checked'] |= {b.lower()[:16] for b in body[1:]}
@@ -281,10 +287,27 @@ def parse(text):
         elif k == 'build':
             continue
         else:
-            if cur: raise MatchError(f'第 {n} 行：组里只认 checked / match / c / end')
+            if cur: raise MatchError(f'第 {n} 行：组里只认 source / checked / match / c / end')
             carry.append(line.rstrip())
     if cur: raise MatchError('文件末尾组没有 end')
     return dict(groups=groups, carry=carry, when=when)
+
+
+def find_any(img, size, prints):
+    """按指纹找函数：nxn:<sha256> 用 nxnative 口径（pack/nxn_match.py），其余用我方口径；→ 起点列表，nxnative 口径算不了（没有 capstone）→ None"""
+    own = {p for p in prints if not p.startswith('nxn:')}
+    nx = {p[4:] for p in prints if p.startswith('nxn:')}
+    hits = set(img.find(size, own)) if own else set()
+    if nx:
+        if getattr(img, '_nxn', None) is None:
+            import nxn_match
+            try:
+                img._nxn = nxn_match.NxnPrints(img)
+            except nxn_match.NxnUnavailable:
+                img._nxn = False
+        if img._nxn is False: return None
+        hits |= set(img._nxn.find(size, nx))
+    return sorted(hits)
 
 
 def expand(text, img, bid16, kind, fix_applied=()):
@@ -294,7 +317,9 @@ def expand(text, img, bid16, kind, fix_applied=()):
     for g in spec['groups']:
         where, ok = {}, True
         for r in g['rules']:
-            hits = img.find(r['size'], r['prints']) if r['module'] == 'main' else []
+            hits = find_any(img, r['size'], r['prints']) if r['module'] == 'main' else []
+            if hits is None:
+                ok = False; log.append(f'【黄】fn_match {g["name"]}/{r["name"]}：本机没有 capstone，算不了 nxnative 口径的指纹，整组不适用'); break
             if len(hits) != 1:
                 ok = False
                 log.append(f'【红】fn_match {g["name"]}/{r["name"]}：本版有 {len(hits)} 个函数指纹相同，不唯一、整组不打' if hits
@@ -322,11 +347,12 @@ def expand(text, img, bid16, kind, fix_applied=()):
                 out.append('\t'.join(fields) + (f'\t# {reason}' if reason else ''))
             if not ok: break
         if not ok: continue
-        if kind == 'fix' and bid16 not in g['checked']:
+        if kind == 'fix' and not g.get('source') and bid16 not in g['checked']:
             log.append(f'【黄】fn_match {g["name"]}：指纹在本版（{bid16}）命中，但这一版没核过；缺陷修补只报不打（人核后把 {bid16} 加进 checked）')
             continue
         lines += out; applied.append(g['name'])
-        log.append(f'fn_match {g["name"]}：命中 {", ".join(f"{n}@{s:#x}" for n, s in where.items())}，打 {len(out)} 处')
+        log.append(f'fn_match {g["name"]}：命中 {", ".join(f"{n}@{s:#x}" for n, s in where.items())}，打 {len(out)} 处'
+                   + (f'（社区实测：{g["source"]}；指纹唯一命中、原字逐字全对）' if g.get('source') else ''))
     carry = spec['carry']
     if spec['when'] is not None:
         if spec['when'] not in fix_applied:

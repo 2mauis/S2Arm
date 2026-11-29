@@ -138,6 +138,45 @@ class FnMatch(unittest.TestCase):
         self.assertEqual(applied, ['g'])
         self.assertNotIn('build ', out)
 
+    def test_source_group_applies_on_unchecked_build(self):
+        # 社区实测组（source）：缺陷修补也在「唯一命中 + 原字全对」时就打，日志标社区实测；同一组去掉 source 仍只报不打
+        text = self.rule(self.i1, 'f_uniq', [f'c main +0x4 word {NOP:08x} 52800062']).replace('checked', 'source nxnative abc123\nchecked')
+        out, applied, log = fm.expand(text, self.i2, B2, 'fix')
+        self.assertEqual(applied, ['g'])
+        self.assertIn(f'c\tmain\t{self.a2["f_uniq"] + 4:#x}\tword\t{NOP:08x}\t52800062', out)
+        self.assertTrue(any('社区实测' in l and 'nxnative abc123' in l for l in log))
+        out2, applied2, log2 = fm.expand(text.replace('source nxnative abc123\n', ''), self.i2, B2, 'fix')
+        self.assertIsNone(out2); self.assertTrue(any('没核过' in l for l in log2))
+
+    def test_source_group_original_word_mismatch_not_applied(self):
+        text = self.rule(self.i1, 'f_uniq', ['c main +0x4 word 12345678 52800062']).replace('checked', 'source nxnative abc123\nchecked')
+        out, applied, log = fm.expand(text, self.i2, B2, 'fix')
+        self.assertIsNone(out); self.assertEqual(applied, [])
+        self.assertTrue(any('原字' in l and '【红】' in l for l in log))
+
+    def test_nxn_print_dispatch(self):
+        # nxn:<指纹> 走 nxnative 口径（pack/nxn_match.py）：有 capstone 时唯一命中照打；没有 capstone 时整组不适用（黄），不猜
+        #   指纹算法本身的正确性另有真原件证据（一款主程序上复算对方记录的 6 个指纹全部一致），这里核接线
+        try:
+            import capstone  # noqa: F401
+            have = True
+        except ImportError:
+            have = False
+        if have:
+            import nxn_match
+            fp = nxn_match.NxnPrints(self.i1).fingerprint(self.a1['f_uniq'])
+            self.assertNotEqual(fp, self.i1.fingerprint(self.a1['f_uniq']))   # 两种口径不同
+        else:
+            fp = '0' * 64
+        text = '\n'.join(['group g', 'source nxnative abc123', f'match f_uniq main {self.i1.functions[self.a1["f_uniq"]]:#x} nxn:{fp}',
+                           f'c main +0x4 word {NOP:08x} 52800062', 'end']) + '\n'
+        out, applied, log = fm.expand(text, self.i2, B2, 'fix')
+        if have:
+            self.assertEqual(applied, ['g'])
+            self.assertIn(f'{self.a2["f_uniq"] + 4:#x}', out)
+        else:
+            self.assertIsNone(out); self.assertTrue(any('capstone' in l and '【黄】' in l for l in log))
+
     def test_bl_token_relocated(self):
         five = self.a1['f_five']
         body = f'c main +0xc veneer {RET:08x} 52800000 bl:@f_five+0x0'   # f_uniq 的第 4 条（ret）
