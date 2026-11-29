@@ -1,6 +1,7 @@
 // 云端管线种子（ios/cloud_seed.m）单测：统一包 g/<号>.json.gz → pso_cloud.tsv。下载站换成本地目录（S2A_PATCH_BASE=file://…），不联网。
 //   ① 只收 kind = pso 且 sha256 对得上的条目，原样拼接（缺行尾补换行），金手指等别类不收 ② 取到写进 <docs>/games/<号>/wire/<号>/pso_cloud.tsv
 //   ③ 表已在、开局（force 0）也比对：内容变了换掉、相同不改写；导入（force 1）重取 ④ 不是多款容器里的款（games/<号> 不在）不取 ⑤ 解不开的包不写
+//   ⑥ ETag 行写入与读回 ⑦ 压缩后 5 MB 的包照收
 #import <Foundation/Foundation.h>
 #include <CommonCrypto/CommonDigest.h>
 #include <zlib.h>
@@ -83,6 +84,19 @@ int main(void) { @autoreleasepool {
     CHECK([[[NSString alloc] initWithData:we encoding:NSUTF8StringEncoding] isEqual:[NSString stringWithFormat:@"%@# etag: \"abc-1\"\n%@%@\n", head, a, b]]);
     CHECK([s2a_cloud_seed_etag(we) isEqual:@"\"abc-1\""] && !s2a_cloud_seed_etag(wd) && !s2a_cloud_seed_etag(nil));
     CHECK([s2a_cloud_seed_with_etag(wd, nil) isEqual:wd] && [s2a_cloud_seed_with_etag(wd, @"") isEqual:wd] && [s2a_cloud_seed_with_etag(wd, @"x\ny") isEqual:wd]);
+
+    // ⑦ 压缩后 5 MB 的包照收（原先上限 4 MB，11-29 0400486024DEC000 5.1 MB 整包被拒）：一条 5 MB 的随机内容条目（几乎不可压缩）+ 好的 a，收 2 条、表里有 a
+    NSMutableData *rnd = [NSMutableData dataWithLength:5u << 20]; arc4random_buf(rnd.mutableBytes, rnd.length);
+    NSString *rs = [rnd base64EncodedStringWithOptions:0];   // 当作一条种子的文本内容（只核 sha256 与拼接，不核行格式）
+    NSData *big = gz([NSJSONSerialization dataWithJSONObject:@{@"schema": @2, @"items": @[item(@"pso", a, YES), item(@"pso", rs, YES)]} options:0 error:nil]);
+    CHECK(big.length > (5u << 20));
+    CHECK([big writeToFile:[NSString stringWithFormat:@"%@/g/%@.json.gz", site, G] atomically:YES]);
+    s2a_cloud_seed_fetch(docs.UTF8String, G.UTF8String, 1);
+    NSString *bs = wait_file(seed, want);
+    CHECK(bs && [bs hasPrefix:[head stringByAppendingString:a]] && bs.length > (5u << 20));
+    CHECK([pack writeToFile:[NSString stringWithFormat:@"%@/g/%@.json.gz", site, G] atomically:YES]);
+    s2a_cloud_seed_fetch(docs.UTF8String, G.UTF8String, 1);
+    CHECK([wait_file(seed, bs) isEqual:want]);
 
     // ⑤ 包坏了：已有的表留着
     CHECK([[@"broken" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:[NSString stringWithFormat:@"%@/g/%@.json.gz", site, G] atomically:YES]);

@@ -26,7 +26,7 @@ from pathlib import Path
 
 BASE = "https://dl.s2arm.com/patches/v2"
 TIMEOUT = 10
-MAX_BYTES = 4 << 20
+MAX_BYTES = 64 << 20   # 防异常的安全阀（同 ios/cloud_seed.m kMaxBytes）：原先 4 MB，11-29 0400486024DEC000 / 0100F2C0115B6000的统一包超过、整包被拒
 UA = "S2Arm-patches"
 FIELDS = {"fps": "target_fps", "widescreen": "aspect", "gfx": "dir", "other": None}   # other：认不出是画面的（声音 / 玩法等，tools/patch_index.py）
 
