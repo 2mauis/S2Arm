@@ -49,7 +49,7 @@ import XCTest
             navigation.source.controllers = { connected ? [snapshot] : [] }
             navigation.source.tick()
             host.layoutSubtreeIfNeeded()
-            try await Task.sleep(for: .milliseconds(100))
+            try await settledUI(window, navigation)
             let targets = navigation.controlTargets(in: window)
             let plain = try XCTUnwrap(targets.first { $0.id == "hint.plain" }).frame.width
             let single = try XCTUnwrap(targets.first { $0.id == "hint.single" }).frame.width
@@ -115,11 +115,11 @@ import XCTest
     func testManualScrollSelectsTheNextCompleteControlInsteadOfAClippedSliver() async throws {
         let fixture = ScrollFixture()
         defer { fixture.close() }
-        try await Task.sleep(for: .milliseconds(80))
+        try await settledUI(fixture.window, fixture.navigation)
         fixture.navigation.focus("row.1")
         fixture.scroll.contentView.scroll(to: CGPoint(x: 0, y: 110))
         fixture.scroll.reflectScrolledClipView(fixture.scroll.contentView)
-        try await Task.sleep(for: .milliseconds(80))
+        try await waitForUI { fixture.navigation.focusedID == "row.2" }
         XCTAssertEqual(fixture.navigation.focusedID, "row.2", "手动滚动把焦点项裁掉一半时，应移到相邻的完整可见项")
         XCTAssertTrue(fixture.navigation.isFullyVisible(fixture.navigation.focusedID ?? ""))
     }
@@ -127,7 +127,7 @@ import XCTest
     func testScrollTargetsStayInsideTheirViewport() async throws {
         let fixture = ScrollFixture()
         defer { fixture.close() }
-        try await Task.sleep(for: .milliseconds(100))
+        try await settledUI(fixture.window, fixture.navigation)
         let clip = fixture.scroll.contentView
         let viewport = fixture.window.convertToScreen(clip.convert(clip.bounds, to: nil))
         let targets = fixture.navigation.controlTargets(in: fixture.window)
@@ -138,7 +138,7 @@ import XCTest
         fixture.navigation.focus("row.0")
         clip.scroll(to: CGPoint(x: 0, y: 420))
         fixture.scroll.reflectScrolledClipView(clip)
-        try await Task.sleep(for: .milliseconds(100))
+        try await waitForUI { fixture.navigation.focusedID != "row.0" }
         XCTAssertNotEqual(fixture.navigation.focusedID, "row.0", "滚动后不能保留已经离开视口的幽灵焦点")
         let focused = try XCTUnwrap(fixture.navigation.controlTargets(in: fixture.window).first { $0.id == fixture.navigation.focusedID })
         XCTAssertEqual(fixture.navigation.focusRingFrame(in: fixture.window), focused.frame, "焦点框必须跟随滚动后的实际控件边界")
@@ -147,11 +147,11 @@ import XCTest
     func testDownRevealsTheNextRowBeforeJumpingToFooter() async throws {
         let fixture = ScrollFixture()
         defer { fixture.close() }
-        try await Task.sleep(for: .milliseconds(100))
+        try await settledUI(fixture.window, fixture.navigation)
         fixture.navigation.focus("row.0")
         for index in 1...11 {
             fixture.navigation.handle(.down)
-            try await Task.sleep(for: .milliseconds(30))
+            try await waitForUI { fixture.navigation.focusedID == "row.\(index)" && fixture.navigation.isFullyVisible("row.\(index)") }
             XCTAssertEqual(fixture.navigation.focusedID, "row.\(index)", "下一个内容项应先滚入视口，再到固定底栏")
             XCTAssertTrue(fixture.navigation.isFullyVisible("row.\(index)"))
         }
@@ -164,7 +164,7 @@ import XCTest
     func testControllerSnapshotTraversesTheProductionInputAndShortcutPath() async throws {
         let fixture = ScrollFixture()
         defer { fixture.close() }
-        try await Task.sleep(for: .milliseconds(80))
+        try await settledUI(fixture.window, fixture.navigation)
         let snapshot = GCController.withExtendedGamepad()
         let pad = try XCTUnwrap(snapshot.extendedGamepad)
         let source = fixture.navigation.source
@@ -208,7 +208,7 @@ import XCTest
     func testDisabledShortcutCannotDismissOrReachTheParent() async throws {
         let fixture = ScrollFixture()
         defer { fixture.close() }
-        try await Task.sleep(for: .milliseconds(80))
+        try await settledUI(fixture.window, fixture.navigation)
         let disabled = NSView(frame: CGRect(x: 20, y: 10, width: 120, height: 35))
         fixture.window.contentView?.addSubview(disabled)
         fixture.navigation.register(PadControl(token: UUID(), id: "disabled", scope: "page", view: disabled,
@@ -263,14 +263,14 @@ import XCTest
         var text = "original"
         fixture.navigation.focus("row.0")
         fixture.navigation.editText(value: text, label: "Original text") { text = $0 }
-        try await Task.sleep(for: .milliseconds(100))
+        try await waitForUI { fixture.navigation.keyboard != nil }
         fixture.navigation.keyboard?.value = "cancelled"
         fixture.navigation.handle(.back)
         XCTAssertEqual(text, "original", "B 应取消输入，不应悄悄保存")
         XCTAssertNil(fixture.navigation.keyboard)
         XCTAssertEqual(fixture.navigation.focusedID, "row.0")
         fixture.navigation.editText(value: text, label: "Original text") { text = $0 }
-        try await Task.sleep(for: .milliseconds(100))
+        try await waitForUI { fixture.navigation.keyboard != nil }
         fixture.navigation.keyboard?.value = "committed"
         fixture.navigation.handle(.submit)
         XCTAssertEqual(text, "committed")

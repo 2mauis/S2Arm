@@ -25,7 +25,7 @@ import NXModel
             window.isReleasedWhenClosed = false; window.contentView = host; UIStage.show(window)
             defer { window.close() }
             host.layoutSubtreeIfNeeded()
-            try await Task.sleep(for: .milliseconds(100))
+            try await settledUI(window, navigation)
             let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: bitmap)
             if let output = ProcessInfo.processInfo.environment["S2A_SETTINGS_SHOTS"] {
@@ -89,7 +89,7 @@ import NXModel
         window.isReleasedWhenClosed = false; window.contentView = host; UIStage.show(window)
         defer { window.close() }
         host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(90))
+        try await settledUI(window, navigation)
         let targets = navigation.controlTargets(in: window)
         let titleFrame = try XCTUnwrap(targets.first { $0.id == "heading.title" }).frame
         let subtitleFrame = try XCTUnwrap(targets.first { $0.id == "heading.subtitle" }).frame

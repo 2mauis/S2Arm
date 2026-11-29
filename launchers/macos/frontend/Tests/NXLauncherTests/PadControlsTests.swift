@@ -13,17 +13,20 @@ import NXLauncher
         let navigation = LauncherPadNavigation()
         let window = host(ControlsFixture(state: state), navigation: navigation)
         defer { navigation.detach(); window.close() }
-        try await Task.sleep(for: .milliseconds(100))
+        try await settledUI(window, navigation)
         XCTAssertFalse(navigation.controlTargets(in: window).contains { $0.id == "disabled" })
         navigation.focus("slider")
         navigation.handle(.right)
-        try await Task.sleep(for: .milliseconds(30))
+        try await waitForUI { abs(state.value - 0.6) < 0.0001 }
+        try await settledUI(window, navigation)   // 值变了再等按新值重登记，下一步手柄操作才按新值算
         XCTAssertEqual(state.value, 0.6, accuracy: 0.0001)
         navigation.handle(.left)
-        try await Task.sleep(for: .milliseconds(30))
+        try await waitForUI { abs(state.value - 0.5) < 0.0001 }
+        try await settledUI(window, navigation)   // 值变了再等按新值重登记，下一步手柄操作才按新值算
         XCTAssertEqual(state.value, 0.5, accuracy: 0.0001)
         navigation.focus("toggle"); navigation.handle(.confirm)
-        try await Task.sleep(for: .milliseconds(30))
+        try await waitForUI { state.enabled }
+        try await settledUI(window, navigation)   // 值变了再等按新值重登记，下一步手柄操作才按新值算
         XCTAssertTrue(state.enabled)
         navigation.handle(.left)
         XCTAssertFalse(state.enabled)
@@ -36,15 +39,16 @@ import NXLauncher
         let navigation = LauncherPadNavigation()
         let window = host(ControlsFixture(state: state), navigation: navigation)
         defer { navigation.detach(); window.close() }
-        try await Task.sleep(for: .milliseconds(100))
+        try await settledUI(window, navigation)
         navigation.focus("choice"); navigation.handle(.confirm)
-        try await Task.sleep(for: .milliseconds(100))
+        try await waitForUI { navigation.controlTargets(in: window).contains { $0.id == "dropdown.one" } }
+        try await settledUI(window, navigation)   // 选单打开后焦点落到当前选项那一步也要等到
         let targets = navigation.controlTargets(in: window)
         XCTAssertEqual(Set(targets.map(\.id)), ["dropdown.one", "dropdown.two", "dropdown.three"])
         navigation.handle(.down)
         XCTAssertEqual(navigation.focusedID, "dropdown.three", "打开时从当前选项 two 往下移动")
         navigation.handle(.confirm)
-        try await Task.sleep(for: .milliseconds(180))
+        try await waitForUI { state.choice == "three" && !navigation.controlTargets(in: window).contains { $0.id.hasPrefix("dropdown.") } }
         XCTAssertEqual(state.choice, "three")
         navigation.handle(.up)
         XCTAssertFalse(navigation.focusedID?.hasPrefix("dropdown.") == true)
@@ -58,7 +62,7 @@ import NXLauncher
             on: Binding(get: { state.enabled }, set: { state.enabled = $0 }), x: { $0 })
         let window = host(card, navigation: navigation)
         defer { navigation.detach(); window.close() }
-        try await Task.sleep(for: .milliseconds(100))
+        try await waitForUI { navigation.controlTargets(in: window).contains { $0.id == "export.sgrade.toggle" } }
         XCTAssertTrue(navigation.controlTargets(in: window).contains { $0.id == "export.sgrade.toggle" })
         navigation.focus("export.sgrade.toggle"); navigation.handle(.confirm)
         XCTAssertTrue(state.enabled)
@@ -71,9 +75,10 @@ import NXLauncher
         let navigation = LauncherPadNavigation()
         let window = host(ControlsFixture(state: state, disabledOptions: ["three"]), navigation: navigation)
         defer { navigation.detach(); window.close() }
-        try await Task.sleep(for: .milliseconds(100))
+        try await settledUI(window, navigation)
         navigation.focus("choice"); navigation.handle(.confirm)
-        try await Task.sleep(for: .milliseconds(100))
+        try await waitForUI { navigation.controlTargets(in: window).contains { $0.id == "dropdown.one" } }
+        try await settledUI(window, navigation)   // 选单打开后焦点落到当前选项那一步也要等到
         XCTAssertEqual(Set(navigation.controlTargets(in: window).map(\.id)), ["dropdown.one", "dropdown.two"],
                        "主线返回的 blocked 选项仍展示，但不能被手柄激活")
         navigation.focus("dropdown.three"); navigation.handle(.confirm)
@@ -97,7 +102,7 @@ import NXLauncher
         }.padding(40)
         let window = host(content, navigation: navigation)
         defer { navigation.detach(); window.close() }
-        try await Task.sleep(for: .milliseconds(100))
+        try await settledUI(window, navigation)
         let targets = Dictionary(uniqueKeysWithValues: navigation.controlTargets(in: window).map { ($0.id, $0) })
         XCTAssertEqual(targets["later"]?.ringRadius, .infinity)
         XCTAssertEqual(targets["later"]?.ringOutset, 0)

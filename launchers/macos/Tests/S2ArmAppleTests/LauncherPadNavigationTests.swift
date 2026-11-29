@@ -82,10 +82,10 @@ final class LauncherPadInputTests: XCTestCase {
         let window = NSWindow(contentRect: NSRect(x: 50, y: 50, width: 400, height: 140), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = host; UIStage.show(window)
         defer { window.close() }
-        host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(80))
+        host.layoutSubtreeIfNeeded(); try await waitForUI { LauncherPadNavigation.elements(window).contains { S2ALauncherAX.role($0) == "AXTextField" } }
         let field = try XCTUnwrap(LauncherPadNavigation.elements(window).first { S2ALauncherAX.role($0) == "AXTextField" })
         S2ALauncherAX.setValue("new", element: field)
-        try await Task.sleep(for: .milliseconds(30))
+        try await waitForUI { value == "new" }
         XCTAssertEqual(value, "new", "屏幕键盘必须更新 SwiftUI Binding，而非只改原生字段的显示")
     }
 
@@ -132,12 +132,12 @@ final class LauncherPadInputTests: XCTestCase {
         navigation.editText(value: result, label: "Query") { result = $0 }
         let keyboard = navigation.keyboard!
         XCTAssertTrue(navigation.activeWindow === keyboard.panel)
-        try await Task.sleep(for: .milliseconds(80))
+        try await settledUI(keyboard.panel, navigation)
         navigation.handle(.confirm)
         XCTAssertEqual(keyboard.value, "oldq", "屏幕键盘的 A 必须实际输入当前焦点字母")
         navigation.focus("pad.keyboard.symbols"); navigation.handle(.confirm)
         XCTAssertTrue(keyboard.symbols)
-        try await Task.sleep(for: .milliseconds(50))
+        try await settledUI(keyboard.panel, navigation)
         navigation.focus("pad.key.#"); navigation.handle(.confirm)
         XCTAssertEqual(keyboard.value, "oldq#", "密码与路径需要能输入符号页的字符")
         navigation.handle(.filter)
