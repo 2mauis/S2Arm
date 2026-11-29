@@ -141,6 +141,11 @@
     <string name="library_playtime_days_ago">{0} 天前</string>
     <string name="stall_patch_off">画面约 %1$d 秒几乎没有动，已关掉这款游戏的帧率补丁。之后再启动这款也保持关闭，可在游戏库右上角的设置面板里重新打开。</string>
     <string name="stall_wait">游戏画面卡住了\n\n可能还在加载，可以再等一会儿；一直不动的话，请从后台划掉本 App，再重新打开。</string>
+    <!-- 档位梯子压回 / 恢复 60 帧的局内提示（runtime/src/qladder_host.c s2a_ios_fps_capped；#48 P8）：逐字同 iOS app.fpsCap.*（ios/l10n/zh-Hans.lproj） -->
+    <string name="fps_cap_ladder">这一局跑不稳 60 帧，已先回到原生帧率；下次开游戏会重新从 60 帧开始。</string>
+    <string name="fps_cap_fast">这款游戏开 60 帧会加速，已保持 30 帧。</string>
+    <string name="fps_cap_restored">60 帧已恢复。</string>
+    <string name="fps_cap_retry">改回 60 帧，本局不再自动降</string>
     <string name="stall_off_note">这款的帧率补丁因画面停住被自动关闭了。重新打开后，下次启动生效。</string>
     <string name="stall_reopen">重新打开帧率补丁</string>
     <string name="stall_reopen_failed">没能重新打开帧率补丁：%1$s</string>

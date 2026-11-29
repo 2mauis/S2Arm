@@ -1460,6 +1460,35 @@ static void stall_notice(int kind, int seconds) {
 extern "C" void s2a_ios_banner(const char *text, double seconds) { (void)text; stall_notice(1, seconds > 0 ? static_cast<int>(seconds + 0.5) : 8); }
 extern "C" void s2a_ios_show_message(const char *text) { (void)text; stall_notice(2, 0); }
 extern "C" void s2a_ios_clear_message(const char *text) { (void)text; stall_notice(0, 0); }
+// 档位梯子压回 / 恢复 60 帧的屏上提示（#48 P8）：runtime/src/qladder_host.c 在上屏线程上调 s2a_ios_fps_capped(原因)，4 = 这一局跑不稳 60 帧、
+//   压回原帧率，0 = 60 帧恢复（runtime/include/s2a_qladder.h s2a_ql_fps_note）。iOS（ios/app.m）、Mac（macos/front_mac.m）同名强定义弹横幅；
+//   安卓原先没有，链到 runtime/src/fps.c 的弱空函数，压回了玩家也看不到、设置里 60 帧仍显示开。同停帧提示用和 iOS 同名的出口接上（共用梯子不改），
+//   这里只把原因和「本构建号开 60 帧会加速」（runtime/src/caps.c s2a_caps_fps_fast，iOS 据此不给再试）交给 Java（NativeBridge.fpsCapped），
+//   文案、按钮、定时收由 FpsCapNotice / MainActivity 做。挂上 JVM 调 Java，Java 侧派回主线程，不阻塞上屏。
+//   诊断目标不链 caps.c / qladder_host.c：两者弱引用，取不到时按「不加速」算、按钮什么都不做
+extern "C" int s2a_caps_fps_fast(void) __attribute__((weak));
+extern "C" void s2a_ql_retry60(void) __attribute__((weak));
+extern "C" void s2a_ios_fps_capped(int reason) {
+    const bool fast = reason == 4 && s2a_caps_fps_fast && s2a_caps_fps_fast();
+    JavaVM *vm = g_vm;
+    JNIEnv *env = nullptr;
+    bool attached = false;
+    if (!vm || !g_bridge) { __android_log_print(ANDROID_LOG_ERROR, "S2Arm", "fps cap notice %d dropped: no bridge", reason); return; }
+    if (vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) != JNI_OK) {
+        if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return;
+        attached = true;
+    }
+    jmethodID method = env->GetStaticMethodID(g_bridge, "fpsCapped", "(IZ)V");
+    if (method) env->CallStaticVoidMethod(g_bridge, method, static_cast<jint>(reason), fast ? JNI_TRUE : JNI_FALSE);
+    else __android_log_print(ANDROID_LOG_ERROR, "S2Arm", "fps cap notice: NativeBridge.fpsCapped missing");
+    if (env->ExceptionCheck()) { env->ExceptionDescribe(); env->ExceptionClear(); }
+    if (attached) vm->DetachCurrentThread();
+}
+// 「改回 60 帧，本局不再自动降」（FpsCapNotice / MainActivity）：梯子下一帧放开 60 帧、本局不再压（runtime/src/qladder.c s2a_ql_retry）。任意线程
+extern "C" JNIEXPORT void JNICALL
+Java_org_s2arm_android_NativeBridge_ladderRetry60(JNIEnv *, jclass) {
+    if (s2a_ql_retry60) s2a_ql_retry60();
+}
 // 接口 v2.15（#1228）：运行中切掌机 / 主机走宿主 display->set_console_mode（其内部转
 //   s2a_console_mode_set，服务层再转 ChangeDockedModeState）。与 os.c 其它符号同一强引用
 //   （能链接通过就说明 os.c 在）；仅会话运行中由 Java 调来。

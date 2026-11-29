@@ -88,6 +88,13 @@ public class MainActivity extends Activity
     private final StallNotice stallState = new StallNotice();
     private TextView stallText;
     private final Runnable stallRender = this::renderStallNotice;
+    // 档位梯子压回 / 恢复 60 帧的屏上提示（FpsCapNotice 定显示哪条；#48 P8）：停帧那条上方一块半透明底，压回那条带「改回 60 帧」按钮。
+    //   底和字不可点、不挡操作，只有按钮接触摸
+    private final FpsCapNotice fpsCapState = new FpsCapNotice();
+    private LinearLayout fpsCapBar;
+    private TextView fpsCapText;
+    private android.widget.Button fpsCapRetry;
+    private final Runnable fpsCapRender = this::renderFpsCap;
     private final Runnable playtimeTick = new Runnable() {
         @Override public void run() {
             if (!resumed || !gameMode || !runtimeLoaded || gameStopping) return;
@@ -268,6 +275,23 @@ public class MainActivity extends Activity
                 android.view.Gravity.BOTTOM | android.view.Gravity.CENTER_HORIZONTAL);
             stallLayout.bottomMargin = Math.round(32 * getResources().getDisplayMetrics().density);
             root.addView(stallText, stallLayout);
+            fpsCapBar = new LinearLayout(this);
+            fpsCapBar.setOrientation(LinearLayout.VERTICAL);
+            fpsCapBar.setBackgroundColor(0xCC000000);
+            { int sp = Math.round(10 * getResources().getDisplayMetrics().density); fpsCapBar.setPadding(sp * 2, sp, sp * 2, sp); }
+            fpsCapText = new TextView(this);
+            fpsCapText.setTextColor(0xFFFFFFFF); fpsCapText.setTextSize(15); fpsCapText.setClickable(false); fpsCapText.setFocusable(false);
+            fpsCapBar.addView(fpsCapText);
+            fpsCapRetry = new android.widget.Button(this);
+            fpsCapRetry.setText(R.string.fps_cap_retry);
+            fpsCapRetry.setOnClickListener(v -> fpsCapRetryPressed());
+            fpsCapBar.addView(fpsCapRetry);
+            fpsCapBar.setVisibility(android.view.View.GONE);
+            FrameLayout.LayoutParams fpsCapLayout = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                android.view.Gravity.BOTTOM | android.view.Gravity.CENTER_HORIZONTAL);
+            fpsCapLayout.bottomMargin = Math.round(96 * getResources().getDisplayMetrics().density);   // 停帧那条（32 dp）上方，两条同时在也不叠
+            root.addView(fpsCapBar, fpsCapLayout);
             updateFrameRate(getIntent());
         }
         root.setOnApplyWindowInsetsListener((view, insets) -> {
@@ -1626,6 +1650,34 @@ public class MainActivity extends Activity
         stallText.removeCallbacks(stallRender);
         long next = stallState.changeIn(now);
         if (next >= 0) stallText.postDelayed(stallRender, next + 50);
+    }
+
+    /** 档位梯子压回 / 恢复 60 帧（NativeBridge.fpsCapped，上屏线程上来）：派回主线程按 FpsCapNotice 显示 / 收。没有前台 Activity 只记日志（提示是提醒不是闸门）。 */
+    static void fpsCapped(int reason, boolean fast) {
+        final MainActivity activity = current;
+        if (activity == null) { Log.i("S2Arm", "fps cap notice " + reason + " dropped: no foreground activity"); return; }
+        Log.i("S2Arm", "fps cap notice " + reason + (fast ? " (60 FPS speeds this build up: no retry)" : ""));
+        activity.runOnUiThread(() -> { if (activity.fpsCapState.on(reason, fast, android.os.SystemClock.uptimeMillis())) activity.renderFpsCap(); });
+    }
+    private void renderFpsCap() {
+        if (fpsCapBar == null) return;
+        long now = android.os.SystemClock.uptimeMillis();
+        int kind = fpsCapState.visible(now);
+        if (kind == FpsCapNotice.LADDER) fpsCapText.setText(R.string.fps_cap_ladder);
+        else if (kind == FpsCapNotice.FAST) fpsCapText.setText(R.string.fps_cap_fast);
+        else if (kind == FpsCapNotice.RESTORED) fpsCapText.setText(R.string.fps_cap_restored);
+        fpsCapRetry.setVisibility(kind == FpsCapNotice.LADDER ? android.view.View.VISIBLE : android.view.View.GONE);
+        fpsCapBar.setVisibility(kind == FpsCapNotice.NONE ? android.view.View.GONE : android.view.View.VISIBLE);
+        fpsCapText.removeCallbacks(fpsCapRender);
+        long next = fpsCapState.changeIn(now);
+        if (next >= 0) fpsCapText.postDelayed(fpsCapRender, next + 50);
+    }
+    // 「改回 60 帧，本局不再自动降」：只有压回那条正显示时算数、只回一次（FpsCapNotice.retry），梯子下一帧放开 60 帧并本局不再压（runtime/src/qladder.c s2a_ql_retry）
+    private void fpsCapRetryPressed() {
+        if (!fpsCapState.retry(android.os.SystemClock.uptimeMillis())) return;
+        Log.i("S2Arm", "fps cap: player chose back to 60 FPS");
+        NativeBridge.ladderRetry60();
+        renderFpsCap();
     }
 
     static void dguardPrompt(String diag) {

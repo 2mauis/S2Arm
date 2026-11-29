@@ -233,6 +233,11 @@ final class NativeBridge {
     }
     /** 停帧看门的屏上提示（native bridge.cpp stall_notice 在看门线程上调）：种类见 StallNotice，seconds 是横幅显示秒数。 */
     static void stallNotice(int kind, int seconds) { MainActivity.stallNotice(kind, seconds); }
+    /** 档位梯子压回 / 恢复 60 帧的屏上提示（native bridge.cpp s2a_ios_fps_capped 在上屏线程上调；#48 P8）：reason 4 = 压回原帧率、0 = 恢复；
+     *  fast = 本构建号开 60 帧会加速（s2a_caps_fps_fast），不给「改回 60 帧」。 */
+    static void fpsCapped(int reason, boolean fast) { MainActivity.fpsCapped(reason, fast); }
+    /** 玩家点了「改回 60 帧，本局不再自动降」：梯子下一帧放开 60 帧、本局不再压（runtime/src/qladder_host.c s2a_ql_retry60）。任意线程。 */
+    static native void ladderRetry60();
     /** 直连安全网：onTrimMemory/onLowMemory 前台内存告警，记一次失败证据（未武装时空转）。 */
     static native void memoryWarning();
     /** #48 P8：热状态（PowerManager.THERMAL_STATUS_*，读不到 -1）与省电模式，进共用 dm_thermal_now / dm_low_power_now。 */
