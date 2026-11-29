@@ -6790,10 +6790,21 @@ static id<MTLTexture> tex_mtl_(const tex_t *ct) {
     if (on_sub_thread()) cpu_unc_drop();
     if (t->magic != MAGIC('T', 'E', 'X', 0)) { RED_ONCE(70, "texture object no longer valid (magic %#x, first case ser=%llu): no MTLTexture created", t->magic, (unsigned long long)t->serial); return nil; }
     // A sampled texture in a sparse virtual pool holds what the CPU wrote into the physical pages mapped there (Monster Hunter Rise: the hunter's innerwear, ASTC 6x6 with no packaged
-    // layout, came out magenta, and the face black): it is read through the page table like a packaged one. Render targets, images, linear and buffer textures stay GPU textures (as ft_add)
+    // layout, came out magenta, and the face black): it is read through the page table like a packaged one. Render targets, linear and buffer textures stay GPU textures (as ft_add).
+    // An image (NVN_TEXTURE_FLAGS_IMAGE) the GPU may write with a shader, so the upstream rule kept every one a GPU texture -- but the flag says only that a shader may: an uncompressed
+    //   image in a pool no GPU write has reached yet (pool_gpu_written) holds what the CPU wrote, like any other (11-28 a large 3D game's font atlases, R8 4096x4096 IMAGE in a sparse pool,
+    //   CPU-filled: a GPU texture of zeros, every menu label blank). It is read through the page table and joins g_cpu_unc, so the pool's first GPU write turns it into a GPU texture
+    //   with the content it has (cpu_unc_drop) and a later page change does not overwrite what the GPU wrote. Compressed images stay GPU textures (a shader writes one only through an
+    //   uncompressed image over its storage, g_bcal)
     int cpuw = tex_cpu_written(t->serial);
-    int packaged = (t->has_layout || cpuw || (t->pool && (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) && t->d.target != NVN_TEXTURE_TARGET_BUFFER
-                    && !(t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_COMPRESSIBLE | NVN_TEXTURE_FLAGS_IMAGE)) && nvn_sparse_pool(t->pool))) && t->mem;
+    int vimg = (t->d.flags & NVN_TEXTURE_FLAGS_IMAGE) && !fmt_compressed(t->d.format) && t->pool && !pool_gpu_written(t->pool);
+    int vpkg = t->pool && (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) && t->d.target != NVN_TEXTURE_TARGET_BUFFER
+               && !(t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_COMPRESSIBLE))
+               && (!(t->d.flags & NVN_TEXTURE_FLAGS_IMAGE) || vimg) && nvn_sparse_pool(t->pool);
+    int packaged = (t->has_layout || cpuw || vpkg) && t->mem;
+    if (packaged && vimg && !t->has_layout && !cpuw) { uint64_t ser = t->serial; pthread_mutex_lock(&g_cpu_tex_mu); nvn_hm_put(&g_cpu_unc, &ser, (void *)t->pool); pthread_mutex_unlock(&g_cpu_tex_mu);
+        static _Atomic uint64_t nv; if (atomic_fetch_add(&nv, 1) < 4) MLOG("image in a sparse pool no GPU write has reached, taken from its pages ser=%llu %ux%u format %#x: a GPU texture from the pool's first GPU write on",
+                                                                        (unsigned long long)t->serial, t->d.width, t->d.height, t->d.format); }
     {   // Diagnostic DM_NVN_TEXINFO=WxH: log storage and description of textures of that size on first resolution (to tell whether two textures share storage and why they were not merged).
         //   DM_NVN_TEXINFO=any (or 0x0) drops the size filter: every texture is logged, all=1 on the line
         static int ti = -1, any; static uint32_t tw, th; static uint64_t last[64]; static int nl;
