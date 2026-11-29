@@ -25,6 +25,8 @@ import AppKit
         var calls = 0, attachedAtQuit: Bool?
         QuitAfterSheets.run(windows: { [host] }) { calls += 1; attachedAtQuit = host.attachedSheet != nil }
         XCTAssertEqual(calls, 0, "挂着 sheet：这时退出会被系统忽略，不能调")
+        // 这一处保留固定等待（11-28 清理固定 sleep 时逐处核过）：被测的就是 QuitAfterSheets 按 50 ms 轮询的定时行为，
+        //   没有事件可等；要做成确定性得给它注入时钟，属产品代码改动。200 ms = 4 次轮询，仍在强制收 sheet（20 次）之前
         try? await Task.sleep(nanoseconds: 200_000_000)
         XCTAssertEqual(calls, 0, "sheet 还在就一直不调")
         host.endSheet(sheet)

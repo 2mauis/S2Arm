@@ -28,3 +28,16 @@ import XCTest
         try await Task.sleep(for: .milliseconds(10))
     }
 }
+
+/// 等「本该发生的都处理完了」，给断言「某件事没发生」用（11-28：原先固定 sleep 100–200 ms 再看）：
+///   把此刻排在主线程队列里的回调（作业结局、排队作业的接起、状态变化后的下一步，都在主线程上 FIFO 跑）连跑三轮排空，
+///   再给执行器一个在途数（替身有就传，没有传 0）要是 0。模型起作业是同步建会话的，排空之后模型和执行器都还没有这单，才是真没发生
+@MainActor func drainMainQueue(inflight: () -> Int = { 0 }) async throws {
+    var quiet = 0
+    for _ in 0..<1500 {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in DispatchQueue.main.async { c.resume() } }
+        await Task.yield()
+        if inflight() == 0 { quiet += 1; if quiet >= 3 { return } } else { quiet = 0; try await Task.sleep(for: .milliseconds(10)) }
+    }
+    XCTFail("30 秒内主线程队列 / 执行器没排空")
+}
