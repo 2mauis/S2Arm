@@ -397,7 +397,7 @@ static DQ_U uint32_t dq_pd_kind(int op) {
     case OP_vkCmdCopyBuffer: case OP_vkCmdCopyBufferToImage: case OP_vkCmdCopyImageToBuffer: case OP_vkCmdCopyImage: case OP_vkCmdBlitImage:
     case OP_vkCmdFillBuffer: case OP_vkCmdUpdateBuffer: case OP_vkCmdClearColorImage: case OP_vkCmdClearDepthStencilImage: case OP_vkCmdResolveImage:
         return NVK_PD_W_XFER;
-    case OP_vkCmdDispatch: case OP_vkCmdDispatchIndirect: return NVK_PD_W_COMPUTE;
+    case OP_vkCmdDispatch: case OP_vkCmdDispatchIndirect: return g_pd_replay_dispatch ? 0 : NVK_PD_W_COMPUTE;   // 回放派发不记（backend_vulkan.c g_pd_replay_dispatch）
     case OP_vkCmdEndRenderPass: case OP_vkCmdEndRendering: return NVK_PD_W_ATTACH;
     case OP_vkCmdEndTransformFeedbackEXT: return NVK_PD_W_GSTORE;
     default: return 0;
