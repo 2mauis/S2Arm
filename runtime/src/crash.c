@@ -518,6 +518,7 @@ static int ww_fault(void *ctx, uint64_t fa, int w) {
     }
     return 0;
 }
+static void (*g_par_crash_dump)(int);   // graphics/nvn/gfx/nvn/pso_archive.h s2a_par_crash_dump：崩在 Metal 归档序列化里时写出那一批的内容与目标路径状态（只 write）
 static void (*g_dsh_crash_dump)(void);   // graphics/nvn/host/dsh_miss.inc s2a_dsh_crash_dump：现编时崩溃，落盘正在编的那支输入；装信号时 dlsym 取一次（信号处理里不调 dlsym），只链运行时的单测取不到 = 空
 // 宿主代执行记录（11-21 王国之泪 main+0x8fe7d8：4 件玩家现场里 x8 / x22 / x25 与游戏指令流对不上，b30 之后只有读，
 //   x22 却是 b34 之前的旧值——要分清是不是宿主在信号里改过这条线程的寄存器）。每线程最近 8 次「信号里替游戏做 / 改道」：
@@ -642,6 +643,7 @@ static void on_crash(int sig, siginfo_t *si, void *ctx) {
     crash_raw(sig, si, uc, 0);
     // 崩在现编着色器里（graphics/nvn/host/dsh_miss.inc，#467）：把正在编的那支输入落盘成 <键>.inflight.*，诊断包带走。只用 open / write，排在原始现场之后、完整报告之前
     { if (g_dsh_crash_dump) g_dsh_crash_dump(); }
+    { if (g_par_crash_dump) g_par_crash_dump(g_s2a_logfd); }
     // 直连安全网：这局算失败（有证据）；动态取，单测没链 dguard.c。先按现场归因：出事地址落在游戏早先要、宿主给不出的那段地址里（超出地址窗口、svc 回了内存不足，
     //   游戏没理会照样访问，同 fault_region_note）= 已知不是直连——不计连续失败，下次起局说「这台设备内存不够」，不叫玩家更新重出包（D-GYNE：3 次都这么崩，误弹「更新后重新出包」）
     { int va = 0; if ((sig == SIGBUS || sig == SIGSEGV) && s2a_va_short_last) { int num; uint64_t a, n, k; va = s2a_va_short_last((uint64_t)(uintptr_t)si->si_addr, &num, &a, &n, &k); }
@@ -689,6 +691,7 @@ void s2a_crash_install(void) {
     s2a_docs_path(g_where_path, sizeof g_where_path, "crash_where");
     int sigs[] = {SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGFPE, SIGABRT};   // SIGABRT：die() 与 C# FailFast 都走 abort，要现场
     g_dsh_crash_dump = (void (*)(void))dlsym(RTLD_DEFAULT, "s2a_dsh_crash_dump");
+    g_par_crash_dump = (void (*)(int))dlsym(RTLD_DEFAULT, "s2a_par_crash_dump");
     g_crash_quiet = s2a_crash_quiet();
     ww_start();
     for (size_t i = 0; i < sizeof sigs / sizeof *sigs; i++) {

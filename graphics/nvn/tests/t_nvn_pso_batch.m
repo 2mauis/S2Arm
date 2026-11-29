@@ -90,6 +90,26 @@ int main(void) { @autoreleasepool {
     // ⑭ 不再有「全机学习」：只剩版本先验（⑬）决定不写；非 18.0–18.3 的系统一律照写
     VERIFY(!par_gate_or_learned(1, 26, 0) && !par_gate_or_learned(1, 27, 2) && !par_gate_or_learned(0, 15, 7) && par_gate_or_learned(1, 18, 2) && par_gate_or_learned(0, 15, 3),
            "⑭ 只有版本先验：iOS 26.0 / 27.2、macOS 15.7 照写，iOS 18.2、macOS 15.3 不写");
+    // ⑮ 写归档崩溃现场（D-SKTJ：崩在 Metal serializeToURL 里）：一批的内容与目标路径状态先写进静态缓冲，崩溃处理器只在「正在序列化、且崩的就是写盘线程」时原样写出。
+    //   期望按规则手写：两条计算管线 → 首行「2 条（渲染 0、网格 0、计算 2」、各一行「计算 」；目录在且可写、临时文件不在
+    { char buf[3072], cd[] = "/tmp/t_pso_crumb.XXXXXX"; REQUIRE(mkdtemp(cd)); NSString *cdir = @(cd), *tmp = [cdir stringByAppendingPathComponent:@"t-crumb.metalarchive.tmp"];
+      size_t n = par_crumb_fill(buf, sizeof buf, @"t-crumb.metalarchive", @[@[@"aaaaaaaaaaaaaaaa", descs[0]], @[@"bbbbbbbbbbbbbbbb", descs[1]]], cdir, tmp);
+      NSString *t = [[NSString alloc] initWithBytes:buf length:n encoding:NSUTF8StringEncoding];
+      NSUInteger lines = [t componentsSeparatedByString:@"\n"].count - 1, comp = [t componentsSeparatedByString:@" 计算 "].count - 1;
+      VERIFY(t && [t containsString:@"2 条（渲染 0、网格 0、计算 2"] && comp == 2 && [t containsString:@"目录在可写"] && [t containsString:@"临时文件不在"] && lines == 4,
+             "⑮a 一批的现场：%lu 行（期望 4）、计算行 %lu（期望 2）、目录在可写、临时文件不在", (unsigned long)lines, (unsigned long)comp);
+      int fd[2]; REQUIRE(!pipe(fd)); fcntl(fd[0], F_SETFL, O_NONBLOCK);
+      memcpy(g_par_crumb, buf, n); atomic_store(&g_par_crumb_n, n); g_par_ser_thr = pthread_self(); atomic_store(&g_par_in_ser, 1);
+      s2a_par_crash_dump(fd[1]); char rb[4096]; ssize_t r1 = read(fd[0], rb, sizeof rb);
+      __block ssize_t r2 = -2; dispatch_semaphore_t done = dispatch_semaphore_create(0); int rfd = fd[0], wfd = fd[1];   // 别的线程崩（写盘线程恰好在写）：不写
+      dispatch_async(dispatch_get_global_queue(0, 0), ^{ s2a_par_crash_dump(wfd); char x[16]; r2 = read(rfd, x, sizeof x); dispatch_semaphore_signal(done); });
+      dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+      atomic_store(&g_par_in_ser, 0); s2a_par_crash_dump(fd[1]); char y[16]; ssize_t r3 = read(fd[0], y, sizeof y);   // 不在序列化里：不写
+      close(fd[0]); close(fd[1]);
+      static const char head[] = "[s2a] 【红】 崩在 Metal 的管线归档序列化里（serializeToURL），正在写的这一批：\n";
+      VERIFY(r1 == (ssize_t)(sizeof head - 1 + n) && !memcmp(rb, head, sizeof head - 1) && !memcmp(rb + sizeof head - 1, buf, n) && r2 < 0 && r3 < 0,
+             "⑮b 崩溃转储：写盘线程在序列化时写出 %zd 字节（期望 %zu：首行 + 这一批逐字节）；别的线程 %zd、不在序列化里 %zd（期望都没有可读）", r1, sizeof head - 1 + n, r2, r3);
+      rmdir(cd); }
     if (failures) { printf("✗ t_nvn_pso_batch：%u 项里 %u 项不符\n", checks, failures); return 1; }
     printf("✓ t_nvn_pso_batch：%u 项全过（70 条管线写成 3 个批文件，按键全部取回；老版本的 .writing 与全机真崩标记都删掉、照常写；序列化失败不读 error、只计数；正常收局不留标记）\n", checks); return 0;
 } }
