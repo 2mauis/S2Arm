@@ -262,7 +262,7 @@ def write_rewrite_digest(source, target):
                     gaps.append(line)
             elif len(other) < REWRITE_DIGEST_LINES:
                 other.append(line)
-    target.parent.mkdir(parents=True, exist_ok=True)
+    make_dirs(target.parent)
     with open(target, "w", encoding="utf-8", newline="\n") as f:
         f.write(f"改写缺口共 {total} 条，按类别：\n")  # 非玩家句
         f.writelines(f"{n}\t{k}\n" for k, n in sorted(counts.items(), key=lambda kv: -kv[1])[:60])
@@ -322,7 +322,7 @@ def make_dirs(path, *, exist_ok=True, mode=0o777, create_root=False):
 
 def atomic(path, value):
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    make_dirs(path.parent)
     tmp = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
     try:
         with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666), "w", encoding="utf-8") as f:   # 一律 UTF-8（#514：不靠 UTF-8 模式）；权限用系统缺省（11-16 不再自设）
@@ -528,7 +528,7 @@ def digest(path, progress=None):
 def clone(source, destination, progress=None):
     """→ True = 真克隆（APFS 共享块，不另占盘）；False = 退成了普通复制（跨卷 EXDEV、非 APFS、Windows）"""
     source, destination = Path(source), Path(destination)
-    destination.parent.mkdir(parents=True, exist_ok=True)
+    make_dirs(destination.parent)
     # macOS clonefile is an optimization, never part of the data format.
     import ctypes
     copied = False
@@ -676,7 +676,7 @@ class Context:
             raise Failure("无效的任务标识。")
         self.operation = request["operation"]
         self.private = Path(request["privateRoot"]).expanduser().resolve()
-        self.private.mkdir(parents=True, exist_ok=True)   # 系统缺省权限（~/Library、%LOCALAPPDATA% 本来就只归当前用户；11-16 不再自设）
+        make_dirs(self.private)   # 系统缺省权限（~/Library、%LOCALAPPDATA% 本来就只归当前用户；11-16 不再自设）
         self.engine = Path(request.get("engineDir") or ".").expanduser().resolve()
         self.library = resolve_library_path(request.get("library") or self.private / "unconfigured")
         import layout
@@ -1093,7 +1093,7 @@ class Context:
         self.save_rewrite_digest(failure)
         if self.last_log is None:
             self.last_log = self.logs / (self.task + "-failure.log")
-            self.last_log.parent.mkdir(parents=True, exist_ok=True)
+            make_dirs(self.last_log.parent)
             self.last_log.write_text(self.redact(failure) + "\n" + (self.redact(failure.internal) + "\n" if getattr(failure, "internal", "") else ""))
         records = self.job["diagnostics"]
         previous = records[-1] if records else None
@@ -1134,7 +1134,7 @@ class Context:
             if k.startswith(("S2A_", "NXGAL_", "DM_", "DMSH", "GAL_", "PSO_", "PYTHON")):
                 env.pop(k)
         cache = self.work_root / "cache"
-        cache.mkdir(parents=True, exist_ok=True)
+        make_dirs(cache)
         env.pop("DEVELOPER_DIR", None)
         # GUI 不接受继承的通用 J；抽取与直连分别由 cores.sh 的阶段预算决定。
         env.pop("J", None)
@@ -1185,7 +1185,7 @@ class Context:
             try:
                 import layout
                 tmp = layout.job_tmp(self, gid, self.task)
-                tmp.mkdir(parents=True, exist_ok=True)
+                make_dirs(tmp)
                 env["S2A_JOB_TMP"] = str(tmp)
             except (Failure, OSError):
                 pass
@@ -1307,7 +1307,7 @@ class Context:
         self.check()
         args = list(map(str, args))
         self.last_log = Path(log or self.logs / (self.task + ".log"))
-        self.last_log.parent.mkdir(parents=True, exist_ok=True)
+        make_dirs(self.last_log.parent)
         # Stage timeout (J10): a tool that hangs would otherwise hold the job (and the frontend's progress bar) until the user gives up. The
         # default comes from the request so the launcher and the CLI agree; 0 or absent means no timer, as before.
         limit = timeout if timeout is not None else self.r.get("stageTimeoutSeconds")
@@ -1792,7 +1792,7 @@ def trace(c, text):
     """作业过程记一行进本任务日志 <任务>-decisions.log（同 install.note，进诊断包）：等锁、各款改写、组容器的起止（11-17 #1450）"""
     line = time.strftime("%H:%M:%S ") + text
     try:
-        c.logs.mkdir(parents=True, exist_ok=True)
+        make_dirs(c.logs)
         with open(c.logs / f"{c.task}-decisions.log", "a", encoding="utf-8") as f:
             f.write(line + "\n")
     except (OSError, AttributeError, TypeError):
