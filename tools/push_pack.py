@@ -85,6 +85,27 @@ def push_reason(text):
     return ""
 
 
+def build_devpush(root=None, env=None, say=print):
+    """Mac 开发树里没编 s2a-devpush：按树里的源码现编（约 20 秒；--offline 只用本机已缓存的依赖，不联网下载）。→ (路径, None) / (None, 编不出的原因)。
+    11-28：树里没编它时大文件整份交给 devicectl，CoreDeviceService 把 26 GB 读进内存，换页撑满本机内置盘，同时在推的另一台手机也一起超时"""
+    root = Path(root or R); env = os.environ if env is None else env
+    man = root / "pack/devpush/Cargo.toml"
+    if not man.is_file(): return None, "这棵树里没有 s2a-devpush 的源码"
+    cargo = shutil.which("cargo", path=env.get("PATH")) or next((str(c) for c in [Path(env.get("HOME") or Path.home()) / ".cargo/bin/cargo"] if c.is_file()), None)
+    if not cargo: return None, "本机没有 cargo（Rust 工具链），编不了"
+    say("没有 s2a-devpush：按本树源码现编（cargo build --release --offline，约 20 秒）")
+    try:
+        p = subprocess.run([cargo, "build", "--release", "--offline", "--manifest-path", str(man), "--target-dir", str(root / "build/devpush")],
+                           capture_output=True, text=True, errors="replace", timeout=900, env=dict(env))
+    except (OSError, subprocess.SubprocessError) as e:
+        return None, f"现编没跑完（{e}）"
+    exe = root / "build/devpush/release" / EXE
+    if p.returncode or not exe.is_file():
+        tail = " ".join((p.stdout + p.stderr).strip().splitlines()[-2:])[-200:]
+        return None, f"现编失败（退出码 {p.returncode}）：{tail}"
+    return str(exe), None
+
+
 def avail_mem():
     """本机现在能腾出来的内存（字节）：Mac 读 vm_stat（空闲 + 不活跃 + 可回收），读不到 0"""
     try:
@@ -407,13 +428,19 @@ class Devicectl:
             except Fail as e:
                 if nospace(str(e)): raise
                 # devicectl 会把整个文件读进系统设备服务的内存（#641）：本机可用内存的一半装得下才交给它（至少放行 S2A_DC_FALLBACK_MAX / 2 GiB）
-                size, mem = Path(src).stat().st_size, avail_mem()
-                cap = max(int((self.env or os.environ).get("S2A_DC_FALLBACK_MAX") or DC_FALLBACK_MAX), mem // 2)
-                if size > cap:
-                    raise Fail(f"流式写 {Path(rel).name} 中断（{str(e)[-160:]}）。这份有 {size / 2**30:.1f} GB，本机可用内存 {mem / 2**30:.1f} GB，"
-                               "交给 devicectl 会把整份读进内存、拖垮系统的设备服务，不改走 devicectl") from None
+                self.dc_guard(Path(src).stat().st_size, rel, f"流式写 {Path(rel).name} 中断（{str(e)[-160:]}）")
                 self.say(f"流式写 {Path(rel).name} 没成（{str(e)[-160:]}），改走 devicectl")
+        else:   # 没有流式工具（11-28 根修）：原先不过上限直接整份交给 devicectl
+            self.dc_guard(Path(src).stat().st_size, rel, f"没有流式工具 s2a-devpush（{getattr(self, 'why', '没有 s2a-devpush')}）")
         self.put(src, rel)
+
+    def dc_guard(self, size, rel, why):
+        """超过 devicectl 整份拷上限的文件不交给它，具名拒推（devicectl 会把整个文件读进系统设备服务的内存，#641；11-28 26 GB 撑满本机内置盘、另一台手机同时超时）"""
+        if tv(self.env): return   # Apple TV 没有数据线、没有流式工具，devicectl 是唯一的路：照旧整份推（大镜像改分块推之前不拦，否则装不上）
+        mem = avail_mem(); cap = max(int((self.env or os.environ).get("S2A_DC_FALLBACK_MAX") or DC_FALLBACK_MAX), mem // 2)
+        if size > cap:
+            raise Fail(f"{why}。{Path(rel).name} 有 {size / 2**30:.1f} GB，本机可用内存 {mem / 2**30:.1f} GB，"
+                       "交给 devicectl 会把整份读进内存、拖垮系统的设备服务（本机内存和磁盘被撑满，同时在推的别的手机也会一起超时），不改走 devicectl") from None
 
     def owner_note(self, rel):
         """写不进时读机上「文件所在目录」与文件本身的属主 / 权限（devicectl device info files --no-recurse --json-output，只列一层）→ 一句非玩家读数。
@@ -537,7 +564,7 @@ class Devicectl:
     say = staticmethod(lambda m: None)
 
 
-def device(dev, bid, work, udid=None, devpush=None, via=None, env=None, say=print, docs=DOCS, ctx=None, pack=None):
+def device(dev, bid, work, udid=None, devpush=None, via=None, env=None, say=print, docs=DOCS, ctx=None, pack=None, build=False):
     """按平台挑设备操作：Windows（没有 devicectl）或 via=devpush → s2a-devpush（dev 就是 UDID）；Mac → devicectl（有工具 + UDID 时借 s2a-devpush 流式）"""
     env = dict(os.environ) if env is None else env
     udid = udid or env.get("S2A_PUSH_UDID") or env.get("SW_IOS_UDID") or None
@@ -545,8 +572,11 @@ def device(dev, bid, work, udid=None, devpush=None, via=None, env=None, say=prin
     if via == "devpush" or (via is None and os.name == "nt"):
         if not exe: raise Fail("没有 s2a-devpush（cargo build --release --manifest-path pack/devpush/Cargo.toml --target-dir build/devpush）")
         d = Devpush(exe, udid or dev, bid, work, env); d.why = f"工具 {exe}"; d.docs, d.ctx, d.pack = docs, ctx, pack; return d
+    built = None
+    # 实推（main 的 run / send）才现编；单测 / 只读查询、换了假 devicectl（S2A_DEVICECTL，回归测试）、Apple TV（没有流式这条路）不编
+    if build and not exe and not tv(env) and not env.get("S2A_DEVICECTL"): exe, built = build_devpush(env=env, say=say)
     d = Devicectl(dev, bid, work, udid, exe, env); d.say = say; d.docs, d.ctx, d.pack = docs, ctx, pack
-    d.why = "没有 s2a-devpush" if not exe else "不知道手机 UDID（S2A_PUSH_UDID）" if not udid else f"工具 {exe}"
+    d.why = (f"没有 s2a-devpush，{built}" if built else "没有 s2a-devpush") if not exe else "不知道手机 UDID（S2A_PUSH_UDID）" if not udid else f"工具 {exe}"
     return d
 
 
@@ -1069,6 +1099,10 @@ def send(dev, pack, work, say=print, progress=None, stage=None):
         dl = Path(work) / "direct_img.tsv"   # 压不压按款量（zstd_plan，同一份包只量一次）：在现拼之后，库内形态的镜像这时才有实体
         rows = [l.split("\t") for l in dl.read_text(encoding="utf-8").splitlines() if l] if dl.is_file() else []
         zp = {w[0]: z for w in rows for z in [zstd_plan(pack, w, say, stage)] if z}
+        guard = getattr(dev, "dc_guard", None)
+        if guard and not getattr(dev, "dp", None):   # 没有流式工具：整份直写的镜像（不压缩的）只能交给 devicectl，超上限的在写任何机上文件之前就拒推
+            for w in rows:
+                if w[0] not in zp: guard(int(w[1]), w[0], f"没有流式工具 s2a-devpush（{getattr(dev, 'why', '没有 s2a-devpush')}）")
         return _send(dev, pack, work, say, progress, zp)
     finally:
         for f in made: Path(f).unlink(missing_ok=True)
@@ -1291,7 +1325,8 @@ def main(argv=None):
     else: ap.error(f"{a.op} 要 --work")
     state = work / "push.state"
     try:
-        dev = device(a.device, a.bundle_id, work, a.udid, a.devpush, a.via, say=say, docs=a.docs.rstrip("/"), ctx=a.launch_ctx, pack=a.pack_root.rstrip("/") if a.pack_root else None)
+        dev = device(a.device, a.bundle_id, work, a.udid, a.devpush, a.via, say=say, docs=a.docs.rstrip("/"), ctx=a.launch_ctx, pack=a.pack_root.rstrip("/") if a.pack_root else None,
+                     build=a.op in ("run", "send"))
         if a.op == "free":
             fb = dev.free(); print(fb if fb is not None else "", flush=True); return 0
         if a.op == "need":   # plan 之后：机上要的可写字节（tools/push_pack.sh）
