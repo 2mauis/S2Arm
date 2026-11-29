@@ -747,7 +747,7 @@ int main(void) {
                 "    main0_out out = {};\n    out.out_var_SV_Target0 = src[uint(gl_FragCoord.x)];\n    return out;\n}\n\n";
             char why[256]; char *msl = gal_color_round_pb_msl(k_pbf, "main0", why); REQUIRE(msl);
             NSError *e = nil; MTLCompileOptions *co = [MTLCompileOptions new]; co.mathMode = MTLMathModeRelaxed; co.preserveInvariance = YES;
-            id<MTLLibrary> l = [g_dev newLibraryWithSource:@(msl) options:co error:&e]; if (!l) fprintf(stderr, "MSL %s\n", e.localizedDescription.UTF8String); REQUIRE(l); free(msl);
+            id<MTLLibrary> l = [g_dev newLibraryWithSource:@(msl) options:co error:&e]; if (!l) fprintf(stderr, "MSL %s\n", e.localizedDescription.UTF8String); REQUIRE(l);
             NvShader *fq = [NvShader new]; fq->stage = 1; strlcpy(fq->key, "abababababababab_b", sizeof fq->key); fq->ventry = @"main0";
             fq->fn = [l newFunctionWithName:@"main0"]; fq->plib = l; REQUIRE(fq->fn); REQUIRE(sh_fn_constants(fq, l, @"main0", nil, 1, @"abababababababab_b"));
             fq->rf.color_known = 1; fq->rf.color_mask = 1;
@@ -780,6 +780,31 @@ int main(void) {
             const float *g2 = (const float *)rb.contents + 8, *g4 = (const float *)rb.contents + 16;
             VERIFY(g2[0] == 0 && g2[1] == 0 && g2[2] == 0 && g2[3] == 1, "⑲c 网格笔 #674 原状态：(NaN,NaN,NaN,0) 混进 (0,0,0,1) 得 (0,0,0,1)，真结果 (%g,%g,%g,%g)（stderr：%s）", g2[0], g2[1], g2[2], g2[3], oq.UTF8String);
             VERIFY(g4[0] == .5f && g4[1] == .25f && g4[2] == .125f && g4[3] == .5f, "⑲c 网格笔正常半透明：(1,.5,.25,.5) 混进 (0,0,0,1) 得 (.5,.25,.125,.5)，真结果 (%g,%g,%g,%g)", g4[0], g4[1], g4[2], g4[3]);
+            // ⑲d 网格笔的 NVN 高级混合（nvn_advblend.inc）：同一笔开 SCREEN（0x16），首遇在提交线程上从兜底目录里这个片元的源码出变体（mtk_pso 的 advb_gate）。
+            //   期望（规范手算）：Cd = 0 → f = Cs，p0 = As·Ad = 0.5、p1 = 0、p2 = 0.5 → 列 4 = (0.5, 0.25, 0.125, 1)；不走高级混合按 ONE / ZERO 是源原样 (1, 0.5, 0.25, 0.5)。
+            //   反证：去掉 mtk_pso 里的 advb_gate → 变体不出，得源原样
+            {
+                char fbd[] = "/tmp/t_nvn_mesh_ab_XXXXXX"; REQUIRE(mkdtemp(fbd)); setenv("DM_MSL_FALLBACK", fbd, 1); setenv("S2A_ADVB_SYNC", "1", 1);
+                char bp[256]; snprintf(bp, sizeof bp, "%s/abababababababab_b.metal", fbd); FILE *bf = fopen(bp, "w"); REQUIRE(bf); fputs(msl, bf); fclose(bf);
+                nvn_be_set_frame(++g_frame); nvn_be_sub_begin(); state_reset(); nvn_be_exec((const uint8_t *)&c);
+                S.color.blend_en = 1; S.chmask.mask = 0xf;
+                S.blend[0] = (blend_st){.target = 0, .src_rgb = NVN_BLEND_FUNC_ONE, .dst_rgb = NVN_BLEND_FUNC_ZERO, .src_a = NVN_BLEND_FUNC_ONE, .dst_a = NVN_BLEND_FUNC_ZERO,
+                                       .eq_rgb = NVN_BLEND_EQUATION_ADD, .eq_a = NVN_BLEND_EQUATION_ADD, .adv_mode = NVN_BLEND_ADVANCED_MODE_SCREEN};
+                tab_addr(g_ft, src.gpuAddress, 0); args_dirty_all();
+                S.prog = &gq; p_draw dd = {.prim = DM_PRIM_MESH_TASKS, .first = 2, .count = 3, .instances = 1};
+                __block int wd = 0; NSString *od = capture(^{ mesh_draw(&dd, &wd); });
+                rp_flush(); uint64_t fd = nvn_be_sub_commit(); REQUIRE(nvn_be_wait(fd, 10000000000ull)); REQUIRE(!mtl_last_commit_error());
+                id<MTLBuffer> rd = [g_dev newBufferWithLength:8 * 16 options:MTLResourceStorageModeShared]; REQUIRE(rd);
+                id<MTLCommandBuffer> cd = q_cb(); id<MTLBlitCommandEncoder> bd = [cd blitCommandEncoder];
+                [bd copyFromTexture:tex_mtl(&t32) sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 1, 0) sourceSize:MTLSizeMake(8, 1, 1) toBuffer:rd destinationOffset:0 destinationBytesPerRow:128 destinationBytesPerImage:128];
+                [bd endEncoding]; [cd commit]; [cd waitUntilCompleted]; REQUIRE(cd.status == MTLCommandBufferStatusCompleted);
+                const float *h4 = (const float *)rd.contents + 16;
+                VERIFY(fabsf(h4[0] - .5f) < 1e-5f && fabsf(h4[1] - .25f) < 1e-5f && fabsf(h4[2] - .125f) < 1e-5f && fabsf(h4[3] - 1.f) < 1e-5f,
+                       "⑲d 网格笔 SCREEN：(1,.5,.25,.5) 混进 (0,0,0,1) 得 (.5,.25,.125,1)，真结果 (%g,%g,%g,%g)（stderr：%s）", h4[0], h4[1], h4[2], h4[3], od.UTF8String);
+                S.color.blend_en = 0; S.blend[0].adv_mode = 0; unsetenv("DM_MSL_FALLBACK");
+                [NSFileManager.defaultManager removeItemAtPath:@(fbd) error:nil];
+            }
+            free(msl);
             S.color.blend_en = 0;
         }
         s2a_pso_archive_exit();

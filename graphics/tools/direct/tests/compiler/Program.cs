@@ -4,6 +4,7 @@ using Ryujinx.Graphics.Gpu.Shader;
 using Ryujinx.Graphics.Shader;
 using Ryujinx.Graphics.Shader.Translation;
 using S2A.Android.Aot;
+using S2A.AdvancedBlend;
 using S2A.DirectCompiler;
 using System;
 using System.Buffers.Binary;
@@ -41,6 +42,118 @@ internal static unsafe class Program
 
     private const ulong Sched = 0x001F8000FC0007E0UL, Exit = 0xE30000000007000FUL;
     // 合成 Maxwell 指令；布局/编解码沿用 graphics/vulkan/runtime/varying-tests 的受控生成器。
+    // NVN 高级混合公式的两套运算（S2AAdvancedBlend 对运算泛型）：浮点求值（单测）与 MSL 语句（生成苹果端 nvn_advblend_gen.inc）。
+    //   浮点那套与下面的用例照 S2Harmony #65（高级混合公式与单测）搬来；MSL 那套与 PINLIGHT / HSL 是 S2Arm 补的
+    private sealed class S2ABlendFloat : IS2ABlendOps<float, bool>
+    {
+        public float C(float v) => v;
+        public float Add(float a, float b) => a + b;
+        public float Sub(float a, float b) => a - b;
+        public float Mul(float a, float b) => a * b;
+        public float Div(float a, float b) => a / b;
+        public float Min(float a, float b) => MathF.Min(a, b);
+        public float Max(float a, float b) => MathF.Max(a, b);
+        public float Abs(float a) => MathF.Abs(a);
+        public float Sqrt(float a) => MathF.Sqrt(a);
+        public bool Le(float a, float b) => a <= b;
+        public bool Lt(float a, float b) => a < b;
+        public bool Gt(float a, float b) => a > b;
+        public bool Ge(float a, float b) => a >= b;
+        public bool And(bool a, bool b) => a && b;
+        public float Select(bool c, float t, float f) => c ? t : f;
+    }
+    // 每个中间量落成一个临时变量（HSL 的 SetLumSat → SetLum → ClipColor 层层引用，直接拼表达式会按引用次数展开到几十 KB）
+    private sealed class S2ABlendMsl : IS2ABlendOps<string, string>
+    {
+        public readonly List<string> Lines = new();
+        private int _n;
+        private string T(string type, string expr) { string v = "t" + _n++; Lines.Add($"{type} {v} = {expr};"); return v; }
+        // 只留结果实际用到的临时变量（F 开头先算好的公共量，很多模式用不上），按原顺序
+        public string Body(params string[] results)
+        {
+            var need = new HashSet<string>();
+            void Use(string e) { foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(e, @"\bt\d+\b")) need.Add(m.Value); }
+            foreach (string r in results) Use(r);
+            var keep = new bool[Lines.Count];
+            for (int i = Lines.Count - 1; i >= 0; i--)
+            {
+                string name = Lines[i].Split(' ')[1];
+                if (!need.Contains(name)) continue;
+                keep[i] = true; Use(Lines[i][(Lines[i].IndexOf('=') + 1)..]);
+            }
+            return string.Join(" ", Lines.Where((_, i) => keep[i]));
+        }
+        public string C(float v) => v.ToString("0.0######", System.Globalization.CultureInfo.InvariantCulture) + "f";
+        public string Add(string a, string b) => T("float", $"{a} + {b}");
+        public string Sub(string a, string b) => T("float", $"{a} - {b}");
+        public string Mul(string a, string b) => T("float", $"{a} * {b}");
+        public string Div(string a, string b) => T("float", $"{a} / {b}");
+        public string Min(string a, string b) => T("float", $"min({a}, {b})");
+        public string Max(string a, string b) => T("float", $"max({a}, {b})");
+        public string Abs(string a) => T("float", $"abs({a})");
+        public string Sqrt(string a) => T("float", $"sqrt({a})");
+        public string Le(string a, string b) => T("bool", $"{a} <= {b}");
+        public string Lt(string a, string b) => T("bool", $"{a} < {b}");
+        public string Gt(string a, string b) => T("bool", $"{a} > {b}");
+        public string Ge(string a, string b) => T("bool", $"{a} >= {b}");
+        public string And(string a, string b) => T("bool", $"{a} && {b}");
+        public string Select(string c, string t, string f) => T("float", $"{c} ? {t} : {f}");
+    }
+
+    // nvn_advblend_gen.inc：苹果端高级混合变体（graphics/nvn/gfx/nvn/nvn_advblend.inc）的逐模式公式。由 S2AAdvancedBlend 生成，公式只有这一份。
+    //   变体只带它那一种模式：每种模式一行 {模式, 种类, MSL}。种类 0 = Table X.2 逐分量（s2a_adv_f + s2a_adv_xyz），1 = Table X.3 HSL（s2a_adv_hsl，用公共的
+    //   k_advb_hsl：SetLum / SetLumSat），2 = Table X.4（s2a_adv_x4，s 已按预乘形式、d 预乘）。重叠 / 去预乘 / 通用式在 nvn_advblend.inc 里按规范拼
+    private static string AdvBlendMsl()
+    {
+        static string CStr(string msl)
+        {
+            var c = new StringBuilder();
+            foreach (string line in msl.TrimEnd('\n').Split('\n')) c.Append("    \"").Append(line.Replace("\\", "\\\\").Replace("\"", "\\\"")).Append("\\n\"\n");
+            return c.ToString();
+        }
+        var sb = new StringBuilder("// 生成文件，勿手改：graphics/tools/direct/tests/compiler/Program.cs AdvBlendMsl（S2A_WRITE_ADVBLEND=1 重写），公式见 graphics/nvn/advblend/S2AAdvancedBlend.cs\n");
+        {
+            var o = new S2ABlendMsl(); string[] r = S2AAdvancedBlend.SetLum(o, new[] { "b.x", "b.y", "b.z" }, new[] { "l.x", "l.y", "l.z" });
+            string h = $"static inline float3 s2a_adv_setlum(float3 b, float3 l) {{ {o.Body(r)} return float3({r[0]}, {r[1]}, {r[2]}); }}\n";
+            o = new S2ABlendMsl(); r = S2AAdvancedBlend.SetLumSat(o, new[] { "b.x", "b.y", "b.z" }, new[] { "s.x", "s.y", "s.z" }, new[] { "l.x", "l.y", "l.z" });
+            h += $"static inline float3 s2a_adv_setlumsat(float3 b, float3 s, float3 l) {{ {o.Body(r)} return float3({r[0]}, {r[1]}, {r[2]}); }}\n";
+            sb.Append("static const char k_advb_hsl[] =\n").Append(CStr(h)).Append(";\n");
+        }
+        sb.Append("static const struct { uint8_t mode, kind; const char *msl; } k_advb_gen[] = {\n");
+        for (int m = S2AAdvancedBlend.Zero; m <= S2AAdvancedBlend.HslLuminosity; m++)
+        {
+            string msl; int kind;
+            if (S2AAdvancedBlend.IsTableX4(m))
+            {
+                var o = new S2ABlendMsl(); string[] r = S2AAdvancedBlend.TableX4(o, m, true, new[] { "s.x", "s.y", "s.z", "s.w" }, new[] { "d.x", "d.y", "d.z", "d.w" });
+                msl = $"static inline float4 s2a_adv_x4(float4 s, float4 d) {{ {o.Body(r)} return float4({r[0]}, {r[1]}, {r[2]}, {r[3]}); }}\n"; kind = 2;
+            }
+            else if (S2AAdvancedBlend.IsHsl(m))
+            {
+                (bool lumSat, int b, int s2, int l) = S2AAdvancedBlend.HslPlan(m);
+                string[] arg = { "cs", "cd" };
+                msl = $"static inline float3 s2a_adv_hsl(float3 cs, float3 cd) {{ return {(lumSat ? $"s2a_adv_setlumsat({arg[b]}, {arg[s2]}, {arg[l]})" : $"s2a_adv_setlum({arg[b]}, {arg[l]})")}; }}\n"; kind = 1;
+            }
+            else
+            {
+                var o = new S2ABlendMsl(); string r = S2AAdvancedBlend.F(o, m, "cs", "cd");
+                (float x, float y, float z) = S2AAdvancedBlend.Xyz(m);
+                msl = $"static inline float s2a_adv_f(float cs, float cd) {{ {o.Body(r)} return {r}; }}\n" +
+                      $"static inline float3 s2a_adv_xyz() {{ return float3({x:0.0}f, {y:0.0}f, {z:0.0}f); }}\n"; kind = 0;
+            }
+            sb.Append($"  {{0x{m:x2}, {kind},\n").Append(CStr(msl)).Append("  },\n");
+        }
+        sb.Append("};\n");
+        return sb.ToString();
+    }
+
+    private static string FindRepoRoot()
+    {
+        for (string d = AppContext.BaseDirectory; !string.IsNullOrEmpty(d); d = Path.GetDirectoryName(d)!)
+            if (Directory.Exists(Path.Combine(d, "graphics/dsx")) && Directory.Exists(Path.Combine(d, "compat"))) return d;
+        return Directory.GetCurrentDirectory();
+    }
+
     private static ulong Ast(int location, int component = 0, int reg = 0) =>
         0xEFF0000000000000UL | (0xFFUL << 39) | ((ulong)(0x80 + location * 16 + component * 4) << 20) | (7UL << 16) | (0xFFUL << 8) | (uint)reg;
     private static ulong Ald(int location, int component = 0, int reg = 0) =>
@@ -3321,6 +3434,56 @@ internal static unsafe class Program
         }
 
         CheckNativeParallel(graphicsRequest, computeRequest);
+
+        // NVN 高级混合公式（S2AAdvancedBlend，照 NV_blend_equation_advanced Rev 10）：用浮点求值同一份公式代码，期望按规范手算 / 由独立参照
+        //   graphics/nvn/tests/nv_blend_advanced_ref.py（逐行照规范原文转写，不依赖本实现）算。前 12 条照 S2Harmony #65 搬来。
+        //   src = (0.8, 0.2, 0.6, 0.5)（非预乘），dst = (0.3, 0.6, 0.15, 0.75)（预乘，Cd' = (0.4, 0.8, 0.2)）。
+        //   UNCORRELATED：p0 = As·Ad = 0.375，p1 = As·(1−Ad) = 0.125，p2 = Ad·(1−As) = 0.375。
+        {
+            var o = new S2ABlendFloat();
+            float[] src = { 0.8f, 0.2f, 0.6f, 0.5f }, dst = { 0.3f, 0.6f, 0.15f, 0.75f }, srcPre = { 0.4f, 0.1f, 0.3f, 0.5f };
+            void Expect(string name, int mode, int overlap, bool pre, float[] s, float[] d, float[] want)
+            {
+                float[] got = S2AAdvancedBlend.Blend(o, mode, overlap, pre, s, d);
+                bool ok = true; for (int i = 0; i < 4; i++) ok &= Math.Abs(got[i] - want[i]) < 1e-5f;
+                Check(ok, $"advanced blend {name}: got ({string.Join(", ", got)}) want ({string.Join(", ", want)})");
+            }
+            Expect("OVERLAY", S2AAdvancedBlend.Overlay, 0, false, src, dst, new[] { 0.49f, 0.58f, 0.24f, 0.875f });
+            Expect("SCREEN", S2AAdvancedBlend.Screen, 0, false, src, dst, new[] { 0.58f, 0.64f, 0.405f, 0.875f });
+            Expect("OVERLAY premultiplied src", S2AAdvancedBlend.Overlay, 0, true, srcPre, dst, new[] { 0.49f, 0.58f, 0.24f, 0.875f });
+            Expect("OVERLAY transparent black src keeps dst", S2AAdvancedBlend.Overlay, 0, false, new[] { 0f, 0f, 0f, 0f }, dst, dst);
+            Expect("SCREEN transparent black src keeps dst", S2AAdvancedBlend.Screen, 0, false, new[] { 0f, 0f, 0f, 0f }, dst, dst);
+            Expect("MULTIPLY disjoint", S2AAdvancedBlend.Multiply, 1, false, src, dst, new[] { 0.48f, 0.49f, 0.28f, 1.0f });
+            Expect("MULTIPLY conjoint", S2AAdvancedBlend.Multiply, 2, false, src, dst, new[] { 0.26f, 0.28f, 0.11f, 0.75f });
+            Expect("SRC_IN", S2AAdvancedBlend.SrcIn, 0, false, src, dst, new[] { 0.3f, 0.075f, 0.225f, 0.375f });
+            Expect("XOR", S2AAdvancedBlend.Xor, 0, false, src, dst, new[] { 0.25f, 0.325f, 0.15f, 0.5f });
+            float softR = 0.4f + 0.6f * (MathF.Sqrt(0.4f) - 0.4f);
+            Expect("SOFTLIGHT", S2AAdvancedBlend.SoftLight, 0, false, src, dst, new[] { softR * 0.375f + 0.25f, 0.704f * 0.375f + 0.325f, 0.2496f * 0.375f + 0.15f, 0.875f });
+            Expect("COLORDODGE", S2AAdvancedBlend.ColorDodge, 0, false, src, dst, new[] { 0.625f, 0.7f, 0.3375f, 0.875f });
+            Expect("PLUS_CLAMPED", S2AAdvancedBlend.PlusClamped, 0, false, src, dst, new[] { 0.7f, 0.7f, 0.45f, 1.0f });
+            Expect("MINUS_CLAMPED", S2AAdvancedBlend.MinusClamped, 0, false, src, dst, new[] { 0f, 0.5f, 0f, 0.25f });
+            // S2Arm 补：PINLIGHT（R Cs 0.8 ≥ 0.5、2Cs−1 = 0.6 > Cd 0.4 → 0.6；G Cs 0.2 < 0.5、2Cs−1 ≤ Cd、Cs < 0.5·Cd = 0.4 → 2Cs = 0.4；
+            //   B 2Cs−1 = 0.2 ≤ Cd 0.2、Cs 0.6 ≥ 0.1 → Cd = 0.2），结果 = f·0.375 + Cs·0.125 + Cd'·0.375
+            Expect("PINLIGHT", S2AAdvancedBlend.PinLight, 0, false, src, dst, new[] { 0.475f, 0.475f, 0.225f, 0.875f });
+            // HSL（Table X.3）：同一组输入下 HUE 与 COLOR 恰好相等（Cs、Cd 的饱和度都是 0.6），另一组 s2 / d2 区分四种并走到 ClipColor 的两支
+            Expect("HSL_HUE", S2AAdvancedBlend.HslHue, 0, false, src, dst, new[] { 0.62125f, 0.47125f, 0.44625f, 0.875f });
+            Expect("HSL_SATURATION", S2AAdvancedBlend.HslSaturation, 0, false, src, dst, new[] { 0.4f, 0.625f, 0.225f, 0.875f });
+            Expect("HSL_COLOR", S2AAdvancedBlend.HslColor, 0, false, src, dst, new[] { 0.62125f, 0.47125f, 0.44625f, 0.875f });
+            Expect("HSL_LUMINOSITY", S2AAdvancedBlend.HslLuminosity, 0, false, src, dst, new[] { 0.32875f, 0.55375f, 0.15375f, 0.875f });
+            float[] s2 = { 0.9f, 0.1f, 0.5f, 1f }, d2 = { 0.2f, 0.4f, 0.3f, 1f };
+            Expect("HSL_HUE 2", S2AAdvancedBlend.HslHue, 0, false, s2, d2, new[] { 0.458f, 0.258f, 0.358f, 1f });
+            Expect("HSL_SATURATION 2 (ClipColor below 0)", S2AAdvancedBlend.HslSaturation, 0, false, s2, d2, new[] { 0f, 0.5100775f, 0.2550388f, 1f });
+            Expect("HSL_COLOR 2", S2AAdvancedBlend.HslColor, 0, false, s2, d2, new[] { 0.845f, 0.045f, 0.445f, 1f });
+            Expect("HSL_LUMINOSITY 2", S2AAdvancedBlend.HslLuminosity, 0, false, s2, d2, new[] { 0.255f, 0.455f, 0.355f, 1f });
+            // ClipColor 高于 1 那一支：SetLum((0, 0.2, 1), lum 0.9) 未裁前 (0.672, 0.872, 1.672) → 0.9 + (c − 0.9)·0.1 / 0.772
+            Expect("HSL_LUMINOSITY clip above 1", S2AAdvancedBlend.HslLuminosity, 0, false, new[] { 0.9f, 0.9f, 0.9f, 1f }, new[] { 0f, 0.2f, 1f, 1f }, new[] { 0.8704663f, 0.8963731f, 1f, 1f });
+            Check(S2AAdvancedBlend.Supported(S2AAdvancedBlend.PinLight) && S2AAdvancedBlend.Supported(S2AAdvancedBlend.HslLuminosity) && !S2AAdvancedBlend.Supported(0) && !S2AAdvancedBlend.Supported(0x33),
+                  "advanced blend: every NVN advanced mode supported (ZERO … HSL_LUMINOSITY), NONE / out of range not");
+            // 苹果端 nvn_advblend_gen.inc：由同一份公式生成，入库那份必须与现在生成的一致（S2A_WRITE_ADVBLEND=1 时重写）
+            string incPath = Path.Combine(FindRepoRoot(), "graphics/nvn/gfx/nvn/nvn_advblend_gen.inc"), gen = AdvBlendMsl();
+            if (Environment.GetEnvironmentVariable("S2A_WRITE_ADVBLEND") == "1") File.WriteAllText(incPath, gen);
+            Check(File.Exists(incPath) && File.ReadAllText(incPath) == gen, $"advanced blend: {incPath} matches what S2AAdvancedBlend generates (S2A_WRITE_ADVBLEND=1 to regenerate)");
+        }
 
         // 10) 支持缓冲布局身份稳定。
         SupportLayout a1 = SupportLayout.Compile(), a2 = SupportLayout.Compile();

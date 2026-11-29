@@ -235,6 +235,8 @@ lib graphics/nvn/gfx/nvn/nvn2.c
 lib graphics/nvn/gfx/nvn/nvn2.h
 lib graphics/nvn/gfx/nvn/nvn2_cmd.h
 lib graphics/nvn/gfx/nvn/nvn2_codec.c
+lib graphics/nvn/gfx/nvn/nvn_advblend.inc
+lib graphics/nvn/gfx/nvn/nvn_advblend_gen.inc
 lib graphics/nvn/gfx/nvn/nvn_backend.h
 lib graphics/nvn/gfx/nvn/nvn_be.h
 lib graphics/nvn/gfx/nvn/nvn_buf_reg.h

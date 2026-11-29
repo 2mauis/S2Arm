@@ -8609,6 +8609,7 @@ static void shmap_load_once(void) {
     uint16_t tensor_sq;   // S2Arm 11-05: such a shader's HMUL2 Rd, Ra, |Ra| (nvn2_hsq_count): its output is the signed square of what it reads plus the network's residual, the stand-in squares its input (nvn_tensor.inc)
     uint16_t tensor_srgb;   // HSETP2 Rd, Ra, 0.04045 (nvn2_srgb_count): its output is the sRGB decode (to linear) of what it reads plus the network's residual, the stand-in decodes its input (nvn_tensor.inc)
     id<MTLLibrary> at_lib; NSString *at_main, *at_u; NSMutableDictionary<NSNumber *, id<MTLFunction>> *at_fns; uint8_t has_atms, fout_fc; uint8_t pb_av, pb_av_done, pb_bad;   // gap families 34 / 37: a fragment main0 declaring S2A_AT / S2A_MSOFF (Dsh.cs FsAlphaMs): its library and entry names, specialized per (u, at, msoff, output types) on demand (fs_atms_fn); fout_fc: main0 also declares S2A_FU / S2A_FS (Dsh.cs FsFout), its output types are constants too
+    NSMutableDictionary<NSNumber *, id> *advb;   // NVN advanced-blend variants (nvn_advblend.inc) by mode: @[library, its main0's constants] ready / @0 being made / NSNull failed (g_atfn_lock)
     int load_depth_zero;   // captured with the identity, also used by its layer variant
     uint8_t u_mask;   // S2Arm gap 2 A: the colour outputs fn_u returns as uint, bit n = color(n) (json u_mask; dmsh_build.py fs_uint turns only the integer-bit writers)
     uint16_t tf_stride[4]; uint32_t cb_ext[16], cb_cext[16] /* cb_extent.tsv c<reg>:bytes — constant reads of a slot that also reads dynamically: zero-padding only, never cb_len */, sb_ro; nvn_refl rf; uint8_t t3d /* 0 not looked at, 1 no 3D texture slot, 2 has one (tex3d_prepare) */, fb_tex /* 0 not looked at, 1 no NVN_RB_TEX < NTEX, 2 has one (fb_prepare) */, has_img /* 0 not looked at, 1 no NVN_RB_IMG/IMGU, 2 has one (img_wr_prescan) */; id<MTLArgumentEncoder> ae; NSUInteger arg_len; int stage, range_ro, afr, layer_out; const char *builtin; uint64_t logged; char key[24]; id<MTLBuffer> c1buf; uint64_t c1_gpu; size_t c1off;
@@ -11698,19 +11699,39 @@ static uint32_t pso_pb_eff(const pso_key *k, NvShader *fs, int merged, int note)
     }
     return got;
 }
-// main0 specialized with the programmable-blend switches on, together with the constants pso_desc would otherwise set (alpha test / multisampling off, output types on a fout_fc library)
-static id<MTLFunction> fs_pb_fn(NvShader *fs, int at, int msoff, uint32_t need, uint32_t pb) {
+#include "nvn_advblend.inc"
+enum { ADVB_NONE, ADVB_BUSY, ADVB_READY, ADVB_FAIL };   // NvShader.ab per mode: not asked yet / being made / ready / failed (the draws blend by the plain state, advb_done says why)
+static _Atomic uint64_t g_advb_made, g_advb_failed;   // advanced-blend variants this run made and loaded / could not
+static int advb_state(NvShader *fs, uint32_t mode, id<MTLLibrary> *lib, NSDictionary **fc) {
+    if (!fs || !mode) return ADVB_NONE;
+    os_unfair_lock_lock(&g_atfn_lock); id v = fs->advb[@(mode)]; os_unfair_lock_unlock(&g_atfn_lock);
+    if (!v) return ADVB_NONE;
+    if (v == NSNull.null) return ADVB_FAIL;
+    if (![v isKindOfClass:[NSArray class]]) return ADVB_BUSY;
+    if (lib) *lib = ((NSArray *)v)[0];
+    if (fc) *fc = ((NSArray *)v)[1];
+    return ADVB_READY;
+}
+// The NVN advanced mode the pipeline for key k computes in its fragment (the first of the targets pb blends there that has one; pso_key_norm keeps a mode in the key only once its
+//   variant is ready, so this is 0 until then)
+static uint32_t advb_mode(const pso_key *k, uint32_t pb) { uint32_t a = pb & pso_pb_adv_mask(k); return a ? k->blend[__builtin_ctz(a)].adv_mode : 0; }
+// main0 specialized with the programmable-blend switches on, together with the constants pso_desc would otherwise set (alpha test / multisampling off, output types on a fout_fc library).
+//   mode: the NVN advanced mode — the variant's main0 (advb_build), whose constants are set only where it declares them
+static id<MTLFunction> fs_pb_fn(NvShader *fs, int at, int msoff, uint32_t need, uint32_t pb, uint32_t mode) {
     id<MTLLibrary> lib = fs->has_atms ? fs->at_lib : fs->plib;
     NSString *name = fs->has_atms ? fs->at_main : fs->fn.name;
+    NSDictionary *afc = nil;
+    if (mode && advb_state(fs, mode, &lib, &afc) == ADVB_READY) name = @"main0"; else mode = 0;
     if (!lib || !name) return nil;
-    NSNumber *key = @((uint64_t)pb << 56 | (uint64_t)(need & 0xffffffu) << 16 | (uint64_t)(at << 1 | (msoff != 0)) | 1ull << 63);
+    NSNumber *key = @((uint64_t)pb << 56 | (uint64_t)(need & 0xffffffu) << 16 | (uint64_t)mode << 8 | (uint64_t)(at << 1 | (msoff != 0)) | 1ull << 63);
     os_unfair_lock_lock(&g_atfn_lock); id f = fs->at_fns[key]; os_unfair_lock_unlock(&g_atfn_lock);
     if (f) return f == NSNull.null ? nil : f;
     MTLFunctionConstantValues *cv = [MTLFunctionConstantValues new]; bool on = true;
     for (int i = 0; i < 8; i++) if (pb >> i & 1) [cv setConstantValue:&on type:MTLDataTypeBool withName:[NSString stringWithFormat:@"s2a_pb%d_c", i]];
-    if (fs->has_atms && at) { int32_t a = at; [cv setConstantValue:&a type:MTLDataTypeInt withName:@"S2A_AT"]; }
-    if (fs->has_atms && msoff) { bool b = true; [cv setConstantValue:&b type:MTLDataTypeBool withName:@"S2A_MSOFF"]; }
-    if (need && fs->fout_fc) { uint32_t fu = need & 0xff, fsg = need >> 8; [cv setConstantValue:&fu type:MTLDataTypeUInt withName:@"S2A_FU"]; [cv setConstantValue:&fsg type:MTLDataTypeUInt withName:@"S2A_FS"]; }
+    int has_at = mode ? afc[@"S2A_AT"] != nil : fs->has_atms, has_fu = mode ? afc[@"S2A_FU"] != nil : fs->fout_fc;
+    if (has_at && at) { int32_t a = at; [cv setConstantValue:&a type:MTLDataTypeInt withName:@"S2A_AT"]; }
+    if (has_at && msoff) { bool b = true; [cv setConstantValue:&b type:MTLDataTypeBool withName:@"S2A_MSOFF"]; }
+    if (need && has_fu) { uint32_t fu = need & 0xff, fsg = need >> 8; [cv setConstantValue:&fu type:MTLDataTypeUInt withName:@"S2A_FU"]; [cv setConstantValue:&fsg type:MTLDataTypeUInt withName:@"S2A_FS"]; }
     NSError *e = nil; f = [lib newFunctionWithName:name constantValues:cv error:&e];
     if (!f) { MLOG("【红】 fragment shader %s: specializing programmable blending for targets %#x failed (%s): its pipelines keep Metal's blender", fs->key, pb, e.localizedDescription.UTF8String); fs->pb_bad = 1; }
     os_unfair_lock_lock(&g_atfn_lock); if (!fs->at_fns) fs->at_fns = [NSMutableDictionary dictionary]; fs->at_fns[key] = f ? f : NSNull.null; os_unfair_lock_unlock(&g_atfn_lock);
@@ -12070,7 +12091,7 @@ static MTLRenderPipelineDescriptor *pso_desc(const pso_key *k, NvShader *vs, NvS
     uint32_t need = fs && !fsfn && d.fragmentFunction == fs->fn ? pso_fout_need(k, fs, merged) : 0;
     // #674: targets blended in the fragment shader: main0 specialized with the switches (and the constants below in the same specialization), their fixed blending off further down
     uint32_t pb = fs && !fsfn && d.fragmentFunction == fs->fn ? pso_pb_eff(k, fs, merged, 1) : 0;   // one count per pipeline built (prewarm or first use) that wanted the switch and has none
-    id<MTLFunction> pbf = pb ? fs_pb_fn(fs, k->at, k->msoff, need, pb) : nil;
+    id<MTLFunction> pbf = pb ? fs_pb_fn(fs, k->at, k->msoff, need, pb, advb_mode(k, pb)) : nil;
     if (!pbf) pb = 0;
     id<MTLFunction> fcf = !pb && need && fs->fout_fc ? fs_atms_fn(fs, 0, k->at, k->msoff, need) : nil;   // #427: output types, alpha test and sample mask in one specialization of main0
     if (pbf) d.fragmentFunction = pbf;
@@ -12146,6 +12167,12 @@ static MTLRenderPipelineDescriptor *pso_desc(const pso_key *k, NvShader *vs, NvS
 // pipeline data) never matched them: in Mario Kart 8 Deluxe's recorded keys, 279 of 400 carried blend bytes of targets with blending off. Normal passes only: a merged pass reads target i's
 // state at lmap[i] (pso_desc), kept as it is. fs: the fragment shader (its output map), or nil. Called where the key is made (pso_key_fill) and on recorded keys as they are read (warm_task)
 static void pso_key_norm(pso_key *k, NvShader *vs, NvShader *fs, int merged) {
+    // NVN advanced blend: in the key only once this fragment's variant for the mode is ready (advb_gate makes it before the draw fetches its pipeline). Until then — and for good when
+    //   it failed — the key is the plain one, so a pipeline built meanwhile (prewarm, parallel precompile, hybrid) is the right plain pipeline, never cached under the advanced key
+    for (int i = 0; i < 8; i++) {
+        if (k->blend[i].adv_mode && advb_state(fs, k->blend[i].adv_mode, NULL, NULL) != ADVB_READY) k->blend[i].adv_mode = 0;
+        if (!k->blend[i].adv_mode) k->blend[i].adv_overlap = k->blend[i].adv_premul = 0;
+    }
     if (vs) {   // vertex attributes the vertex shader does not read, and streams no kept attribute uses (pso_key_fill copies only those; keys from elsewhere may carry more)
         uint32_t read = 0, used = 0; for (int v = 0; v < vs->rf.nv; v++) if (vs->rf.v[v].nvn < 16) read |= 1u << vs->rf.v[v].nvn;
         for (int a = 0; a < 16; a++) { if (!(read >> a & 1)) memset(&k->attr[a], 0, sizeof k->attr[a]); else if (k->attr[a].stream < 16) used |= 1u << k->attr[a].stream; }
@@ -12168,8 +12195,8 @@ static void pso_key_fill(pso_key *k, NvShader *vs, NvShader *fs, const uint32_t 
     { int af = (int)S.color.alpha_func, ms_off = !S.ms.enable && samples > 1;   // gap families 34 / 37: NVN alpha test (ALWAYS 8 = off) and multisampling off on a multisampled target
       if (fs && fs->has_atms) { k->at = af >= 1 && af <= 7 ? (uint8_t)af : 0; k->msoff = (uint8_t)ms_off; }
       else if (fs && ((af >= 1 && af <= 7) || ms_off)) RED_ONCE(134, "fragment shader %s: alpha test %d / multisampling off %d asked, but its library has no S2A_AT / S2A_MSOFF (built before the gap-family translator): drawn without them", fs->key, af, ms_off); }
-    // 高级混合位（blend_st.adv_*，#344）只为 NVN 查询保真、渲染器不模拟，进键前清掉：键只含影响编译结果的状态，否则同一条管线按不影响画面的位拆成多份、白编（10-25 维护者）
-    for (int i = 0; i < 8; i++) if (k->cfmt[i] || lmap) { k->blend[i] = S.blend[i]; k->blend[i].adv_mode = k->blend[i].adv_overlap = k->blend[i].adv_premul = k->blend[i].adv_normdst = 0; }
+    // 高级混合（blend_st.adv_mode / adv_overlap / adv_premul）进键：在片元里算（#674 可编程混合 + gal_advblend.inc，pso_pb_note 放进 27 号槽）。adv_normdst 只为 NVN 查询保真、不影响画面，清掉
+    for (int i = 0; i < 8; i++) if (k->cfmt[i] || lmap) { k->blend[i] = S.blend[i]; k->blend[i].adv_normdst = 0; }
     const nvn_refl *rf = &vs->rf;
     for (int v = 0; v < rf->nv; v++) { int a = rf->v[v].nvn; if (a < 16 && a < S.nattr) { k->attr[a] = S.attr[a]; int st = S.attr[a].stream; if (st < 16) k->stream[st] = S.stream[st]; } }
     pso_key_norm(k, vs, fs, lmap);
@@ -12528,6 +12555,8 @@ static void pso_pb_note(const pso_key *k, uint32_t pb) {
     for (int i = 0; i < 8; i++) if (pb >> i & 1) {
         g_pso_pbst[i][0][0] = k->blend[i].eq_rgb; g_pso_pbst[i][0][1] = k->blend[i].src_rgb; g_pso_pbst[i][0][2] = k->blend[i].dst_rgb;
         g_pso_pbst[i][1][0] = k->blend[i].eq_a; g_pso_pbst[i][1][1] = k->blend[i].src_a; g_pso_pbst[i][1][2] = k->blend[i].dst_a;
+        // NVN advanced blend (k_pbadv in gal_colorround.c): .w of the RGB state = the mode (0 = off), .w of the A state = premultiplied source (bit 0) | overlap << 1
+        g_pso_pbst[i][0][3] = k->blend[i].adv_mode; g_pso_pbst[i][1][3] = k->blend[i].adv_premul | (uint32_t)k->blend[i].adv_overlap << 1;
     }
 }
 // The targets the pipeline for key k blends in the fragment shader, decided as pso_desc builds it (main0 specialized with the switches, fixed blending off), noted for this draw's slot 27
@@ -12536,7 +12565,7 @@ static void pso_pb_note(const pso_key *k, uint32_t pb) {
 //   (factors read as 0) or another draw's factors, ground missing in large hard-edged black patches. off: the draw takes another fragment function (pso_desc does not specialize it)
 static void pso_pb_pick(const pso_key *k, NvShader *fs, int merged, int off) {
     uint32_t pb = off ? 0 : pso_pb_eff(k, fs, merged, 0);   // every draw comes here: the fallback is counted where a pipeline is built (pso_desc)
-    if (pb && !fs_pb_fn(fs, k->at, k->msoff, pso_fout_need(k, fs, 0), pb)) pb = 0;   // the same specialization pso_desc takes (cached): a failure leaves both on Metal's blender
+    if (pb && !fs_pb_fn(fs, k->at, k->msoff, pso_fout_need(k, fs, 0), pb, advb_mode(k, pb))) pb = 0;   // the same specialization pso_desc takes (cached): a failure leaves both on Metal's blender
     if (pb) { static int once; if (!once++) MLOG("programmable blending (#674): fragment shader %s blends targets %#x in the shader (first pipeline)", fs->key, pb); }
     g_pso_color_round &= (uint16_t)~(pb << 8);   // blended in the shader: no NaN clearing before Metal's blender
     pso_pb_note(k, pb);
@@ -12551,10 +12580,87 @@ static void enc_r_slot27(id e, uint16_t mask, uint8_t pb, const uint32_t st[8][2
     g_half_mask_sent = -1;   // slot 27 holds this draw's state now: the next bit-map-only draw binds again
 }
 #define PSO_WHY(...) snprintf(g_pso_why, sizeof g_pso_why, __VA_ARGS__)
+// ---- NVN advanced-blend variants (nvn_advblend.inc): made at the first draw of a fragment with a mode, like the sampler-reduction variant (se_kick): the fallback directory's
+//   <key>_b.metal (this device's translation, made from the guest code when it is not there: dm_shader_ab_base) → advb_upgrade → <key>_ab<mode>.metal → its library.
+//   The variant takes the argument buffer as the shader's main0 (same translation; checked once, fn_arg_len). One line per shader and mode, and an A row in pso_user.tsv
+//   (fragment key, mode: what the run met, for the package to make ahead later)
+extern int dm_shader_ab_base(const uint8_t key[8], uint64_t code, const void *control) __attribute__((weak));   // host/dsh_miss.inc (graphics unit tests do not link the host)
+static NSArray *advb_build(NvShader *sh, const uint8_t md[8], uint64_t code, const void *ctl, uint32_t mode, char *why, size_t n) {
+    const char *fb = getenv("DM_MSL_FALLBACK");
+    if (!fb || !*fb) { snprintf(why, n, "DM_MSL_FALLBACK is not set"); return nil; }
+    // 0: this device's translation is there; 2: no translator in this process (graphics unit tests): the fallback directory's file as it is (the argument-buffer check below still holds)
+    if ((dm_shader_ab_base ? dm_shader_ab_base(md, code, ctl) : 2) == 1) { snprintf(why, n, "the device could not translate its source"); return nil; }
+    char p[1200]; snprintf(p, sizeof p, "%s/%.16s_b.metal", fb, sh->key);
+    NSString *base = [NSString stringWithContentsOfFile:@(p) encoding:NSUTF8StringEncoding error:nil];
+    if (!base) { snprintf(why, n, "%s is unreadable", p); return nil; }
+    char *src = advb_upgrade(base.UTF8String, mode, why, n); if (!src) return nil;
+    char head[64]; snprintf(head, sizeof head, "// s2a:adv-blend %d %#x\n", ADVB_VERSION, mode);
+    NSString *msl = [@(head) stringByAppendingString:@(src)]; free(src);
+    snprintf(p, sizeof p, "%s/%.16s_ab%02x.metal", fb, sh->key, mode);
+    [msl writeToFile:@(p) atomically:YES encoding:NSUTF8StringEncoding error:nil];   // for a look later; the variant is made again from the source at each run's first use
+    NSError *e = nil; id<MTLLibrary> lib = [g_dev newLibraryWithSource:msl options:dm_msl_opts() error:&e];
+    if (!lib) { snprintf(why, n, "failed to build: %s", e.localizedDescription.UTF8String); return nil; }
+    // the constants as declared: read before specializing (a specialized function lists none, sh_fn_constants); lib_entry gives the specialized one for the argument-buffer check
+    NSDictionary *fc = [lib newFunctionWithName:@"main0"].functionConstantsDictionary;
+    id<MTLFunction> f = lib_entry(lib, @"main0");
+    if (!f || !fc[@"s2a_pbadv_c"]) { snprintf(why, n, "%s", f ? "its main0 has no advanced-blend marker" : "it has no main0"); return nil; }
+    if (fn_arg_len(f, sh) != sh->arg_len) { snprintf(why, n, "it takes another argument buffer than the library's main0"); return nil; }
+    return @[lib, fc];
+}
+static pthread_mutex_t g_advb_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_advb_cv = PTHREAD_COND_INITIALIZER;
+static void advb_done(NvShader *sh, uint32_t mode, NSArray *v, const char *why, uint64_t t0, const char *how) {
+    os_unfair_lock_lock(&g_atfn_lock); sh->advb[@(mode)] = v ? v : NSNull.null; os_unfair_lock_unlock(&g_atfn_lock);
+    pthread_mutex_lock(&g_advb_mu); pthread_cond_broadcast(&g_advb_cv); pthread_mutex_unlock(&g_advb_mu);
+    atomic_fetch_add(v ? &g_advb_made : &g_advb_failed, 1);
+    fprintf(stderr, "[s2a] 高级混合变体：程序号 %s 着色器 %.16s 模式 %#x %s%s %.1f ms%s%s\n", s2a_nvn_game_id(), sh->key, mode, how, v ? "完成" : "失败", (bp_now() - t0) / 1e6, v ? "" : "：", v ? "" : why);
+    if (!v) MLOG("【红】 advanced blend: fragment shader %s draws with NVN advanced mode %#x, but its variant could not be made: %s; its draws blend by the plain state the game set beside the mode", sh->key, mode, why);
+}
+static int advb_sync(void) {   // S2A_ADVB_SYNC=1: the variant is made on the submit thread at its first use (advb_gate)
+    static int v; static dispatch_once_t once;
+    dispatch_once(&once, ^{ const char *e = getenv("S2A_ADVB_SYNC"); v = e && !strcmp(e, "1"); });
+    return v;
+}
+static void advb_kick(const prog_t *p, NvShader *sh, uint32_t mode, int sync) {   // the caller claimed (sh, mode): ADVB_BUSY
+    uint8_t md[8] = {0}; int at = p ? prog_stage_of(p, sh->key, md) : -1; uint64_t t0 = bp_now();
+    if (at < 0) for (int i = 0; i < 8; i++) { unsigned b = 0; sscanf(sh->key + 2 * i, "%2x", &b); md[i] = (uint8_t)b; }   // the shader's key is the stage's (no program: its own guest code is gone)
+    pso_user_record("A\t%.16s\t%x\n", sh->key, mode);
+    if (sync) { char why[300] = ""; NSArray *v = advb_build(sh, md, at < 0 ? 0 : p->sd[at].data, at < 0 ? NULL : p->sd[at].control, mode, why, sizeof why); advb_done(sh, mode, v, why, t0, "同步现编"); return; }
+    uint64_t code = 0; const void *ctl = NULL; void *snap = at < 0 ? NULL : dm_shader_snap(p->sd[at].data, p->sd[at].control, &code, &ctl); uint64_t key; memcpy(&key, md, 8);
+    fprintf(stderr, "[s2a] 高级混合变体：程序号 %s 着色器 %.16s 模式 %#x 首遇，后台编，编好前这一支先跳过\n", s2a_nvn_game_id(), sh->key, mode);
+    dispatch_async(se_queue(), ^{ @autoreleasepool {
+        if (dm_gfx_session_stopping()) { free(snap); return; }
+        uint8_t m[8]; memcpy(m, &key, 8); char why[300] = "";
+        NSArray *v = advb_build(sh, m, code, ctl, mode, why, sizeof why); free(snap);
+        advb_done(sh, mode, v, why, t0, "后台编");
+    } });
+}
+// Before a draw fetches its pipeline: if a target this fragment blends in the shader has an NVN advanced mode whose variant is not ready, ask for it. The first-use rules: a draw
+//   that may be skipped (skip_safe) is skipped while the variant is made in the background; one that may not waits for it (made here, or waits for the background one). → 1: skip
+static int advb_gate(const prog_t *p, NvShader *vs, NvShader *fs) {
+    if (!fs || g_pso_lmap || g_pso_fsfn || g_defer_replaying) return 0;
+    uint32_t mode = 0, av = fs_pb_avail(fs);
+    for (int i = 0; i < 8 && !mode; i++)
+        if (g_pass.cfmt[i] && (S.color.blend_en >> i & 1) && S.blend[i].adv_mode && (S.chmask.mask >> (4 * i) & 15u) && (av >> i & 1) && (!fs->rf.color_known || (fs->rf.color_mask >> i & 1)))
+            mode = S.blend[i].adv_mode;
+    if (!mode) return 0;
+    int st = advb_state(fs, mode, NULL, NULL);
+    if (st == ADVB_READY || st == ADVB_FAIL) return 0;
+    int may_skip = !advb_sync() && skip_safe(vs, fs);
+    if (st == ADVB_NONE) {
+        os_unfair_lock_lock(&g_atfn_lock); int mine = !fs->advb[@(mode)]; if (mine) { if (!fs->advb) fs->advb = [NSMutableDictionary dictionary]; fs->advb[@(mode)] = @0; } os_unfair_lock_unlock(&g_atfn_lock);
+        if (mine) { advb_kick(p, fs, mode, !may_skip); if (!may_skip) return 0; }
+    }
+    if (!may_skip) {   // being made in the background: wait for it
+        pthread_mutex_lock(&g_advb_mu); while (advb_state(fs, mode, NULL, NULL) == ADVB_BUSY) pthread_cond_wait(&g_advb_cv, &g_advb_mu); pthread_mutex_unlock(&g_advb_mu);
+        return 0;
+    }
+    g_first_skipped = 1; PSO_WHY("its NVN advanced-blend variant (mode %#x) is being made in the background", mode); return 1;
+}
 static void *pso_get_vs_ptr(NvProg *pr, NvShader *vs) {   // borrowed: g_pso holds what it returns
     __unsafe_unretained NvShader *fs = pr->sh[1]; g_pso_why[0] = 0;
     g_pso_color_round = 0; g_pso_pull = 0;   // g_pso_pull 只在返回拉取管线那一处置 1
     if (!vs) { RED_ONCE(13, "program has no vertex shader (or it is not mapped)"); PSO_WHY("no vertex stage"); return NULL; }
+    if (advb_gate(pr->gp, vs, fs)) return NULL;   // NVN advanced blend: its variant first (nvn_advblend.inc)
     pso_key k; pso_key_fill(&k, vs, fs, g_pass.cfmt, g_pass.dfmt, g_pass.sfmt, g_pass.samples, g_pso_lmap != NULL);
     if (g_pso_lmap) { memcpy(k.lmap, g_pso_lmap, 8); k.fsfn = (__bridge void *)g_pso_fsfn; }
     // S2Arm #800: the reduction variant is another fragment function of the same shader, its pipelines keyed apart from main0's (pso_desc picks it from k.fc). Picked by the caller
