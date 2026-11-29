@@ -391,7 +391,20 @@ static DQ_U int fb_img_written_since(VkImage i, uint64_t since) {
 
 // ---- the wrappers (the producer) ----
 #define DQ_DIRECT(f, ...) do { vk_dq_drain(); __atomic_fetch_add(&g_dq_direct, 1, __ATOMIC_RELAXED); r_##f(__VA_ARGS__); } while (0)
-#define DQ_BEGIN(op, T, extra) DQ_COUNT(op); uint8_t *base_ = DQ_ON() ? dq_rec_begin(op, cb, sizeof(T) + (extra)) : NULL; if (!base_) goto direct; T *a = (T *)base_; uint8_t *at_ = base_ + sizeof(T)
+// 写的命令记进「此前还没对顶点阶段可见的写」（backend_vulkan.c pd_note_cb，通道外部依赖只挡片元后用）：按命令种类分，包装开关开不开都记
+static DQ_U uint32_t dq_pd_kind(int op) {
+    switch (op) {
+    case OP_vkCmdCopyBuffer: case OP_vkCmdCopyBufferToImage: case OP_vkCmdCopyImageToBuffer: case OP_vkCmdCopyImage: case OP_vkCmdBlitImage:
+    case OP_vkCmdFillBuffer: case OP_vkCmdUpdateBuffer: case OP_vkCmdClearColorImage: case OP_vkCmdClearDepthStencilImage: case OP_vkCmdResolveImage:
+        return NVK_PD_W_XFER;
+    case OP_vkCmdDispatch: case OP_vkCmdDispatchIndirect: return g_pd_replay_dispatch ? 0 : NVK_PD_W_COMPUTE;   // 回放派发不记（backend_vulkan.c g_pd_replay_dispatch）
+    case OP_vkCmdEndRenderPass: case OP_vkCmdEndRendering: return NVK_PD_W_ATTACH;
+    case OP_vkCmdEndTransformFeedbackEXT: return NVK_PD_W_GSTORE;
+    default: return 0;
+    }
+}
+#define DQ_PD(op) do { const uint32_t pk_ = dq_pd_kind(op); if (pk_) pd_note_cb(cb, pk_); } while (0)
+#define DQ_BEGIN(op, T, extra) DQ_COUNT(op); DQ_PD(op); uint8_t *base_ = DQ_ON() ? dq_rec_begin(op, cb, sizeof(T) + (extra)) : NULL; if (!base_) goto direct; T *a = (T *)base_; uint8_t *at_ = base_ + sizeof(T)
 static DQ_U VKAPI_ATTR void VKAPI_CALL w_vkCmdPipelineBarrier(VkCommandBuffer cb, VkPipelineStageFlags src, VkPipelineStageFlags dst, VkDependencyFlags dep, uint32_t nm, const VkMemoryBarrier *m,
                                                          uint32_t nb, const VkBufferMemoryBarrier *b, uint32_t ni, const VkImageMemoryBarrier *im) {
     for (uint32_t i = 0; i < nm; i++) if (m[i].pNext) goto direct;
@@ -454,7 +467,7 @@ static DQ_U VKAPI_ATTR void VKAPI_CALL w_vkCmdBeginRendering(VkCommandBuffer cb,
       dq_put(&at_, ri->pColorAttachments, DQ_ARR(VkRenderingAttachmentInfo, ri->pColorAttachments, ri->colorAttachmentCount)); dq_rec_end(base_); return; }
 direct: DQ_DIRECT(vkCmdBeginRendering, cb, ri);
 }
-#define W_NOARG(f) static DQ_U VKAPI_ATTR void VKAPI_CALL w_##f(VkCommandBuffer cb) { DQ_COUNT(OP_##f); void *a = DQ_ON() ? dq_rec_begin(OP_##f, cb, 0) : NULL; if (!a) { DQ_DIRECT(f, cb); return; } dq_rec_end(a); }
+#define W_NOARG(f) static DQ_U VKAPI_ATTR void VKAPI_CALL w_##f(VkCommandBuffer cb) { DQ_COUNT(OP_##f); DQ_PD(OP_##f); void *a = DQ_ON() ? dq_rec_begin(OP_##f, cb, 0) : NULL; if (!a) { DQ_DIRECT(f, cb); return; } dq_rec_end(a); }
 W_NOARG(vkCmdEndRenderPass) W_NOARG(vkCmdEndRendering)
 static DQ_U VKAPI_ATTR void VKAPI_CALL w_vkCmdBindPipeline(VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipeline pl) {
     { DQ_BEGIN(OP_vkCmdBindPipeline, a_bindpipe, 0); *a = (a_bindpipe){bp, pl}; (void)at_; dq_rec_end(base_); return; } direct: DQ_DIRECT(vkCmdBindPipeline, cb, bp, pl); }

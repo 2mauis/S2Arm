@@ -51,6 +51,8 @@ rule	shader-misc	android/tests/nvk_game_profile_test.py
 rule	shader-misc	android/tests/nvk_shown_timing_test.sh
 rule	shader-misc	android/tests/nvk_flag_cache_test.sh
 rule	shader-misc	android/tests/nvk_border_nearest_test.sh
+rule	shader-misc	android/tests/nvk_pass_dep_test.sh
+rule	shader-misc	android/tests/nvk_pass_dep_wrap_test.sh
 rule	shader-misc	android/tests/vk_warm_
 rule	shader-misc	android/tools/nvn_warm_test.sh
 rule	shader-misc	android/tools/nvk_prog_warm_
