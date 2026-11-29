@@ -3,6 +3,7 @@
 import AppKit
 import SwiftUI
 import XCTest
+import TestPixels
 @testable import NX2AppleUI
 @testable import S2ArmAppleAdapter
 
@@ -58,9 +59,9 @@ import XCTest
 
     private func shot(_ view: some View, _ name: String, sheet: Bool = false) throws {
         let rep = try render(AnyView(view), width: sheet ? 820 : 1280, height: sheet ? 700 : 800)
-        var ink = 0
-        for y in stride(from: 0, to: rep.pixelsHigh, by: 6) { for x in stride(from: 0, to: rep.pixelsWide, by: 6) {
-            if let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), c.redComponent + c.greenComponent + c.blueComponent > 0.9 { ink += 1 } } }
+        var ink = 0; let px = try XCTUnwrap(TestPixels(rep))
+        for y in stride(from: 0, to: px.height, by: 6) { for x in stride(from: 0, to: px.width, by: 6) {
+            if let c = px[x, y], c.red + c.green + c.blue > 0.9 { ink += 1 } } }
         XCTAssertGreaterThan(ink, 100, "\(name)：离屏画出来是空的")
         if let dir = ProcessInfo.processInfo.environment["S2A_WALK_SHOT"] {
             try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))

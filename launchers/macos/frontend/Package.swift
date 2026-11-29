@@ -18,7 +18,9 @@ let package = Package(
     platforms: [.macOS(.v13)],
     products: [.library(name: "NX2AppleUI", targets: ["NX2AppleUI"]),
                // 测试进程固定界面语言（Tests/TestLanguage/test_language.m）：本包与 launchers/macos 的每个测试目标都依赖它，测试结果不随跑测试那台机器的系统语言变
-               .library(name: "TestLanguage", targets: ["TestLanguage"])],
+               .library(name: "TestLanguage", targets: ["TestLanguage"]),
+               // 单测读像素（Tests/TestPixels）：本包与 launchers/macos 的界面测试目标共用，不逐像素调 colorAt
+               .library(name: "TestPixels", targets: ["TestPixels"])],
     dependencies: [.package(path: "../adapter"), .package(path: "../../shared/SaveSync")],
     targets: [
         .target(name: "LauncherPadBridge", path: "Sources/LauncherPadBridge", publicHeadersPath: "include",
@@ -39,7 +41,8 @@ let package = Package(
         // 界面语言跟随系统 / 记住选择的单测（tests/launcher_language_test.sh 跑；NXCore 是 package 访问级别，只能在本包里测）
         .target(name: "TestLanguage", path: "Tests/TestLanguage"),
         .testTarget(name: "NXCoreTests", dependencies: ["NXCore", "TestLanguage"], path: "Tests/NXCoreTests"),
-        .testTarget(name: "NXLauncherTests", dependencies: ["NXLauncher", "NX2AppleUI", "TestLanguage"], path: "Tests/NXLauncherTests"),
+        .target(name: "TestPixels", path: "Tests/TestPixels"),
+        .testTarget(name: "NXLauncherTests", dependencies: ["NXLauncher", "NX2AppleUI", "TestLanguage", "TestPixels"], path: "Tests/NXLauncherTests"),
     ],
     swiftLanguageModes: [.v5]
 )

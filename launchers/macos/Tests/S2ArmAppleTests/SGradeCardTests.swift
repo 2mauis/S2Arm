@@ -3,6 +3,7 @@
 import AppKit
 import SwiftUI
 import XCTest
+import TestPixels
 @testable import NX2AppleUI
 
 /// 出包页「S 级优化（Beta）」卡片：命中 / 只命中别的版本 / 加载中三态离屏渲染成 PNG（S2A_SGRADE_SHOT=<目录> 时存图看样子）。
@@ -29,10 +30,10 @@ import XCTest
     }
     // 金色像素：红高、绿居中、蓝低（与卡片金色同一色相）
     func goldPixels(_ rep: NSBitmapImageRep) -> Int {
-        var n = 0
-        for y in stride(from: 0, to: rep.pixelsHigh, by: 2) { for x in stride(from: 0, to: rep.pixelsWide, by: 2) {
-            guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
-            if c.redComponent > 0.75, c.greenComponent > 0.5, c.greenComponent < c.redComponent - 0.08, c.blueComponent < 0.5 { n += 1 } } }
+        var n = 0; guard let px = TestPixels(rep) else { return 0 }
+        for y in stride(from: 0, to: px.height, by: 2) { for x in stride(from: 0, to: px.width, by: 2) {
+            guard let c = px[x, y] else { continue }
+            if c.red > 0.75, c.green > 0.5, c.green < c.red - 0.08, c.blue < 0.5 { n += 1 } } }
         return n
     }
     func testThreeStatesRenderAndHitIsBrightest() throws {
@@ -88,10 +89,11 @@ import XCTest
             let rep = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(r.nsImage?.tiffRepresentation)))
             if let dir = ProcessInfo.processInfo.environment["S2A_SGRADE_SHOT"] { try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("sgrade_badge_\(name).png")) }
             // 看得见 = 角上有足够多的像素和封面底色明显不同（只有 S、没有框和底色，v0.4.0 维护者）
-            let bgc = try XCTUnwrap(rep.colorAt(x: rep.pixelsWide - 4, y: rep.pixelsHigh - 4)?.usingColorSpace(.sRGB)); var diff = 0
-            for y in 0..<min(rep.pixelsHigh, 200) { for x in 0..<min(rep.pixelsWide, 200) {
-                guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
-                if abs(c.redComponent - bgc.redComponent) + abs(c.greenComponent - bgc.greenComponent) + abs(c.blueComponent - bgc.blueComponent) > 0.35 { diff += 1 } } }
+            let px = try XCTUnwrap(TestPixels(rep))
+            let bgc = try XCTUnwrap(px[px.width - 4, px.height - 4]); var diff = 0
+            for y in 0..<min(px.height, 200) { for x in 0..<min(px.width, 200) {
+                guard let c = px[x, y] else { continue }
+                if abs(c.red - bgc.red) + abs(c.green - bgc.green) + abs(c.blue - bgc.blue) > 0.35 { diff += 1 } } }
             XCTAssertGreaterThan(diff, 400, "\(name) 封面上 S 看得见（明显不同的像素 \(diff)）")
         }
     }

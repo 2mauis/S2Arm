@@ -3,6 +3,7 @@
 import AppKit
 import SwiftUI
 import XCTest
+import TestPixels
 import NXModel
 @testable import NXLauncher
 @testable import NX2AppleUI
@@ -31,15 +32,16 @@ import NXModel
                 try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: output).appendingPathComponent("heading-editable-\(Int(width)).png"))
             }
             let scale = CGFloat(bitmap.pixelsWide) / width
+            let px = try XCTUnwrap(TestPixels(bitmap, space: .deviceRGB))
             func glyphBottom(_ id: String) throws -> CGFloat {
                 let target = try XCTUnwrap(navigation.controlTargets(in: window).first { $0.id == id })
                 let rect = host.convert(window.convertFromScreen(target.frame), from: nil)
                 let left = max(0, Int(rect.minX * scale)), right = min(bitmap.pixelsWide, Int(rect.maxX * scale))
                 var bottom: Int?
-                for y in 0..<bitmap.pixelsHigh {
+                for y in 0..<px.height {
                     for x in left..<right {
-                        guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
-                        if min(color.redComponent, color.greenComponent, color.blueComponent) > 0.9 { bottom = y; break }
+                        guard let color = px[x, y] else { continue }
+                        if min(color.red, color.green, color.blue) > 0.9 { bottom = y; break }
                     }
                 }
                 return CGFloat(try XCTUnwrap(bottom, "H 的白色笔画应真实可见")) / scale

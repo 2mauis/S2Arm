@@ -1,4 +1,5 @@
 import XCTest
+import TestPixels
 import SwiftUI
 import AppKit
 import Darwin
@@ -370,10 +371,11 @@ import Darwin
                     probe.frame = NSRect(x:0,y:0,width:870,height:height); probe.layoutSubtreeIfNeeded()
                     let rep = try XCTUnwrap(probe.bitmapImageRepForCachingDisplay(in:probe.bounds)); probe.cacheDisplay(in:probe.bounds,to:rep)
                     let scale = Double(rep.pixelsHigh) / height
-                    func inkBottom(_ image:NSBitmapImageRep)->Int {
-                        for y in stride(from:image.pixelsHigh - 1, through:0, by:-1) {
-                            for x in stride(from:0, to:image.pixelsWide, by:2) {
-                                if let c=image.colorAt(x:x,y:y), c.redComponent+c.greenComponent+c.blueComponent < 2.9 {return y}
+                    func inkBottom(_ rep:NSBitmapImageRep)->Int {
+                        guard let image = TestPixels(rep) else { return 0 }
+                        for y in stride(from:image.height - 1, through:0, by:-1) {
+                            for x in stride(from:0, to:image.width, by:2) {
+                                if let c=image[x,y], c.red+c.green+c.blue < 2.9 {return y}
                             }
                         }
                         return 0

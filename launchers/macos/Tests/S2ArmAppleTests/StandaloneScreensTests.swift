@@ -3,6 +3,7 @@
 import AppKit
 import SwiftUI
 import XCTest
+import TestPixels
 @testable import NX2AppleUI
 @testable import S2ArmAppleAdapter
 
@@ -28,9 +29,9 @@ import XCTest
         host.frame = NSRect(x: 0, y: 0, width: width + 64, height: height + 64)
         host.layoutSubtreeIfNeeded()
         let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds)); host.cacheDisplay(in: host.bounds, to: rep)
-        var ink = 0
-        for y in stride(from: 0, to: rep.pixelsHigh, by: 4) { for x in stride(from: 0, to: rep.pixelsWide, by: 4) {
-            if let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), c.redComponent + c.greenComponent + c.blueComponent > 0.9 { ink += 1 } } }
+        var ink = 0; let px = try XCTUnwrap(TestPixels(rep))
+        for y in stride(from: 0, to: px.height, by: 4) { for x in stride(from: 0, to: px.width, by: 4) {
+            if let c = px[x, y], c.red + c.green + c.blue > 0.9 { ink += 1 } } }
         XCTAssertGreaterThan(ink, 200, "\(name)：离屏画出来是空的")
         if let dir = ProcessInfo.processInfo.environment["S2A_STANDALONE_SHOT"] {
             try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name).png"))

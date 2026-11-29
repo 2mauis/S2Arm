@@ -36,9 +36,19 @@ import S2ArmAppleAdapter
         let host = NSHostingView(rootView: S2ArmAppleRootView(model: model, brand: "S2Arm × NX2Apple"))
         host.frame = NSRect(origin: .zero, size: size)
         host.appearance = NSAppearance(named: .darkAqua)   // App 整窗深色（LauncherView preferredColorScheme）；离屏不进窗口，外观要自己给
-        host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(250))
-        model.selectedID = S2ArmLauncherModel.consoleID   // 首页 onAppear 会把选中归到第一款：排完第一遍再选首位卡
-        for _ in 0..<3 { host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(250)) }
+        // 原先固定等 250 ms + 3 × 250 ms（每次渲染 1 秒，状态用例 24 次渲染约 24 秒，11-28 定因）：改成按状态等——
+        //   首页 onAppear 会把选中归到第一款，所以选首位卡后要看它留住了；再等两轮布局里内容最小宽度不变才量。30 秒兜底
+        //   这里直接改 selectedID，不走点卡片那条（不会现查手机总览）：面板内容全来自模型里已有的状态，选中留住、布局稳定就是终态
+        host.layoutSubtreeIfNeeded()
+        var last = CGSize(width: -1, height: -1), stable = 0
+        for _ in 0..<1500 {
+            if !model.consoleSelected { model.selectedID = S2ArmLauncherModel.consoleID; stable = 0 }
+            await Task.yield(); host.layoutSubtreeIfNeeded()
+            let size = host.fittingSize
+            stable = model.consoleSelected && size == last ? stable + 1 : 0; last = size
+            if stable >= 2 { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
         XCTAssertTrue(model.consoleSelected)
         if let out = ProcessInfo.processInfo.environment["S2A_SNAPSHOT_OUT"] {
             let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
