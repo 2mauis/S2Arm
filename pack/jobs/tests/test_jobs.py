@@ -2766,6 +2766,57 @@ class JobsTests(unittest.TestCase):
         self.assertLessEqual(len(in_jobs), library.DIAG_JOBS + library.DIAG_FAILED + library.DIAG_PACK_GAMES + 1)
         self.assertEqual((manifest["jobs"]["failedLimit"], manifest["jobs"]["packGamesLimit"]), (library.DIAG_FAILED, library.DIAG_PACK_GAMES))
 
+    def test_diagnostics_selected_game_only_its_own_sessions(self):
+        """11-29 #2354 D-3W2B：选塞尔达无双导出，最近一局是逆转裁判 123，前面 45 个 phoneKeptPull 把塞尔达那几局挤出最近 50 个，包里只剩逆转裁判那局。
+        造 120 个已结束任务（新的在前）：0 号 = B 的局；1–59 号 = phoneKeptPull；60、70、80、90、100、110 号 = A 的局（6 局）；其余 catalog。
+        期望（手写）：选 A 导出 → 包里 A 最近 5 局（60–100 号）的记录与 game.log 都在，110 号那局不在，B 那局的记录与日志都不在；
+        manifest.gameSessions 逐局写 A、日志成员名对得上，otherGamesOmitted = 1。再造只有 B 的局时选 A → note「无本款日志」，B 照样不进"""
+        import zipfile, uuid, time as t
+        jobs = self.c.jobpath.parent; jobs.mkdir(parents=True, exist_ok=True)
+        now = t.time(); ids = []
+        A, B = "01002B00111A2000", "0100CB000A142000"
+        a_sessions = (60, 70, 80, 90, 100, 110)
+        for i in range(120):
+            tid = str(uuid.UUID(int=i + 1)); ids.append(tid)
+            rec = dict(id=tid, operation="phoneKeptPull" if 1 <= i < 60 else "catalog", state="completed", started=now - i * 60, ended=now)
+            if i == 0: rec.update(operation="launch", gameId=B)
+            if i in a_sessions: rec.update(operation="launch", gameId=A.lower())
+            files = [jobs / f"{tid}.json", self.c.logs / f"{tid}.log"]
+            (jobs / f"{tid}.json").write_text(json.dumps(rec)); (self.c.logs / f"{tid}.log").write_text("x\n")
+            if rec["operation"] == "launch":
+                (self.c.logs / f"{tid}-game.log").write_text(f"S2A 应用登记：程序号 {rec['gameId']}\n"); files.append(self.c.logs / f"{tid}-game.log")
+            for f in files:
+                os.utime(f, (now - i * 60, now - i * 60))
+        destination = self.root / "diag-selected.zip"; self.c.r.update(path=str(destination), gameId=A)
+        library.diagnostics(self.c)
+        with zipfile.ZipFile(destination) as archive:
+            names = set(archive.namelist()); manifest = json.loads(archive.read("manifest.json"))
+        for i in (60, 70, 80, 90, 100):
+            self.assertIn(f"jobs/{ids[i]}.txt", names); self.assertIn(f"logs/{ids[i]}-game.log", names)
+        self.assertNotIn(f"logs/{ids[110]}-game.log", names)   # 第 6 局：超过 DIAG_GAME_SESSIONS
+        self.assertNotIn(f"jobs/{ids[0]}.txt", names); self.assertNotIn(f"logs/{ids[0]}-game.log", names); self.assertNotIn(f"logs/{ids[0]}.log", names)
+        game_logs = sorted(n for n in names if n.endswith("-game.log"))
+        self.assertEqual(game_logs, sorted(f"logs/{ids[i]}-game.log" for i in (60, 70, 80, 90, 100)))
+        g = manifest["gameSessions"]
+        self.assertEqual((g["selected"], g["otherGamesOmitted"], g["limit"]), (A, 1, 5))
+        self.assertEqual([(x["task"], x["gameId"], x["log"]) for x in g["sessions"]],
+                         [(ids[i], A, f"logs/{ids[i]}-game.log") for i in (60, 70, 80, 90, 100)])
+        self.assertNotIn("note", g)
+        for i in a_sessions:   # 把 A 的局全删掉：只剩 B 那局
+            (jobs / f"{ids[i]}.json").unlink(); (self.c.logs / f"{ids[i]}-game.log").unlink()
+        destination = self.root / "diag-none.zip"; self.c.r.update(path=str(destination))
+        library.diagnostics(self.c)
+        with zipfile.ZipFile(destination) as archive:
+            names = set(archive.namelist()); g = json.loads(archive.read("manifest.json"))["gameSessions"]
+        self.assertEqual([n for n in names if n.endswith("-game.log")], [])
+        self.assertEqual((g["sessions"], g["note"], g["otherGamesOmitted"]), ([], "无本款日志", 1))
+        destination = self.root / "diag-all.zip"; self.c.r.update(path=str(destination)); self.c.r.pop("gameId")   # 顶栏全局报修（不选游戏）：B 那局照收、写明是 B
+        library.diagnostics(self.c)
+        with zipfile.ZipFile(destination) as archive:
+            names = set(archive.namelist()); g = json.loads(archive.read("manifest.json"))["gameSessions"]
+        self.assertIn(f"logs/{ids[0]}-game.log", names)
+        self.assertEqual((g["selected"], [(x["gameId"], x["log"]) for x in g["sessions"]]), (None, [(B, f"logs/{ids[0]}-game.log")]))
+
     def test_diagnostics_and_rotation_bounded_with_2000_jobs(self):
         """11-13 玩家反馈「文件数超过 1000 个」：任务记录和各任务日志原先整目录打包、从不清。造 2000 个已结束的任务（各带记录 / 请求 / 事件 + 两份日志）：
         期望包内任务记录 ≤ DIAG_JOBS + 1（本次导出）、包内文件 < 1000，没结束的那个照收；轮转后磁盘上任务 ≤ KEEP_TOTAL，被清任务的日志一起没了"""

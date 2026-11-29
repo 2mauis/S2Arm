@@ -2021,6 +2021,11 @@ DIAG_JOBS = 50   # 诊断包只带最近这么多个任务（记录 + 各自的�
 DIAG_FAILED = 20
 DIAG_PACK_GAMES = 20
 DIAG_PACK_OPS = ("ipa", "updateGame", "install", "pushSelected", "sgradeUpgradeGame", "sgradeMac", "android", "tvInstall", "tvExport")
+# 游戏局（launch 作业，日志 <任务>-game.log）：导出带了所选游戏（gameId，「故障报修」从选中的那款传进来）时，只收这款的局、最近 DIAG_GAME_SESSIONS 局
+#   不跟最近 50 个抢名额；别款的局一局不收（11-29 #2354 D-3W2B：最近 50 个里 45 个是 phoneKeptPull，选的塞尔达无双那几局被挤掉，
+#   包里只剩最近一局逆转裁判 123，定因拿别款的红行顶了）。manifest.gameSessions 逐局写明属于哪款、哪一局；所选这款一局没有就写明「无本款日志」
+DIAG_GAME_SESSIONS = 5
+DIAG_SESSION_OPS = ("launch",)
 
 
 def _mtime(path):
@@ -3526,6 +3531,8 @@ def diagnostics(c):
                 # 只带最近 DIAG_JOBS 个任务（按记录改动时间）+ 还没结束的：任务记录 / 各任务日志原先整目录收，用久了上万个文件，
                 #   超过上传服务 1000 个文件上限（「文件数超过 1000 个」）、打包也慢（11-13 维护者机器 703 个任务 + 12296 个任务日志）
                 picked, job_total, included = set(), 0, 0
+                selected = c.r.get("gameId").upper() if isinstance(c.r.get("gameId"), str) and re.fullmatch(r"[0-9A-Fa-f]{16}", c.r["gameId"]) else None
+                sessions, other_sessions = [], 0   # 收进包的游戏局（新的在前）、选了游戏时没收的别款局数
                 if roots["jobs"] is not None:
                     records = []
                     for name in (winproc.listdir(roots["jobs"]) if os.name == "nt" else os.listdir(roots["jobs"])):
@@ -3545,10 +3552,19 @@ def diagnostics(c):
                         except (OSError, ValueError):
                             record = {}
                         if not isinstance(record, dict): record = {}
+                        game = record.get("gameId")
+                        session = record.get("operation") in DIAG_SESSION_OPS
+                        if session and selected and str(game or "").upper() != selected:
+                            other_sessions += 1   # 别款的局：选了游戏就不收（记录和日志都不收，只计数）
+                            continue
                         keep = rank < DIAG_JOBS or record.get("state") in ("queued", "running")
                         if record.get("state") == "failed" and failed_kept < DIAG_FAILED:   # 最近的失败（新的在前）：不论排在第几
                             failed_kept += 1; keep = True
-                        game = record.get("gameId")
+                        if session and selected:   # 所选这款的局：最近 DIAG_GAME_SESSIONS 局一律收，再早的不收
+                            keep = len(sessions) < DIAG_GAME_SESSIONS
+                        if session and keep:
+                            sessions.append(dict(task=task, gameId=str(game).upper() if game else None, operation=record.get("operation"),
+                                                 state=record.get("state"), started=record.get("started"), ended=record.get("ended")))
                         if record.get("operation") in DIAG_PACK_OPS and game and game not in pack_games and len(pack_games) < DIAG_PACK_GAMES:
                             pack_games.add(game); keep = True   # 这款最近一次出包类任务（记录按改动时间新的在前，第一次碰到的就是最近的）
                         if keep:
@@ -3827,6 +3843,13 @@ def diagnostics(c):
                     manifest["budget"] = dict(limit=DIAGNOSTIC_ZIP_BUDGET, skipped=budget_skipped)
                 manifest["truncated"] = truncated   # 超过单份上限被截的日志 / 任务记录：原长、留下、截掉的字节（空 = 全部整份）
                 manifest["changed"] = changed   # 导出期间一直在被替换、没收进来的（#917；空 = 全收到）
+                # 每局属于哪款、哪一局（新的在前）：log = 包里这局的日志（没有 = 这局没留下日志）；选了游戏时只有这款的局，一局没有就写明，不拿别款顶
+                members = set(archive.namelist())
+                for one in sessions:
+                    one["log"] = "logs/" + one["task"] + "-game.log" if "logs/" + one["task"] + "-game.log" in members else None
+                manifest["gameSessions"] = dict(selected=selected, limit=DIAG_GAME_SESSIONS, sessions=sessions, otherGamesOmitted=other_sessions)
+                if selected and not any(one["log"] for one in sessions):
+                    manifest["gameSessions"]["note"] = "无本款日志"  # 非玩家句
                 manifest["jobs"] = dict(total=job_total, included=included, limit=DIAG_JOBS, failedLimit=DIAG_FAILED, packGamesLimit=DIAG_PACK_GAMES, omittedLogs=skipped_logs[0])   # 任务记录共几个、收了几个（含没结束的）、省掉的任务日志数
                 archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
             # 身份在写完、落盘后再取（仍握着句柄，防调包不变）：exFAT / FAT 上新文件写入数据分到存储后 inode 号会变，
