@@ -97,6 +97,11 @@ def load_index(c):
         old["library"] = True
     if fresh or changed:
         _drop_other_libraries(c, idx, want)
+    if fresh:
+        from core import guard_library_root
+        for l in idx["locations"]:   # 其余存放位置同默认位置：make_dirs 不把作业中途消失的位置根建回来
+            if l.get("path"):
+                guard_library_root(l["path"], c.private)
     return idx
 
 

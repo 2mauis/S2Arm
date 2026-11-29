@@ -270,6 +270,56 @@ def write_rewrite_digest(source, target):
         f.write("\n--- 前若干条缺口 ---\n"); f.writelines(l + "\n" for l in gaps)  # 非玩家句
 
 
+# ---- 往游戏库里建目录（11-29 新候选「游戏库离线」验收）----
+# 游戏库（各存放位置的根）可能在作业中途被挪走 / 改名 / 删掉 / 拔盘。原先作业层 156 处 mkdir(parents=True) 里落在库里的，
+#   会把整个库根连同上级目录建回原处（解引擎时建出一份 8005 个文件的「游戏库」），启动器看到「库文件夹在」，不进离线。
+#   作业层建目录一律走 make_dirs（tests/jobs_mkdir_scan_test.sh 拦裸 mkdir(parents=True) / os.makedirs）：
+#   落在某个存放位置根下 → 根必须在，从根往下逐级建、不带 parents，根不在报 library_offline；不在任何位置根下（私有目录、系统临时目录、
+#   玩家选的导出位置）→ 照常带 parents 建。有意新建库根的（建库、加存放位置）传 create_root=True
+_LIBRARY_ROOTS = []   # 本进程（一个作业）要守的位置根：Context 建好时登记默认位置，layout.load_index 读到的其余位置随后补进来
+
+
+def guard_library_root(root, private=None):
+    """登记一个位置根：之后 make_dirs 不在它不存在时把它建回来。落在私有目录里的（没选库时的 unconfigured 占位）不守"""
+    root = Path(os.path.abspath(Path(root).expanduser()))
+    if private is not None and root.is_relative_to(Path(os.path.abspath(private))):
+        return
+    if root not in _LIBRARY_ROOTS:
+        _LIBRARY_ROOTS.append(root)
+
+
+def library_offline(root):
+    """位置根不在时的报错：在外接盘上且那块盘没挂着 → 说插盘；否则说游戏库没连上（两句都是既有的玩家句）"""
+    parts = Path(root).parts
+    if len(parts) > 2 and parts[1] == "Volumes" and not Path("/", "Volumes", parts[2]).exists():
+        return Failure(f"游戏库所在的磁盘「{parts[2]}」没连上：插上这块盘后再试一次。", code="library_offline")
+    return Failure("游戏库未连接或标识不符，请重新选择游戏库。", code="library_offline")
+
+
+def make_dirs(path, *, exist_ok=True, mode=0o777, create_root=False):
+    """建目录 path（同 path.mkdir(parents=True, exist_ok=…, mode=…)），但不把不在的游戏库根建回来（见上）。返回 path"""
+    path = Path(path)
+    here = Path(os.path.abspath(path.expanduser()))
+    root = None if create_root else next((r for r in _LIBRARY_ROOTS if here == r or here.is_relative_to(r)), None)
+    if root is None:
+        path.mkdir(parents=True, exist_ok=exist_ok, mode=mode)
+        return path
+    if not root.is_dir():
+        raise library_offline(root)
+    cur = root
+    rel = here.relative_to(root).parts
+    for i, part in enumerate(rel):
+        cur = cur / part
+        last = i == len(rel) - 1
+        try:   # 同 mkdir(parents=True)：mode 只给最末一级，中间级用缺省权限
+            cur.mkdir(mode=mode if last else 0o777, exist_ok=exist_ok or not last)
+        except FileNotFoundError:   # 逐级建到一半，位置根没了
+            raise library_offline(root) from None
+    if not rel and not exist_ok:
+        raise FileExistsError(errno.EEXIST, "File exists", str(path))
+    return path
+
+
 def atomic(path, value):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -631,6 +681,7 @@ class Context:
         self.library = resolve_library_path(request.get("library") or self.private / "unconfigured")
         import layout
         self.library = layout.relocate_default(self.private, self.library)   # 旧默认库（私有目录里的）已搬到 ~/S2Arm：照新位置用（游戏库结构 P3）
+        guard_library_root(self.library, self.private)   # make_dirs 不把作业中途消失的默认位置建回来；其余存放位置由 layout.load_index 补登记
         self.logs = logs_root(self.private)   # 本任务的日志与任务记录（logs/jobs/）：固定在私有目录（剃刀 H6）
         self.keys = self.private / "keys/prod.keys"
         self.t0 = time.monotonic()
