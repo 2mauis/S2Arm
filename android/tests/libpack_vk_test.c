@@ -387,6 +387,8 @@ static void c0_patch_spv(uint32_t *w, size_t nw, int what) {
     }
 }
 
+#include "libpack_fout_cases.h"
+
 int main(void) {
     const char *tmp = getenv("TMPDIR"); if (!tmp || !*tmp) tmp = "/tmp";
     char tmpl[TMPL_CAP];
@@ -1772,6 +1774,7 @@ int main(void) {
     snprintf(cleanup, sizeof cleanup, "%s/lib.000.pak", tmpl); unlink(cleanup);
     snprintf(cleanup, sizeof cleanup, "%s/bad/lib.idx", tmpl); unlink(cleanup);
     snprintf(cleanup, sizeof cleanup, "%s/bad", tmpl); rmdir(cleanup);
+    fragment_adapt_test(tmpl);
     rmdir(tmpl);
     {   // 片元输出映射：期望值按汇编源手算（location 1 vec4 = 0xF0；location 3 分量 1..2 = 0x6000；FragDepth 不占颜色目标）
         uint32_t m = 0;

@@ -20,10 +20,20 @@ for kind in float uint; do
     variant=0; if [[ $kind == uint ]]; then variant=1; fi
     "$glslc_bin" --target-env=vulkan1.1 "-DMRT_CLASS=$variant" "$repo/android/tests/vk/shaders/libpack_mrt_outputs.frag" -o "$out/shaders/mrt-$kind.spv"
 done
+# Renumber exactly one interface ID. Disassembly keeps every other numeric ID fixed.
+spirv-as --target-env vulkan1.1 --preserve-numeric-ids "$repo/android/tests/vk/shaders/libpack_mrt_adapt.spvasm" -o "$out/shaders/mrt-adapt-low.spv"
+spirv-dis --raw-id "$out/shaders/mrt-adapt-low.spv" | sed -E 's/%4([^0-9]|$)/%79\1/g' > "$out/renumbered.spvasm"
+spirv-as --target-env vulkan1.1 --preserve-numeric-ids "$out/renumbered.spvasm" -o "$out/shaders/mrt-adapt-high.spv"
+for arm in low high; do spirv-val --target-env vulkan1.1 "$out/shaders/mrt-adapt-$arm.spv"; done
 python3 - "$out/shaders" <<'PYMRT'
-import base64, json, sys
+import base64, json, struct, sys
 from pathlib import Path
 root=Path(sys.argv[1])
+def module_ids(arm):
+    data = (root / f'mrt-adapt-{arm}.spv').read_bytes()
+    return struct.unpack(f'<{len(data) // 4}I', data)
+low, high = module_ids('low'), module_ids('high')
+assert len(low) == len(high) and [(a, b) for a, b in zip(low, high) if a != b] == [(4, 79)] * 4
 def stage(name, path):
     return dict(stage=name, spirv=base64.b64encode((root/path).read_bytes()).decode())
 program=dict(contract='s2a-direct-program-content-v1',kind='graphics',c0Reads=[],supportReads=[],
@@ -78,7 +88,13 @@ fi
 cc -D_POSIX_C_SOURCE=200809L -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -ffunction-sections -fdata-sections \
     -DS2A_ANDROID_VK_BACKEND_NVN_VK=1 "${inc[@]}" "${src[@]}" -Wl,--gc-sections -Wl,--wrap=vkCreateGraphicsPipelines -lvulkan -lpthread -lm -o "$binary"
 export VK_ICD_FILENAMES="$S2A_LAVAPIPE_ICD" VK_DRIVER_FILES="$S2A_LAVAPIPE_ICD"
-export VK_LAYER_PATH="$S2A_VK_LAYER_DIR" VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
+export VK_LAYER_PATH="$S2A_VK_LAYER_DIR" VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
+# Keep the CI layer settings (including shader access checks) when supplied.
+if [ -n "${VK_LAYER_SETTINGS_PATH:-}" ]; then
+    export VK_LAYER_VALIDATE_SYNC=1
+else
+    export VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
+fi
 set +e
 timeout 120 "$binary" "$out/shaders" "${args[@]}" > "$log" 2>&1
 rc=$?
@@ -112,6 +128,12 @@ for kind in float uint; do
     timeout 120 "$binary" "$out/shaders" "mrt-$kind" > "$log" 2>&1 || { cat "$log"; exit 1; }
     if grep -qE 'Validation Error|VUID-|SYNC-HAZARD-' "$log"; then cat "$log"; exit 1; fi
     grep '^libpack MRT .*integer_pixels=48 failures=0$' "$log"
+done
+for arm in high low; do
+    log="$out/mrt-adapt-$arm.log"
+    timeout 120 "$binary" "$out/shaders" "mrt-adapt-$arm" > "$log" 2>&1 || { cat "$log"; exit 1; }
+    if grep -qE 'Validation Error|VUID-|SYNC-HAZARD-' "$log"; then cat "$log"; exit 1; fi
+    grep -x 'libpack MRT adapter: pixels=64 compiler=0 failures=0' "$log"
 done
 work=$(mktemp -d "$out/warm.XXXXXX")
 cp "$out/shaders/libpack_depth.vert.spv" "$out/shaders/libpack_support.frag.spv" "$work"

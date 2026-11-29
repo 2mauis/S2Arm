@@ -69,6 +69,10 @@ struct s2a_frag_outputs {
 };
 int s2a_libpack_spv_frag_interface(const uint8_t *spv, size_t n, struct s2a_frag_outputs *out);
 int s2a_libpack_spv_frag_outputs(const uint8_t *spv, size_t n, uint32_t *map);
+struct s2a_libpack_color_outputs {
+    uint32_t write_components;   // 四位一槽，仅包括实绑附件和打开的颜色通道
+    uint8_t uint_locations, sint_locations, unknown_locations;
+};
 // LibPack 合成所需的本局事实。旧对齐库可省略设备事实，几何库还需要拓扑和 profile。
 //   topology：绘制图元名，与现编请求 graphicsState.topology 同源（nvk_input_topology：Points / Lines / Triangles / …Adjacency）；
 //   profile_json：本局 effective profile（s2a_direct_compile_context.profile_json），取 capabilities.supportsGeometryShader，
@@ -79,6 +83,7 @@ struct s2a_libpack_gfx {
     size_t profile_bytes;
     uint32_t storage_alignment;   // 后端实际的 minStorageBufferOffsetAlignment
     int require_ssbo_window;      // 本次绑定需要经验证的窗口合同
+    const struct s2a_libpack_color_outputs *color_outputs; // NULL：预热等尚无实绑附件事实的调用方
 };
 int s2a_libpack_profile_geometry_shader(const char *profile_json, size_t profile_bytes);
 /* 能力核（见 .c）：删掉模块用不上的 Float64 / Int64 能力声明（本后端设备从不启用 shaderFloat64 / shaderInt64），
