@@ -628,6 +628,7 @@ void rp_buf_gpu_write_land_from(uint64_t pool_key, uint64_t id, int ok, const ui
 // （顶点流按整段绑定范围记，一次 70–1182 页）下包络盖住大半个池，本次提交没读过的页也被判成读过，第一次同步就进主段、
 // 切通道加全屏障（实测一款游戏的室内场景每帧 228 次，GPU 忙 45 ms 里约 2/3 在绘制以外）。
 // 表长不了（内存不足）时整份镜像按「全读过」算：只会多走有序传输，不会漏。
+int rp_test_readset_grow_fail(void) __attribute__((weak));   // 宿主用例的替身钩子（弱符号，生产里没有实现）：非 0 时区间表扩容当作失败
 static void mirror_note_read(struct mirror *m, uint64_t lo, uint64_t hi) {
     struct read_set *x = &m->reads; const uint64_t sub = rp_sub_serial();
     if (x->sub != sub) { x->sub = sub; x->n = 0; x->all = 0; }
@@ -638,7 +639,8 @@ static void mirror_note_read(struct mirror *m, uint64_t lo, uint64_t hi) {
     while (e < x->n && x->r[e].lo <= hi + 1) { if (x->r[e].lo < lo) lo = x->r[e].lo; if (x->r[e].hi > hi) hi = x->r[e].hi; e++; }
     if (e == a) {               // 不和任何区间挨着：在 a 处插一个
         if (x->n == x->cap) {
-            const uint32_t cap = x->cap ? x->cap * 2 : 64; void *p = realloc(x->r, (size_t)cap * sizeof *x->r);
+            const uint32_t cap = x->cap ? x->cap * 2 : 64;
+            void *p = rp_test_readset_grow_fail && rp_test_readset_grow_fail() ? NULL : realloc(x->r, (size_t)cap * sizeof *x->r);
             if (!p) { x->all = 1; return; }
             x->r = p; x->cap = cap;
         }

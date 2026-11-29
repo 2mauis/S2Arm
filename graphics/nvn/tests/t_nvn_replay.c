@@ -2697,6 +2697,8 @@ static void t_buf_dirtylog(void) {
     g_block_mem = NULL; g_buf_cpu_auto = 0; g_flag_buf_dirtylog = g_dirtylog_dflt; g_log_fake_on = 0;
 }
 
+static int g_readset_grow_fail;   // 用例设：区间表扩容失败（rp_test_readset_grow_fail）
+int rp_test_readset_grow_fail(void) { return g_readset_grow_fail; }
 // 本次提交读过的页按精确区间记：没读过的页第一次同步进前置段，不因别的读「撞桶」被判成读过、排进主段切通道。
 // 修前读记录是 32 个哈希桶、同桶碰撞取包络：第 0 页和第 6 页落同一个桶（包络 [0, 6]），第 5 页没读过也被判成读过。
 // 来历：实测一款游戏的室内场景每帧 228 次这类第二次同步切通道 + 全屏障，GPU 忙 45 ms。
@@ -2722,6 +2724,20 @@ static void t_buf_read_exact(void) {
     g_pmem[2 * PG + 9] = 0x57; g_pg_gen[2] = ++g_dirty_now; g_dirty_now++; n0 = g_nbw;
     CHECK(rp_buf_resolve(&g_fake_cmd, base + 2 * PG, 64, NULL, NULL) == 1 && g_nbw >= n0 + 1 && g_bw[g_nbw - 1].off == 2 * PG && g_bw[g_nbw - 1].pre == 1);   // 第 2 页夹在中间没读过
     CHECK(nvn_unimpl_kinds() == 0);
+    nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
+    // 区间表长不了（扩容失败）：整份镜像本次提交按「全读过」算——没读过的页也走有序传输（主段），只多不漏。
+    // 池重新登记 = 新镜像，区间表从空开始，第一笔读就要扩容
+    nvn_be_pool_del(g_pmem); nvn_be_pool_add(g_pmem, sizeof g_pmem);
+    nvn_be_sub_begin(); g_readset_grow_fail = 1;
+    CHECK(rp_buf_resolve(&g_fake_cmd, base + 0 * PG, 64, NULL, NULL) == 1);                          // 记这一笔读时扩容失败
+    g_pmem[5 * PG + 10] = 0x58; g_pg_gen[5] = ++g_dirty_now; g_dirty_now++; n0 = g_nbw;
+    CHECK(rp_buf_resolve(&g_fake_cmd, base + 5 * PG, 64, NULL, NULL) == 1 && g_nbw == n0 + 1 && g_bw[n0].off == 5 * PG && g_bw[n0].pre == 0);
+    g_readset_grow_fail = 0;
+    nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
+    // 下一次提交：重新记，没读过的页回到前置段
+    nvn_be_sub_begin();
+    g_pmem[5 * PG + 11] = 0x59; g_pg_gen[5] = ++g_dirty_now; g_dirty_now++; n0 = g_nbw;
+    CHECK(rp_buf_resolve(&g_fake_cmd, base + 5 * PG, 64, NULL, NULL) == 1 && g_nbw == n0 + 1 && g_bw[n0].pre == 1);
     nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
     nvn_be_pool_del(g_pmem);
 }
