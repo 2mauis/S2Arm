@@ -4,9 +4,20 @@ import XCTest
 /// 启动器界面语言（11-13）：第一次跟随系统；设置里选过就记住、以后不再跟系统；选「跟随系统」回到跟随。
 /// 规则（手写期望）：系统首选语言是中文（简中 / 繁中都算，繁中先落简中）→ 简体中文（zh），其余（英 / 日 …）→ English（en）。
 final class LauncherLanguageTests: XCTestCase {
-    private var kept: Any?
-    override func setUp() { kept = UserDefaults.standard.object(forKey: "appLanguage"); UserDefaults.standard.removeObject(forKey: "appLanguage") }
-    override func tearDown() { UserDefaults.standard.set(kept, forKey: "appLanguage") }
+    private var kept: Any?, pinned: Any?
+    // 本组测的就是写盘再读回：用例期间撤掉 TestLanguage 放在本进程参数域里的 appLanguage（它优先级最高，会盖住写盘的值），用完放回
+    override func setUp() {
+        let d = UserDefaults.standard
+        var args = d.volatileDomain(forName: UserDefaults.argumentDomain); pinned = args.removeValue(forKey: "appLanguage")
+        d.setVolatileDomain(args, forName: UserDefaults.argumentDomain)
+        kept = d.object(forKey: "appLanguage"); d.removeObject(forKey: "appLanguage")
+    }
+    override func tearDown() {
+        let d = UserDefaults.standard
+        d.set(kept, forKey: "appLanguage")
+        var args = d.volatileDomain(forName: UserDefaults.argumentDomain); args["appLanguage"] = pinned
+        d.setVolatileDomain(args, forName: UserDefaults.argumentDomain)
+    }
 
     func testFirstLaunchFollowsSystem() {
         XCTAssertEqual(Lang.initial(preferred: ["zh-Hans-CN"]), .zh, "简中系统")

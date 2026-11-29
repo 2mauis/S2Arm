@@ -54,6 +54,17 @@ capped build/macos/tests/py-tests.log python3 -B -m unittest discover -s launche
 capped build/macos/tests/py-gui-jobs.log python3 -B -m unittest discover -s launchers/macos/gui_jobs/tests -v & py_gui=$!
 python3 launchers/macos/sparkle_vendor.py > /dev/null   # Sparkle 二进制包不随仓库，按校验值备到 frontend/Vendor/
 swift_args=(--disable-sandbox --cache-path "$R/build/macos/spm-cache" --package-path launchers/macos --scratch-path build/macos/spm)
+# 前端包（launchers/macos/frontend）的编译 + 用例与主包互不依赖（各用各的 scratch 目录），和主包同时跑（11-28：原先主包全跑完才开始前端，
+#   关键路径是两者之和）。两边共用的只有 xctest 进程的偏好设置域：界面语言 appLanguage 由 TestLanguage 在每个测试进程放进本进程参数域，
+#   谁写盘都不影响对方读（test_language.m）；临时目录、控制口端口、离屏舞台本来就按进程 / UUID 分开
+frontend_args=(--disable-sandbox --cache-path "$R/build/macos/spm-cache" --package-path launchers/macos/frontend --scratch-path build/macos/frontend-ui)
+frontend_tests() {
+  capped build/macos/tests/frontend-discovery.raw swift test "${frontend_args[@]}" list || return $?
+  grep -aE '^[A-Za-z0-9_]+\.[^/[:space:]]+/[^[:space:]]+$' build/macos/tests/frontend-discovery.raw > build/macos/tests/frontend-discovery.log || :
+  capped build/macos/tests/frontend-execution.log swift test "${frontend_args[@]}"
+}
+: > build/macos/tests/frontend-execution.log   # 上一趟留下的不算：下面按它非空判前端用例跑过没有
+frontend_tests & frontend_pid=$!
 capped build/macos/tests/swift-discovery.raw swift test "${swift_args[@]}" list || exit $?
 grep -aE '^[A-Za-z0-9_]+\.[^/[:space:]]+/[^[:space:]]+$' build/macos/tests/swift-discovery.raw > build/macos/tests/swift-discovery.log || :   # 列表行（capped 把编译输出也收进同一份日志，按原先的列用例行格式挑出来）
 # 三个 XCTest 模块（S2ArmLauncherTests / S2ArmAppleTests / S2ArmAppleAdapterTests）各起一个进程同时跑（11-14 门禁提速：原先一个 swift test 串着跑，
@@ -73,12 +84,9 @@ cat build/macos/tests/swift-execution.log
 python3 launchers/macos/check_xctest.py build/macos/tests/swift-discovery.log build/macos/tests/swift-execution.log
 [ "$swift_rc" = 0 ] || exit "$swift_rc"
 # SwiftPM does not run a dependency package's tests with the parent package.
-# Keep frontend layout, controller and language regressions in the standard Mac test entry point.
-frontend_args=(--disable-sandbox --cache-path "$R/build/macos/spm-cache" --package-path launchers/macos/frontend --scratch-path build/macos/frontend-ui)
-capped build/macos/tests/frontend-discovery.raw swift test "${frontend_args[@]}" list || exit $?
-grep -aE '^[A-Za-z0-9_]+\.[^/[:space:]]+/[^[:space:]]+$' build/macos/tests/frontend-discovery.raw > build/macos/tests/frontend-discovery.log || :
-frontend_rc=0
-capped build/macos/tests/frontend-execution.log swift test "${frontend_args[@]}" || frontend_rc=$?
+# Keep frontend layout, controller and language regressions in the standard Mac test entry point.（上面已和主包同时起，这里收结果）
+frontend_rc=0; wait "$frontend_pid" || frontend_rc=$?
+[ -s build/macos/tests/frontend-execution.log ] || { cat build/macos/tests/frontend-discovery.raw; exit "$frontend_rc"; }   # 前端编译 / 列用例就没过
 cat build/macos/tests/frontend-execution.log
 python3 launchers/macos/check_xctest.py build/macos/tests/frontend-discovery.log build/macos/tests/frontend-execution.log
 [ "$frontend_rc" = 0 ] || exit "$frontend_rc"
