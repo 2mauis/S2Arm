@@ -232,6 +232,35 @@ static int feedback_make(struct nvn_gpu_cmd_s *c, struct feedback_copy *f) {
     if (fresh) nvn_gpu_tex_release(t); // cmd 引用保活到 fence；raw view 在 finish_cmd 中先释放
     return rc_is(c->sticky, NVN_GPU_OK);
 }
+// ---- 到屏障才重拍（开关 nvk_fb_bar，开发期 A/B）----
+// NVN 下游戏边写一张图边采样它、中间没发让贴图写可见的屏障（纹理失效 / 片元顺序）时，读到旧值是硬件允许的结果
+//   （Ryujinx GPU 层 ThreedClass.TextureBarrier / TextureBarrierTiled 原样转后端，后端两者同一个屏障，是唯一的可见性点）。
+//   所以上一份快照之后如果附件只被本通道的绘制写过，这一笔接着采样上一份快照就是合法结果；采样的始终是我们自己那份拷贝，没有未定义行为。
+// 必须重拍的情况全部落到快照代号 c->fb_epoch 上（代号变了就不借）：
+//   游戏发了贴图可见性屏障（nvn_gpu_note_texture_barrier）；通道结束 / 开始（重新挂附件、换目标都是新通道；拷贝、blit、解析、上传、派发只能录在
+//   通道外，所以都在通道结束之后）；通道内清除（nvn_gpu_clear_rect）。换存储是另一张 VkImage，视图对不上，本来就借不到。
+// 只借本段、同一视图（同图、同类型 / 格式 / 分量 / 面 / 级层范围）最近的那一份：任何重拍都要先结束通道、代号加一，所以能借的那份拍下之后
+//   快照图没被同段的重拷（feedback_snap_reuse）动过。一笔里要么全借、不拆通道，要么照旧全部重拍。
+static uint64_t g_fbbar[3];   // 读数（只增）：借用上一份快照的绘制 / 重拍快照的绘制 / 重拍的快照份数
+void nvn_vk_fbbar_stat(uint64_t out[3]) { for (int i = 0; i < 3; i++) out[i] = __atomic_load_n(&g_fbbar[i], __ATOMIC_RELAXED); }
+static int fb_same_view(const struct nvn_gpu_view_s *a, const struct nvn_gpu_view_s *b) {
+    return a == b || (a && b && a->tex && b->tex && a->tex->image == b->tex->image && a->type == b->type && a->format == b->format &&
+                      a->aspect == b->aspect && a->base_level == b->base_level && a->levels == b->levels && a->base_layer == b->base_layer &&
+                      a->layers == b->layers && !memcmp(&a->components, &b->components, sizeof a->components));
+}
+static int feedback_borrow(struct nvn_gpu_cmd_s *c) {
+    for (struct feedback_copy *f = c->feedback; f != c->feedback_stop; f = f->next) {
+        const struct feedback_copy *o = c->feedback_stop;
+        while (o && !fb_same_view(o->source, f->source)) o = o->next;
+        if (!o || !o->view || !o->snap || o->epoch != c->fb_epoch) return 0;
+    }
+    for (struct feedback_copy *f = c->feedback; f != c->feedback_stop; f = f->next) {
+        const struct feedback_copy *o = c->feedback_stop;
+        while (!fb_same_view(o->source, f->source)) o = o->next;
+        f->view = o->view; f->snap = o->snap; f->snap_src = o->snap_src; f->epoch = o->epoch; f->borrowed = 1;
+    }
+    return 1;
+}
 static int feedback_restart(struct nvn_gpu_cmd_s *c, uint16_t read_mask, int copy) {
     // 同一个 Vulkan 查询不能跨 VkRenderPass，NVN 的遮挡计数可以：活动的查询在旧通道末尾（nvn_gpu_pass_end）结束，新通道里换一个续段槽接着数，
     // 读回时并回原槽（occl_spare_*），样本数连续。不截断查询后假报成功：续段槽要不到（保险丝到顶 / 分配或建池失败）时，
@@ -254,6 +283,11 @@ static int feedback_restart(struct nvn_gpu_cmd_s *c, uint16_t read_mask, int cop
         if (!feedback_make(c, f)) return 0;
     c->feedback_read_mask = read_mask;
     nvn_gpu_pass_begin(c, &d);
+    if (copy) {   // 本笔新拍的快照记下新通道的代号（见 feedback_borrow）；读数
+        uint64_t n = 0;
+        for (struct feedback_copy *f = c->feedback; f != c->feedback_stop; f = f->next) { f->epoch = c->fb_epoch; n++; }
+        if (n) { __atomic_fetch_add(&g_fbbar[1], 1, __ATOMIC_RELAXED); __atomic_fetch_add(&g_fbbar[2], n, __ATOMIC_RELAXED); }
+    }
     if (cont_ok && rc_is(c->sticky, NVN_GPU_OK)) occl_spare_begin(c, occ, &cont);   // 新通道里接着数
     return rc_is(c->sticky, NVN_GPU_OK);
 }
@@ -324,6 +358,12 @@ static int feedback_prepare(struct nvn_gpu_cmd_s *c, int compute) {
     if (pool_skipped && g_draw_tm) __atomic_fetch_add(&g_feedback_stats[3], 1, __ATOMIC_RELAXED);
     if (read_mask && g_draw_tm) __atomic_fetch_add(&g_feedback_stats[0], 1, __ATOMIC_RELAXED);
     if (c->feedback == c->feedback_stop && read_mask == c->feedback_read_mask) {
+        if (pool_skipped) return pass_ensure_area(c, (VkRect2D){{0, 0}, {c->pass_w, c->pass_h}});
+        return 1;
+    }
+    // 到屏障才重拍：本笔要的快照都能借本通道里上一份（见 feedback_borrow）、只读面也没变，就不拷、不拆通道；描述符已由 desc_dirty 换成借来的视图
+    if (c->fb_bar_on && read_mask == c->feedback_read_mask && c->feedback != c->feedback_stop && feedback_borrow(c)) {
+        __atomic_fetch_add(&g_fbbar[0], 1, __ATOMIC_RELAXED);
         if (pool_skipped) return pass_ensure_area(c, (VkRect2D){{0, 0}, {c->pass_w, c->pass_h}});
         return 1;
     }

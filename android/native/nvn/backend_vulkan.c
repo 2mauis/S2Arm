@@ -321,6 +321,8 @@ struct feedback_copy {
     struct nvn_gpu_view_s *source;
     VkImageView view;
     struct nvn_gpu_tex_s *snap, *snap_src; // 快照图（本段 REF_TEX 保活到 fence）与它照的源图；同段同源复用，见 feedback_make
+    uint32_t epoch;    // 拍这份快照时的快照代号（c->fb_epoch，见 feedback_borrow）
+    uint8_t borrowed;  // 1 = 这一条借用更早一笔的快照（view / snap 属于那一条，段收尾不销毁）
 };
 
 enum { LOSS_PROGRAMS_PER_SEGMENT = 16 };
@@ -342,6 +344,9 @@ struct nvn_gpu_cmd_s {
     struct feedback_copy *feedback, *feedback_stop; // 本笔 [feedback, stop)，历史项活到 fence
     int feedback_on;
     int feedback_read_on;
+    uint32_t fb_epoch;           // 反馈快照代号：通道开始 / 结束、通道内清除、游戏的贴图可见性屏障都加一；本段已拍的快照代号相同才可借用（见 feedback_borrow）
+    int fb_bar_on;               // nvk_fb_bar（开发期 A/B）：1 = 到屏障才重拍
+    uint64_t fb_bar_n[2];        // 读数：本段借用上一份快照的绘制 / 重拍快照的绘制
     int pool_fb_on;              // nvk_pool_fb：1 = 整池数组里和「本笔写着的附件」重叠的视图也拷快照（旧行为，A/B 与回退诊断用）；缺省 0 = 不拷（见 feedback_add）
     uint16_t feedback_read_mask; // 颜色 bit0..7、深度模板物理附件 bit8：本物理通道 LOAD / NONE
     int recording;
@@ -699,7 +704,8 @@ static struct nvn_gpu_tex_s *g_fbpool[FBPOOL_N];
 static uint32_t g_fbpool_n;
 static uint64_t g_fbpool_bytes, g_fbpool_cap;
 static uint64_t g_fbpool_cnt[3];   // 缺省常开、只计数（只增不清零）：快照图 新建 / 池命中 / 淘汰
-void nvn_vk_fbpool_stat(uint64_t out[5]);   // 读数出口（backend_vulkan_feedback.inc）：新建 / 命中 / 淘汰 / 池里张数 / 池里字节
+void nvn_vk_fbpool_stat(uint64_t out[5]);
+void nvn_vk_fbbar_stat(uint64_t out[3]);   // 到屏障才重拍读数（backend_vulkan_feedback.inc）：借用 / 重拍绘制 / 重拍份数   // 读数出口（backend_vulkan_feedback.inc）：新建 / 命中 / 淘汰 / 池里张数 / 池里字节
 static uint64_t g_draw_log_ns = 5000000000ull;         // 逐笔读数（nvn_gpu_draw 末尾）的周期，缺省 5 秒；测试钩子 nvn_gpu_vk_test_diag_timing 可缩短
 static void draw_tm_init(void) { if (!g_draw_tm) g_draw_tm = nvn_plat_flag("nvk_gputime", 0) != 0; }   // 与 GPU 时间戳同一个开关
 // 回放线程取 g_mu（nvk_gputime 开着才计）：先 trylock，没拿到的记「真等了几次、等了多久」。持 g_mu 的别的线程（游戏工作线程销毁视图、
@@ -2028,7 +2034,7 @@ static void finish_cmd(struct nvn_gpu_cmd_s *c, int executed) {
     if (c->feedback && !executed) vk_dq_drain();
     while (c->feedback) { // 必须先销毁快照视图，再归还下面持有的图像引用
         struct feedback_copy *f = c->feedback; c->feedback = f->next;
-        if (f->view) vkDestroyImageView(g.d, f->view, NULL);
+        if (f->view && !f->borrowed) vkDestroyImageView(g.d, f->view, NULL);   // 借用的视图属于被借的那一条，由它销毁
         // 段执行完（executed = 1 只在栅栏等到之后由完成线程传进来）：快照图已转出 UNDEFINED、GPU 不再用它，下面归还最后一份引用时可以放回快照池。
         // 段没执行：新建的图可能还是 UNDEFINED，不进池（fb_ready 保持 0，照旧销毁）。快照图同一时刻只属于一段，这一位只由持有它的段写。
         if (executed && f->snap) f->snap->fb_ready = 1;
@@ -6451,6 +6457,7 @@ static int pass_attachment_fits(struct nvn_gpu_cmd_s *c, const nvn_gpu_pass_desc
 void nvn_gpu_pass_begin(nvn_gpu_cmd ch, const nvn_gpu_pass_desc *d) {
     struct nvn_gpu_cmd_s *c = ch;
     if (!c || !rc_is(c->sticky, NVN_GPU_OK)) return;
+    c->fb_epoch++;   // 新的通道实例（含重新挂附件）：之前拍的快照不再借用
     if (c->in_pass) { set_sticky(c, NVN_GPU_E_ORDER, "pass_begin 时已在通道里"); return; }
     struct timespec pbp_ts; clock_gettime(CLOCK_MONOTONIC, &pbp_ts);
     uint64_t pbp_t = (uint64_t)pbp_ts.tv_sec * 1000000000ull + (uint64_t)pbp_ts.tv_nsec;
@@ -6562,6 +6569,7 @@ void nvn_gpu_pass_begin(nvn_gpu_cmd ch, const nvn_gpu_pass_desc *d) {
 void nvn_gpu_pass_end(nvn_gpu_cmd ch) {
     struct nvn_gpu_cmd_s *c = ch;
     if (!c) return;
+    c->fb_epoch++;   // 通道外才能录拷贝 / blit / 解析 / 上传 / 派发：通道一结束，附件就可能被这些写过
     if (!c->in_pass) { set_sticky(c, NVN_GPU_E_ORDER, "pass_end 时不在通道里"); return; }
     if (c->q_active >= 0) { vkCmdEndQuery(c->cb, c->q_active_pool, c->q_active_idx); c->q_active = -1; }   // 查询不跨通道（后端内部拆通道要接着数的，由 occl_spare_* 在新通道里续上）
     c->pass_occl = 0;
@@ -9237,6 +9245,7 @@ void nvn_gpu_tex_upload(nvn_gpu_cmd ch, nvn_gpu_tex th, uint32_t level, uint32_t
 void nvn_gpu_clear_rect(nvn_gpu_cmd ch, const nvn_gpu_clear *d) {
     struct nvn_gpu_cmd_s *c = ch;
     if (!c || !rc_is(c->sticky, NVN_GPU_OK)) return;
+    c->fb_epoch++;   // 通道内清除也是写附件：之前拍的快照不再借用
     if (!c->in_pass) { set_sticky(c, NVN_GPU_E_ORDER, "clear_rect 在通道外"); return; }
     es_reset(c);   // 内部画一笔整屏三角形：换管线（只声明了部分动态状态）、改视口裁剪与模板、写 push；下一笔绘制全部重发（#708）
     if (!d || (d->color < 0 && !d->depth && !d->stencil)) { set_sticky(c, NVN_GPU_E_ARG, "clear_rect 什么都不清"); return; }
@@ -9307,6 +9316,7 @@ void nvn_gpu_compute_to_graphics(nvn_gpu_cmd ch) {
         VK_ACCESS_UNIFORM_READ_BIT | VK_ACCESS_SHADER_READ_BIT);
 }
 
+void nvn_gpu_note_texture_barrier(nvn_gpu_cmd ch) { struct nvn_gpu_cmd_s *c = ch; if (c) c->fb_epoch++; }   // 见 nvn_backend.h 与 feedback_borrow
 void nvn_gpu_barrier(nvn_gpu_cmd ch, uint32_t nvn_bits) {
     (void)nvn_bits;
     struct nvn_gpu_cmd_s *c = ch;
@@ -9541,6 +9551,7 @@ nvn_gpu_rc nvn_gpu_cmd_begin(const nvn_gpu_cmd_desc *d, nvn_gpu_cmd *out, nvn_gp
     c->feedback_on = nvn_plat_flag("nvk_fb_copy", 1) != 0; // 0 仅供回退诊断，不保证反馈采样正确
     c->feedback_read_on = c->feedback_on && g.dev->load_store_op_none_enabled && nvn_plat_flag("nvk_fb_read", 0) != 0;
     c->pool_fb_on = nvn_plat_flag("nvk_pool_fb", 0) != 0;
+    c->fb_bar_on = nvn_plat_flag("nvk_fb_bar", 0) != 0;
     {   // 调试读数（debug 开关 nvk_gputime）：段首尾各写一个 GPU 时间戳，完成时算这一段在 GPU 上从开始到结束用了多久
         static int on = -1; if (on < 0) on = nvn_plat_flag("nvk_gputime", 0);
         VkQueryPoolCreateInfo qi; memset(&qi, 0, sizeof qi);

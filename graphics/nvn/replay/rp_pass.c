@@ -33,6 +33,7 @@ static struct {
     uint8_t layered, want_layered; // 当前通道 / 下一笔绘制是不是分层通道（程序的顶点 / 几何阶段写层号，见 rp_pass_want_layered）
     uint8_t na_from_rt;            // 全零掩码：无附件，但光栅范围仍受逻辑目标尺寸限制
     uint32_t barrier_bits;    // 游戏发过的屏障位：下一个通道前交给后端
+    int tex_bar_pend;         // 游戏发过让贴图写可见的屏障（纹理失效 / 片元顺序），还没告诉后端：下一笔绘制前告诉（nvn_gpu_note_texture_barrier）
     int sw_pend, sw_split;    // 当前通道里有绘制的着色器写了存储缓冲 / 存储图像；其后游戏发过带顺序位的屏障 = 下一笔绘制前要结束通道（见 rp_pass_barrier）
     int has_ds, ds_used, ndraw;   // 当前通道：挂了深度模板附件、有绘制 / 清除用到它、绘制笔数（读数用）
     uint32_t cur_kpix;            // 当前通道的千像素（读数用：0–1 笔通道各吃掉多少像素）
@@ -495,7 +496,10 @@ static int pass_area_contains(int32_t x, int32_t y, uint32_t w, uint32_t h) {
 }
 // 局部遍只续接已知落在区域内的命令。扩大或失去范围证明时整面 LOAD 重开，
 // 既保留已经画出的内容，也限制同一遍因连续扩大剪裁而反复重开。
+// 弱链接[replay]：nvn_gpu_note_texture_barrier
+void nvn_gpu_note_texture_barrier(nvn_gpu_cmd c) __attribute__((weak));
 void rp_pass_prepare_draw(nvn_gpu_cmd c, uint32_t color_write_mask) {
+    if (P.tex_bar_pend) { P.tex_bar_pend = 0; if (nvn_gpu_note_texture_barrier) nvn_gpu_note_texture_barrier(c); }   // 屏障在这一笔之前：先告诉后端，这一笔的反馈快照就得重拍
     if (P.open && P.sw_split) { rp_perf_add(RP_PERF_P_CUT_BAR, 1); rp_pass_end(c); }   // 通道里的着色器写之后游戏发过屏障：这一笔另开通道（见 rp_pass_barrier）
     uint8_t wanted = 0;
     for (int i = 0; i < 8; i++) if (color_write_mask >> (4 * i) & 0xf) wanted |= (uint8_t)(1u << i);
@@ -964,6 +968,7 @@ void rp_pass_clear_ds(nvn_gpu_cmd c, const p_clear_ds *cd, const void *rec) {
 // 只有「屏障之前通道里已经有着色器写」才拆：没有写、或写在屏障之后的，屏障照旧只记位、不拆通道。
 void rp_pass_barrier(uint32_t bits) {
     P.barrier_bits |= bits;
+    if (bits & (NVN_BARRIER_INVALIDATE_TEXTURE_BIT | NVN_BARRIER_ORDER_FRAGMENTS_BIT | NVN_BARRIER_ORDER_FRAGMENTS_TILED_BIT)) P.tex_bar_pend = 1;   // 反馈快照到屏障才重拍（见 nvn_gpu_note_texture_barrier）
     if (P.open && P.sw_pend && (bits & (NVN_BARRIER_ORDER_PRIMITIVES_BIT | NVN_BARRIER_ORDER_FRAGMENTS_BIT | NVN_BARRIER_ORDER_FRAGMENTS_TILED_BIT | NVN_BARRIER_ORDER_INDIRECT_DATA_BIT))) P.sw_split = 1;
 }
 // 通道外的计算派发开工前取走待发的游戏屏障位（#978）：调用方交给后端，之后的通道开头不再重发
