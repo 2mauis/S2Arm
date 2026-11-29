@@ -57,6 +57,14 @@ static void wsi_fbpool_report(struct nvn_gpu_surface_s *s, uint64_t now) {
                  (double)(fb[0] - last[0]) / fr, (double)(fb[1] - last[1]) / fr, (double)(fb[2] - last[2]) / fr, (double)(fb[3] - last[3]) / fr,
                  (double)(fb[6] - last[6]) / fr, (double)(fb[4] - last[4]) / fr, (double)(fb[5] - last[5]) / fr);
         nvn_plat_log(NVN_PLAT_LOG_INFO, "present", b); memcpy(last, fb, sizeof last); }
+    {   // 通道外部依赖只挡片元后补的「到顶点阶段」屏障（backend_vulkan.c pd_pass_begin / nvn_gpu_draw），同一节拍：开通道前补 / 通道里重开补 / 该补却拆不开
+        static uint64_t last[3];
+        uint64_t now_b[3]; for (int i = 0; i < 3; i++) now_b[i] = __atomic_load_n(&g_pd_bars[i], __ATOMIC_RELAXED);
+        snprintf(b, sizeof b, "通道依赖只挡片元（每帧）：开通道前补顶点屏障 %.2f 道、通道里重开补 %.2f 道、该补却拆不开 %llu 次（累计）",
+                 (double)(now_b[0] - last[0]) / fr, (double)(now_b[1] - last[1]) / fr, (unsigned long long)now_b[2]);
+        nvn_plat_log(NVN_PLAT_LOG_INFO, "present", b);
+        memcpy(last, now_b, sizeof last);
+    }
     memcpy(s->fbp_last, st, sizeof s->fbp_last); s->fbp_t0 = now; s->fbp_frames = 0;
 }
 

@@ -96,6 +96,8 @@ s2a_gate_step bash "$android_dir/tests/devprofiles/lint_test.sh"
 s2a_gate_step bash "$android_dir/tests/nvk_flag_cache_test.sh"
 # 自定义边框色就近取内置三档（宿主，确定性）：没有 VK_EXT_custom_border_color 时浮点 / 整数各取最近一档。
 s2a_gate_step bash "$android_dir/tests/nvk_border_nearest_test.sh"
+s2a_gate_step bash "$android_dir/tests/nvk_pass_dep_test.sh"
+s2a_gate_step bash "$android_dir/tests/nvk_pass_dep_wrap_test.sh"
 s2a_gate_step bash "$android_dir/tools/generic_frame_trace_test.sh"
 # #48 A5（宿主，确定性）：BatteryManager 净放电换算与不可用状态、采样器停采/迟到回调/读数开关。
 s2a_gate_step bash "$android_dir/tools/system_power_test.sh"
