@@ -498,6 +498,8 @@ static int pass_area_contains(int32_t x, int32_t y, uint32_t w, uint32_t h) {
 // 既保留已经画出的内容，也限制同一遍因连续扩大剪裁而反复重开。
 // 弱链接[replay]：nvn_gpu_note_texture_barrier
 void nvn_gpu_note_texture_barrier(nvn_gpu_cmd c) __attribute__((weak));
+// 这一笔的片元要读「本笔之前」的颜色附件（高级混合的目标快照 NVN_RB_FBC）：每笔都要重拍，不等游戏屏障（同一通道里连着几笔高级混合，后一笔要看到前一笔的结果）
+void rp_pass_force_feedback(void) { P.tex_bar_pend = 1; }
 void rp_pass_prepare_draw(nvn_gpu_cmd c, uint32_t color_write_mask) {
     if (P.tex_bar_pend) { P.tex_bar_pend = 0; if (nvn_gpu_note_texture_barrier) nvn_gpu_note_texture_barrier(c); }   // 屏障在这一笔之前：先告诉后端，这一笔的反馈快照就得重拍
     if (P.open && P.sw_split) { rp_perf_add(RP_PERF_P_CUT_BAR, 1); rp_pass_end(c); }   // 通道里的着色器写之后游戏发过屏障：这一笔另开通道（见 rp_pass_barrier）
