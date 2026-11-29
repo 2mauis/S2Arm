@@ -89,6 +89,7 @@ def main(out, keys_tsv, shmap, skey_bytes, srcs):   # shmap 留在参数里（di
     lib_only = lambda r: r.startswith('S\t') and r.split('\t')[2] in ('0', '1') and r.split('\t')[1] not in used
     deferred = [r for r in rows if lib_only(r)]
     rows = [r for r in rows if not lib_only(r)] + deferred
+    if fmt_bad: print(f'【黄】管线种子表：附件格式不合法（Metal 建管线会当场中止）丢掉 {fmt_bad} 行；来源见下行读数')
     tmp = out + '.tmp'
     with open(tmp, 'w', encoding='utf-8', newline='\n') as fh: fh.write(HEAD + ''.join(r + '\n' for r in rows))
     os.replace(tmp, out)

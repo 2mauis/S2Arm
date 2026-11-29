@@ -91,6 +91,6 @@ with tempfile.TemporaryDirectory() as t:
     r = subprocess.run([sys.executable, PS, p('out.tsv'), p('keys.tsv'), p('shader_map.tsv'), str(LAY['skey_size']), p('fmt.tsv')], capture_output=True, text=True)
     got = [l.rstrip('\n') for l in open(p('out.tsv')) if not l.startswith('#')] if r.returncode == 0 else r.stderr[-300:]
     ck(f'附件格式：颜色槽深度格式 / 深度槽非深度 / 模板槽非模板的 4 行不收，合法 2 行收（得 {len(got)} 行；{r.stdout.strip()[-120:]}）',
-       r.returncode == 0 and got == [f'R\t{ok1}', f'M\t{ok2}\t-\t0'] and '附件格式不合法丢掉 4 行' in r.stdout)
+       r.returncode == 0 and got == [f'R\t{ok1}', f'M\t{ok2}\t-\t0'] and '附件格式不合法丢掉 4 行' in r.stdout and '【黄】管线种子表：附件格式不合法' in r.stdout)
 print(f't_pso_seed：{n} 项，失败 {bad}')
 sys.exit(1 if bad else 0)
