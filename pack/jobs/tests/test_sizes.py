@@ -124,6 +124,32 @@ class Sizes(JobCase):
         library.space_free(self.context("spaceFree", gameId=GID, parts=["ipa"]))
         self.assertEqual(layout.read_sizes(self.c, GID)["imageIos"], 0)
 
+    def test_wire_shaders_counted_and_freed_per_game(self):
+        """11-29：本机现编的兜底目录（<库>/temp/<号>/wire/<号>/shaders，补料根修后多存 <键>_b.guest）原先只算进公共 temp、每款释放空间删不到。
+        期望（手写）：这款兜底目录 2 MiB、别款 1 MiB → 这款「着色器与出包缓存」多 2 MiB、四类 cache 多 2 MiB、game.json cache 多 2 MiB；
+        公共 temp 只剩别款那 1 MiB 和 temp 里其余 1 MiB；勾「着色器与出包缓存」释放 → 这款兜底目录不在、上一级 wire/<号> 还在（宿主下次重建目录），
+        别款兜底目录、这款 temp 里的其余文件都不动"""
+        L = self.c.library
+        wire = L / "temp" / GID / "wire" / GID / "shaders"
+        other_wire = L / "temp" / OTHER / "wire" / OTHER / "shaders"
+        base = {r["id"]: r["bytes"] for r in library.space_survey(self.context("spaceSurvey", gameId=GID))["games"][0]["parts"]}
+        write(wire / "abcd_b.guest", 2 * MIB); write(other_wire / "ef01_b.guest", 1 * MIB)
+        keep = write(L / "temp" / GID / "shader_fallback.json", 1 * MIB)
+        self.assertEqual(library.wire_shaders(self.c, GID), wire)
+        row = library.space_survey(self.context("spaceSurvey", gameId=GID))["games"][0]
+        got = {r["id"]: r["bytes"] for r in row["parts"]}
+        self.assert_mib(got["shaders"] - base["shaders"], 2, "着色器与出包缓存按款算进兜底目录")
+        self.assertEqual({k: got[k] for k in got if k != "shaders"}, {k: base[k] for k in base if k != "shaders"})
+        self.assertGreaterEqual(sizes.measure(self.c, GID)["cache"], 2 * MIB)
+        out = sizes.overview(self.context("storageOverview"))
+        shared = {r["id"]: r["bytes"] for r in out["shared"]}
+        self.assert_mib(shared["temp"], 2, "公共 temp 不再重复算这款的兜底目录")
+        library.space_free(self.context("spaceFree", gameId=GID, parts=["shaders"]))
+        self.assertFalse(wire.exists()); self.assertTrue(wire.parent.is_dir())
+        self.assertTrue(other_wire.joinpath("ef01_b.guest").exists()); self.assertTrue(keep.exists())
+        after = {r["id"]: r["bytes"] for r in library.space_survey(self.context("spaceSurvey", gameId=GID))["games"][0]["parts"]}
+        self.assertLess(after["shaders"], got["shaders"] - 2 * MIB + SLACK)
+
     def test_overview(self):
         L, P, W = self.c.library, self.c.private, self.c.work_root
         write(L / "hosts" / "mac" / "abc" / "S2ArmGame.app" / "h.bin", 2 * MIB)

@@ -58,7 +58,8 @@ def measure(c, gid, games=None, with_categories=True):
         #   只记镜像独占的；解包删了，镜像先碰到就记在镜像。四项相加 = 这款真占的盘（原先按目录名跳过 romfs 的近似口径去掉）
         state = {}
         from library import _build_entries
-        sizes["cache"] = _bytes([*_build_entries(c, gid), d / "shader-cache"], state=state)   # iPhone 出包日志 build/ios/logs 不算（释放空间的保留项）
+        from library import wire_shaders
+        sizes["cache"] = _bytes([*_build_entries(c, gid), d / "shader-cache", wire_shaders(c, gid)], state=state)   # iPhone 出包日志 build/ios/logs 不算（释放空间的保留项）
         sizes["imageMac"] = _bytes([d / "image" / "mac"], state=state)
         sizes["imageIos"] = _bytes([d / "image" / "ios"], state=state)
         sizes["saves"] = _bytes(layout.save_entries(d), state=state)   # 存档类唯一来源（含 save_backup/、SaveData*）
@@ -92,7 +93,7 @@ def export_files(c, gid):
 def categories(c, gid, d=None, state=None):
     """这一款的四类（字节）；没有文件夹 → 四类 0。state：总览一次量全库时传同一份去重状态（各款与公共件之间也只算一次）"""
     import programs
-    from library import _build_entries, game_caches
+    from library import _build_entries, game_caches, wire_shaders
     gid = gid.upper()
     d = d if d is not None else layout.find_game(c, gid)
     out = dict.fromkeys(CATEGORIES, 0)
@@ -101,7 +102,7 @@ def categories(c, gid, d=None, state=None):
     shared = {c.work_root / "cache" / "air", c.work_root / "cache" / "pso", c.work_root / "run" / "gal_dl_cache"}   # 各款共用的编库缓存：不归任何一款
     res = [d / "image", *export_files(c, gid)]
     prog = [layout.program_store(c, gid), programs.cache(c, gid)]
-    cache = [*_build_entries(c, gid), *(d / n for n in CACHE_NAMES), *(p for p in game_caches(c, gid) if p not in shared)]   # 整个 build（含出包日志）也在：与 _build_entries 重叠的去重只算一次
+    cache = [*_build_entries(c, gid), *(d / n for n in CACHE_NAMES), *(p for p in game_caches(c, gid) if p not in shared), wire_shaders(c, gid)]   # 整个 build（含出包日志）也在：与 _build_entries 重叠的去重只算一次
     named = {d / "image", *(d / n for n in CACHE_NAMES)}
     try:
         rest = [p for p in d.iterdir() if p not in named]

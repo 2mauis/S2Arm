@@ -2276,6 +2276,13 @@ def game_caches(c, gid, *, include_compiler=True):
     return [p for p in out if p.exists() or p.is_symlink()]
 
 
+def wire_shaders(c, gid):
+    """这款的着色器兜底目录（宿主 DM_MSL_FALLBACK = <游戏目录>/wire/<程序号>/shaders，graphics/nvn/host/dsh_miss.inc）：本机现编的
+    <键>_b.metal / .json / .guest（客体输入，每款十几 MB）。游戏目录 = 默认存放位置的 temp/<号>（build.launch 的 docs）。
+    归这款的「着色器与出包缓存」，按款统计、按款可删；删了宿主下次用到时重建目录、退回首遇现编"""
+    return c.library / "temp" / gid / "wire" / gid.upper() / "shaders"
+
+
 def shared_compiler_caches(c):
     """全体共用的编译缓存（不分款）：着色器编译中间件 air、管线缓存 pso、直连库下载缓存。任何一款出包 / 起局都在读写它们"""
     return [c.work_root / "cache" / "air", c.work_root / "cache" / "pso", c.work_root / "run" / "gal_dl_cache"]
@@ -3022,7 +3029,7 @@ def space_parts(c, gid):
     gdir = layout.find_game(c, gid)
     parts = {
         "legacy": _build_entries(c, gid),   # 不含出包日志（下面 logs 项，只报不删）
-        "shaders": [p for p in game_caches(c, gid) if p not in shared] + [Path(c.work_root) / "cache" / "programs" / gid.upper()],   # 程序缓存：缺了按常驻配方现建（pack/jobs/programs.py）；出包收尾不清它
+        "shaders": [p for p in game_caches(c, gid) if p not in shared] + [Path(c.work_root) / "cache" / "programs" / gid.upper(), wire_shaders(c, gid)],   # 程序缓存：缺了按常驻配方现建（pack/jobs/programs.py）；出包收尾不清它
         "mac": [layout.image_mac(c, gid, create=False)] if gdir and gdir.exists() else [],
         "ipa": ipa,
         "saves": layout.save_entries(gdir) if gdir else [],   # 只报不删（SPACE_KEPT）；存档类唯一来源 layout.save_entries
@@ -3160,7 +3167,7 @@ def space_free(c):
         freed, done = combos[space_key(want)], []
         for k in [k for k, _, _ in SPACE_PARTS if k in want]:
             for p in parts[k]:
-                root = c.work_root if p.is_relative_to(c.work_root) else c.library if k == "selfsign" else layout.root_of(c, gid)
+                root = c.work_root if p.is_relative_to(c.work_root) else c.library if k == "selfsign" or p == wire_shaders(c, gid) else layout.root_of(c, gid)
                 _rm(c, root, p)
             done.append(dict(id=k, bytes=combos[k]))
         sizes.refresh(c, gid)
