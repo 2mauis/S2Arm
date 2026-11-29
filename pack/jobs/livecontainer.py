@@ -13,7 +13,7 @@ import tempfile
 import time
 from urllib.parse import urlencode
 
-from core import Failure, atomic, make_dirs
+from core import Failure, atomic
 import diag
 import layout
 
@@ -346,7 +346,7 @@ def push(c, game_ids):
             with tempfile.TemporaryDirectory(dir=c.private) as work:
                 stage_games = Path(work) / "games"
                 stage_mods = stage_games / gid / "mods"
-                make_dirs(stage_mods, exist_ok=False)
+                stage_mods.mkdir(parents=True)
                 for mod in enabled:
                     shutil.copytree(mod, stage_mods / mod.name, ignore=lambda d, names: [
                         name for name in names if Path(d, name).is_symlink() or name == ".DS_Store" or name.startswith("._")])

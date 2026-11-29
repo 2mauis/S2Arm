@@ -28,7 +28,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from core import Failure, atomic, read, make_dirs
+from core import Failure, atomic, read
 import install
 import layout
 
@@ -175,7 +175,7 @@ def load_rec(c, key):
 
 def save_rec(c, key, rec):
     p = rec_path(c, key)
-    make_dirs(p.parent)
+    p.parent.mkdir(parents=True, exist_ok=True)
     atomic(p, dict(rec, schema=1))
 
 
@@ -252,7 +252,7 @@ def derive(c, gid, extraction):
     if not (kit / "main.npdm").is_file():
         raise Failure("iPhone 版没出好，Apple TV 包从它派生：先看上面 iPhone 那一步的报错。", code="package_failed")
     dst = tv_image(c, gid)
-    make_dirs(dst)
+    dst.mkdir(parents=True, exist_ok=True)
     for name, src in ((layout.IOS_KIT, kit), (layout.IOS_PACK, pack)):
         tmp = dst / (name + ".partial")
         shutil.rmtree(tmp, ignore_errors=True)
@@ -285,7 +285,7 @@ def derive(c, gid, extraction):
             raise Failure("这个 S2Arm 安装包没带 Apple TV 预编壳，这台电脑出不了 Apple TV 包：请更新到带 Apple TV 支持的 S2Arm 版本。", code="engine_incomplete")
         c.begin("出 Apple TV 预编壳（本版第一次）")
         tmp = shell.parent / (".tmp." + sid + "." + str(os.getpid()))
-        shutil.rmtree(tmp, ignore_errors=True); make_dirs(shell.parent)
+        shutil.rmtree(tmp, ignore_errors=True); shell.parent.mkdir(parents=True, exist_ok=True)
         c.run(["bash", c.engine / "pack/shell_build.sh", tmp], c.logs / (c.task + "-tvshell.log"), tv_env(c))
         os.replace(tmp, shell)
     want = read(dst / layout.IOS_PACK / "manifest.json", {}).get("index_sha256") or ""
@@ -603,7 +603,7 @@ def backup_game(c, dev_id, bid, gid):
     from diag import devicectl
     import fcntl
     place = layout.path(c, gid, "save_backup")
-    make_dirs(place)
+    place.mkdir(parents=True, exist_ok=True)
     with open(place / ".tv-backup.lock", "w") as lock:   # 自动备份与装机前的备份可能撞上
         fcntl.flock(lock, fcntl.LOCK_EX)
         have = backups(place)
@@ -623,7 +623,7 @@ def backup_game(c, dev_id, bid, gid):
                     if Path(rel).is_absolute() or ".." in Path(rel).parts:
                         raise Failure(f"Apple TV 返回的存档路径不对（{rel}），没有备份", code="save_backup_failed")  # 非玩家句
                     dest = incoming / rel
-                    make_dirs(dest.parent)
+                    dest.parent.mkdir(parents=True, exist_ok=True)
                     rc, _, err = devicectl(c, "device", "copy", "from", "--device", dev_id, "--domain-type", "appDataContainer", "--domain-identifier", bid,
                                            "--source", save_source(gid, rel), "--destination", str(dest), timeout=120)
                     if rc or not dest.is_file() or (size is not None and dest.stat().st_size != size):
@@ -787,7 +787,7 @@ def _export_tv(c, gid, pack, shell, sid):
         if eva:
             adhoc_entitle(c, app, ents, log)
         c.begin("把游戏资源打进安装包（.ipa）", 3, 4)
-        make_dirs(dest_dir)
+        dest_dir.mkdir(parents=True, exist_ok=True)
         base = _BAD_NAME.sub(" ", names.get(gid, gid)).strip().strip(".") or gid
         dest = dest_dir / f"{base} Apple TV.ipa"
         tmp.unlink(missing_ok=True)

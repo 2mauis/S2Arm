@@ -12,7 +12,6 @@
   · 任何一步失败都静默跳过（记 stderr），不挡出包。仓库与安装包不放补丁字节。"""
 from __future__ import annotations
 
-from core import make_dirs
 import base64
 import gzip
 import hashlib
@@ -142,7 +141,7 @@ def bundle(c, key, cloud, snap, snap_get):
                 print(f"补丁：{key} 没取到（{type(e).__name__}）", file=sys.stderr)
                 got = None
             if got is not None and hashlib.sha256(got).hexdigest() == want:
-                make_dirs(p.parent); p.write_bytes(got); data = got
+                p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(got); data = got
                 print(f"补丁：{key} 云端有更新，已增量下载（{len(got)} 字节）", file=sys.stderr)
             elif got is not None:
                 print(f"补丁：{key} 内容与云端清单不符，不收", file=sys.stderr)
@@ -250,13 +249,13 @@ def index_dirs(c, game, exefs, target="mac"):
         name = os.path.basename(it.get("name") or "") or "patch"
         local = cache / "games" / gid / cat / "files" / it["sha256"][:12] / name
         if not (local.is_file() and local.read_bytes() == data):
-            make_dirs(local.parent)
+            local.parent.mkdir(parents=True, exist_ok=True)
             local.write_bytes(data)
         out.setdefault(cat, []).append((it, local))
     dirs = []
     for cat, got in sorted(out.items()):
         d = cache / "games" / gid / cat
-        make_dirs(d)
+        d.mkdir(parents=True, exist_ok=True)
         col = FIELDS[cat]
         # origin：上游原路径（本机缓存按哈希分目录、路径里不再有画幅写法；pack/cpatch.py adapt_families 按它认「同一模板按画幅生成的一族」）
         head = ["game", "title_id", "path", "type", "source", "license", "in_pack", "sha256"] + ([col] if col else []) + ["origin"]
@@ -278,7 +277,7 @@ def pso_write(d, seeds):
     import shutil
     shutil.rmtree(d, ignore_errors=True)
     for it, data in seeds:
-        make_dirs(d)
+        d.mkdir(parents=True, exist_ok=True)
         (d / (it["sha256"][:16] + ".tsv")).write_bytes(data)
     if seeds:
         print(f"补丁：管线种子 {len(seeds)} 份", file=sys.stderr)

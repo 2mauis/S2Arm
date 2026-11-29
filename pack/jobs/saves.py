@@ -22,7 +22,7 @@ import zipfile
 import zlib
 from pathlib import Path, PurePosixPath
 
-from core import Failure, atomic, contained, resolve_path, make_dirs
+from core import Failure, atomic, contained, resolve_path
 from library import input_identity, selected_packages
 import save_formats
 import layout
@@ -661,7 +661,7 @@ def recover_once(c, game):
                 if new.exists():
                     raise ValueError("ambiguous recovery state")
                 os.rename(root, new)
-            make_dirs(root.parent)
+            root.parent.mkdir(parents=True, exist_ok=True)
             os.rename(old, root)
             fsync_dir(root.parent)
             fsync_dir(previous)
@@ -987,7 +987,7 @@ def external_archive(c, game, root, source):
                     "no_target",
                 )
             sid = entries[0]["saveId"]
-            make_dirs(cache)
+            cache.mkdir(parents=True, exist_ok=True)
             stage = Path(tempfile.mkdtemp(prefix=".import.", dir=cache))
             try:
                 tree = stage / "root"
@@ -998,10 +998,10 @@ def external_archive(c, game, root, source):
                     if slot == "1" and not target.exists():
                         continue
                     shutil.rmtree(target, ignore_errors=True)
-                    make_dirs(target, exist_ok=False)
+                    target.mkdir(parents=True)
                     for f in incoming:
                         out = target / os.path.relpath(f, data)
-                        make_dirs(out.parent)
+                        out.parent.mkdir(parents=True, exist_ok=True)
                         shutil.copyfile(f, out)
                 write_archive(c, game, tree, destination)
             finally:
@@ -1184,7 +1184,7 @@ def seed_restore(c, game, root, source):
     pending = pending_seed(c, game["id"])
     stage = pending.with_name(".pending-seed.new")
     shutil.rmtree(stage, ignore_errors=True)
-    make_dirs(stage, exist_ok=False)
+    stage.mkdir(parents=True)
     with opened_seed(c, game, source) as (data, kind):
         copy_tree(c, Path(data), stage / seed_kind(c, game, kind))
     shutil.rmtree(pending, ignore_errors=True)
@@ -1228,12 +1228,12 @@ def inspect(c):
 
 def copy_tree(c, source, destination):
     files, dirs = scan(c, source)
-    make_dirs(destination)
+    destination.mkdir(parents=True, exist_ok=True)
     for name in dirs:
-        make_dirs(destination / name)
+        (destination / name).mkdir(parents=True, exist_ok=True)
     for name in files:
         target = destination / name
-        make_dirs(target.parent)
+        target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("xb") as f:
             for chunk in file_chunks(c, source / name):
                 f.write(chunk)
@@ -1259,12 +1259,12 @@ def restore(c):
                 fail(c, "备份或当前存档已变化，请重新检查备份后再确认恢复。", "changed")
             report(c, CHANGED_NOTICE, "changed", "warning")
         token = uuid.uuid4().hex
-        make_dirs(transactions)
+        transactions.mkdir(parents=True, exist_ok=True)
         transaction = transactions / token
         transaction.mkdir()
         atomic(transaction / "owner.json", dict(schema=1, gameId=game["id"], transaction=token))
         previous = backups / token
-        make_dirs(previous, exist_ok=False)
+        previous.mkdir(parents=True)
         sync_parents(transaction, layout.root_of(c, game["id"]))
         sync_parents(previous, layout.root_of(c, game["id"]))   # 备份目录在这款所在的存放位置下，不一定在默认游戏库里
         new, old = transaction / "new", previous / "data"
@@ -1293,12 +1293,12 @@ def restore(c):
                 if checked != manifest or hash_file(c, source) != sha:
                     fail(c, "备份已变化，请重新检查。", "changed")
                 for name in manifest["directories"]:
-                    make_dirs(new / name)
+                    (new / name).mkdir(parents=True, exist_ok=True)
                 done, total = 0, sum(f["size"] for f in manifest["files"])
                 damaged = set(manifest.get("damaged") or ())
                 for item in manifest["files"]:
                     path = new / item["path"]
-                    make_dirs(path.parent)
+                    path.parent.mkdir(parents=True, exist_ok=True)
                     if item["path"] in damaged:   # 校验对不上的：不写坏的，目标原来有就留原来的那份
                         kept = root / item["path"]
                         if kept.is_file() and not kept.is_symlink():
@@ -1335,7 +1335,7 @@ def restore(c):
             )
             atomic(journal, record)
             fsync_dir(transactions)
-            make_dirs(root.parent)
+            root.parent.mkdir(parents=True, exist_ok=True)
             sync_parents(root.parent, layout.root_of(c, game["id"]))
             c.begin("提交存档恢复", 3, 3)
             if had_original:

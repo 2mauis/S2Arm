@@ -20,7 +20,7 @@ import sys
 import os
 from pathlib import Path
 
-from core import Failure, atomic, make_dirs
+from core import Failure, atomic
 import layout
 
 
@@ -796,7 +796,7 @@ def diag_run_env(c, gid):
     读到一次就把 launch.json 里这项去掉，只管这一局"""
     out = layout.path(c, gid, "diagrun")
     shutil.rmtree(out, ignore_errors=True)   # 上一次诊断局的图不混进来
-    make_dirs(out)
+    out.mkdir(parents=True, exist_ok=True)
     data = load_launch(c, gid)
     data["settings"].pop("diagRun", None)
     atomic(launch_path(c, gid), data)

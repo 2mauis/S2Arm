@@ -22,7 +22,7 @@ import shutil
 import time
 from pathlib import Path
 
-from core import Failure, atomic, contained, read, resolve_path, make_dirs
+from core import Failure, atomic, contained, read, resolve_path
 from errors import library_lock_failure
 
 VERSION = 5   # 2：每款进 games/<英文名>/；3：iPhone 产物进每款 image/ios、装机产物与设备记录进默认位置根（_upgrade_3）；4：库外的工具缓存 / 日志搬进默认位置（_upgrade_4）；
@@ -76,23 +76,6 @@ def _index_path(c):
     return (getattr(c, "private", None) or c.library) / "library-index.json"
 
 
-def saved_library(c, root):
-    """root 是不是启动器记下的那个游戏库（Mac preferences.json 的 library、Windows library-location.txt；同 _update_settings 认的两处）。
-    Windows 启动器每次打开都对记下的库走一次 setup：库被挪走 / 删掉后，setup 不能在原处把它重新建出来"""
-    private = Path(c.private)
-    try:
-        prefs = read(private / "preferences.json", None)
-    except (OSError, ValueError):
-        prefs = None
-    if isinstance(prefs, dict) and prefs.get("library") and _same_path(prefs["library"], root):
-        return True
-    try:
-        txt = private / "library-location.txt"
-        return txt.is_file() and _same_path(txt.read_text(encoding="utf-8").strip(), root)
-    except OSError:
-        return False
-
-
 def load_index(c):
     idx = getattr(c, "_layout_idx", None)
     fresh = idx is None
@@ -114,11 +97,6 @@ def load_index(c):
         old["library"] = True
     if fresh or changed:
         _drop_other_libraries(c, idx, want)
-    if fresh:
-        from core import guard_library_root
-        for l in idx["locations"]:   # 其余存放位置同默认位置：make_dirs 不把作业中途消失的位置根建回来
-            if l.get("path"):
-                guard_library_root(l["path"], c.private)
     return idx
 
 
@@ -159,7 +137,7 @@ def save_index(c):
     import filelock
     mine = load_index(c)
     path = _index_path(c)
-    make_dirs(path.parent)
+    path.parent.mkdir(parents=True, exist_ok=True)
     with filelock.held(path.parent / ".library-index.lock", wait_s=INDEX_LOCK_WAIT_S):
         disk = read(path, {}) or {}
         merged = merge_index(getattr(c, "_layout_idx_base", None) or {}, mine, disk)
@@ -215,7 +193,7 @@ def register_location(c, root):
     """把一个文件夹登记成存放位置（写 .s2arm-location.json，进索引表）→ 位置号"""
     import uuid
     root = Path(root)
-    make_dirs(root)
+    root.mkdir(parents=True, exist_ok=True)
     lid = location_id(root)
     if not lid:
         lid = uuid.uuid4().hex
@@ -344,7 +322,7 @@ def game_dir(c, gid, english=None, location=None):
     if root != c.library:
         register_location(c, root)
     g = games_root(c, root)
-    make_dirs(g)
+    g.mkdir(parents=True, exist_ok=True)
     # #765（[Errno 17] File exists: games/<游戏号>，每次添加都失败）：首选名那里已有东西时，反防御处理——
     #   是这款的空壳文件夹（没有 game.json，或 game.json 就是这款：上次添加到一半留下的）→ 沿用；是文件 / 断链 → 挪开（改名 .s2a-moved-<时刻>，不删）再建；
     #   是别款的文件夹 → 按已占用的名字另取（folder_name 加号后 4 位 / 序号）
@@ -397,7 +375,7 @@ def _move_folder(c, gid, src, dest_root):
     from library import _retarget_links, _verify_copy, copy_tree_links
     if dest_root != c.library:
         register_location(c, dest_root)
-    g = games_root(c, dest_root); make_dirs(g)
+    g = games_root(c, dest_root); g.mkdir(parents=True, exist_ok=True)
     dest = g / folder_name(read(src / GAME_JSON, {}).get("name") or src.name, gid, [p.name for p in g.iterdir()]) if (g / src.name).exists() else g / src.name
     if _same_volume(src, g):
         os.replace(src, dest)
@@ -544,7 +522,7 @@ PROGRAMS, PROGRAM_INFO, PROGRAM_EXEFS = ".programs", "ios.json", "original-exefs
 def program_store(c, gid, create=False):
     d = c.library / PROGRAMS / gid.upper()
     if create:
-        make_dirs(d)
+        d.mkdir(parents=True, exist_ok=True)
         hide(c.library / PROGRAMS)
     return d
 
@@ -679,7 +657,7 @@ def load_device(c, ident):
     if not p.is_file():
         legacy = device_path(c, LEGACY_DEVICE)
         if legacy.is_file() and device_key(ident) != LEGACY_DEVICE:
-            make_dirs(p.parent)
+            p.parent.mkdir(parents=True, exist_ok=True)
             os.replace(legacy, p)
     rec = read(p, {})
     return dict(dict(schema=1, games={}, shellId="", bundleId="", failedShells=[]), **rec) if isinstance(rec, dict) else dict(schema=1, games={}, shellId="", bundleId="", failedShells=[])
@@ -687,7 +665,7 @@ def load_device(c, ident):
 
 def save_device(c, ident, rec):
     p = device_path(c, ident)
-    make_dirs(p.parent)
+    p.parent.mkdir(parents=True, exist_ok=True)
     atomic(p, dict(rec, schema=1))
 
 
@@ -764,7 +742,7 @@ MOVES = (("cache/{gid}", "build"), ("saves/{gid}", "saves"), ("save-backups/{gid
 
 def _move(src, dst):
     if os.path.lexists(src) and not os.path.lexists(dst):
-        make_dirs(dst.parent)
+        dst.parent.mkdir(parents=True, exist_ok=True)
         os.replace(src, dst)
 
 
@@ -924,7 +902,7 @@ def _upgrade_2(c, marker, state):
             contained(c.library, dest)
             if src.is_dir() and not dest.exists():
                 os.replace(src, dest)
-            make_dirs(dest)
+            dest.mkdir(parents=True, exist_ok=True)
             atomic(dest / GAME_JSON, dict(read(dest / GAME_JSON, {}), schema=1, id=gid))
             _remember(c, gid, dest); d = dest
         for spec, rel in MOVES:
@@ -948,7 +926,7 @@ def _move_any(src, dst):
     """同卷改名；跨卷（这款在别的存放位置）退回拷贝后删源"""
     if not os.path.lexists(src) or os.path.lexists(dst):
         return
-    make_dirs(dst.parent)
+    dst.parent.mkdir(parents=True, exist_ok=True)
     try:
         os.replace(src, dst)
     except OSError:
@@ -1063,7 +1041,7 @@ def _upgrade_5(c):
     old, new = c.library / "hosts" / "mac", hosts_mac(c)
     if os.path.islink(old) or not old.is_dir():
         return
-    make_dirs(new)
+    new.mkdir(parents=True, exist_ok=True)
     for child in sorted(old.iterdir()):
         if os.path.lexists(new / child.name):
             _discard(child)
@@ -1081,7 +1059,7 @@ def _absorb_rebuildable(c, src, dst):
     if os.path.islink(src) or not src.is_dir():
         src.unlink()
         return
-    make_dirs(dst.parent)
+    dst.parent.mkdir(parents=True, exist_ok=True)
     if _same_volume(src, dst.parent):
         if not os.path.lexists(dst):
             os.replace(src, dst)
@@ -1099,7 +1077,7 @@ def _moved(src, dst):
     """单个文件 / 目录搬到 dst：同一卷改名；跨卷拷到 dst 旁的临时名再换名、删原件。dst 已有就不动（不丢任何一边）"""
     if os.path.lexists(dst) or not os.path.lexists(src):
         return
-    make_dirs(dst.parent)
+    dst.parent.mkdir(parents=True, exist_ok=True)
     if _same_volume(src, dst.parent):
         os.replace(src, dst)
         return
@@ -1273,7 +1251,7 @@ def _relocate_lock(private):
     私有目录写不了（建不了锁文件）照旧判断：后面写标记也会失败、原样返回"""
     import filelock
     try:
-        make_dirs(private)
+        private.mkdir(parents=True, exist_ok=True)
         (private / RELOCATE_LOCK).open("a").close()
     except OSError:
         yield
