@@ -39,6 +39,7 @@ int main(int argc, char **argv) {
     check(line_has(front, "- (void)windowDidResignKey:", "focused = NO") == 1, "windowDidResignKey 照旧停喂本机键鼠");
     check(line_has(front, "- (void)applicationDidResignActive:", "display_focus_publish(NO)") == 1, "切出 App 照旧报失焦");
     check(line_has(front, "- (void)applicationDidBecomeActive:", "game_window_focused(self.window)") == 1, "回到 App（输入框还开着）也按同一判定");
+    check(line_has(front, "- (void)applicationDidBecomeActive:", "s2a_pad_set_active(pads_live())") == 1, "回到 App 恢复手柄活跃状态");
     check(line_has(front, "- (void)windowDidBecomeKey:", "game_window_focused(self.window)") == 1, "windowDidBecomeKey 按同一判定");
     check(strstr(front, "NSApp.isActive && self.window.isKeyWindow") == NULL && strstr(front, ".isActive && window.isKeyWindow") == NULL
           && strstr(front, "isActive && d.window.isKeyWindow") == NULL && strstr(front, "isActive && g_delegate.window.isKeyWindow") == NULL,

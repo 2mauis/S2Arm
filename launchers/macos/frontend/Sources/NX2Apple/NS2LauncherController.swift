@@ -359,6 +359,7 @@ final class NS2LauncherController: ObservableObject {
     func panelDidClose() {
         panelScanTimer?.invalidate(); panelScanTimer = nil
         stoppedWhilePanelOpen = false
+        if assigning { cancelAssign() }
     }
     private func scanWhilePanelOpen() {
         guard !assigning, phase != .handedOff, !stoppedWhilePanelOpen else { return }   // 分配中自己会搜；游戏用着手柄时不动；玩家刚自己断开的不连回去
