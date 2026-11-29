@@ -289,6 +289,42 @@ static void depth_case(NvProg *reader, prog_t *reader_p, tex_t *depth, tex_t *b,
     CHECK(g_fb_depth - fd1 == 1, "前笔写模板后再次采样模板别名：快照已作废并重拍 (depth +%llu)", (unsigned long long)(g_fb_depth - fd1));
     finish();
     pixels("同遍采样模板别名读到前笔写入后的 0xAA (.g)", out, 0xAA, 0, 0);
+
+    // 仅含 NVN_RB_TEXU（无 NVN_RB_TEX）的片元着色器在同遍采样当前深度附件时，fb_prepare 不得提前返回跳过。
+    NSString *txuSrc = @"#include <metal_stdlib>\nusing namespace metal;\n"
+        "struct TxuIn { texture2d<float, access::read> d [[id(0)]]; };\n"
+        "vertex float4 txu_vs(uint i [[vertex_id]]) { const float2 p[3]={float2(-1,-1),float2(3,-1),float2(-1,3)}; return float4(p[i],0,1); }\n"
+        "fragment float4 txu_fs(constant TxuIn &t [[buffer(0)]]) { float d = t.d.read(uint2(0)).x; return float4(d, 0, 0, 1); }\n";
+    NSError *txuErr = nil; id<MTLLibrary> txuLib = [g_dev newLibraryWithSource:txuSrc options:nil error:&txuErr]; REQUIRE(txuLib);
+    NvProg *txuPr = [NvProg new];
+    txuPr->sh[0] = shader(txuLib, @"txu_vs", 0);
+    txuPr->sh[1] = [NvShader new]; txuPr->sh[1]->stage = 1; txuPr->sh[1]->fn = [txuLib newFunctionWithName:@"txu_fs"]; REQUIRE(txuPr->sh[1]->fn);
+    strlcpy(txuPr->sh[1]->key, "eeeeeeeeeeeeeeee_b", sizeof txuPr->sh[1]->key);
+    txuPr->sh[1]->rf.pos_attr = -1; txuPr->sh[1]->rf.has_user = 2; txuPr->sh[1]->rf.nb = 1; txuPr->sh[1]->rf.abi = 0;
+    txuPr->sh[1]->rf.b = calloc(1, sizeof *txuPr->sh[1]->rf.b);
+    txuPr->sh[1]->rf.b[0] = (nvn_rbind){.kind = NVN_RB_TEXU, .reg = 0, .off = 0, .aid = 0, .dtt = MTLTextureType2D};
+    txuPr->sh[1]->ae = [txuPr->sh[1]->fn newArgumentEncoderWithBufferIndex:0]; REQUIRE(txuPr->sh[1]->ae);
+    txuPr->sh[1]->arg_len = txuPr->sh[1]->ae.encodedLength;
+    txuPr->sh[1]->rf.color_known = 1; txuPr->sh[1]->rf.color_mask = 1 << 2;
+    prog_t txu_p = {.magic = MAGIC('P','R','O','G'), .serial = nvn_new_serial()}; serial_put(txu_p.serial, txuPr);
+
+    pool_t *upool = (pool_t *)depth->pool;
+    uint32_t *ubytes = (uint32_t *)(upool->mem + 524288);
+    memset(ubytes, 0, 256); ubytes[0] = 4u;
+    nvn_be_sub_begin(); state_reset(); S.prog = &txu_p;
+    S.ubo[1][0] = (p_bind_buf){.addr = (uint64_t)(uintptr_t)ubytes, .size = 256};
+    clear(out, 0, 0, 0);
+    rp_flush(); memset(&R.rt, 0, sizeof R.rt); R.rt.n = 3; R.rt.color[2] = out; R.rt.depth = depth; R.has_rt = 1;
+    R.clear_d = 1; R.cd = 0.5; rp_flush();
+    dsnap_stale(); g_pso_dirty = 1; args_dirty_all();
+    uint64_t fd_txu0 = g_fb_depth;
+    draw(triangle, NULL);
+    CHECK(txuPr->sh[1]->fb_tex == 4 && g_fb_depth - fd_txu0 == 1 && g_fb_n == 1 && g_dsnap.valid == 1,
+          "bindless NVN_RB_TEXU-only depth sampling triggers snapshot (fb_tex=%u depth +%llu g_fb_n=%d valid=%d)",
+          txuPr->sh[1]->fb_tex, (unsigned long long)(g_fb_depth - fd_txu0), g_fb_n, g_dsnap.valid);
+    binding("bindless NVN_RB_TEXU depth attachment sampled in its own pass", txuPr->sh[1], depth, 1);
+    finish();
+    CHECK(!mtl_last_commit_error(), "bindless NVN_RB_TEXU depth sampling: submission completes without a Metal error");
 }
 
 int main(int argc, char **argv) {

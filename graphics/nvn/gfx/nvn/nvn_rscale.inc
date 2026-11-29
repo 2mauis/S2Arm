@@ -115,7 +115,9 @@ static int rs_eligible(const tex_t *t, id<MTLTexture> base, const char **why) {
     if (!t || !base) { if (why) *why = "没有存储"; return 0; }
     MTLPixelFormat pf = base.pixelFormat; int depth = pf == MTLPixelFormatDepth32Float || pf == MTLPixelFormatDepth32Float_Stencil8;
     NSUInteger gw = t->d.width, gh = t->d.height;
-    if (!(t->d.flags & NVN_TEXTURE_FLAGS_COMPRESSIBLE) || (t->d.flags & bad)) w = "标志（不可压缩 / 上屏 / 视频 / 线性 / 稀疏）";
+    // GPU 专用可压缩内存池里的渲染目标有时创建时不带每贴图 COMPRESSIBLE 标志，按池属性与 Metal 渲染目标用途放行；CPU 可访问池的 flags==0 照旧不缩
+    int rt_pool_ok = t->pool && (t->pool->flags & (NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS | NVN_MEMORY_POOL_FLAGS_COMPRESSIBLE)) == (NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS | NVN_MEMORY_POOL_FLAGS_COMPRESSIBLE) && (base.usage & MTLTextureUsageRenderTarget);
+    if ((!(t->d.flags & NVN_TEXTURE_FLAGS_COMPRESSIBLE) && !rt_pool_ok) || (t->d.flags & bad)) w = "标志（不可压缩 / 上屏 / 视频 / 线性 / 稀疏）";
     else if (t->d.target != NVN_TEXTURE_TARGET_2D && t->d.target != NVN_TEXTURE_TARGET_2D_ARRAY && t->d.target != NVN_TEXTURE_TARGET_RECTANGLE) w = "类型（只缩二维 / 二维数组 / 矩形）";
     else if (base.sampleCount > 1 || base.parentTexture || base.buffer) w = "多重采样 / 视图 / 缓冲";
     else if (tex_widen_why(t)) w = tex_widen_why(t);

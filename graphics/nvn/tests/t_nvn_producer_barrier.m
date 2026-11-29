@@ -12,6 +12,17 @@ static id<MTLComputePipelineState> add_pipeline;
 static id<MTLRenderPipelineState> color_pipeline;
 static __typeof__(&nvn_gpu_compute_to_graphics) publish_compute;
 
+@interface TestBarSpy : NSObject
+@property(nonatomic) NSUInteger after, before, vis;
+@property(nonatomic) unsigned called, ended;
+@end
+@implementation TestBarSpy
+- (void)barrierAfterStages:(MTLStages)a beforeQueueStages:(MTLStages)b visibilityOptions:(MTL4VisibilityOptions)v {
+    _after = (NSUInteger)a; _before = (NSUInteger)b; _vis = (NSUInteger)v; _called++;
+}
+- (void)endEncoding { _ended++; }
+@end
+
 // Resolve the actual production exports: a missing contract entry must fail an
 // assertion at runtime, not stop at a link error. Types and names come from the
 // real contract header; pool_release is the pre-existing loader control.
@@ -191,6 +202,17 @@ int main(int argc,char **argv) {
             color(target,data);
             CHECK(g_bar_full==full0+1 && g_bar_skip==skip0,"first draw after main_barrier_reset keeps full consumer barrier");
             finish();
+            if(!g_m3) {
+                if(@available(macOS 26.0, iOS 26.0, *)) {
+                    TestBarSpy *spy=[TestBarSpy new];
+                    enc_r_end_pass(spy);
+                    CHECK(spy.called==1 && spy.ended==1,"relaxed draw pass end emits producer barrier and ends encoder");
+                    MTLStages need_before=MTLStageObject | MTLStageMesh | MTLStageFragment | MTLStageDispatch | MTLStageBlit;
+                    CHECK((spy.before & need_before)==need_before,"relaxed draw pass end orders Object|Mesh|Fragment|Dispatch|Blit");
+                    CHECK(!(spy.before & MTLStageVertex),"relaxed draw pass end leaves Vertex stage open for overlap");
+                    main_barrier_reset();
+                }
+            }
         }
 
         if(argc==2 && !strcmp(argv[1],"--bench")) {

@@ -702,12 +702,23 @@ static void mtk_scratch_reset(void) {
     [g_mopt_upgrading removeAllObjects];
     os_unfair_lock_unlock(&g_mopt_lock);
 }
+static int mtk_dev_scratch_on(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("DM_NVN_MESH_DEV_SCRATCH");
+        v = e && *e ? atoi(e) != 0 : 1;
+    }
+    return v;
+}
 static int mtk_opt_on(void) {
     static int v = -1;
     if (v < 0) {
         const char *e = getenv("DM_NVN_MESH_OPT");
         v = e && *e ? atoi(e) != 0 : !TARGET_OS_IPHONE;
-        MLOG("task / mesh shader opts: %s (DM_NVN_MESH_OPT=%s)", v ? "on (device stage scratch + direct byte stores + packed varyings)" : "off", e && *e ? e : "default");
+        int dev = mtk_dev_scratch_on();
+        MLOG("task / mesh shader opts: %s (DM_NVN_MESH_OPT=%s, dev_scratch=%d)",
+             v ? (dev ? "on (device stage scratch + direct byte stores + packed varyings)" : "on (direct byte stores + packed varyings)") : "off",
+             e && *e ? e : "default", dev);
     }
     return v;
 }
@@ -722,7 +733,7 @@ static NSString *mtk_opt_mesh_src(NSString *src, int *out_dev, int *out_bstore) 
             [cur deleteCharactersInRange:NSMakeRange(emu.location, cur.length - emu.location)];
         }
     }
-    if (main0.location != NSNotFound && ![cur containsString:@"dm_relay"] && ![cur containsString:@"[[buffer(28)]]"]) {
+    if (mtk_dev_scratch_on() && main0.location != NSNotFound && ![cur containsString:@"dm_relay"] && ![cur containsString:@"[[buffer(28)]]"]) {
         static NSRegularExpression *rxArr, *rxInit, *rxOp, *rxTgTok;
         static dispatch_once_t onceA;
         dispatch_once(&onceA, ^{
@@ -806,14 +817,18 @@ static NSString *mtk_opt_mesh_src(NSString *src, int *out_dev, int *out_bstore) 
         if (![body containsString:@"insert_bits("] || ![body containsString:@", 8u)"] ||
             ![body containsString:@"atomic_compare_exchange_weak_explicit"] || ![body containsString:@">> uint(2)"] ||
             ![body containsString:@"& 3"] || ![body containsString:@"<< 3"]) continue;
+        NSString *fn = [cur substringWithRange:[r rangeAtIndex:1]];
+        NSString *pIdx = [cur substringWithRange:[r rangeAtIndex:2]];
+        NSString *pVal = [cur substringWithRange:[r rangeAtIndex:3]];
+        NSString *addrSpace = [cur substringWithRange:[r rangeAtIndex:4]];
+        NSString *wordsStr = [cur substringWithRange:[r rangeAtIndex:5]];
+        NSString *pMem = [cur substringWithRange:[r rangeAtIndex:6]];
+        NSUInteger words = (NSUInteger)[wordsStr integerValue];
         NSString *rep = [NSString stringWithFormat:
             @"void %@(thread const int& %@, thread const int& %@, %@ spvUnsafeArray<uint, %@>& %@)\n{\n"
-             "    reinterpret_cast<%@ uchar*>(&%@[0])[uint(%@)] = uchar(uint(%@));\n}\n",
-            [cur substringWithRange:[r rangeAtIndex:1]], [cur substringWithRange:[r rangeAtIndex:2]],
-            [cur substringWithRange:[r rangeAtIndex:3]], [cur substringWithRange:[r rangeAtIndex:4]],
-            [cur substringWithRange:[r rangeAtIndex:5]], [cur substringWithRange:[r rangeAtIndex:6]],
-            [cur substringWithRange:[r rangeAtIndex:4]], [cur substringWithRange:[r rangeAtIndex:6]],
-            [cur substringWithRange:[r rangeAtIndex:2]], [cur substringWithRange:[r rangeAtIndex:3]]];
+             "    if (uint(%@) < %luu) reinterpret_cast<%@ uchar*>(&%@[0])[uint(%@)] = uchar(uint(%@));\n}\n",
+            fn, pIdx, pVal, addrSpace, wordsStr, pMem,
+            pIdx, (unsigned long)(words * 4u), addrSpace, pMem, pIdx, pVal];
         [cur replaceCharactersInRange:r.range withString:rep];
         (*out_bstore)++;
     }
@@ -861,15 +876,21 @@ static NSArray<NSString *> *mpk_split4(NSString *s) {
     [out addObject:[[s substringFromIndex:start] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]];
     return depth == 0 && out.count == 4 ? out : nil;
 }
-static NSDictionary<NSNumber *, NSArray<NSString *> *> *mpk_exports(NSString *src, NSMutableDictionary<NSNumber *, NSString *> *lineText) {
+static NSDictionary<NSNumber *, NSArray<NSString *> *> *mpk_exports(NSString *src, NSMutableDictionary<NSNumber *, NSString *> *lineText, NSMutableArray<NSValue *> *matchRanges) {
     NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"^\\s*v\\.a(\\d+)\\s*=\\s*float4\\(([^\\n]*)\\);$" options:NSRegularExpressionAnchorsMatchLines error:nil];
     NSMutableDictionary *d = [NSMutableDictionary dictionary];
     for (NSTextCheckingResult *r in [re matchesInString:src options:0 range:NSMakeRange(0, src.length)]) {
         NSNumber *loc = @([[src substringWithRange:[r rangeAtIndex:1]] intValue]);
-        if (d[loc]) continue;
         NSArray<NSString *> *args = mpk_split4([src substringWithRange:[r rangeAtIndex:2]]);
         if (!args) return nil;
-        d[loc] = args; lineText[loc] = [src substringWithRange:r.range];
+        NSString *line = [src substringWithRange:r.range];
+        if (d[loc]) {
+            if (![d[loc] isEqualToArray:args] || ![lineText[loc] isEqualToString:line]) return nil;
+            if (matchRanges) [matchRanges addObject:[NSValue valueWithRange:r.range]];
+            continue;
+        }
+        d[loc] = args; lineText[loc] = line;
+        if (matchRanges) [matchRanges addObject:[NSValue valueWithRange:r.range]];
     }
     return d;
 }
@@ -894,12 +915,32 @@ static int mtk_pack_pair_src(NSString *msrcIn, NSString *fsrcIn, NSString **out_
     NSMutableArray<NSValue *> *fin = [NSMutableArray array], *mout = [NSMutableArray array]; NSRange fblock = {0, 0}, mblock = {0, 0};
     BOOL fok = mpk_members(fsrc, @"main0_in", NO, fin, &fblock), mok = mpk_members(msrc, @"dm_vertex_t", YES, mout, &mblock);
     NSMutableDictionary<NSNumber *, NSString *> *exportText = [NSMutableDictionary dictionary];
-    NSDictionary<NSNumber *, NSArray<NSString *> *> *exports = mpk_exports(msrc, exportText);
+    NSMutableArray<NSValue *> *exportRanges = [NSMutableArray array];
+    NSDictionary<NSNumber *, NSArray<NSString *> *> *exports = mpk_exports(msrc, exportText, exportRanges);
     if (!fok || !mok || !exports || !fin.count) { mpk_members_free(fin); mpk_members_free(mout); return 0; }
     NSMutableSet<NSNumber *> *kept = [NSMutableSet set]; NSMutableArray<NSString *> *groupOrder = [NSMutableArray array];
     { NSMutableArray<NSValue *> *prim = [NSMutableArray array]; NSRange pblock = {0, 0};
       if (mpk_members(msrc, @"dm_prim_t", NO, prim, &pblock)) for (NSValue *v in prim) { mpk_member *pm = v.pointerValue; [kept addObject:@(pm->loc)]; }
       mpk_members_free(prim); }
+    {   // Reject packing if any non-kept v.aN is referenced outside matched v.aN = float4(...); lines, or if control flow intervenes before dm_out.set_vertex(...)
+        NSMutableString *stripped = [msrc mutableCopy];
+        for (NSValue *rv in exportRanges.reverseObjectEnumerator) {
+            [stripped replaceCharactersInRange:rv.rangeValue withString:@""];
+        }
+        NSRegularExpression *rxAnyVa = [NSRegularExpression regularExpressionWithPattern:@"\\bv\\.a(\\d+)\\b" options:0 error:nil];
+        for (NSTextCheckingResult *mr in [rxAnyVa matchesInString:stripped options:0 range:NSMakeRange(0, stripped.length)]) {
+            int locNum = [[stripped substringWithRange:[mr rangeAtIndex:1]] intValue];
+            if (![kept containsObject:@(locNum)]) { mpk_members_free(fin); mpk_members_free(mout); return 0; }
+        }
+        NSRegularExpression *rxFlow = [NSRegularExpression regularExpressionWithPattern:@"[{}]|\\b(if|else|for|while|switch|case|return|continue|break)\\b" options:0 error:nil];
+        for (NSValue *rv in exportRanges) {
+            NSRange r = rv.rangeValue;
+            NSRange sv = [msrc rangeOfString:setV options:0 range:NSMakeRange(NSMaxRange(r), msrc.length - NSMaxRange(r))];
+            if (sv.location == NSNotFound) { mpk_members_free(fin); mpk_members_free(mout); return 0; }
+            NSRange br = NSMakeRange(NSMaxRange(r), sv.location - NSMaxRange(r));
+            if ([rxFlow firstMatchInString:msrc options:0 range:br]) { mpk_members_free(fin); mpk_members_free(mout); return 0; }
+        }
+    }
     NSMutableDictionary<NSString *, NSMutableArray<NSValue *> *> *groups = [NSMutableDictionary dictionary];
     unsigned originalSlots = 0;
     for (NSValue *v in fin) {

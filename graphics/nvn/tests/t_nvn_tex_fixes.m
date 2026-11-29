@@ -317,8 +317,8 @@ static void test_draw_img_prescan_int_as_float(void) {
     id<MTLTexture> m1 = tex_mtl((const tex_t *)&t);
     uint64_t f = nvn_be_sub_commit(); REQUIRE(nvn_be_wait(f, 10000000000ull));
 
-    CHECK(noimg->has_img == 1 && fs->has_img == 2,
-          "⑦a img_wr_prescan has_img 缓存：无图像=%u（期望 1）、有图像=%u（期望 2）", noimg->has_img, fs->has_img);
+    CHECK(noimg->has_img == 1 && fs->has_img == 3,
+          "⑦a img_wr_prescan has_img 缓存：无图像=%u（期望 1）、有图像=%u（期望 3）", noimg->has_img, fs->has_img);
     CHECK(had_wr && had_fit && m1 != nil && (m1.usage & MTLTextureUsageShaderWrite) && (m1.usage & MTLTextureUsagePixelFormatView),
           "⑦b 片元 NVN_RB_IMG R32UI→float 预检升级：queued wr=%d fit=%d，升级后 usage=%#lx",
           had_wr, had_fit, (unsigned long)m1.usage);
