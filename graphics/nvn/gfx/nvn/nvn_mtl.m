@@ -2442,8 +2442,9 @@ static id<MTL4ComputeCommandEncoder> blit_open_k(int cmp) {
 static id<MTL4ComputeCommandEncoder> blit_open(void) { return blit_open_k(0); }
 static void ubd_flush(void); static int g_nubd;   // the inline updates deferred (see mtl_sub_update)
 static int g_ubd_landing;
+static uint64_t g_blit_seq, g_disp_copy_bar;   // blit_raw 次数（派发绑定参数期间有没有往共用编码器里编拷贝，见 dispatch）/ 因此补的屏障数
 static id<MTL4ComputeCommandEncoder> blit_raw(void) {
-    blit_note(); if (enc_open()) g_blit_splits++; rp_end(); id<MTL4ComputeCommandEncoder> e = blit_open();
+    g_blit_seq++; blit_note(); if (enc_open()) g_blit_splits++; rp_end(); id<MTL4ComputeCommandEncoder> e = blit_open();
     if (g_nubd && !g_ubd_landing) { g_ubd_landing = 1; ubd_flush(); g_ubd_landing = 0; }   // deferred inline updates come before this copy or dispatch in command order
     (void)e; return g_blit;   // not e: on Metal 3 a barrier in the updates may have begun a new copy encoder (blit_barrier)
 }
@@ -20459,6 +20460,7 @@ static void dispatch(const p_dispatch *dp) {
     enc_c_pso(ce, ps);
     g_dispatch_dim[0] = gx; g_dispatch_dim[1] = gy; g_dispatch_dim[2] = (uint32_t)dp->z;   // read back by the driver segment c0 (encode_args_)
     g_c0_dim_buf = nil;
+    uint64_t bseq = g_blit_seq;   // 绑定参数时编进共用编码器的拷贝（见下面的屏障）
     encode_args(ce, cs, 5, 0);
     if (fc) se_bind(ce, cs, 5);   // the variant reads its table at RED_SLOT, filled for this dispatch
     // Binding ended the shared encoder (same as draw's retry, 11-02 Need for Speed): an image / texture view that needs a format-view usage upgrades its texture (tex_upgrade), whose copy
@@ -20470,6 +20472,14 @@ static void dispatch(const p_dispatch *dp) {
         if (!nretry++) MLOG("compute dispatch: its binding ended the shared encoder (texture upgrade copy on Metal 3); dispatched again on a new encoder (first case shader %s)", cs->key);
         if (again < 2) { again++; dispatch(dp); again--; return; }
         RED_ONCE(177, "a compute dispatch's binding ended the shared encoder again on the retry; the dispatch is skipped (shader %s)", cs->key); return;
+    }
+    // 绑定参数时（encode_args → cbuf_slot → cbuf_pad_alloc 的 GPU 拷贝路：常量缓冲在本次提交里还有排着的 GPU 写，按命令顺序在 GPU 上拷进暂存块）往共用编码器 g_blit
+    //   编了拷贝：dispatch_enc 的屏障在这些拷贝之前，Metal 4 同一编码器里没有屏障就不排先后，派发会和拷贝同时跑、读到暂存块里的旧数据。11-29 #2347：一款平台动作游戏的
+    //   计算着色器按常量缓冲里的 {x, w} 决定每条线程循环几圈，读到旧数据（浮点数，约 11 亿圈）把 GPU 挂住、整台 Mac 卡死。拷贝之后、派发之前补一道编码器内屏障。
+    //   Metal 3 的拷贝会结束共用编码器，派发在上面重来，不走这里
+    if (!own && g_blit_seq != bseq && (!g_m3 || g_blit_cmp)) {   // ce 就是 g_blit（不是的上面已重来）
+        blit_barrier(); g_disp_copy_bar++;
+        if (g_disp_copy_bar == 1) MLOG("compute dispatch: its binding encoded a copy into the shared encoder (a uniform buffer copied on the GPU); a barrier now orders the dispatch after it (first case shader %s)", cs->key);
     }
     if (cs->spill) {   // shared memory past Apple's 32 KB, moved to device memory by the translation (dmsh_build.py spill_fix): one slice per threadgroup, discarded after this dispatch
         // 按真正派发的组数分配：宽屏外推（wd_dispatch）可能把 X / Y 组数补到放宽宽度，核里每个线程组的切片按 threadgroups_per_grid 排（gal_prog.m spill_msl），
