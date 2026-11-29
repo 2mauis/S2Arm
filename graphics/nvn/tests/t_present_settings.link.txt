@@ -120,6 +120,7 @@ hdr macos/ns2_controller.h
 hdr macos/ns2_relay.h
 hdr macos/pad_activity.h
 hdr macos/perf_brief.h
+hdr macos/rumble_session.h
 hdr macos/xbox_gip_relay.h
 hdr platform/plat.h
 hdr platform/plat_asm.h
