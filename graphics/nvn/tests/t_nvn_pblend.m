@@ -9,6 +9,11 @@
 //   ⑥ 老库的着色器（没有开关常量）照旧固定混合、记一次退回
 //   ⑦ 着色器照生产加载（sh_fn_constants：带函数常量的函数换成不设值的特化）：特化后的函数读不出常量表（Metal 行为），开关仍认得出（加载时先读）；
 //      ①–⑥ 都用这样加载的着色器跑（11-24 真机：特化后再读，开关一律读成 0，可编程混合整套没生效）
+//   ⑧ NVN 高级混合（nvnBlendStateSetAdvancedMode，NV_blend_equation_advanced Rev 10）：包里的片元不带高级混合，首遇时宿主取兜底目录里它的 <键>_b.metal
+//      （本测放一份：k_frag 的可编程混合版，同机上翻译）出这一种模式的变体（nvn_advblend.inc advb_upgrade / advb_build；S2A_ADVB_SYNC=1 在提交线程上出）。
+//      全部 46 种模式（ZERO … HSL_LUMINOSITY，含 PINLIGHT、HSL 四种）各画一笔，外加 DISJOINT / CONJOINT 重叠与预乘源；期望由独立参照 graphics/nvn/tests/nv_blend_advanced_ref.py
+//      （逐行照规范原文转写，不依赖被测实现）算出、写在表里。另核：出了 46 个变体、OVERLAY 的变体文件只带它自己的公式
+//   ⑨ 出不了变体（兜底目录里没有这个片元的源码）：按游戏同时设的普通因子画（ONE / ZERO → 源原样），记一次失败
 #ifndef NVN_PBLEND_SOURCE
 #define NVN_PBLEND_SOURCE "../gfx/nvn/nvn_mtl.m"
 #endif
@@ -72,6 +77,7 @@ static void blend(uint32_t eq, uint32_t sr, uint32_t dr, uint32_t ea, uint32_t s
 int main(void) { @autoreleasepool {
     char map[]="/tmp/t_pblend_map_XXXXXX",user[]="/tmp/t_pblend_user_XXXXXX";
     int fd=mkstemp(map); REQUIRE(fd>=0); close(fd); fd=mkstemp(user); REQUIRE(fd>=0); close(fd);
+    setenv("S2A_ADVB_SYNC","1",1);   // ⑧：首遇在提交线程上出高级混合变体（缺省后台出、这一笔先跳过）
     setenv("DM_NVN_SHMAP",map,1); setenv("DM_PSO_USER",user,1); setenv("DM_PSO_ARCHIVE","0",1);
     setenv("DM_NVN_TBDR","0",1); mtl_init(); printf("BACKEND Metal%d\n",g_m3?3:4);
     const op_hdr empty={OP_END,sizeof(op_hdr)}; nvn_be_exec((const uint8_t *)&empty);
@@ -138,5 +144,99 @@ int main(void) { @autoreleasepool {
       CHECK(isnan(got[0]) && isnan(got[1]) && isnan(got[2]), "⑥ 老库着色器：照旧固定混合（IEEE，目标 NaN 传下来），真结果 (%g,%g,%g,%g)", got[0],got[1],got[2],got[3]);
       CHECK(atomic_load(&g_pb_fallback) == fb0 + 1, "⑥ 退回固定混合记一次（%llu → %llu）", (unsigned long long)fb0, (unsigned long long)atomic_load(&g_pb_fallback)); }
     #undef setup
+    // ⑧ NVN 高级混合：每种模式一笔，src 非预乘（预乘源的几行另给），dst 预乘；普通因子设成 ONE / ZERO（同 0100DCA0064A6000 的人数页），只有走高级混合才不等于源
+    { char fbdir[] = "/tmp/t_pblend_ab_XXXXXX"; REQUIRE(mkdtemp(fbdir)); setenv("DM_MSL_FALLBACK", fbdir, 1);
+      { char bp[256]; snprintf(bp, sizeof bp, "%s/dddddddddddddddd_b.metal", fbdir); FILE *bf = fopen(bp, "w"); REQUIRE(bf); fputs(msl, bf); fclose(bf); }
+      NvShader *afs = shader(flib, @"main0", 1); strlcpy(afs->key, "dddddddddddddddd_b", sizeof afs->key);
+      static const struct { uint32_t m, ov, pre; float s[4], w[4]; const char *name; } k_adv[] = {
+        {0x05, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.0f, 0.0f, 0.0f, 0.0f}, "ZERO"},
+        {0x06, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.4f, 0.1f, 0.3f, 0.5f}, "SRC"},
+        {0x07, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.3f, 0.6f, 0.15f, 0.75f}, "DST"},
+        {0x08, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.55f, 0.4f, 0.375f, 0.875f}, "SRC_OVER"},
+        {0x09, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.4f, 0.625f, 0.225f, 0.875f}, "DST_OVER"},
+        {0x0a, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.3f, 0.075f, 0.225f, 0.375f}, "SRC_IN"},
+        {0x0b, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.15f, 0.3f, 0.075f, 0.375f}, "DST_IN"},
+        {0x0c, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.1f, 0.025f, 0.075f, 0.125f}, "SRC_OUT"},
+        {0x0d, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.15f, 0.3f, 0.075f, 0.375f}, "DST_OUT"},
+        {0x0e, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.45f, 0.375f, 0.3f, 0.75f}, "SRC_ATOP"},
+        {0x0f, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.25f, 0.325f, 0.15f, 0.5f}, "DST_ATOP"},
+        {0x10, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.25f, 0.325f, 0.15f, 0.5f}, "XOR"},
+        {0x11, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.7f, 0.7f, 0.45f, 1.25f}, "PLUS"},
+        {0x12, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.7f, 0.7f, 0.45f, 1.0f}, "PLUS_CLAMPED"},
+        {0x13, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.7f, 0.7f, 0.45f, 1.0f}, "PLUS_CLAMPED_ALPHA"},
+        {0x14, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.45f, 0.45f, 0.2f, 1.0f}, "PLUS_DARKER"},
+        {0x15, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.37f, 0.385f, 0.195f, 0.875f}, "MULTIPLY"},
+        {0x16, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.58f, 0.64f, 0.405f, 0.875f}, "SCREEN"},
+        {0x17, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.49f, 0.58f, 0.24f, 0.875f}, "OVERLAY"},
+        {0x18, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.4f, 0.4f, 0.225f, 0.875f}, "DARKEN"},
+        {0x19, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.55f, 0.625f, 0.375f, 0.875f}, "LIGHTEN"},
+        {0x1a, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.625f, 0.7f, 0.3375f, 0.875f}, "COLORDODGE"},
+        {0x1b, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.34375f, 0.325f, 0.15f, 0.875f}, "COLORBURN"},
+        {0x1c, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.535f, 0.445f, 0.285f, 0.875f}, "HARDLIGHT"},
+        {0x1d, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.452302495f, 0.589f, 0.2436f, 0.875f}, "SOFTLIGHT"},
+        {0x1e, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.4f, 0.55f, 0.3f, 0.875f}, "DIFFERENCE"},
+        {0x1f, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {-0.1f, 0.5f, -0.15f, 0.25f}, "MINUS"},
+        {0x20, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.0f, 0.5f, 0.0f, 0.25f}, "MINUS_CLAMPED"},
+        {0x21, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.46f, 0.58f, 0.36f, 0.875f}, "EXCLUSION"},
+        {0x22, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.3525f, 0.3075f, 0.3525f, 0.75f}, "CONTRAST"},
+        {0x23, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.375f, 0.375f, 0.375f, 0.75f}, "INVERT"},
+        {0x24, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.33f, 0.315f, 0.255f, 0.75f}, "INVERT_RGB"},
+        {0x25, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.5f, 0.5f, 0.5f, 0.875f}, "INVERT_OVG"},
+        {0x26, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.625f, 0.7f, 0.45f, 0.875f}, "LINEARDODGE"},
+        {0x27, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.325f, 0.325f, 0.15f, 0.875f}, "LINEARBURN"},
+        {0x28, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.625f, 0.5125f, 0.24375f, 0.875f}, "VIVIDLIGHT"},
+        {0x29, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.625f, 0.4f, 0.3f, 0.875f}, "LINEARLIGHT"},
+        {0x2a, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.475f, 0.475f, 0.225f, 0.875f}, "PINLIGHT"},
+        {0x2b, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.625f, 0.7f, 0.15f, 0.875f}, "HARDMIX"},
+        {0x2c, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.4f, 0.6f, 0.15f, 0.75f}, "RED"},
+        {0x2d, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.3f, 0.1f, 0.15f, 0.75f}, "GREEN"},
+        {0x2e, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.3f, 0.6f, 0.3f, 0.75f}, "BLUE"},
+        {0x2f, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.62125f, 0.47125f, 0.44625f, 0.875f}, "HSL_HUE"},
+        {0x30, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.4f, 0.625f, 0.225f, 0.875f}, "HSL_SATURATION"},
+        {0x31, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.62125f, 0.47125f, 0.44625f, 0.875f}, "HSL_COLOR"},
+        {0x32, 0, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.32875f, 0.55375f, 0.15375f, 0.875f}, "HSL_LUMINOSITY"},
+        {0x17, 1, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.56f, 0.62f, 0.31f, 1.0f}, "OVERLAY disjoint"},
+        {0x17, 2, 0, {0.8f, 0.2f, 0.6f, 0.5f}, {0.42f, 0.54f, 0.17f, 0.75f}, "OVERLAY conjoint"},
+        {0x17, 0, 1, {0.4f, 0.1f, 0.3f, 0.5f}, {0.49f, 0.58f, 0.24f, 0.875f}, "OVERLAY premultiplied src"},
+        {0x2f, 0, 1, {0.4f, 0.1f, 0.3f, 0.5f}, {0.62125f, 0.47125f, 0.44625f, 0.875f}, "HSL_HUE premultiplied src"},
+        {0x11, 0, 1, {0.4f, 0.1f, 0.3f, 0.5f}, {0.7f, 0.7f, 0.45f, 1.25f}, "PLUS premultiplied src"},
+        {0x16, 0, 0, {0.0f, 0.0f, 0.0f, 0.0f}, {0.3f, 0.6f, 0.15f, 0.75f}, "SCREEN transparent black src keeps dst"},
+      };
+      const float dst[] = {0.3f, 0.6f, 0.15f, 0.75f};
+      NvShader *keep_fs = program->sh[1]; program->sh[1] = afs;
+      unsigned bad = 0; uint64_t made0 = atomic_load(&g_advb_made);
+      for (size_t t = 0; t < sizeof k_adv / sizeof k_adv[0]; t++) {
+          const float src[] = {k_adv[t].s[0], k_adv[t].s[1], k_adv[t].s[2], k_adv[t].s[3], 0, 0, 0, 0};
+          #define setup() do { blend(NVN_BLEND_EQUATION_ADD, NVN_BLEND_FUNC_ONE, NVN_BLEND_FUNC_ZERO, NVN_BLEND_EQUATION_ADD, NVN_BLEND_FUNC_ONE, NVN_BLEND_FUNC_ZERO); \
+              S.blend[0].adv_mode = k_adv[t].m; S.blend[0].adv_overlap = k_adv[t].ov; S.blend[0].adv_premul = k_adv[t].pre; } while (0)
+          RUN(dst, src, 1, 3);
+          #undef setup
+          int near = 1; for (int c = 0; c < 4; c++) near &= fabsf(got[c] - k_adv[t].w[c]) <= 1e-4f + 1e-4f * fabsf(k_adv[t].w[c]);
+          if (!near) bad++;
+          CHECK(near, "⑧ 高级混合 %s（模式 %#x 重叠 %u 预乘源 %u）：期望 (%g,%g,%g,%g)，真结果 (%g,%g,%g,%g)", k_adv[t].name, k_adv[t].m, k_adv[t].ov, k_adv[t].pre,
+                k_adv[t].w[0], k_adv[t].w[1], k_adv[t].w[2], k_adv[t].w[3], got[0], got[1], got[2], got[3]);
+      }
+      printf("⑧ 高级混合 %zu 笔，不符 %u 笔\n", sizeof k_adv / sizeof k_adv[0], bad);
+      CHECK(atomic_load(&g_advb_made) == made0 + 46, "⑧ 出了 46 个变体（每种模式一个，同一模式不同重叠 / 预乘共用）：%llu", (unsigned long long)(atomic_load(&g_advb_made) - made0));
+      { char vp[256]; snprintf(vp, sizeof vp, "%s/dddddddddddddddd_ab17.metal", fbdir);
+        NSString *v = [NSString stringWithContentsOfFile:@(vp) encoding:NSUTF8StringEncoding error:nil];
+        CHECK(v && [v containsString:@"s2a_adv_f"] && ![v containsString:@"s2a_adv_x4"] && ![v containsString:@"s2a_adv_setlum"] && [v containsString:@"b.f[i][0].w == 23u"],
+              "⑧ OVERLAY 的变体文件只带它自己的公式（有 s2a_adv_f、没有 X.4 / HSL 的、只认模式 0x17）"); }
+      S.blend[0].adv_mode = 0; S.blend[0].adv_overlap = 0; S.blend[0].adv_premul = 0;
+      program->sh[1] = keep_fs;
+    // ⑨ 出不了变体（兜底目录里没有这个片元的源码）：OVERLAY 也只按普通因子 ONE / ZERO 画 → 源原样，记一次失败
+      NvShader *nofs = shader(flib, @"main0", 1); strlcpy(nofs->key, "eeeeeeeeeeeeeeee_b", sizeof nofs->key);
+      program->sh[1] = nofs;
+      uint64_t f0 = atomic_load(&g_advb_failed);
+      const float src9[] = {0.8f, 0.2f, 0.6f, 0.5f, 0, 0, 0, 0};
+      #define setup() do { blend(NVN_BLEND_EQUATION_ADD, NVN_BLEND_FUNC_ONE, NVN_BLEND_FUNC_ZERO, NVN_BLEND_EQUATION_ADD, NVN_BLEND_FUNC_ONE, NVN_BLEND_FUNC_ZERO); \
+          S.blend[0].adv_mode = 0x17; } while (0)
+      RUN(dst, src9, 1, 3);
+      #undef setup
+      const float w9[] = {0.8f, 0.2f, 0.6f, 0.5f};
+      CHECK(same4(got, w9) && atomic_load(&g_advb_failed) == f0 + 1, "⑨ 出不了变体的片元遇到 OVERLAY：按普通因子画出源 (%g,%g,%g,%g)，失败记账 %llu → %llu",
+            got[0], got[1], got[2], got[3], (unsigned long long)f0, (unsigned long long)atomic_load(&g_advb_failed));
+      S.blend[0].adv_mode = 0; program->sh[1] = keep_fs;
+      [NSFileManager.defaultManager removeItemAtPath:@(fbdir) error:nil]; }
     free(msl); unlink(map); unlink(user);
 } printf("%s t_nvn_pblend: %u checks, %u failures\n",failures?"✗":"✓",checks,failures); return failures?1:0; }

@@ -500,6 +500,22 @@ int dm_shader_fout(const uint8_t key[8], uint64_t code, const void *control, uin
     return 0;
 }
 
+// NVN 高级混合变体（nvn_mtl.m advb_build / nvn_advblend.inc）的源：兜底目录里这个片元本机翻译的 <键>_b.metal（#674 可编程混合版）；没有就从客体代码现编一份
+//   （同 dm_shader_fout 的头一步）。有了 / 编成 0；做不了 1（红行说原因）；本机没有翻译器（S2A.Aot 没链进来：图形单测）2，调用方只能用兜底目录里现成的。
+//   code 为 0（游戏已收回控制段）只认已有的
+int dm_shader_ab_base(const uint8_t key[8], uint64_t code, const void *control) {
+    char k[17]; for (int i = 0; i < 8; i++) snprintf(k + 2 * i, 3, "%02x", key[i]);
+    const char *out = getenv("DM_MSL_FALLBACK"); if (!out || !*out) return 1;
+    dsh_comp_fn comp = dsh_comp(); if (!comp || !dsh_xfp()) return 2;
+    if (dsh_have(out, k)) return 0;
+    uint32_t ncode = 0, nctl = 0;
+    int st = control && code ? dsh_stage((const uint8_t *)(uintptr_t)code, control, &ncode, &nctl) : -1;
+    if (st != 1) { LOG("【红】直连：片元 %s 要高级混合变体，做不了（%s）", k, st < 0 ? "游戏已收回控制段、本机也没有它的源码" : "不是片元"); return 1; }
+    mkdir(out, 0755);
+    if (dsh_comp_src_locked(comp, k, st, (const void *)(uintptr_t)code, ncode, control, nctl, out)) { atomic_fetch_add_explicit(&g_dsh_failed, 1, memory_order_relaxed); LOG("【红】直连：片元 %s 现编源码失败（高级混合变体）", k); return 1; }
+    return 0;
+}
+
 // 采样器归约变体（#800；nvn_mtl.m se_kick / se_build）：本机 GPU 缺原生归约（非 Apple10）、绘制又真绑了 min / max 采样器时要它（偏置不出变体：主体 main0 自己加，lb_fill）。
 //   离线库不带（10-29 夜：动森 / 马车8 真绑的 0 支，静态全集却让动森库 +75%），首遇时在设备上出、缺省在后台线程（code / control 是 dm_shader_snap 的拷贝）：
 //   兜底目录里先要有这个键的 <键>_b.metal（库里的着色器此时才现编一份源码，同 dm_shader_fout），再出 <键>_se.metal（S2A.Dsh FsRd；比源码旧就重出）。

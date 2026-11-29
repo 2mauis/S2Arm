@@ -1272,6 +1272,7 @@ static void mtk_first_drawn(id p, const mtk_key *mk, NvShader *ts, NvShader *ms,
 }
 static id<MTLRenderPipelineState> mtk_pso(NvProg *raster) {
     NvShader *ts = g_mtk.ts, *ms = g_mtk.ms, *fs = raster->sh[1]; int merged = g_pso_lmap != NULL;
+    if (advb_gate(raster->gp, ms, fs)) return nil;   // NVN advanced blend: its variant first (nvn_advblend.inc)
     mtk_key mk; memset(&mk, 0, sizeof mk); pso_key *k = &mk.k;
     pso_key_fill(k, ms, fs, g_pass.cfmt, g_pass.dfmt, g_pass.sfmt, g_pass.samples, merged);
     memset(k->attr, 0, sizeof k->attr); memset(k->stream, 0, sizeof k->stream);   // no vertex fetch

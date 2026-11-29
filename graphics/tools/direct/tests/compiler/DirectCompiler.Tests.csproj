@@ -11,5 +11,7 @@
     <!-- Exercise the exact NativeAOT C-ABI shim on the host as well. -->
     <Compile Include="../../../../../android/core-runtime/DirectAbi.cs" Link="Android/DirectAbi.cs" />
     <Compile Include="../../../../../android/core-runtime/DirectCompileNative.cs" Link="Android/DirectCompileNative.cs" />
+    <!-- NVN 高级混合公式（单测 + 生成苹果端 nvn_advblend_gen.inc）：放在翻译器目录外，不进翻译器指纹 xfp（S2A.Dsh.csproj DshXfpInput） -->
+    <Compile Include="../../../../nvn/advblend/S2AAdvancedBlend.cs" Link="AdvancedBlend/S2AAdvancedBlend.cs" />
   </ItemGroup>
 </Project>
