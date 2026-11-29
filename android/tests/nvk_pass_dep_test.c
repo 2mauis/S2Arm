@@ -1,0 +1,50 @@
+// 宿主单测：android/native/nvn/nvn_vk_pass_dep.h（通道外部依赖只挡片元后，开通道前哪些情况必须补一道到顶点阶段的屏障）。
+// 期望按 Vulkan 同步语义手算：顶点前各阶段要读的东西，此前有写、而且这些写还没经过一道到顶点阶段的屏障，就必须补。
+#include <stdio.h>
+#include "nvn_vk_pass_dep.h"
+
+static int fails, checks;
+#define CHECK(id, cond) do { checks++; if (!(cond)) { printf("FAIL %s: %s\n", id, #cond); fails++; } } while (0)
+
+int main(void) {
+    // ① 传输写顶点缓冲（上传 / 拷贝）后紧接着画：顶点输入要读 → 必须补
+    { nvk_pd_track t = {0}; nvk_pd_note_write(&t, NVK_PD_W_XFER);
+      CHECK("①", nvk_pd_pass_begin(&t, NVK_PD_U_VTX_INPUT | NVK_PD_U_VS_BUF) == 1); }
+    // ② 计算写间接参数后画：取间接参数要读 → 必须补
+    { nvk_pd_track t = {0}; nvk_pd_note_write(&t, NVK_PD_W_COMPUTE);
+      CHECK("②", nvk_pd_pass_begin(&t, NVK_PD_U_INDIRECT | NVK_PD_U_VTX_INPUT) == 1); }
+    // ③ 顶点着色器采样上一个通道的附件：上一通道收时记了附件写 → 必须补
+    { nvk_pd_track t = {0}; nvk_pd_pass_end(&t, 0);
+      CHECK("③", nvk_pd_pass_begin(&t, NVK_PD_U_VTX_INPUT | NVK_PD_U_VS_TEX) == 1); }
+    // ④ 不用补：后处理链，上一通道只写了附件，这一通道顶点阶段只读顶点 / 常量缓冲、不采样贴图（采样在片元，外部依赖照旧挡）
+    { nvk_pd_track t = {0}; nvk_pd_pass_end(&t, 0);
+      CHECK("④", nvk_pd_pass_begin(&t, NVK_PD_U_VTX_INPUT | NVK_PD_U_VS_BUF) == 0); }
+
+    // 其余边界
+    // ⑤ 什么写都没有：不补
+    { nvk_pd_track t = {0}; CHECK("⑤", nvk_pd_pass_begin(&t, NVK_PD_U_UNKNOWN | NVK_PD_U_VS_WRITE | NVK_PD_U_VS_TEX) == 0); }
+    // ⑥ 用法没看全：只要有待可见的写就补（按最坏算）
+    { nvk_pd_track t = {0}; nvk_pd_pass_end(&t, 0); CHECK("⑥", nvk_pd_pass_begin(&t, NVK_PD_U_UNKNOWN) == 1); }
+    // ⑦ 顶点前着色器有写：和此前的附件写也要排先后 → 补
+    { nvk_pd_track t = {0}; nvk_pd_pass_end(&t, 0); CHECK("⑦", nvk_pd_pass_begin(&t, NVK_PD_U_VS_WRITE) == 1); }
+    // ⑧ 上一通道片元有存储写（如写存储缓冲），这一通道顶点读缓冲 → 补；只写附件则 ④ 不补
+    { nvk_pd_track t = {0}; nvk_pd_pass_end(&t, 1); CHECK("⑧", nvk_pd_pass_begin(&t, NVK_PD_U_VS_BUF) == 1); }
+    // ⑨ 补过一次就清零：紧接着再开一个只读顶点缓冲的通道，此间没有新写 → 不再补
+    { nvk_pd_track t = {0}; nvk_pd_note_write(&t, NVK_PD_W_XFER);
+      int a = nvk_pd_pass_begin(&t, NVK_PD_U_VTX_INPUT); int b = nvk_pd_pass_begin(&t, NVK_PD_U_VTX_INPUT);
+      CHECK("⑨", a == 1 && b == 0); }
+    // ⑩ 游戏屏障（落成 full_barrier，能到顶点阶段）之后此前的写都可见 → 不补
+    { nvk_pd_track t = {0}; nvk_pd_note_write(&t, NVK_PD_W_XFER | NVK_PD_W_COMPUTE); nvk_pd_note_vertex_barrier(&t);
+      CHECK("⑩", nvk_pd_pass_begin(&t, NVK_PD_U_VTX_INPUT | NVK_PD_U_INDIRECT) == 0); }
+    // ⑪ 附件写被后来的传输写叠上：附件 + 传输都待可见，这一通道只读顶点缓冲 → 因传输写要补
+    { nvk_pd_track t = {0}; nvk_pd_pass_end(&t, 0); nvk_pd_note_write(&t, NVK_PD_W_XFER);
+      CHECK("⑪", nvk_pd_pass_begin(&t, NVK_PD_U_VTX_INPUT) == 1); }
+    // ⑫ 链式后处理：连续 5 个通道都只写附件、顶点阶段都不采样 → 一次都不补（这正是排空省下来的地方）
+    { nvk_pd_track t = {0}; int n = 0;
+      for (int i = 0; i < 5; i++) { n += nvk_pd_pass_begin(&t, NVK_PD_U_VTX_INPUT | NVK_PD_U_VS_BUF); nvk_pd_pass_end(&t, 0); }
+      CHECK("⑫", n == 0); }
+
+    if (fails) { printf("nvk_pass_dep_test：%d / %d 条不通过\n", fails, checks); return 1; }
+    printf("PASS: nvk_pass_dep %d 条\n", checks);
+    return 0;
+}
