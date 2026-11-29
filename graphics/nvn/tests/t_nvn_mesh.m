@@ -17,6 +17,7 @@
 // 校验层（mk 另跑 MTL_DEBUG_LAYER=1 两套后端）：全部项照过、不中止。负对照（11-11 手工）：改前 pso_desc 给网格管线设 vertexFunction = 网格函数，校验层两套后端都 abort rc=134（setVertexFunction 断言）
 // 负对照（11-05 手工做，见坑记录）：把 mtk_encode 写进 29 号槽的起始号换成 0 → ④ 0x07、⑤ 0x0f、⑥ 0x07，三项红
 #include "../gfx/nvn/nvn_mtl.m"
+#include "gal_colorround.h"   // ⑲c：可编程混合版片元（同出包 / 机上现编的改写）
 
 static unsigned failures, checks;
 #define REQUIRE(c) do { if (!(c)) { fprintf(stderr, "FAIL setup %s:%d: %s\n", __FILE__, __LINE__, #c); exit(2); } } while (0)
@@ -734,6 +735,52 @@ int main(void) {
             (void)mtk_pso(mplain);
             VERIFY(g_pso_pb == 0, "⑲b 片元没有开关的网格笔登记 0，不沿用上一笔（实得 %#x）", g_pso_pb);
             g_mtk.ms = ms0; g_mtk.ts = ts0; g_mtk.emu = emu0; g_pass.cfmt[0] = cf0; S.color.blend_en = 0;
+        }
+        // ⑲c 同一件事画到 GPU 上（端到端）：无任务网格画列 2–4，片元是可编程混合版（gal_color_round_pb_msl 改写，同出包），按列取源；目标 RGBA32F 清成 (0,0,0,1)；
+        //   混合用 #674 原状态（RGB：SRC_ALPHA / ONE_MINUS_SRC_ALPHA，A：ZERO / ONE_MINUS_SRC_ALPHA），画之前登记「上一笔没在着色器里混合」。期望（Maxwell：混合里 0 × 任何数 = 0，手算）：
+        //   列 2 源 (NaN,NaN,NaN,0) → (0,0,0,1)；列 4 源 (1,.5,.25,.5) → RGB 1×.5 + 0×.5 = (.5,.25,.125)、A 0×.5 + 1×.5 = .5（同时证明这笔画了）。
+        //   反证：mtk_pso 不登记时 27 号槽只绑位图，列 4 不是 (.5,.25,.125,.5)
+        {
+            static const char *k_pbf = "#include <metal_stdlib>\n#include <simd/simd.h>\n\nusing namespace metal;\n\n"
+                "struct main0_out\n{\n    float4 out_var_SV_Target0 [[color(0)]];\n};\n\n"
+                "fragment main0_out main0(float4 gl_FragCoord [[position]], constant float4* src [[buffer(0)]])\n{\n"
+                "    main0_out out = {};\n    out.out_var_SV_Target0 = src[uint(gl_FragCoord.x)];\n    return out;\n}\n\n";
+            char why[256]; char *msl = gal_color_round_pb_msl(k_pbf, "main0", why); REQUIRE(msl);
+            NSError *e = nil; MTLCompileOptions *co = [MTLCompileOptions new]; co.mathMode = MTLMathModeRelaxed; co.preserveInvariance = YES;
+            id<MTLLibrary> l = [g_dev newLibraryWithSource:@(msl) options:co error:&e]; if (!l) fprintf(stderr, "MSL %s\n", e.localizedDescription.UTF8String); REQUIRE(l); free(msl);
+            NvShader *fq = [NvShader new]; fq->stage = 1; strlcpy(fq->key, "abababababababab_b", sizeof fq->key); fq->ventry = @"main0";
+            fq->fn = [l newFunctionWithName:@"main0"]; fq->plib = l; REQUIRE(fq->fn); REQUIRE(sh_fn_constants(fq, l, @"main0", nil, 1, @"abababababababab_b"));
+            fq->rf.color_known = 1; fq->rf.color_mask = 1;
+            NvProg *mq = [NvProg new]; mq->sh[1] = fq; mq->sh[4] = md;
+            static prog_t gq; memset(&gq, 0, sizeof gq); gq.magic = MAGIC('P', 'R', 'O', 'G'); gq.serial = nvn_new_serial(); serial_put(gq.serial, mq);
+            static tex_t t32; memset(&t32, 0, sizeof t32); t32.magic = MAGIC('T', 'E', 'X', 0); t32.serial = nvn_new_serial();
+            t32.d = (nvn_texdesc){.target = NVN_TEXTURE_TARGET_2D, .format = NVN_FORMAT_RGBA32F, .width = 8, .height = 4, .depth = 1, .levels = 1};
+            nvn_tex_layout(&t32.d, &t32.L); nvn_be_tex_init(&t32); REQUIRE(tex_mtl(&t32));
+            id<MTLBuffer> src = [g_dev newBufferWithLength:256 options:MTLResourceStorageModeShared]; REQUIRE(src); res_add(src);
+            float *sv = src.contents; memset(sv, 0, 256);
+            const float qn = NAN; sv[8] = qn; sv[9] = qn; sv[10] = qn; sv[11] = 0;   // 列 2
+            sv[16] = 1; sv[17] = .5f; sv[18] = .25f; sv[19] = .5f;                     // 列 4
+            nvn_be_set_frame(++g_frame); nvn_be_sub_begin(); state_reset();
+            const struct { op_hdr set; p_set_rt_c rt; const tex_t *color0; uint8_t snap[sizeof(tex_t)]; op_hdr clear; p_clear_color color; op_hdr end; } c = {
+                .set = {OP_SET_RT, sizeof(op_hdr) + sizeof(p_set_rt_c) + 8 + sizeof(tex_t)}, .rt = {.n = 1, .cmask = 1}, .color0 = &t32,
+                .clear = {OP_CLEAR_COLOR, sizeof(op_hdr) + sizeof(p_clear_color)}, .color = {.index = 0, .mask = 15, .rgba = {0, 0, 0, 1}}, .end = {OP_END, sizeof(op_hdr)} };
+            nvn_be_exec((const uint8_t *)&c);
+            S.color.blend_en = 1; S.chmask.mask = 0xf;
+            S.blend[0] = (blend_st){.target = 0, .src_rgb = NVN_BLEND_FUNC_SRC_ALPHA, .dst_rgb = NVN_BLEND_FUNC_ONE_MINUS_SRC_ALPHA, .src_a = NVN_BLEND_FUNC_ZERO,
+                                   .dst_a = NVN_BLEND_FUNC_ONE_MINUS_SRC_ALPHA, .eq_rgb = NVN_BLEND_EQUATION_ADD, .eq_a = NVN_BLEND_EQUATION_ADD};
+            tab_addr(g_ft, src.gpuAddress, 0); args_dirty_all();
+            pso_key kq; memset(&kq, 0, sizeof kq); pso_pb_note(&kq, 0);   // 上一笔普通绘制：没在着色器里混合
+            S.prog = &gq; p_draw dq = {.prim = DM_PRIM_MESH_TASKS, .first = 2, .count = 3, .instances = 1};
+            __block int wq = 0; NSString *oq = capture(^{ mesh_draw(&dq, &wq); });
+            rp_flush(); uint64_t fence = nvn_be_sub_commit(); REQUIRE(nvn_be_wait(fence, 10000000000ull)); REQUIRE(!mtl_last_commit_error());
+            id<MTLBuffer> rb = [g_dev newBufferWithLength:8 * 16 options:MTLResourceStorageModeShared]; REQUIRE(rb);
+            id<MTLCommandBuffer> cb = q_cb(); id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+            [b copyFromTexture:tex_mtl(&t32) sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 1, 0) sourceSize:MTLSizeMake(8, 1, 1) toBuffer:rb destinationOffset:0 destinationBytesPerRow:128 destinationBytesPerImage:128];
+            [b endEncoding]; [cb commit]; [cb waitUntilCompleted]; REQUIRE(cb.status == MTLCommandBufferStatusCompleted);
+            const float *g2 = (const float *)rb.contents + 8, *g4 = (const float *)rb.contents + 16;
+            VERIFY(g2[0] == 0 && g2[1] == 0 && g2[2] == 0 && g2[3] == 1, "⑲c 网格笔 #674 原状态：(NaN,NaN,NaN,0) 混进 (0,0,0,1) 得 (0,0,0,1)，真结果 (%g,%g,%g,%g)（stderr：%s）", g2[0], g2[1], g2[2], g2[3], oq.UTF8String);
+            VERIFY(g4[0] == .5f && g4[1] == .25f && g4[2] == .125f && g4[3] == .5f, "⑲c 网格笔正常半透明：(1,.5,.25,.5) 混进 (0,0,0,1) 得 (.5,.25,.125,.5)，真结果 (%g,%g,%g,%g)", g4[0], g4[1], g4[2], g4[3]);
+            S.color.blend_en = 0;
         }
         s2a_pso_archive_exit();
         pthread_mutex_lock(&g_par_wmu);
