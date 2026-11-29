@@ -44,6 +44,17 @@ def parse(hexs):
     except ValueError: return None
 
 
+def fmt_bad(raw):
+    """= nvn_pso_skey.h pso_key_fmt_bad（D-HA7S）：一条 pso_skey（字节）的附件格式 Metal 会不会当场中止。→ None = 能建；否则说明。
+    颜色槽是深度 / 模板格式、深度槽不是深度格式、模板槽不是带模板的格式 → 不合法。表由 pso_layout_gen.m 从同一判据导出；比布局短的字节串缺的字段按 0"""
+    L = load(); dep, sten = set(L['depth_formats']), set(L['stencil_formats'])
+    u = lambda o: int.from_bytes(raw[o:o + 4], 'little')
+    if any(u(L['cfmt'] + 4 * i) in dep | sten for i in range(8)): return 'a colour attachment has a depth / stencil format'
+    if u(L['dfmt']) and u(L['dfmt']) not in dep: return 'the depth attachment has a non-depth format'
+    if u(L['sfmt']) and u(L['sfmt']) not in sten: return 'the stencil attachment has a non-stencil format'
+    return None
+
+
 def int_kind(fmt):   # = nvn_pfkind.h pf_int_kind：1 无符号整数、2 有符号整数、0 其余
     L = load(); return 1 if fmt in L['uint_formats'] else 2 if fmt in L['sint_formats'] else 0
 

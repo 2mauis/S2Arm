@@ -12822,6 +12822,15 @@ static void warm_tick_full(long total);   // the front end's (total, total) tick
 // derived profile: Hollow Knight: Silksong's 1.0.30000 list named 16 shaders its base game 1.0.27776 does not have), or a device's pso_user.tsv kept across a game update.
 // A line with a key the shader map does not have is dropped quietly (counted in the "prewarm done" line); the game never draws with it
 static int fb_loadable(NSString *pc);
+static uint64_t g_warm_fmt_bad;   // 清单里格式不合法、整行丢掉的（warm_fmt_drop）
+// 预热清单的一行按格式核对（pso_key_fmt_bad）：不合法 → 丢掉这一行、计数，前 4 次打黄（带行头，便于查是哪份清单的哪一行）。→ 1 = 丢掉
+static int warm_fmt_drop(const pso_skey *sk, NSString *line) {
+    const char *why = pso_key_fmt_bad(&sk->k); if (!why) return 0;
+    uint64_t n = ++g_warm_fmt_bad;
+    if (n <= 4) MLOG("【黄】 pipeline prewarm: dropped a list line Metal would abort on (%s): colour formats %u %u … depth %u stencil %u; line %.80s… (%llu so far)",
+                     why, sk->k.cfmt[0], sk->k.cfmt[1], sk->k.dfmt, sk->k.sfmt, line.UTF8String, (unsigned long long)n);
+    return 1;
+}
 static uint64_t g_warm_rf_cand;   // keys warm_stale kept for a retranslation (fb_retranslatable)
 static int fb_retranslatable(NSString *mk) {   // a 16-digit key this device translated before (its base json is in the fallback directory), whatever translator did it
     const char *fb = getenv("DM_MSL_FALLBACK"); if (!fb || !*fb || mk.length != 16) return 0;
@@ -13055,6 +13064,7 @@ static NSArray<WarmTask *> *warm_parse(NSArray<NSString *> *paths, long *lines) 
                 t = [WarmTask new]; t->kind = [c[0] isEqualToString:@"S"] ? 0 : 2; t->key = ck; t->stage = t->kind ? 5 : c[2].intValue; t->fc = t->kind ? fc : 0; [tasks addObject:t];
             } else if ([c[0] isEqualToString:@"R"] && c.count >= 2) {
                 pso_skey sk; if (pso_skey_parse(c[1].UTF8String, &sk)) continue;
+                if (warm_fmt_drop(&sk, line)) continue;   // Metal 当场中止的格式组合（外来清单行，pso_key_fmt_bad）
                 skey_canon(&sk);
                 if (sk.k.fc & ~se_mask()) {
                     sk.k.fc &= (uint8_t)se_mask(); char hx[sizeof sk * 2 + 1]; pso_skey_hex(&sk, hx);
@@ -13068,6 +13078,7 @@ static NSArray<WarmTask *> *warm_parse(NSArray<NSString *> *paths, long *lines) 
                 t = [WarmTask new]; t->kind = 1; t->vkey = vkey; t->fkey = fkey; t->rs = [NSMutableArray arrayWithObject:[NSData dataWithBytes:&sk length:sizeof sk]]; [tasks addObject:t];
             } else if ([c[0] isEqualToString:@"M"] && c.count >= 4) {   // a task / mesh pipeline (nvn_geometry.inc mtk_record): the mesh shader in the vertex place, then the task shader key ("-": none) and the padded variant's mask
                 pso_skey sk; if (pso_skey_parse(c[1].UTF8String, &sk)) continue;
+                if (warm_fmt_drop(&sk, line)) continue;
                 skey_canon(&sk);
                 NSString *mkey = warm_key(sk.vs, sizeof sk.vs), *fkey = warm_key(sk.fs, sizeof sk.fs), *tkey = [c[2] isEqualToString:@"-"] ? @"" : c[2];
                 if (!mkey.length || warm_stale(mkey, stale) || (fkey.length && warm_stale(fkey, stale)) || (tkey.length && warm_stale(tkey, stale))) continue;

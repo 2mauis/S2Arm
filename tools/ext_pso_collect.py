@@ -11,6 +11,8 @@ import argparse, collections, gzip, json, os, re, struct, subprocess, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'graphics/tools/direct'))
+import pso_layout   # noqa: E402  fmt_bad：与宿主 pso_key_fmt_bad 同判据
 KEY = re.compile(r'[0-9a-f]{16}(_b)?$')
 TID = re.compile(r'0[0-9A-F]{15}$')
 FROZEN = {}   # 冻结来源（来源表「冻结」行）：名字 → 上游提交；镜像是本地原样建的库，种子首行记上游提交
@@ -141,6 +143,8 @@ def rows(p, rlen, why, fmt, conv):
         ok = (k in ('S', 'C') and len(f) >= 2 and KEY.match(f[1])) or (k == 'R' and len(f) >= 2 and len(f[1]) == rlen and re.fullmatch(r'[0-9a-f]+', f[1]))
         if not ok:
             why[f'{k} 行'] += 1; continue
+        if k == 'R' and (bad := pso_layout.fmt_bad(bytes.fromhex(f[1]))):   # D-HA7S：附件格式 Metal 当场中止的（颜色槽是深度格式等），不进种子
+            why[f'R 行（附件格式不合法：{bad}）'] += 1; continue
         r = '\t'.join(f[:3] if k == 'S' else f[:2])
         if r not in seen: seen.add(r); keep.append(r)
     return keep

@@ -75,5 +75,22 @@ with tempfile.TemporaryDirectory() as t:
        r.returncode == 0 and rows() == [f'S\t{A}_b\t0', f'R\t{rkey(A, B)}', f'C\t{C}_b'] and '旧键经别名换成本包键 3 行，别名表 3 条' in r.stdout)
     os.remove(p('key_alias.tsv')); r = run(p('old.tsv'))
     ck(f'反证：没有别名表 → 旧键一条都对不上，只剩新键写的 R(a,b)（得 {rows()}）', r.returncode == 0 and rows() == [f'R\t{rkey(A, B)}'])
+# 附件格式（D-HA7S：外部公开清单的 R 行颜色附件 0 = Depth32Float，Metal 建管线当场中止）：真长度（432 字节）的键，按 MTLPixelFormat 原值手写期望：
+#   R(a,b) 颜色 0 = 80（BGRA8Unorm）、深度 252 → 收；颜色 0 = 252 → 不收；颜色 0 = 80、深度 = 80 → 不收；颜色 0 = 80、模板 252（不带模板）→ 不收；
+#   M(a,b,-) 颜色 0 = 252 → 不收；颜色 0 = 0、深度 260（Depth32Float_Stencil8）、模板 260 → 收。读数「附件格式不合法丢掉 4 行」
+import json, struct
+LAY = json.load(open(os.path.join(H, '..', 'pso_layout.json'), encoding='utf-8'))
+def fkey(c0, d, st):
+    b = bytearray(bytes.fromhex(rkey(A, B, nbytes=LAY['skey_size'])))
+    struct.pack_into('<I', b, LAY['cfmt'], c0); struct.pack_into('<I', b, LAY['dfmt'], d); struct.pack_into('<I', b, LAY['sfmt'], st); return b.hex()
+with tempfile.TemporaryDirectory() as t:
+    p = lambda *a: os.path.join(t, *a)
+    open(p('keys.tsv'), 'w').write(''.join(k + '\n' for k in (A, B))); open(p('shader_map.tsv'), 'w').write('# map\n')
+    ok1, ok2 = fkey(80, 252, 0), fkey(0, 260, 260)
+    open(p('fmt.tsv'), 'w').write(f'R\t{ok1}\nR\t{fkey(252, 0, 0)}\nR\t{fkey(80, 80, 0)}\nR\t{fkey(80, 0, 252)}\nM\t{fkey(252, 0, 0)}\t-\t0\nM\t{ok2}\t-\t0\n')
+    r = subprocess.run([sys.executable, PS, p('out.tsv'), p('keys.tsv'), p('shader_map.tsv'), str(LAY['skey_size']), p('fmt.tsv')], capture_output=True, text=True)
+    got = [l.rstrip('\n') for l in open(p('out.tsv')) if not l.startswith('#')] if r.returncode == 0 else r.stderr[-300:]
+    ck(f'附件格式：颜色槽深度格式 / 深度槽非深度 / 模板槽非模板的 4 行不收，合法 2 行收（得 {len(got)} 行；{r.stdout.strip()[-120:]}）',
+       r.returncode == 0 and got == [f'R\t{ok1}', f'M\t{ok2}\t-\t0'] and '附件格式不合法丢掉 4 行' in r.stdout)
 print(f't_pso_seed：{n} 项，失败 {bad}')
 sys.exit(1 if bad else 0)
