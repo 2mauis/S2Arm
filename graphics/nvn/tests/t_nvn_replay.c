@@ -2697,6 +2697,35 @@ static void t_buf_dirtylog(void) {
     g_block_mem = NULL; g_buf_cpu_auto = 0; g_flag_buf_dirtylog = g_dirtylog_dflt; g_log_fake_on = 0;
 }
 
+// 本次提交读过的页按精确区间记：没读过的页第一次同步进前置段，不因别的读「撞桶」被判成读过、排进主段切通道。
+// 修前读记录是 32 个哈希桶、同桶碰撞取包络：第 0 页和第 6 页落同一个桶（包络 [0, 6]），第 5 页没读过也被判成读过。
+// 来历：实测一款游戏的室内场景每帧 228 次这类第二次同步切通道 + 全屏障，GPU 忙 45 ms。
+static void t_buf_read_exact(void) {
+    nvn_be_shutdown_session(); nvn_unimpl_reset(); memset(g_pg_gen, 0, sizeof g_pg_gen); g_pg_tracked = 1; g_dirty_map++; g_nbw = 0; g_dirty_now = 100; g_buf_cpu_auto = 0;
+    for (unsigned i = 0; i < sizeof g_pmem; i++) g_pmem[i] = (uint8_t)(i / PG + 1);
+    const uint64_t base = (uint64_t)(uintptr_t)g_pmem;
+    nvn_be_pool_add(g_pmem, sizeof g_pmem);
+    nvn_be_sub_begin();
+    CHECK(rp_buf_resolve(&g_fake_cmd, base + 5 * PG, 64, NULL, NULL) == 1 && g_nbw == 1);          // 第 5 页同步过
+    nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
+    nvn_be_sub_begin(); int n0 = g_nbw;
+    CHECK(rp_buf_resolve(&g_fake_cmd, base + 0 * PG, 64, NULL, NULL) == 1);                          // 本次提交读第 0 页、第 6 页
+    CHECK(rp_buf_resolve(&g_fake_cmd, base + 6 * PG, 64, NULL, NULL) == 1);
+    n0 = g_nbw;
+    g_pmem[5 * PG + 9] = 0x55; g_pg_gen[5] = ++g_dirty_now; g_dirty_now++;                           // 游戏写了第 5 页
+    CHECK(rp_buf_resolve(&g_fake_cmd, base + 5 * PG, 64, NULL, NULL) == 1 && g_nbw == n0 + 1 && g_bw[n0].off == 5 * PG && g_bw[n0].pre == 1);   // 没读过：前置段，不切通道
+    // 对照：真读过的页之后变了，再同步必须排在已录的绘制之后（主段）
+    g_pmem[0 * PG + 9] = 0x56; g_pg_gen[0] = ++g_dirty_now; g_dirty_now++;
+    CHECK(rp_buf_resolve(&g_fake_cmd, base + 0 * PG, 64, NULL, NULL) == 1 && g_nbw == n0 + 2 && g_bw[n0 + 1].off == 0 && g_bw[n0 + 1].pre == 0);
+    // 区间合并：相邻与重叠的读并成一段，中间留空的页仍是没读过
+    CHECK(rp_buf_resolve(&g_fake_cmd, base + 1 * PG, 64, NULL, NULL) == 1 && rp_buf_resolve(&g_fake_cmd, base + 3 * PG, 2 * PG, NULL, NULL) == 1);   // 读过：0–1、3–4、5、6
+    g_pmem[2 * PG + 9] = 0x57; g_pg_gen[2] = ++g_dirty_now; g_dirty_now++; n0 = g_nbw;
+    CHECK(rp_buf_resolve(&g_fake_cmd, base + 2 * PG, 64, NULL, NULL) == 1 && g_nbw >= n0 + 1 && g_bw[g_nbw - 1].off == 2 * PG && g_bw[g_nbw - 1].pre == 1);   // 第 2 页夹在中间没读过
+    CHECK(nvn_unimpl_kinds() == 0);
+    nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
+    nvn_be_pool_del(g_pmem);
+}
+
 // 不受写跟踪的池（安卓虚拟池的映射段）：同一次提交里同步过的页不再重传；回放自己按序改了页、显卡写回落地才让它作废。
 // 修前：不受跟踪的池每次使用都整段重传，每次再因「同一次提交里的第二次同步」把当前通道切开
 // （真机重场景一帧 1678 次这类解析、池镜像同步 3.09 GB、约 936 次切通道）。
@@ -7065,7 +7094,7 @@ static void t_mirror_disjoint(void) {
         va->n = 1; va_st at = {.fmt = 0x2a, .stream = 0}; memcpy(&va->st[0], &at, 4);
         p_bind_vstream *vs = put(&first, OP_BIND_VSTREAM, sizeof *vs); vs->n = 1; vs->st[0].stride = 16;
         mirror_draw_at(&first, base);
-        mirror_draw_at(&first, base + 6 * PG);   // 页桶里的包络覆盖第 3 页，实际两段读取都不接触它
+        mirror_draw_at(&first, base + 6 * PG);   // 两段读取都不接触第 3 页（读记录是精确区间；修前 32 桶的包络会把第 3 页盖进去）
         if (kind == OVERLAP) mirror_draw_at(&first, target);   // 同一页的另一段，仍被随整页上传覆盖
         end(&first); nvn_be_exec(first.b);
         CHECK(rp_pass_is_open());
@@ -7116,22 +7145,16 @@ static void t_mirror_disjoint(void) {
         rp_perf_take(perf);
         const int passes = g_npd - before;
         const int pre = g_nbw == 1 && g_bw[0].pre;
-        const int hoisted = kind == GAP || kind == EXACT_GROWN_GAP || kind == EXACT_PENDING_GAP ||
-                            kind == EXACT_COARSE_GAP || (landing && !landing_overlap);
-        const int known_overlap = kind == OVERLAP || kind == EXACT_GROWN_HIT;
-        const int gw_fb = kind == EXACT_PENDING_HIT;
-        CHECK(g_nbw == 1 && g_bw[0].off == 3 * PG && g_bw[0].len == (pending_overlap ? PG - 16 : PG));
-        CHECK(perf[RP_PERF_MIRROR_HOIST] == (uint64_t)hoisted);
-        CHECK(perf[RP_PERF_MIRROR_OVERLAP] == (uint64_t)known_overlap);
-        CHECK(perf[RP_PERF_MIRROR_FALLBACK] ==
-              ((kind >= PENDING && kind <= PRE_OOM) || gw_fb || landing_overlap ||
-               kind == EXACT_COARSE_HIT || kind == EXACT_UNKNOWN || kind == EXACT_PRE_OOM));
-        CHECK(perf[RP_PERF_MIRROR_FB_GW] == (uint64_t)gw_fb);
-        CHECK(perf[RP_PERF_MIRROR_FB_LAND] == (uint64_t)landing_overlap);
-        CHECK(perf[RP_PERF_MIRROR_FB_OVERFLOW] == (kind == EXACT_COARSE_HIT));
-        CHECK(perf[RP_PERF_MIRROR_FB_UNKNOWN] == (kind == EXACT_UNKNOWN));
-        CHECK(perf[RP_PERF_MIRROR_FB_OTHER] == (kind == EXACT_PRE_OOM));
-        CHECK(perf[RP_PERF_P_CUT_XFER] == !hoisted);
+        // 读记录精确之后：本次提交真读过第 3 页的只有 OVERLAP / EXACT_GROWN_HIT，它们的第二次同步排在已录的绘制之后（主段、切通道）。
+        // 其余各档第 3 页没读过，这一笔是普通的第一次同步：镜像没在用就直接写进镜像（不录拷贝、不切通道、走不到前移判定）；
+        // 第 3 页上有正在落地的区间（EXACT_LANDING_HIT）不能直写，录成前置段里的拷贝（绕开在途的 16 字节）。
+        const int read3 = kind == OVERLAP || kind == EXACT_GROWN_HIT;
+        const int hoisted = 0;
+        const int copied = read3 || landing_overlap;
+        CHECK(copied ? (g_nbw == 1 && g_bw[0].off == 3 * PG && g_bw[0].len == (pending_overlap ? PG - 16 : PG)) : g_nbw == 0);
+        CHECK(perf[RP_PERF_MIRROR_HOIST] == 0 && perf[RP_PERF_MIRROR_FALLBACK] == 0);
+        CHECK(perf[RP_PERF_MIRROR_OVERLAP] == (uint64_t)read3);
+        CHECK(perf[RP_PERF_P_CUT_XFER] == (uint64_t)read3);
 #ifdef S2A_GPU_LAND_TEST
         if (landing) {
             pthread_mutex_lock(&g_land_mu);
@@ -7142,7 +7165,7 @@ static void t_mirror_disjoint(void) {
         }
 #endif
         if (kind == GAP) CHECK((perf[RP_PERF_BUF_LOG_EV] != 0) == log);
-        CHECK(!g_pre_fail_once); g_pre_fail_once = 0;
+        g_pre_fail_once = 0;   // 前置段只在 EXACT_LANDING_HIT 用到；直写的各档用不上这次注入的分配失败
         const int twice = kind == EXACT_GROWN_GAP;
         if (twice) {
             fake_log_write(3, 0x33);
@@ -7170,7 +7193,7 @@ static void t_mirror_disjoint(void) {
         const int overlap = kind == OVERLAP;
         printf("mirror log=%d %s: pre=%d reopened=%d draw bytes=%02x/%02x/%02x/%02x\n",
                log, names[kind], pre, passes, observed[0], observed[1], observed[2], observed[3]);
-        CHECK(pre == hoisted && passes == !hoisted);
+        CHECK(pre == (copied && !read3) && passes == read3); (void)hoisted;
         CHECK(g_order_seg == 1 && g_order_overflow == 0 && draws == 3 + overlap + twice);
         CHECK(observed[0] == 0x11 && observed[1] == 0x11 && observed[2 + overlap] == 0x22);
         CHECK(!overlap || observed[2] == 0x11);
@@ -7187,8 +7210,9 @@ static void t_mirror_disjoint(void) {
             g_nbw = 0;
             nvn_be_exec(next.b);
             rp_perf_take(perf);
-            CHECK(g_nbw == 1 && g_bw[0].pre && g_bw[0].head[0] == 0x44);
-            CHECK(perf[RP_PERF_MIRROR_HOIST] == 1 && perf[RP_PERF_MIRROR_FB_OVERFLOW] == 0);
+            // 下一次提交里第 3 页没被读过：第一次同步直接写进镜像（不录拷贝、不切通道），内容是新的
+            CHECK(g_nbw == 0 && b && b->cpu && b->cpu[3 * PG] == 0x44);
+            CHECK(perf[RP_PERF_MIRROR_HOIST] == 0 && perf[RP_PERF_MIRROR_FB_OVERFLOW] == 0 && perf[RP_PERF_P_CUT_XFER] == 0);
             nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
         }
         if (kind == ALIAS) nvn_be_pool_del(g_block_mem + 3 * PG + 160);
@@ -8602,6 +8626,7 @@ int main(int argc, char **argv) {
     t_buf_mirror();
     t_buf_dirtylog();
     t_buf_untracked_once();
+    t_buf_read_exact();
     t_buf_mirror_fail_once();
     t_buf_multi_tail();
     t_buf_ops();

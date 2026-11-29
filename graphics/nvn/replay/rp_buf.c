@@ -28,9 +28,10 @@ struct gpu_write { uint64_t off, len, id; uint8_t mi, landing; uint64_t sub, cop
 // path：这份镜像走哪条核对路（建镜像时定，之后不变）：MP_LOG = 脏页追加日志（缺省，开关 nvk_buf_dirtylog=0 可关）；MP_PLAIN = 逐页（日志不可用时的退回路径）。
 // 脏页追加日志（#1501 A②）：stale 每页一位 =「这份镜像里这页是旧的」，stale_sum 每位汇总 stale 的一个字（一位管 64 页，一个字管 4096 页）；
 // log_cur / log_id：这份镜像在池的追加日志里读到哪（nvn_dirty_log_*）。两份镜像各有一套，互不影响。
-enum { MP_PLAIN = 0, MP_LOG = 2, READ_BUCKETS = 32, EXACT_RANGES = 64 };
+enum { MP_PLAIN = 0, MP_LOG = 2, EXACT_RANGES = 64 };
 enum { EXACT_INITIAL = 128, EXACT_MAX = 4096, EXACT_BLOCK = 64 * 1024 };
-struct read_range { uint64_t sub, lo, hi; };   // 页区间 [lo, hi]；同桶碰撞取包络，宁可多走有序传输
+// 本次提交读过的页：按起点排好、互不相交也不相邻的页区间 [lo, hi]（含）。精确记录，不取包络（见 mirror_note_read）。
+struct read_set { uint64_t sub; uint32_t n, cap; uint8_t all; struct { uint64_t lo, hi; } *r; };
 struct byte_range { uint64_t lo, hi; };        // 镜像内半开区间 [lo, hi)
 struct mirror_exact {
     uint64_t sub;
@@ -42,7 +43,7 @@ struct mirror_exact {
 };
 struct mirror { nvn_gpu_buf buf; uint64_t *synced, *sub, *checked; uint64_t seen_map; uint8_t seen_ok, path; uint64_t use_sub, use_fence, prev_fence;
                 uint64_t *stale, *stale_sum; uint64_t log_cur, log_id, alias_sub;
-                struct read_range reads[READ_BUCKETS]; struct mirror_exact *exact; };
+                struct read_set reads; struct mirror_exact *exact; };
 // 每个池最多两份镜像。平时只有第 0 份；游戏的 Finish 被放行、不等上一帧做完时（rp_exec.c nvn_be_finish_publish），每帧换一份用：
 // 上一帧的活显卡还在做，读的是另一份。两份各记各的页代号，换回来时自己把这两帧里变过的页补上。
 // landing：正在锁外把 GPU 写回的内容拷进游戏内存（拷贝是 13 MB/帧量级，压在全局锁里会把提交线程挡住 11–21 毫秒/帧）。
@@ -118,7 +119,7 @@ static int limbo_push(nvn_gpu_buf b) {   // 调用方持 g_bmu；0 = 记不下�
 static void mirror_free(struct mirror *m, int defer) {
     if (m->buf && !(defer && limbo_push(m->buf))) nvn_gpu_buf_release(m->buf, NULL, NULL);
     if (m->exact) free(m->exact->coarse);
-    free(m->synced); free(m->sub); free(m->checked); free(m->stale); free(m->stale_sum); free(m->exact); memset(m, 0, sizeof *m);
+    free(m->synced); free(m->sub); free(m->checked); free(m->stale); free(m->stale_sum); free(m->exact); free(m->reads.r); memset(m, 0, sizeof *m);
 }
 static void shadow_free(struct shadow *s, int defer) { if (s->ngw) __atomic_sub_fetch(&g_gw_live, s->ngw, __ATOMIC_RELEASE); if (s->untracked) __atomic_sub_fetch(&g_untracked_shadows, 1, __ATOMIC_RELEASE);
                                                        mirror_free(&s->m[0], defer); mirror_free(&s->m[1], defer); free(s->gw); free(s); }
@@ -622,23 +623,38 @@ void rp_buf_gpu_write_land_from(uint64_t pool_key, uint64_t id, int ok, const ui
     pthread_mutex_unlock(&g_bmu);
 }
 
-// 每次成功解析只写一个桶，不逐页扫描；碰撞合并包络不会漏掉已读范围。
-// 只在脏页要同步时扫固定数量的桶；同一提交即使拆段也不能直接覆盖先前绘制会读的镜像。
+// 本次提交读过哪些页：同一提交即使拆段，也不能直接覆盖先前绘制会读的镜像（读过的页再同步要排进主段，见 sync_cpu_run）。
+// 精确区间集合：插入时与重叠或相邻的区间合并，查询二分。原来是 32 个哈希桶、同桶碰撞取包络——一帧几千次解析
+// （顶点流按整段绑定范围记，一次 70–1182 页）下包络盖住大半个池，本次提交没读过的页也被判成读过，第一次同步就进主段、
+// 切通道加全屏障（实测一款游戏的室内场景每帧 228 次，GPU 忙 45 ms 里约 2/3 在绘制以外）。
+// 表长不了（内存不足）时整份镜像按「全读过」算：只会多走有序传输，不会漏。
 static void mirror_note_read(struct mirror *m, uint64_t lo, uint64_t hi) {
-    uint64_t sub = rp_sub_serial();
-    uint64_t h = lo ^ (hi * UINT64_C(0x9e3779b97f4a7c15));
-    struct read_range *r = &m->reads[(h ^ (h >> 32)) & (READ_BUCKETS - 1)];
-    if (r->sub != sub) { *r = (struct read_range){sub, lo, hi}; return; }
-    if (lo < r->lo) r->lo = lo;
-    if (hi > r->hi) r->hi = hi;
+    struct read_set *x = &m->reads; const uint64_t sub = rp_sub_serial();
+    if (x->sub != sub) { x->sub = sub; x->n = 0; x->all = 0; }
+    if (x->all) return;
+    uint32_t a = 0, b = x->n;   // a：第一个 hi + 1 >= lo 的区间（与 [lo, hi] 重叠或相邻的最左一个）
+    while (a < b) { const uint32_t c = (a + b) / 2; if (x->r[c].hi + 1 < lo) a = c + 1; else b = c; }
+    uint32_t e = a;             // [a, e)：要并进来的区间
+    while (e < x->n && x->r[e].lo <= hi + 1) { if (x->r[e].lo < lo) lo = x->r[e].lo; if (x->r[e].hi > hi) hi = x->r[e].hi; e++; }
+    if (e == a) {               // 不和任何区间挨着：在 a 处插一个
+        if (x->n == x->cap) {
+            const uint32_t cap = x->cap ? x->cap * 2 : 64; void *p = realloc(x->r, (size_t)cap * sizeof *x->r);
+            if (!p) { x->all = 1; return; }
+            x->r = p; x->cap = cap;
+        }
+        memmove(&x->r[a + 1], &x->r[a], (size_t)(x->n - a) * sizeof *x->r); x->n++;
+    } else if (e > a + 1) {     // 并掉了不止一个：后面的往前挪
+        memmove(&x->r[a + 1], &x->r[e], (size_t)(x->n - e) * sizeof *x->r); x->n -= e - a - 1;
+    }
+    x->r[a].lo = lo; x->r[a].hi = hi;
 }
 static int mirror_read_hit(struct mirror *m, uint64_t lo, uint64_t hi) {
-    uint64_t sub = rp_sub_serial();
-    for (int i = 0; i < READ_BUCKETS; i++) {
-        const struct read_range *r = &m->reads[i];
-        if (r->sub == sub && r->lo <= hi && lo <= r->hi) return 1;
-    }
-    return 0;
+    const struct read_set *x = &m->reads;
+    if (x->sub != rp_sub_serial() || (!x->n && !x->all)) return 0;
+    if (x->all) return 1;
+    uint32_t a = 0, b = x->n;   // 第一个 hi >= lo 的区间
+    while (a < b) { const uint32_t c = (a + b) / 2; if (x->r[c].hi < lo) a = c + 1; else b = c; }
+    return a < x->n && x->r[a].lo <= hi;
 }
 
 static int mirror_sync_class(const struct shadow *s, const struct mirror *m, uint64_t lo, uint64_t hi) {
