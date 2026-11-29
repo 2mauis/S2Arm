@@ -614,6 +614,8 @@ int s2a_compile_request_build(const struct s2a_compile_request_input *in,
         (void)append_gap(gaps, gaps_size, "graphicsState.halvePrimitiveId",
                          "输入拓扑 + 宿主 quad 能力 + 是否有 GS");
     }
+    if (in->gfx.advanced_blend)   // 只在开时写：别的程序请求逐字节不变（编译器 DirectGraphicsFacts.AdvancedBlend，缺省 0）
+        { char t[16]; if (wrote++) sb_puts(&b, ","); sb_json_string(&b, "advancedBlend"); snprintf(t, sizeof t, ":%d", in->gfx.advanced_blend); sb_puts(&b, t); }
     if (in->gfx.has_unaligned_ssbo) {
         GS_BOOL("hasUnalignedStorageBuffer", 1, in->gfx.unaligned_ssbo);
     } else {

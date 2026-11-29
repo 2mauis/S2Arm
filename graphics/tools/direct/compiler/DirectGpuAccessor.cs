@@ -108,6 +108,15 @@ namespace S2A.DirectCompiler
             return new SetBindingPair(2, binding);
         }
 
+        // S2A：高级混合的「目标快照」（片元阶段，宿主绑本笔之前的颜色目标 0）：占一个贴图绑定号，种类 framebuffer，没有客体槽
+        public SetBindingPair Framebuffer(string stage)
+        {
+            Count(stage, "texture", _profile.Caps.MaximumTexturesPerStage);
+            int binding = _textures++;
+            Bindings.Add(new DirectBinding(stage, "framebuffer", "framebuffer", 2, binding, 1));
+            return new SetBindingPair(2, binding);
+        }
+
         public SetBindingPair Image(string stage, int count, bool isBuffer)
         {
             Count(stage, "image", _profile.Caps.MaximumImagesPerStage);

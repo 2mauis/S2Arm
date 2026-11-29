@@ -102,6 +102,18 @@ int main(void) {
               (v == 2 ? rc != 0 : (!rc && p.bindings[0].tex_slot == -1)), what);
         nvn_vk_program_free(&p);
     }
+    {   // 高级混合的目标快照（编译结果 kind = framebuffer）：片元单张收下、标 fb_color、没有客体槽；带槽位 / 不在片元阶段整份拒
+        int rc = parse_v2("{\"stage\":\"fs\",\"kind\":\"framebuffer\",\"source\":\"framebuffer\",\"set\":2,\"binding\":0,\"count\":1}", &p, why, sizeof why);
+        CHECK(!rc && p.binding_count == 1 && p.bindings[0].kind == 2 && p.bindings[0].fb_color && p.bindings[0].tex_slot == -1 && p.bindings[0].stage_idx == 1,
+              "framebuffer binding parses as a fragment snapshot texture");
+        nvn_vk_program_free(&p);
+        rc = parse_v2("{\"stage\":\"fs\",\"kind\":\"framebuffer\",\"source\":\"framebuffer\",\"set\":2,\"binding\":0,\"count\":1,\"slot\":8}", &p, why, sizeof why);
+        CHECK(rc != 0, "framebuffer binding with a guest slot is rejected");
+        nvn_vk_program_free(&p);
+        rc = parse_v2("{\"stage\":\"vs\",\"kind\":\"framebuffer\",\"source\":\"framebuffer\",\"set\":2,\"binding\":0,\"count\":1}", &p, why, sizeof why);
+        CHECK(rc != 0, "framebuffer binding outside the fragment stage is rejected");
+        nvn_vk_program_free(&p);
+    }
     const char *bindings =
         "{\"stage\":\"vs\",\"kind\":\"storage\",\"set\":1,\"binding\":0,\"count\":1,"
         "\"rw\":false,\"cbSlot\":0,\"cbOffset\":272,\"nvnSlot\":0},"

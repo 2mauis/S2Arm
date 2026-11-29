@@ -158,6 +158,13 @@ int s2a_input_identity_encode(const struct s2a_input_identity *in, uint8_t *buf,
         wflag(&w, in->compute_has_unaligned_ssbo);
         wflag(&w, in->compute_unaligned_ssbo);
     }
+    // 图形：颜色目标 0 的 NVN 高级混合（compile_request advancedBlend，片元另出读目标快照的变体）。只在开时追加 'A' + u32：
+    //   带不带它是两份不同的程序，必须是两个身份；没开的程序身份逐字节不变（跨局缓存 / 离线库不失配）
+    if (in->stage_mask != 0x20 && g->advanced_blend) {
+        if (g->advanced_blend < 0 || g->advanced_blend > 0x7ff) return -1;
+        wu8(&w, 'A');
+        wu32(&w, (uint32_t)g->advanced_blend);
+    }
     if (w.overflow) return -1;
     *len = w.n;
     return 0;
@@ -360,6 +367,11 @@ int s2a_input_identity_decode(const uint8_t *buf, size_t len, struct s2a_input_i
         if (has != 1) { set_why(why, why_size, "compute identity is missing the unaligned-SSBO fact"); return -1; }
         out->id.compute_has_unaligned_ssbo = has;
         out->id.compute_unaligned_ssbo = value;
+    }
+    if (out->id.stage_mask != 0x20 && r.off < r.len) {   // 图形身份末尾可选的高级混合段（见编码端）；0 不会被编出来，读到就是不规范
+        uint8_t tag = 0; uint32_t adv = 0;
+        if (rd_u8(&r, &tag) || tag != 'A' || rd_u32(&r, &adv) || !adv || adv > 0x7ff) { set_why(why, why_size, "unknown trailing graphics section"); return -1; }
+        out->gfx.advanced_blend = (int)adv;
     }
     if (r.off != r.len) { set_why(why, why_size, "trailing bytes after the canonical input"); return -1; }
     {

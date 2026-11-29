@@ -128,6 +128,15 @@ int main(void) {
     MUTATE(mg.topology = "Lines", "topology is covered");
     MUTATE(mg.topology = NULL, "absent topology differs from a name");
     MUTATE(mg.has_tess_mode = 0, "tess mode presence is covered");
+    MUTATE(mg.advanced_blend = 0x17, "advanced blend (color target 0) is covered");
+    {   // 高级混合段往返：编码末尾 'A' + u32，解码读回同值、重编码逐字节相等；不开时没有这一段（base 字节不变由兼容测试的金样核）
+        struct s2a_input_identity m = in; struct s2a_compile_graphics_src mg = g; m.gfx = &mg; mg.advanced_blend = 0x417;
+        uint8_t ab[8192]; size_t an = 0; struct s2a_input_identity_decoded ad; char awhy[128] = "";
+        CHECK(s2a_input_identity_encode(&m, ab, sizeof ab, &an) == 0 && an == n + 5 && ab[n] == 'A', "advanced blend appends a tagged trailing section");
+        CHECK(s2a_input_identity_decode(ab, an, &ad, awhy, sizeof awhy) == 0 && ad.gfx.advanced_blend == 0x417, "advanced blend section decodes back");
+        ab[n] = 'B';
+        CHECK(s2a_input_identity_decode(ab, an, &ad, awhy, sizeof awhy) != 0, "unknown trailing graphics section is rejected");
+    }
     MUTATE(mg.tess_mode = 0, "tess mode value is covered");
     MUTATE(mg.fragment_output_types[2] = "Uint", "fragment output format is covered");
     MUTATE(mg.fragment_output_types[1] = NULL, "unbound fragment output differs from a format");

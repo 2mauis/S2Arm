@@ -953,7 +953,7 @@ namespace S2A.DirectCompiler
         {
             if (!enabled) return;
             int expected = allocatorKind == "uniform" || allocatorKind == "c1" || allocatorKind == "support" ? 2
-                         : allocatorKind == "texture" || allocatorKind == "image" ? 0
+                         : allocatorKind == "texture" || allocatorKind == "image" || allocatorKind == "framebuffer" ? 0
                          : -1;
             if (expected < 0 || pair.StorageClass < 0 || pair.StorageClass == expected) return;
             string sym = string.IsNullOrEmpty(pair.Name) ? ("#" + pair.Set + ":" + pair.Binding) : pair.Name;

@@ -56,9 +56,11 @@ namespace S2A.DirectCompiler
     {
         public readonly GpuGraphicsState State;
         public readonly bool HasUnalignedStorageBuffer;
+        // S2A：颜色目标 0 的 NVN 高级混合（可选键 advancedBlend：位 0–7 模式、8–9 重叠、10 源已预乘；没有 = 0 = 没开，IGpuAccessor.QueryS2AAdvancedBlend）
+        public readonly int AdvancedBlend;
 
-        public DirectGraphicsFacts(GpuGraphicsState state, bool hasUnalignedStorageBuffer)
-        { State = state; HasUnalignedStorageBuffer = hasUnalignedStorageBuffer; }
+        public DirectGraphicsFacts(GpuGraphicsState state, bool hasUnalignedStorageBuffer, int advancedBlend = 0)
+        { State = state; HasUnalignedStorageBuffer = hasUnalignedStorageBuffer; AdvancedBlend = advancedBlend; }
 
         public static readonly string[] Keys =
         [
@@ -67,7 +69,7 @@ namespace S2A.DirectCompiler
             "programPointSizeEnable", "pointSize", "alphaTestCompare", "alphaTestReference",
             "attributeTypes", "hasConstantBufferDrawParameters", "fragmentOutputTypes",
             "dualSourceBlendEnable", "yNegateEnabled", "originUpperLeft", "halvePrimitiveId",
-            "hasUnalignedStorageBuffer",
+            "hasUnalignedStorageBuffer", "advancedBlend",
         ];
 
         public static DirectGraphicsFacts Parse(JsonElement e, string where)
@@ -106,7 +108,8 @@ namespace S2A.DirectCompiler
                 yNegateEnabled: JsonStrict.Bool(e, "yNegateEnabled", where),
                 originUpperLeft: JsonStrict.Bool(e, "originUpperLeft", where),
                 halvePrimitiveId: JsonStrict.Bool(e, "halvePrimitiveId", where));
-            return new DirectGraphicsFacts(state, JsonStrict.Bool(e, "hasUnalignedStorageBuffer", where));
+            int advancedBlend = e.TryGetProperty("advancedBlend", out _) ? JsonStrict.Int(e, "advancedBlend", where, 1, 0x7ff) : 0;   // 只在开时出现：别的程序请求逐字节不变
+            return new DirectGraphicsFacts(state, JsonStrict.Bool(e, "hasUnalignedStorageBuffer", where), advancedBlend);
         }
 
         private static T EnumValue<T>(JsonElement value, string where) where T : struct, Enum

@@ -342,6 +342,7 @@ static int parse_graphics(const uint8_t *bytes, size_t length, struct fd_program
             if (!strcmp(kind_text, "support") || !strcmp(kind_text, "uniform")) dst->kind = 0;
             else if (!strcmp(kind_text, "storage")) dst->kind = 1;
             else if (!strcmp(kind_text, "texture")) dst->kind = 2;
+            else if (!strcmp(kind_text, "framebuffer")) { dst->kind = 2; dst->fb_color = 1; }   // 高级混合的目标快照（见 fb_color）
             else if (!strcmp(kind_text, "image")) dst->kind = 3;
             else return fail(why, why_size, "unknown binding kind");
             for (int j = 0; j < out->binding_count; ++j)
@@ -366,6 +367,17 @@ static int parse_graphics(const uint8_t *bytes, size_t length, struct fd_program
                   out->binding_count++;
                   continue;
               } }
+            if (dst->fb_color) {   // 目标快照：只认片元阶段的单张、没有任何客体来源字段；形状不对整份拒
+                struct s2a_jv cnt = { NULL, 0 }, tmp; uint32_t cnt_v = 1;
+                if (has_slot || strcmp(dst->stage, "fs") || (!s2a_jv_obj_find(b, "count", &cnt) && (s2a_jv_u32(cnt, &cnt_v) || cnt_v != 1)) ||
+                    !s2a_jv_obj_find(b, "samp_slot", &tmp) || !s2a_jv_obj_find(b, "constSampler", &tmp) || !s2a_jv_obj_find(b, "uboSlot", &tmp) ||
+                    !s2a_jv_obj_find(b, "uboHandle", &tmp))
+                    return fail(why, why_size, "invalid framebuffer binding");
+                dst->count = 1; dst->stage_idx = (int8_t)nvn_vk_program_graphics_stage_index(dst->stage);
+                dst->tex_slot = -1; dst->samp_slot = -1; dst->texel_buffer = 0;   // 普通 2D 采样贴图（翻译器 s2a_fb_color）
+                out->binding_count++;
+                continue;
+            }
             dst->count = 1;
             { struct s2a_jv cnt = { NULL, 0 }; uint32_t cnt_v = 0;
               if (!s2a_jv_obj_find(b, "count", &cnt)) {
