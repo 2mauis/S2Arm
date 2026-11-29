@@ -355,6 +355,9 @@ static int host_run(int argc, char **argv) {
         if (!nvn_pso_harvest) die("【红】S2A_PSO_HARVEST：这个宿主没链直连后端（nvn_pso_harvest）");
         exit(nvn_pso_harvest(hv)); } }
 #endif
+#if !TARGET_OS_IPHONE
+    { int s2a_window_replay_retake(void); s2a_window_replay_retake(); }   // 帧回放：窗口按录像的基址 / 大小原样重占（vawin.c），换一台机或学到的跨度变了也放得回
+#endif
     // 窗口没占到：按本局实际的跨度与上界说（vawin.c s2a_window_fatal_msg；原先写死「首选 64 GB / 退路 2^39」，36 位款对不上）
     if (!s2a_window_ok()) { char m[512]; uint64_t need = 0, fit = 0; s2a_window_need(&need, &fit);
         s2a_window_fatal_msg(m, sizeof m, need, fit, s2a_window_hole_top(), s2a_window_hi36_tried()); die("%s", m); }

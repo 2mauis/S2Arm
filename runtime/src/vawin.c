@@ -1863,11 +1863,8 @@ static int window_all_none(uint64_t b, uint64_t n) {   // [b, b+n) 里全是不�
 //   构造期只有启动时就带 S2A_SNAP_RESTORE 的局（测试 / 开发工具）按清单占；游戏库里点恢复是构造期之后，窗口按普通局的规则占：
 //   跨版本（11-22 宿主下限 3 → 6 GiB：0.6.8 存的窗口 0x7180000000 +23856 MB，新版普通局占 0x7240000000 +20784 MB）、同版本两局之间学到的跨度不同，落点都会变。
 //   这时窗口里还什么都没放（布局、模块、尾部分配都在自检之后）：整段还是不可访问的保留才放掉重占；原址被别人占了 / 窗口已放开过 → 不动、打红行（恢复照旧按清单拒绝，快照不删）
-static int snap_retake(void) {
-    if (!s2a_snap_restoring()) return 0;
-    uint64_t mwb = 0, mws = 0, mcb = 0, mcl = 0;
-    if (s2a_snap_manifest_win(&mwb, &mws)) mwb = mws = 0;
-    if (s2a_snap_manifest_u64("命令记录区", &mcb, &mcl)) mcb = mcl = 0;
+// 按给定基址 / 大小重占窗口（与命令记录区）：即时存档恢复（快照里全是游戏地址）与帧回放（录像里全是游戏地址）都要与录时同址同长。who = 日志里的称呼
+static int win_retake(uint64_t mwb, uint64_t mws, uint64_t mcb, uint64_t mcl, const char *who, const char *src, const char *fail) {   // src：落点出自哪（快照 / 录像）；fail：占不回时的后果
     uint64_t cl = g_ca_base ? CMD_ARENA + g_va_cap : 0;
     int plan = s2a_snap_retake_plan(g_ok ? g_base : 0, g_ok ? g_size : 0, g_ca_base, cl, mwb, mws, mcb, mcl);
     if (!plan) return 0;
@@ -1877,8 +1874,8 @@ static int snap_retake(void) {
     else if ((plan & 1) && g_ok && !window_all_none(g_base, g_size)) why = "窗口里已有放开过的映射";
     else if ((plan & 1) && g_gfd >= 0 && !g_gwhole && g_gchunk) { for (uint64_t i = 0; i < g_gchunk_n && !why; i++) if (gc_get(i) != GC_UNDEC) why = "文件后备已有定过后备的块"; }
     if (!why && (plan & 2) && (g_ca_used || g_va_used)) why = "命令记录区已切过";
-    if (why) { LOG("【红】即时存档恢复：窗口 / 命令记录区与快照时不同（当前 %#llx +%llu MB / %#llx，快照 %#llx +%llu MB / %#llx），%s，不能按快照重占，恢复会拒绝（快照不删）",
-                   (unsigned long long)g_base, (unsigned long long)(g_size >> 20), (unsigned long long)g_ca_base, (unsigned long long)mwb, (unsigned long long)(mws >> 20), (unsigned long long)mcb, why);
+    if (why) { LOG("【红】%s：窗口 / 命令记录区与%s时不同（当前 %#llx +%llu MB / %#llx，%s %#llx +%llu MB / %#llx），%s，不能按%s重占，%s", who, src,
+                   (unsigned long long)g_base, (unsigned long long)(g_size >> 20), (unsigned long long)g_ca_base, src, (unsigned long long)mwb, (unsigned long long)(mws >> 20), (unsigned long long)mcb, why, src, fail);
                return -1; }
     uint64_t ob = g_base, os = g_res, oc = g_ca_base; int had = g_ok;
     snap_guard_drop();   // 构造期替快照占住的落点：放给下面按原址占
@@ -1893,13 +1890,13 @@ static int snap_retake(void) {
         int back = 1;
         if ((plan & 1) && had) { p = mmap((void *)ob, os, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0); if (p != (void *)ob) { if (p != MAP_FAILED) munmap(p, os); back = 0; g_ok = 0; } }
         if ((plan & 2) && oc) { p = mmap((void *)oc, cl, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0); if (p != (void *)oc) { if (p != MAP_FAILED) munmap(p, cl); back = 0; g_ca_base = 0; } }
-        LOG("【红】即时存档恢复：按快照原址重占%s占不到（快照窗口 %#llx +%llu MB、命令记录区 %#llx +%llu MB），旧落点%s，恢复会拒绝（快照不删）",
-            bad == 3 ? "窗口与命令记录区都" : bad & 1 ? "窗口" : "命令记录区", (unsigned long long)mwb, (unsigned long long)(mws >> 20), (unsigned long long)mcb, (unsigned long long)(mcl >> 20),
-            back ? "已占回" : "【红】没占回");
+        LOG("【红】%s：按%s原址重占%s占不到（%s窗口 %#llx +%llu MB、命令记录区 %#llx +%llu MB），旧落点%s，%s", who, src,
+            bad == 3 ? "窗口与命令记录区都" : bad & 1 ? "窗口" : "命令记录区", src, (unsigned long long)mwb, (unsigned long long)(mws >> 20), (unsigned long long)mcb, (unsigned long long)(mcl >> 20),
+            back ? "已占回" : "【红】没占回", fail);
         return -1;
     }
     if (plan & 1) {
-        LOG("即时存档恢复：窗口按快照原址重占 %#llx +%llu MB（本局按普通局占在 %#llx +%llu MB）", (unsigned long long)mwb, (unsigned long long)(mws >> 20), (unsigned long long)ob, (unsigned long long)(g_size >> 20));
+        LOG("%s：窗口按%s原址重占 %#llx +%llu MB（本局按普通局占在 %#llx +%llu MB）", who, src, (unsigned long long)mwb, (unsigned long long)(mws >> 20), (unsigned long long)ob, (unsigned long long)(g_size >> 20));
         g_ok = 1; g_base = mwb; g_size = g_res = mws; g_span_learned = 0;   // 恢复局不按学到的跨度当场放宽（s2a_window_span_widen）
         if (g_gfd >= 0 && g_gwhole) {   // 文件后备整段进文件：整段重映射成文件（窗口还没有内容）
             void *q = ftruncate(g_gfd, (off_t)mws) ? MAP_FAILED : mmap((void *)mwb, mws, PROT_NONE, MAP_FIXED | MAP_SHARED, g_gfd, 0);
@@ -1910,12 +1907,35 @@ static int snap_retake(void) {
         if (g_gfd < 0) { free(g_gchunk); g_gchunk = NULL; free(g_gtouch); g_gtouch = NULL; g_gchunk_n = 0; }
     }
     if (plan & 2) {
-        LOG("即时存档恢复：命令记录区按快照原址重占 %#llx +%llu MB（本局按普通局占在 %#llx），其后虚拟池区 +%llu GB", (unsigned long long)mcb, (unsigned long long)(CMD_ARENA >> 20),
+        LOG("%s：命令记录区按%s原址重占 %#llx +%llu MB（本局按普通局占在 %#llx），其后虚拟池区 +%llu GB", who, src, (unsigned long long)mcb, (unsigned long long)(CMD_ARENA >> 20),
             (unsigned long long)oc, (unsigned long long)((mcl - CMD_ARENA) >> 30));
         g_ca_base = mcb; g_ca_cut = 1; g_va_cap = mcl - CMD_ARENA;
     }
     { void (*gc)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "s2a_gc_limit_reapply"); if (gc) gc(); }   // 低区变了：GC 上限按现在的重选
     return 1;
+}
+static int snap_retake(void) {
+    if (!s2a_snap_restoring()) return 0;
+    uint64_t mwb = 0, mws = 0, mcb = 0, mcl = 0;
+    if (s2a_snap_manifest_win(&mwb, &mws)) mwb = mws = 0;
+    if (s2a_snap_manifest_u64("命令记录区", &mcb, &mcl)) mcb = mcl = 0;
+    return win_retake(mwb, mws, mcb, mcl, "即时存档恢复", "快照", "恢复会拒绝（快照不删）");
+}
+// 帧回放（S2A_FRAME_REPLAY=<录像目录>）：窗口按录像 manifest.tsv 的「窗口基址 / 窗口大小」原样占，不按本局自己算的占：学到的跨度（span_peak2）
+//   每局收局都可能变，录帧那局刚更新过，紧接着的回放就占出另一块（11-28 一款 Switch 2 游戏：录像 0x78c0000000+0x12c0004000，回放 0x7180000000+0xe80000000，放不回）。
+//   命令记录区不在这里动（回放只占不切，nvn_frame_rec.inc 按映射段放回）
+int s2a_window_replay_retake(void) {   // host_main.c 在帧回放分支（Mac）核窗口之前调；s2a_window_reserve_late 只有 iOS 调，挂在那里 Mac 回放从来不走
+    const char *rp = getenv("S2A_FRAME_REPLAY"); if (!rp || !*rp) return 0;
+    char p[1100]; snprintf(p, sizeof p, "%s/manifest.tsv", rp);
+    FILE *f = fopen(p, "r"); if (!f) return 0;   // 不是录像：回放层自己报红
+    char line[512]; uint64_t mwb = 0, mws = 0; const char *kb = "窗口基址\t", *ks = "窗口大小\t";
+    while (fgets(line, sizeof line, f)) {
+        if (!strncmp(line, kb, strlen(kb))) mwb = strtoull(line + strlen(kb), NULL, 0);
+        else if (!strncmp(line, ks, strlen(ks))) mws = strtoull(line + strlen(ks), NULL, 0);
+    }
+    fclose(f);
+    if (!mwb || !mws) return 0;
+    return win_retake(mwb, mws, 0, 0, "帧回放", "录像", "回放会报红退出");
 }
 static void cmd_arena_reserve(void) {   // 占窗口那一步在围栏前调；窗口没占到提前返回的路径由 vawin_boot 补调（只占一次）
     static int done; if (done++) return;
