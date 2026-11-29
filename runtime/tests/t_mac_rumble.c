@@ -2,6 +2,7 @@
 // 现场（11-10 M1 Max / macOS 27.0.1 / DualSense / 程序号 0400486024DEC000）：createAdvancedPlayerWithPattern 报 NSCocoaErrorDomain 4097，连续 3 次后本局停用；
 //   同一只手柄新引擎上 createPlayerWithPattern 能建能播。游戏振幅每秒 0.002–0.191，按原值播放没感觉。
 // 期望值不跑被测实现即可算：公式 1.25·sqrt(a)·(3 − 2·a^0.15) 封顶 1，下面的数是手算 / Python 算的。
+//   下限（11-29）：低于 S2A_HP_FLOOR 0.02 当 0——一款平台动作游戏走动时一直给 0.001–0.02，原先抬成 0.10–0.33，一走就震。
 // 用法：t_mac_rumble <front_mac.m 路径>
 #include "haptic_retry.h"
 #include <math.h>
@@ -27,12 +28,13 @@ int main(int argc, char **argv) {
     check(s2a_hp_feel(0) == 0 && s2a_hp_feel(-1) == 0 && s2a_hp_feel(NAN) == 0, "0 / 负数 / NaN → 0（不震）");
     check(near(s2a_hp_feel(0.064f), 0.530f), "现场常见振幅 0.064 → 0.53（按原值 0.064 没感觉）");
     check(near(s2a_hp_feel(0.191f), 0.785f), "现场最大振幅 0.191 → 0.79");
-    check(near(s2a_hp_feel(0.002f), 0.123f), "衰减尾 0.002 → 0.12");
+    check(s2a_hp_feel(0.0012f) == 0 && s2a_hp_feel(0.0049f) == 0 && s2a_hp_feel(0.0199f) == 0 && s2a_hp_feel(0.002f) == 0, "下限以下不播：走动时的 0.0012 / 0.0049 / 0.0199（11-29：原先抬成 0.10–0.33，一走就震）、衰减尾 0.002");
+    check(near(s2a_hp_feel(S2A_HP_FLOOR), 0.334f) && near(s2a_hp_feel(0.05f), 0.482f), "下限处照原曲线：0.02 → 0.33、0.05 → 0.48");
     check(s2a_hp_feel(0.5f) == 1 && s2a_hp_feel(1) == 1 && s2a_hp_feel(4) == 1, "0.5 / 1 / 超界 → 封顶 1");
-    int monotonic = 1; for (int i = 1; i < 1000; i++) if (s2a_hp_feel(i / 1000.0f) > s2a_hp_feel((i + 1) / 1000.0f) + 1e-6f) monotonic = 0;
+    int monotonic = 1; for (int i = 1; i < 10000; i++) if (s2a_hp_feel(i / 10000.0f) > s2a_hp_feel((i + 1) / 10000.0f) + 1e-6f) monotonic = 0;
     check(monotonic, "(0, 1] 上单调不减（游戏给得更大，播得不会更小）");
-    int raised = 1; for (int i = 1; i <= 1000; i++) if (s2a_hp_feel(i / 1000.0f) < i / 1000.0f) raised = 0;
-    check(raised, "(0, 1] 上不低于原值（只抬不压）");
+    int raised = 1; for (int i = 200; i <= 10000; i++) if (s2a_hp_feel(i / 10000.0f) < i / 10000.0f) raised = 0;
+    check(raised, "[下限, 1] 上不低于原值（只抬不压）");
 
     // ---- 接线 ----
     check(count_in(source, "s2a_hp_feel(") == 1, "front_mac.m 只在 rumbler_play 里换算一次（#520：每只手柄一个 S2ARumbler）");

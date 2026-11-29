@@ -72,8 +72,12 @@ static inline void s2a_hp_rearm(s2a_hp_state *state) {
 //   系统手柄多是转子马达，按原值当强度几乎感觉不到（11-10 M1 Max / DualSense / 程序号 0400486024DEC000：游戏每秒给 0.002–0.191，
 //   0.19 按 0.19 播没感觉，同一只手柄强度 1 明显）。小振幅抬高、单调不减、封顶 1：1.25·sqrt(a)·(3 − 2·a^0.15)，
 //   0.064 → 0.53、0.191 → 0.79，a ≥ 0.45 起为 1。系数 1.25 是同一玩家同一场景试 0.63 / 0.79 两档后取的。
+//   低于 S2A_HP_FLOOR 的振幅不播（11-29 M1 Pro / DualSense / 一款平台动作游戏：角色走动时游戏一直给 0.001–0.02，
+//   HD 马达上只是很轻的触感，没有下限时曲线抬成 0.10–0.33，一走就麻麻地震；下限 0.004 试过还是麻，30 秒里 0.004–0.02 有 1756 次）。
+//   下限以下当 0，以上照原曲线（下限处约 0.33）；另一款体育游戏的常见值 0.06–0.19 不受影响。
+#define S2A_HP_FLOOR 0.02f
 static inline float s2a_hp_feel(float amplitude) {
-    if (!(amplitude > 0)) return 0;
+    if (!(amplitude >= S2A_HP_FLOOR)) return 0;
     float v = 1.25f * sqrtf(amplitude) * (3 - 2 * powf(amplitude, 0.15f));
     return v < 1 ? v : 1;
 }

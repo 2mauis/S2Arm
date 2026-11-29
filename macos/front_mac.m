@@ -700,6 +700,19 @@ static float rumble_scale(void) {
     return scale;
 }
 static BOOL rumble_off(void) { const char *e = getenv("S2A_RUMBLE"); return e && !strcmp(e, "0"); }
+// 游戏给的原始振幅（换算前、两侧取大）按档计数，近 30 秒有非零提交就记一行，用来看下限 S2A_HP_FLOOR 卡在哪（只在 g_rumble_q 上调）
+static void rumble_stats(float raw) {
+    static const float edges[] = {0.004f, 0.01f, 0.02f, 0.05f, 0.1f};
+    static uint64_t since; static unsigned bins[6]; static float peak;
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (!since) since = now;
+    if (raw > 0) { int b = 0; while (b < 5 && raw >= edges[b]) b++; bins[b]++; peak = fmaxf(peak, raw); }
+    if (now - since < 30ull * NSEC_PER_SEC) return;
+    if (peak > 0)
+        fprintf(stderr, "手柄震动统计：近 %.0f 秒游戏振幅 <0.004 %u 次、<0.01 %u 次、<0.02 %u 次、<0.05 %u 次、<0.1 %u 次、≥0.1 %u 次（<%.3f 不播），最大 %.4f\n",
+                (now - since) / 1e9, bins[0], bins[1], bins[2], bins[3], bins[4], bins[5], S2A_HP_FLOOR, peak);
+    since = now; memset(bins, 0, sizeof bins); peak = 0;
+}
 static void rumbler_stop(S2ARumbler *r) {
     if (!r) return;
     for (int k = 0; k < 2; k++) { if (r->player[k] && r->playing[k]) s2a_hp_stop(r->player[k]); r->playing[k] = NO; }
@@ -794,6 +807,7 @@ static void rumbler_play(S2ARumbler *r, s2a_pad_vibration pair[2]) {
     float amp[2] = {0, 0}, sharp[2] = {0.3f, 0.3f}; int n = r->split ? 2 : 1;
     if (r->split) for (int k = 0; k < 2; k++) s2a_hp_mix(1, &lo[k], &hi[k], &lz[k], &hz[k], &amp[k], &sharp[k]);
     else s2a_hp_mix(2, lo, hi, lz, hz, &amp[0], &sharp[0]);
+    rumble_stats(fmaxf(amp[0], amp[1]));
     for (int k = 0; k < n; k++) amp[k] = fminf(1, s2a_hp_feel(amp[k]) * rumble_scale());
     if (fmaxf(amp[0], amp[1]) <= 0.001f) { rumbler_stop(r); return; }
     if (s2a_hp_should_try(&r->retry, clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) == S2A_HP_SKIP) return;
