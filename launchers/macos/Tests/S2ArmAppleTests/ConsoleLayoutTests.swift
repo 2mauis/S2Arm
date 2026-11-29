@@ -70,6 +70,7 @@ import S2ArmAppleAdapter
             // 设置里的语言选择只放进本进程参数域（不写盘），同 TestLanguage 固定系统语言的做法
             let d = UserDefaults.standard
             var args = d.volatileDomain(forName: UserDefaults.argumentDomain)
+            let pinned = args["appLanguage"]
             args["appLanguage"] = lang
             d.setVolatileDomain(args, forName: UserDefaults.argumentDomain)
             let model = try await makeModel(games: 6)
@@ -79,7 +80,7 @@ import S2ArmAppleAdapter
                 let host = try await render(model, size: size, name: "console-\(lang)-\(Int(width))")
                 XCTAssertLessThanOrEqual(host.fittingSize.width, width + 0.5, "\(lang) \(Int(width)) 宽：首页内容的最小宽度不能比窗口宽（否则右边被切）")
             }
-            args["appLanguage"] = nil
+            args["appLanguage"] = pinned   // 放回原值（TestLanguage 放的 ""），不是撤掉
             d.setVolatileDomain(args, forName: UserDefaults.argumentDomain)
         }
     }
@@ -107,6 +108,7 @@ extension ConsoleLayoutTests {
         for lang in ["zh-Hans", "en"] {
             let d = UserDefaults.standard
             var args = d.volatileDomain(forName: UserDefaults.argumentDomain)
+            let pinned = args["appLanguage"]
             args["appLanguage"] = lang
             d.setVolatileDomain(args, forName: UserDefaults.argumentDomain)
             for (scene, phones) in scenes {
@@ -118,7 +120,7 @@ extension ConsoleLayoutTests {
                     XCTAssertLessThanOrEqual(host.fittingSize.width, width + 0.5, "\(scene) \(lang) \(Int(width)) 宽：内容最小宽度超出窗口")
                 }
             }
-            args["appLanguage"] = nil
+            args["appLanguage"] = pinned   // 放回原值（TestLanguage 放的 ""），不是撤掉
             d.setVolatileDomain(args, forName: UserDefaults.argumentDomain)
         }
     }

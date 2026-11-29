@@ -360,8 +360,8 @@ import TestPixels
 
     override func setUp() async throws {
         _ = NSApplication.shared
-        savedLanguage = UserDefaults.standard.string(forKey: "appLanguage")
-        UserDefaults.standard.set("zh", forKey: "appLanguage")   // 截图按中文界面
+        savedLanguage = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["appLanguage"] as? String   // 截图按中文界面；只改本进程参数域、不写盘（同 TestLanguage，前端包测试同时在跑）
+        do { let d = UserDefaults.standard; var a = d.volatileDomain(forName: UserDefaults.argumentDomain); a["appLanguage"] = "zh"; d.setVolatileDomain(a, forName: UserDefaults.argumentDomain) }
         root = FileManager.default.temporaryDirectory.appendingPathComponent("s2arm-uxmac-shot-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root.appendingPathComponent("Engine/pack/jobs"), withIntermediateDirectories: true)
         try Data().write(to: root.appendingPathComponent("Engine/pack/jobs/main.py"))
@@ -376,7 +376,7 @@ import TestPixels
     }
 
     override func tearDown() async throws {
-        UserDefaults.standard.set(savedLanguage, forKey: "appLanguage")
+        do { let d = UserDefaults.standard; var a = d.volatileDomain(forName: UserDefaults.argumentDomain); a["appLanguage"] = savedLanguage; d.setVolatileDomain(a, forName: UserDefaults.argumentDomain) }
         try? FileManager.default.removeItem(at: root)
     }
 

@@ -17,8 +17,8 @@ import XCTest
 
     override func setUp() async throws {
         _ = NSApplication.shared
-        savedLanguage = UserDefaults.standard.string(forKey: "appLanguage")
-        UserDefaults.standard.set(ProcessInfo.processInfo.environment["S2A_SNAPSHOT_LANG"] ?? "zh", forKey: "appLanguage")   // 截图按中文界面
+        savedLanguage = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["appLanguage"] as? String   // 截图按中文界面；只改本进程参数域、不写盘（同 TestLanguage，前端包测试同时在跑）
+        do { let d = UserDefaults.standard; var a = d.volatileDomain(forName: UserDefaults.argumentDomain); a["appLanguage"] = ProcessInfo.processInfo.environment["S2A_SNAPSHOT_LANG"] ?? "zh"; d.setVolatileDomain(a, forName: UserDefaults.argumentDomain) }
         root = FileManager.default.temporaryDirectory.appendingPathComponent("s2arm-phone-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root.appendingPathComponent("Engine/pack/jobs"), withIntermediateDirectories: true)
         try Data().write(to: root.appendingPathComponent("Engine/pack/jobs/main.py"))
@@ -31,7 +31,7 @@ import XCTest
 
     override func tearDown() async throws {
         try? FileManager.default.removeItem(at: root)
-        if let savedLanguage { UserDefaults.standard.set(savedLanguage, forKey: "appLanguage") } else { UserDefaults.standard.removeObject(forKey: "appLanguage") }
+        do { let d = UserDefaults.standard; var a = d.volatileDomain(forName: UserDefaults.argumentDomain); a["appLanguage"] = savedLanguage; d.setVolatileDomain(a, forName: UserDefaults.argumentDomain) }
     }
 
     private func emit(_ sink: EventSink, _ ev: String, _ fields: [String: Any]) {
