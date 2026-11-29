@@ -738,21 +738,62 @@ int main(int argc, char **argv) {
       printf("  rs_never=1 读后仍是放大存储，rs_never=0 读后退回原尺寸\n"); }
     done();
 
-    // 32. 计算阶段读缩放图（11-22 D-ZR6V：主场景深度被计算着色器读、整遍退回）：尺寸表精确（size_abi && size_exact）的计算程序按槽号读（kind 0）不退回；
-    //     尺寸表不精确的、经统一缓冲句柄取图（kind 3）的、张量核网络顶替（tensor == 1）的，照旧在下一个安全点退回
+    // 32. 计算阶段读缩放图（11-22 D-ZR6V：主场景深度被计算着色器读、整遍退回）：尺寸表精确（size_abi && size_exact）或 rs_never && !ts_lost 的计算程序按槽号读（kind 0）不退回（无论 nts）；
+    //     ts_lost=1、size_exact=0 && rs_never=0、经统一缓冲句柄取图（kind 3）的、张量核网络顶替（tensor == 1）的，照旧在下一个安全点退回
     phase = "32 计算阶段读缩放图";
-    { NVNtexture K1, K2, K3, K4, K5; NVNtexture *ks[] = { &K1, &K2, &K3, &K4 };
-      for (int k = 0; k < 4; k++) { make_tex(ks[k], NVN_FORMAT_RGBA8, NVN_TEXTURE_FLAGS_COMPRESSIBLE); begin(); clear_rt(ks[k], NULL, 0, BLUE); submit(); storage_is(ks[k], SCALED_ST, SW, SH); }
+    { NVNtexture K1, K2, K3, K4, K5, K6, K7; NVNtexture *ks[] = { &K1, &K2, &K3, &K4, &K6, &K7 };
+      for (int k = 0; k < 6; k++) { make_tex(ks[k], NVN_FORMAT_RGBA8, NVN_TEXTURE_FLAGS_COMPRESSIBLE); begin(); clear_rt(ks[k], NULL, 0, BLUE); submit(); storage_is(ks[k], SCALED_ST, SW, SH); }
       make_tex(&K5, NVN_FORMAT_RGBA8, NVN_TEXTURE_FLAGS_COMPRESSIBLE);
       NvShader *cs = [NvShader new]; cs->stage = 5; cs->size_abi = 1; cs->size_exact = 1;
       rs_bind_check(tex_mtl((const tex_t *)&K1), cs, 5, 0);                    // 精确、按槽号：放行
       rs_bind_check(tex_mtl((const tex_t *)&K2), cs, 5, 3);                    // 精确、句柄取图：退回
       cs->size_exact = 0; rs_bind_check(tex_mtl((const tex_t *)&K3), cs, 5, 0); // 不精确：退回
       cs->size_exact = 1; cs->tensor = 1; rs_bind_check(tex_mtl((const tex_t *)&K4), cs, 5, 0); cs->tensor = 0;   // 张量核顶替：退回
+      cs->size_exact = 0; cs->rs_never = 1; cs->ts_lost = 0; cs->nts = 2;
+      REQUIRE(size_abi_exact_now(cs) == on);
+      rs_bind_check(tex_mtl((const tex_t *)&K6), cs, 5, 0);                    // rs_never=1, ts_lost=0, nts=2：放行
+      cs->ts_lost = 1;
+      rs_bind_check(tex_mtl((const tex_t *)&K7), cs, 5, 0);                    // rs_never=1, ts_lost=1：退回
       begin(); clear_rt(&K5, NULL, 0, RED); submit();   // 别的目标开遍：安全点
       storage_is(&K1, SCALED_ST, SW, SH);
-      for (int k = 1; k < 4; k++) storage_is(ks[k], on ? RS_BLACK : RS_NONE, W, H);
-      printf("  精确计算程序按槽号读后仍是放大存储；句柄取图 / 不精确 / 张量核顶替读后退回原尺寸\n"); }
+      storage_is(&K6, SCALED_ST, SW, SH);
+      storage_is(&K2, on ? RS_BLACK : RS_NONE, W, H);
+      storage_is(&K3, on ? RS_BLACK : RS_NONE, W, H);
+      storage_is(&K4, on ? RS_BLACK : RS_NONE, W, H);
+      storage_is(&K7, on ? RS_BLACK : RS_NONE, W, H);
+      printf("  精确或 rs_never 计算程序（含 nts>0）按槽号读后仍是缩放存储；句柄取图 / 不精确 / ts_lost / 张量核顶替读后退回原尺寸\n"); }
+    done();
+
+    // 33. 顶点 / 网格 / 几何等其余非片元阶段读缩放图：尺寸表精确（size_abi && size_exact）或 rs_never && !ts_lost（含 nts > 0）且按槽号（kind 0）的放行；
+    //     ts_lost=1、经句柄取图（kind 3）、不精确（rs_never = 0）或几何阶段（stage 2, size_exact=0, rs_never=0）的照旧退回
+    phase = "33 顶点 / 网格 / 几何等非片元阶段读缩放图";
+    { NVNtexture M1, M2, M3, M4, M5, M6, M7, M8; NVNtexture *ms[] = { &M1, &M2, &M3, &M4, &M5, &M6, &M7 };
+      for (int k = 0; k < 7; k++) { make_tex(ms[k], NVN_FORMAT_RGBA8, NVN_TEXTURE_FLAGS_COMPRESSIBLE); begin(); clear_rt(ms[k], NULL, 0, BLUE); submit(); storage_is(ms[k], SCALED_ST, SW, SH); }
+      make_tex(&M8, NVN_FORMAT_RGBA8, NVN_TEXTURE_FLAGS_COMPRESSIBLE);
+      NvShader *vs = [NvShader new]; vs->stage = 0; vs->size_abi = 1; vs->size_exact = 1;
+      rs_bind_check(tex_mtl((const tex_t *)&M1), vs, 0, 0);                    // 顶点精确按槽号：放行
+      NvShader *mesh = [NvShader new]; mesh->stage = 4; mesh->size_abi = 1; mesh->size_exact = 1;
+      rs_bind_check(tex_mtl((const tex_t *)&M2), mesh, 4, 0);                  // 网格精确按槽号：放行
+      vs->size_exact = 0; vs->rs_never = 1; vs->ts_lost = 0; vs->nts = 2;
+      REQUIRE(size_abi_exact_now(vs) == on);
+      rs_bind_check(tex_mtl((const tex_t *)&M3), vs, 0, 0);                    // 顶点 rs_never=1, ts_lost=0, nts=2：放行
+      vs->ts_lost = 1;
+      rs_bind_check(tex_mtl((const tex_t *)&M4), vs, 0, 0);                    // 顶点 rs_never=1, ts_lost=1：退回
+      vs->size_exact = 1; vs->rs_never = 0; vs->ts_lost = 0; vs->nts = 0;
+      rs_bind_check(tex_mtl((const tex_t *)&M5), vs, 0, 3);                    // 顶点句柄取图：退回
+      vs->size_exact = 0;
+      rs_bind_check(tex_mtl((const tex_t *)&M6), vs, 0, 0);                    // 顶点不精确：退回
+      NvShader *gs = [NvShader new]; gs->stage = 2; gs->size_abi = 1; gs->size_exact = 0; gs->rs_never = 0;
+      rs_bind_check(tex_mtl((const tex_t *)&M7), gs, 2, 0);                    // 几何阶段（geometry_stage）：退回
+      begin(); clear_rt(&M8, NULL, 0, RED); submit();   // 别的目标开遍：安全点
+      storage_is(&M1, SCALED_ST, SW, SH);
+      storage_is(&M2, SCALED_ST, SW, SH);
+      storage_is(&M3, SCALED_ST, SW, SH);
+      storage_is(&M4, on ? RS_BLACK : RS_NONE, W, H);
+      storage_is(&M5, on ? RS_BLACK : RS_NONE, W, H);
+      storage_is(&M6, on ? RS_BLACK : RS_NONE, W, H);
+      storage_is(&M7, on ? RS_BLACK : RS_NONE, W, H);
+      printf("  顶点/网格精确及 rs_never（含 nts>0）放行，ts_lost / 句柄取图 / 不精确 / 几何阶段退回原尺寸\n"); }
     done();
     unlink(map); unlink(user);
     if (fails) { printf("t_nvn_rscale %s：%u 组、%u 项里 %u 项不通\n", argv[1], cases, checks, fails); return 1; }

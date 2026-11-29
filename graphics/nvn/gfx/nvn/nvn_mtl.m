@@ -9376,10 +9376,12 @@ static NvShader *shader_build(NSString *pc, int stage, int layer, int depth_zero
         if (sl >= 0 && sl < 256) o->d2d[sl >> 6] |= 1ull << (sl & 63);
     }
     o->size_exact = o->size_abi && [size_exact boolValue];
-    // 内部分辨率：legacy_1x 的原因全是「宿主从不缩放的种类」（翻译器 never_scaled_image_type / never_scaled_resource：1D / 3D / 立方体 / 缓冲）时，二维取图照旧走
-    //   取图倍率（render_scale，rs_support），这支着色器读放大图不必退回；尺寸表照旧不建（1 倍时绑定逐字节不变）
+    // 内部分辨率：legacy_1x 的原因全是「宿主从不缩放的种类」（never_scaled_*：1D / 3D / 立方体 / 缓冲）或离线按 2D 处理的未知采样槽（unknown_missing_fact:sampler_type:*，
+    //   运行时仍由 encode_args_ dtt 与 rs_bind_check 二维视图检查兜底）时，二维取图照旧走取图倍率（render_scale，rs_support），这支着色器读放大图不必退回；尺寸表照旧不建（1 倍时绑定逐字节不变）
     if (o->size_abi && !o->size_exact && [j[@"resolution_scale_reasons"] isKindOfClass:[NSArray class]] && [j[@"resolution_scale_reasons"] count]) {
-        int all = 1; for (id r in j[@"resolution_scale_reasons"]) all &= [r isKindOfClass:[NSString class]] && [r hasPrefix:@"unsupported_scaled_access:never_scaled_"];
+        int all = 1;
+        for (id r in j[@"resolution_scale_reasons"])
+            all &= [r isKindOfClass:[NSString class]] && ([r hasPrefix:@"unsupported_scaled_access:never_scaled_"] || [r hasPrefix:@"unknown_missing_fact:sampler_type:"]);
         o->rs_never = (uint8_t)all;
     }
     uint8_t scale_indices[73] = {0};
@@ -15500,7 +15502,7 @@ static int cbuf_slot(NvShader *sh, int nvn_stage, int reg, int rmu_held,
 //   pointers read out of a uniform buffer (TEXU, SAMPU, IMGU, TBUFU, SBUFU, UBOP), the raw memory pool table (GMEM / GMEML), the widen remap / LOD bias / storage-size tables
 //   (UVX, LB, SBSZ), pools and dynamic arrays (TEXP, SAMPP, TEXD, SAMPD, TEXA, SAMPA), push constants; nor a per-draw ABI2 table (size_abi with texture entries), nor the resource check
 static int args_ubo_patchable(NvShader *sh) {
-    if (__builtin_expect(g_res_check_on, 0) || (sh->size_abi && sh->size_exact && sh->nts)) return 0;
+    if (__builtin_expect(g_res_check_on, 0) || (size_abi_exact_now(sh) && sh->nts)) return 0;
     if (sh->ab_patch) return sh->ab_patch == 1;
     int ok = 1, cb = 0;
     for (int i = 0; i < sh->rf.nb && ok; i++) switch (sh->rf.b[i].kind) {
@@ -15596,7 +15598,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
     args_sync_dirty();
     // Exact ABI2 reuses on the same conditions as every program (its table follows the bound views, which mark args dirty, and the pass attachments, keyed by
     //   pass serial), plus one of its own: its support copy lives in this submission's arena (ab_size_sub). 10-31 iPhone A/B: excluding it cost +6–13% instructions per draw
-    int reusable = (!sh->size_exact || sh->ab_size_sub == g_sub_serial) && (!sh->ab_ub || sh->ab_size_sub == g_sub_serial) && !passdump() && !g_args_dirty[nvn_stage] && sh->ab_buf && sh->ab_pass == g_pass.serial && nvn_stage != 5 && !(sh->rf.drv_read[0] && sh->ab_binst != g_draw_binst) && !(sh->rf.drv_read[0] && nvn_stage < 2 && g_ind_drv0[nvn_stage].buf) && !(sh->rf.pool && sh->ab_pgen != g_psnap_gen);
+    int reusable = (!size_abi_exact_now(sh) || sh->ab_size_sub == g_sub_serial) && (!sh->ab_ub || sh->ab_size_sub == g_sub_serial) && !passdump() && !g_args_dirty[nvn_stage] && sh->ab_buf && sh->ab_pass == g_pass.serial && nvn_stage != 5 && !(sh->rf.drv_read[0] && sh->ab_binst != g_draw_binst) && !(sh->rf.drv_read[0] && nvn_stage < 2 && g_ind_drv0[nvn_stage].buf) && !(sh->rf.pool && sh->ab_pgen != g_psnap_gen);
     if (reusable && !g_args_ubo[nvn_stage]) {
         bind_args(en, nvn_stage, metal_vertex, sh->ab_buf, sh->ab_gpu, sh->ab_off, sh->rf.abi);
         g_stat_args_reuse++;
@@ -15627,7 +15629,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
         return 1;
     }
     NSUInteger arg_len = sh->arg_len;
-    int size_abi = sh->size_abi && sh->size_exact && sh->nts;   // only exact ABI2 programs with texture entries build a per-draw table; without them the table follows the pass (size_abi_pass_support); legacy_1x keeps main's support buffer binding byte for byte (10-31 iPhone A/B: +6–11% CPU otherwise)
+    int size_abi = size_abi_exact_now(sh) && sh->nts;   // only exact ABI2 programs with texture entries build a per-draw table; without them the table follows the pass (size_abi_pass_support); legacy_1x keeps main's support buffer binding byte for byte (10-31 iPhone A/B: +6–11% CPU otherwise)
     if (size_abi) size_abi_begin(sh, nvn_stage);
     uint32_t ubw[3] = {0, 0, 0};   // #968: this draw's s2a_flags.y / z / w (ub_note)
     int p65_ul = 0, p65_hit = 0, p65_reg = 0, p65_k = 0; uint64_t p65_tb = 0, p65_av = 0;
@@ -15883,7 +15885,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
             USE(cb, MTLResourceUsageRead);
         } else if (b->kind == NVN_RB_SUPPORT) {   // support_buffer: scale 1.0, BGRA swap 0, viewport transform not disabled (viewport fields are not read)
             if (size_abi) continue;   // finalize after every texture/image has its actual binding
-            if (sh->size_abi && sh->size_exact) { slots[aid] = size_abi_pass_support(sh, nvn_stage); continue; }   // entry 0 only: the pass's copy
+            if (size_abi_exact_now(sh)) { slots[aid] = size_abi_pass_support(sh, nvn_stage); continue; }   // entry 0 only: the pass's copy
             slots[aid] = nvn_stage == 1 && rs_on() ? rs_support(sh) : g_wd > 0 && nvn_stage == 1 && g_wd_rs_gpu ? g_wd_rs_gpu : support_gpu();   // S2Arm widen: this draw's copy with render_scale[0] = the fragment position scale (widen_glue.inc wd_rscale); internal resolution: rs_support
             USE(support_buf(), MTLResourceUsageRead);
         } else if (b->kind == NVN_RB_DRV0 || b->kind == NVN_RB_DRV2) {
@@ -15912,7 +15914,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
         uint64_t ug; const uint8_t *uc = ub_support(nvn_stage, sb_base_cpu(sh, nvn_stage), ubw, &ug);
         if (bl) PD("B %llu st%d unnorm y=%#x z=%#x w=%#x", g_stat_pass, nvn_stage, ubw[0], ubw[1], ubw[2]);
         if (size_abi) g_size_cur[nvn_stage].base = uc;   // the per-draw ABI2 table is built on it (size_abi_support keys its cache by base)
-        else { uint64_t g = sh->size_abi && sh->size_exact ? size_abi_pass_support_on(nvn_stage, uc) : ug;
+        else { uint64_t g = size_abi_exact_now(sh) ? size_abi_pass_support_on(nvn_stage, uc) : ug;
             for (int i = 0; i < sh->rf.nb; i++) if (sh->rf.b[i].kind == NVN_RB_SUPPORT) slots[sh->rf.b[i].aid] = g; }
     }
     if (g_handle_read_failed || (enc_before && g_enc != enc_before)) return 0;   // no zero / stale handle or ended pass becomes a bound table
