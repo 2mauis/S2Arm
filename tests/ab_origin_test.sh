@@ -62,10 +62,10 @@ cp -R "$T/m_a" "$T/m_c"; $O verify "$T/m_c" > /dev/null; m3=$?
 $O declare "$T/m_d" save_seed --manifest "$T/mbad.txt" > /dev/null; m4=$?
 ck "⑪ 清单模式核：同内容换序 0、改了一个文件 1（点名 option.sav）、收局没交清单 1、清单有坏行声明拒跑 2（实：$m1 $m2 $m3 ${m4}）" \
   '[ "$m1 $m2 $m3 $m4" = "0 1 1 2" ] && grep -q "option.sav" "$T/mb.out"'
-# ab_fixed.sh perf 接线：替身 entry_check 按局环境 STUB_IMG 放第 1 秒截图
+# ab_fixed.sh perf 接线：替身 entry_check 同真的一样起局先清空局目录（11-29：声明写进局目录会被删，判据永远不判），再按局环境 STUB_IMG 放第 1 秒截图
 rm -f "$T/snap/sub/s.bin"; echo y > "$T/snap/sub/s.bin"
 mkdir -p "$T/pt"; cat > "$T/pt/entry_check.sh" <<'EOF'
-d=$3; mkdir -p "$d"; echo 'S2A 标记 MARK：帧 1' > "$d/host.log"; cp "$STUB_IMG" "$d/b_after_01s.png"; touch "$d/frames.tsv"
+d=$3; rm -rf "$d"; mkdir -p "$d"; echo 'S2A 标记 MARK：帧 1' > "$d/host.log"; cp "$STUB_IMG" "$d/b_after_01s.png"; touch "$d/frames.tsv"
 EOF
 echo "0	0	0	0	0	0	0" > "$T/pad.tsv"
 S2A_PRIVATE_TOOLS="$T/pt" S2A_PY="$PY" bash "$H/tools/ab_fixed.sh" perf t0 "$T/snap" "$T/pad.tsv@0" "STUB_IMG=$T/same.png" "STUB_IMG=$T/other.png" 2 "$T/perf" > "$T/perf.out" 2>&1; p1=$?

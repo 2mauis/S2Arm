@@ -21,12 +21,14 @@ REF=   # 本次第一局（起点核对的基准：恢复后第 1 秒截图与�
 run() {   # run <局目录> <环境…>：起一局，没到 MARK / 回放没放成退 3；从快照恢复的局起局前声明起点、收局后核（tools/ab_origin.py），不计入的局记进 BAD
     local d=$1; shift; mkdir -p "$(dirname "$d")"
     local src; src=$(printf '%s\n' "$@" | sed -n 's/^S2A_SNAP_RESTORE=//p' | tail -1)
-    if [ -n "$src" ]; then "$PY" "$R/tools/ab_origin.py" declare "$d" snapshot "$src" || exit 3; fi
+    # 声明写在局目录旁边的 <局>.origin/：entry_check 起局先清空局目录（rm -rf 再建），写进局目录的声明会被一起删掉（11-29 实测），收局再拷进局目录核
+    if [ -n "$src" ]; then "$PY" "$R/tools/ab_origin.py" declare "$d.origin" snapshot "$src" || exit 3; fi
     env "$@" S2A_LOOP_SEC="$LOOP" S2A_AP_LOOP_S="$LOOP" S2A_LOOP_CAP=$((LOOP + 335)) bash "$S2A_PRIVATE_TOOLS/entry_check.sh" "$G" handheld "$d" > "$d.entry.out" 2>&1
     local rc=$?
     if [ $rc != 0 ] || ! LC_ALL=C grep -aq "S2A 标记 MARK" "$d/host.log" 2>/dev/null || LC_ALL=C grep -aq "回放没放成" "$d/host.log" 2>/dev/null; then
         echo "🔴 $d 没跑成（entry_check 退出 ${rc}；见 $d.entry.out），不判"; exit 3; fi
     if [ -n "$src" ]; then
+        cp "$d.origin/origin.json" "$d/" 2>/dev/null; cp "$d.origin/origin.manifest" "$d/" 2>/dev/null
         "$PY" "$R/tools/ab_origin.py" verify "$d" ${REF:+--ref "$REF"} || BAD+=("$d")
         [ -n "$REF" ] || REF=$d
     fi
