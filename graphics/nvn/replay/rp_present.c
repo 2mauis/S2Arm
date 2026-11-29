@@ -34,6 +34,8 @@ static pthread_mutex_t g_tc_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t g_tc_tid; static int g_tc_have;
 static uint64_t g_tc_wall0, g_tc_cpu0;                           // 上一次上屏时的墙钟 / 线程 CPU（纳秒）
 static uint64_t g_tc_wall, g_tc_cpu, g_tc_n, g_tc_cross;          // 窗口累计：同线程样本的墙钟、CPU、样本数；跨线程样本数
+// 弱链接[replay]：nvn_gpu_gputime_win_take（后端调试读数 nvk_gputime 的窗口累计：GPU 段内纳秒 / 段间空着纳秒 / 段数，取走清零）
+void nvn_gpu_gputime_win_take(uint64_t out[3]) __attribute__((weak));
 static uint64_t tc_thread_cpu_ns(void) { struct timespec t; return clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t) ? 0 : (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
 static pthread_mutex_t g_pmu = PTHREAD_MUTEX_INITIALIZER;
 static nvn_gpu_surface g_surf; static int g_hz;
@@ -279,6 +281,7 @@ static uint64_t present_impl(const tex_t *t, double period_s, const int crop[4])
             }
             if (!t_last) t_last = now;
             { const uint64_t cpu = tc_thread_cpu_ns(); if (cpu) rp_present_tc_note(now, cpu); }
+            rp_perf_add(rp_sub_tid() == (long)(uintptr_t)pthread_self() ? RP_PERF_SUB_TID_SAME : RP_PERF_SUB_TID_OTHER, 1);   // 三条时间线：最近一次提交是不是也在上屏这条线程上
             fseg_frame(&g_fseg, now, atomic_load_explicit(&g_tgt_itv, memory_order_relaxed), atomic_load_explicit(&g_tgt_set_ns, memory_order_relaxed));
             if (now - t_last >= 5000000000ull) {
                 uint64_t pf[RP_PERF_N], nd = 0, nsk = 0; rp_perf_take(pf); rp_draw_stats(&nd, &nsk);
@@ -308,7 +311,20 @@ static uint64_t present_impl(const tex_t *t, double period_s, const int crop[4])
                     uint64_t tc[4]; rp_present_tc_take(tc); const double tn = tc[2] ? (double)tc[2] : 1.0;
                     snprintf(b, sizeof b, "分时（上屏线程 CPU，每帧）：两次上屏之间墙钟 %.1f 毫秒、本线程 CPU %.1f 毫秒（占 %.0f%%）；同线程样本 %llu、跨线程样本 %llu（不计）",
                              (double)tc[0] / 1e6 / tn, (double)tc[1] / 1e6 / tn, tc[0] ? 100.0 * (double)tc[1] / (double)tc[0] : 0.0, (unsigned long long)tc[2], (unsigned long long)tc[3]);
-                    nvn_plat_log(NVN_PLAT_LOG_INFO, "present", b); }
+                    nvn_plat_log(NVN_PLAT_LOG_INFO, "present", b);
+                    // 三条时间线（同一个 5 秒窗口、每帧）：游戏线程（提交 + 上屏都在它上面时）CPU 用在哪 / GPU 真正执行多久（段首尾时间戳，开关 nvk_gputime）/ 谁在等谁。
+                    //   游戏线程不在 CPU 上 = 墙钟 − CPU；其中等 GPU（同步 + Finish）= 等待墙钟 − 等待里的 CPU。GPU 段间空着 = GPU 在等下一段交上来。
+                    { uint64_t gw[3] = {0, 0, 0}; if (nvn_gpu_gputime_win_take) nvn_gpu_gputime_win_take(gw);
+                      const double wall = (double)tc[0] / 1e6 / tn, cpu = (double)tc[1] / 1e6 / tn;
+                      const double sw = (double)pf[RP_PERF_SUBMIT_NS] / 1e6 / f, sc = (double)pf[RP_PERF_SUBMIT_CPU_NS] / 1e6 / f;
+                      const double ww = (double)(pf[RP_PERF_WAIT_NS] + pf[RP_PERF_WAIT_FIN_NS]) / 1e6 / f, wc = (double)pf[RP_PERF_WAIT_CPU_NS] / 1e6 / f;
+                      char tl[600];
+                      snprintf(tl, sizeof tl, "三条时间线（每帧）：墙钟 %.1f 毫秒；游戏线程 CPU %.1f（提交回放 CPU %.1f / 墙钟 %.1f，等 GPU 墙钟 %.1f / CPU %.1f，其余 CPU %.1f）、不在 CPU 上 %.1f（其中等 GPU %.1f）；"
+                               "GPU 段内 %.1f、段间空着 %.1f（%.1f 段，%s）；提交与上屏同线程 %llu / 不同 %llu",
+                               wall, cpu, sc, sw, ww, wc, cpu - sc - wc, wall - cpu, ww - wc,
+                               (double)gw[0] / 1e6 / f, (double)gw[1] / 1e6 / f, (double)gw[2] / f, nvn_gpu_gputime_win_take && gw[2] ? "时间戳" : "没开 nvk_gputime，无读数",
+                               (unsigned long long)pf[RP_PERF_SUB_TID_SAME], (unsigned long long)pf[RP_PERF_SUB_TID_OTHER]);
+                      nvn_plat_log(NVN_PLAT_LOG_INFO, "present", tl); } }
                 snprintf(b, sizeof b, "分时（绘制各步，每帧毫秒）：取程序 %.1f、顶点流与索引 %.1f、取贴图视图 %.1f、开通道与取管线 %.1f、动态状态与顶点缓冲 %.1f、绑定 %.1f、后端绘制 %.1f、收尾 %.1f；回放按命令分：绘制类 %.1f、其余 %.1f",
                          (double)pf[RP_PERF_D_PROG] / 1e6 / fs, (double)pf[RP_PERF_D_PREP] / 1e6 / fs, (double)pf[RP_PERF_D_TEX] / 1e6 / fs, (double)(pf[RP_PERF_D_PASS] + pf[RP_PERF_D_PIPE]) / 1e6 / fs, (double)pf[RP_PERF_D_DYN] / 1e6 / fs, (double)pf[RP_PERF_D_BIND] / 1e6 / fs, (double)pf[RP_PERF_D_DRAW] / 1e6 / fs, (double)pf[RP_PERF_D_TAIL] / 1e6 / fs,
                           (double)pf[RP_PERF_EXEC_DRAW_NS] / 1e6 / f, (double)pf[RP_PERF_EXEC_OTHER_NS] / 1e6 / f);
