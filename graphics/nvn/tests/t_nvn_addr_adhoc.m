@@ -7,12 +7,20 @@
 //   ③ 窗口外（另一段可读写内存）：返回 0
 //   ④ 窗口内但只读：返回 0（GPU 写存储缓冲会改到只读页）
 //   ⑤ 新提交开始（nvn_be_sub_begin）后兜底池注销：pool_find 查不到 ①的地址；再解析一次又能用（现登记）
-//   负对照：换回 main 的 nvn_mtl.m（没有兜底）→ ①②⑤ 不通
+//   ⑥ 持 g_rmu 时兜底（11-29 现场：encode_args_ 持 g_rmu 查绑定地址 → addr_adhoc → nvn_be_pool_add → ptba_drop_range 再拿 g_rmu，
+//      os_unfair_lock 不可重入，系统 abort 整局）：子进程（本程序带 relock 参数）照 encode_args_ 的姿势 rmu_lock 后 mtl_gpu_addr 一个没登记的地址，
+//      要返回 1、GPU 地址非 0、出来时仍记着本线程持锁（t_rmu_held），子进程正常退出 0
+//   ⑦ 生产代码拿放 g_rmu 只经 rmu_lock / rmu_trylock / rmu_unlock（t_rmu_held 才可信）：nvn_mtl.m 里裸的 os_unfair_lock_*(&g_rmu) 只在这三个包装里各 1 处，
+//      它包含的 .inc 里 0 处
+//   负对照：换回 main 的 nvn_mtl.m（没有兜底）→ ①②⑤ 不通；ptba_drop_range 改回无条件 rmu_lock → ⑥ 子进程被系统杀（SIGTRAP / SIGKILL）
 #ifndef NVN_ADHOC_SOURCE
 #define NVN_ADHOC_SOURCE "../gfx/nvn/nvn_mtl.m"
 #endif
 #include NVN_ADHOC_SOURCE
 #include <sys/mman.h>
+#include <sys/wait.h>
+#include <spawn.h>
+extern char **environ;
 
 static uint64_t g_wb, g_ws;
 static void test_window(uint64_t *base, uint64_t *size) { *base = g_wb; *size = g_ws; }   // 生产由原生层 vawin.c 的 s2a_window_get 给（g_adhoc_win 缺省）
@@ -21,7 +29,32 @@ static unsigned checks, failures;
 #define REQUIRE(c) do { if (!(c)) { fprintf(stderr, "SETUP FAIL %s:%d %s\n", __FILE__, __LINE__, #c); exit(2); } } while (0)
 #define CHECK(c, ...) do { checks++; int good_ = !!(c); failures += !good_; printf("%s ", good_ ? "PASS" : "FAIL"); printf(__VA_ARGS__); putchar('\n'); fflush(stdout); } while (0)
 
-int main(void) {
+// ⑥ 的子进程：与 ① 同样的夹具，持 g_rmu 解析一个没登记的地址。0 = 兜底成功且锁状态对，3 = 解析失败，4 = 出来时本线程不再记着持锁；被 abort 时父进程看信号
+static int relock_child(void) {
+    mtl_init(); g_adhoc_win = test_window;
+    enum { SZ = 1 << 20 };
+    uint8_t *g0 = mmap(NULL, SZ + 0x10000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0); if (g0 == MAP_FAILED) return 2;
+    uint8_t *g = (uint8_t *)(((uintptr_t)g0 + 0xFFFF) & ~(uintptr_t)0xFFFF);
+    g_wb = (uint64_t)(uintptr_t)g; g_ws = SZ; memset(g + 0x30000, 0x7E, 64);
+    nvn_be_sub_begin();
+    void *mb = NULL; uint64_t mo = 0, gpu = 0;
+    rmu_lock();   // as encode_args_ (nvn_mtl.m: the texture / sampler tables are held across the binding lookups)
+    int ok = mtl_gpu_addr((uint64_t)(uintptr_t)(g + 0x30010), 32, &mb, &mo, &gpu);
+    int held = t_rmu_held;
+    rmu_unlock();
+    { uint64_t f = nvn_be_sub_commit(); if (!nvn_be_wait(f, 10000000000ull)) return 2; }
+    return !ok || !gpu ? 3 : !held ? 4 : 0;
+}
+static int count_file(const char *path, const char *needle) {
+    FILE *f = fopen(path, "rb"); if (!f) return -1;
+    fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+    char *b = malloc((size_t)n + 1); if (!b || fread(b, 1, (size_t)n, f) != (size_t)n) { fclose(f); free(b); return -1; } fclose(f); b[n] = 0;
+    int c = 0; for (const char *q = b; (q = strstr(q, needle)); q += strlen(needle)) c++;
+    free(b); return c;
+}
+
+int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "relock")) { @autoreleasepool { alarm(60); return relock_child(); } }
     @autoreleasepool {
         setvbuf(stdout, NULL, _IOLBF, 0); alarm(60);
         mtl_init(); g_adhoc_win = test_window;
@@ -52,6 +85,22 @@ int main(void) {
         int again = nvn_be_addr(a1, sizeof pat, &mb, &mo);
         { uint64_t f = nvn_be_sub_commit(); REQUIRE(nvn_be_wait(f, 10000000000ull)); }
         CHECK(!still && again, "⑤ 新提交开始后兜底池已注销（还在 %d，期望 0），再解析又能用（%d，期望 1）", still, again);
+
+        {   // ⑥
+            pid_t pid; char *cargv[] = {argv[0], "relock", NULL};
+            REQUIRE(!posix_spawn(&pid, argv[0], NULL, NULL, cargv, environ));
+            int st = 0; REQUIRE(waitpid(pid, &st, 0) == pid);
+            CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0, "⑥ 持 g_rmu 时地址兜底登记池：子进程%s（期望正常退出 0；3 = 没解析到、4 = 锁状态丢了；被信号杀 = 同一线程重复加锁）",
+                  WIFSIGNALED(st) ? [NSString stringWithFormat:@"被信号 %d 杀", WTERMSIG(st)].UTF8String : [NSString stringWithFormat:@"退出 %d", WEXITSTATUS(st)].UTF8String);
+        }
+        {   // ⑦
+            static const char *incs[] = {"graphics/nvn/widen_glue.inc", "graphics/nvn/gfx/nvn/nvn_rscale_ops.inc", "graphics/nvn/gfx/nvn/nvn_tensor.inc",
+                                         "graphics/nvn/gfx/nvn/nvn_session.inc", "graphics/nvn/gfx/nvn/nvn_frame_rec.inc", "graphics/nvn/gfx/nvn/nvn_snap.inc"};
+            const char *m = "graphics/nvn/gfx/nvn/nvn_mtl.m";
+            int l = count_file(m, "os_unfair_lock_lock(&g_rmu)"), u = count_file(m, "os_unfair_lock_unlock(&g_rmu)"), t = count_file(m, "os_unfair_lock_trylock(&g_rmu)"), inc = 0;
+            for (size_t i = 0; i < sizeof incs / sizeof *incs; i++) { int c = count_file(incs[i], "(&g_rmu)"); inc += c < 0 ? 100 : c; }
+            CHECK(l == 1 && u == 1 && t == 1 && inc == 0, "⑦ g_rmu 只经包装拿放：nvn_mtl.m 裸 lock %d / unlock %d / trylock %d（期望各 1，在包装里），.inc 里 %d（期望 0）", l, u, t, inc);
+        }
         printf("%s t_nvn_addr_adhoc: %u checks %u failures; backend Metal%d\n", failures ? "✗" : "✓", checks, failures, g_m3 ? 3 : 4);
         return failures != 0;
     }
