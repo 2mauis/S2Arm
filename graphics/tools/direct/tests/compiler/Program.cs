@@ -871,6 +871,66 @@ internal static unsafe class Program
         w.WriteEndObject();
     }
 
+    // DirectAdvancedBlend 改写出的片元：从最后一个 OpReturn 往回找「读回输出 0」那条 OpLoad，到 OpReturn 前那条写回为止逐条解释。
+    //   只认改写会插入的指令；输出 0 的读回给 src，快照取纹素给 dst，FragCoord 给 (0.5, 0.5, 0, 1)。认不出的指令返回 null
+    private static float[] AdvInterpret(byte[] spv, float[] src, float[] dst)
+    {
+        if (spv == null) return null;
+        uint[] w = new uint[spv.Length / 4]; Buffer.BlockCopy(spv, 0, w, 0, spv.Length);
+        var ins = new List<(int at, uint op, int n)>();
+        for (int i = 5; i < w.Length;) { int n = (int)(w[i] >> 16); if (n == 0) return null; ins.Add((i, w[i] & 0xffff, n)); i += n; }
+        var val = new Dictionary<uint, object>();
+        uint glsl = 0;
+        foreach (var x in ins)
+        {
+            if (x.op == 43 && x.n == 4) val[w[x.at + 2]] = BitConverter.UInt32BitsToSingle(w[x.at + 3]);   // OpConstant（int 0 也当 0f，只作 Lod）
+            if (x.op == 11) glsl = w[x.at + 1];
+        }
+        int ret = ins.FindLastIndex(x => x.op == 253);
+        if (ret < 1 || ins[ret - 1].op != 62) return null;
+        uint outVar = w[ins[ret - 1].at + 1];
+        int start = ins.FindLastIndex(ret, x => x.op == 61 && w[x.at + 3] == outVar);
+        if (start < 0) return null;
+        float S(uint id) => (float)val[id];
+        for (int k = start; k < ret; k++)
+        {
+            var (at, op, n) = ins[k];
+            uint r = n > 2 ? w[at + 2] : 0;
+            switch (op)
+            {
+                case 61: val[r] = w[at + 3] == outVar ? (object)(float[])src.Clone() : new float[] { 0.5f, 0.5f, 0f, 1f }; break;   // OpLoad：输出 0 / FragCoord / 快照（快照取到的值不用）
+                case 79: case 110: case 100: val[r] = 0f; break;                                    // OpVectorShuffle / OpConvertFToS / OpImage：坐标、图像，不参与结果
+                case 95: val[r] = (float[])dst.Clone(); break;                                       // OpImageFetch：目标色
+                case 81: val[r] = ((float[])val[w[at + 3]])[w[at + 4]]; break;                       // OpCompositeExtract
+                case 129: val[r] = S(w[at + 3]) + S(w[at + 4]); break;
+                case 131: val[r] = S(w[at + 3]) - S(w[at + 4]); break;
+                case 133: val[r] = S(w[at + 3]) * S(w[at + 4]); break;
+                case 136: val[r] = S(w[at + 3]) / S(w[at + 4]); break;
+                case 184: val[r] = S(w[at + 3]) < S(w[at + 4]); break;
+                case 186: val[r] = S(w[at + 3]) > S(w[at + 4]); break;
+                case 188: val[r] = S(w[at + 3]) <= S(w[at + 4]); break;
+                case 190: val[r] = S(w[at + 3]) >= S(w[at + 4]); break;
+                case 167: val[r] = (bool)val[w[at + 3]] && (bool)val[w[at + 4]]; break;
+                case 169: val[r] = (bool)val[w[at + 3]] ? val[w[at + 4]] : val[w[at + 5]]; break;
+                case 12:
+                    if (w[at + 3] != glsl) return null;
+                    val[r] = w[at + 4] switch
+                    {
+                        4 => MathF.Abs(S(w[at + 5])),
+                        31 => MathF.Sqrt(S(w[at + 5])),
+                        37 => MathF.Min(S(w[at + 5]), S(w[at + 6])),
+                        40 => MathF.Max(S(w[at + 5]), S(w[at + 6])),
+                        _ => float.NaN,
+                    };
+                    break;
+                case 80: val[r] = new[] { S(w[at + 3]), S(w[at + 4]), S(w[at + 5]), S(w[at + 6]) }; break;   // OpCompositeConstruct
+                case 62: if (w[at + 1] == outVar) return (float[])val[w[at + 2]]; return null;       // OpStore 输出 0：结果
+                default: return null;
+            }
+        }
+        return null;
+    }
+
     private static JsonDocument ParseResult(byte[] result) => JsonDocument.Parse(result);
 
     private static byte[] Content(JsonDocument document)
@@ -3483,6 +3543,257 @@ internal static unsafe class Program
             string incPath = Path.Combine(FindRepoRoot(), "graphics/nvn/gfx/nvn/nvn_advblend_gen.inc"), gen = AdvBlendMsl();
             if (Environment.GetEnvironmentVariable("S2A_WRITE_ADVBLEND") == "1") File.WriteAllText(incPath, gen);
             Check(File.Exists(incPath) && File.ReadAllText(incPath) == gen, $"advanced blend: {incPath} matches what S2AAdvancedBlend generates (S2A_WRITE_ADVBLEND=1 to regenerate)");
+        }
+
+        // 安卓片元高级混合（DirectAdvancedBlend：对 Ryujinx 出的片元 SPIR-V 做后处理，不进翻译器）。
+        //   ① 真编译器：graphicsState.advancedBlend 开时片元恰好取一次目标快照（OpImageFetch）、结果绑定表多一条片元 framebuffer、过 spirv-val；
+        //      不带这个键时片元 SPIR-V 与绑定表都和不经后处理的一样（两次编译逐字节相同）。
+        //   ② 解释执行：同一份片元按 46 种模式 × 4 种重叠 / 预乘 / 输入改写，从「读回输出 0」到「写回输出 0」逐条解释改写插进去的指令，
+        //      结果与独立参照 graphics/nvn/tests/nv_blend_advanced_ref.py（逐行照规范，不依赖本实现）出的期望比，|差| < 2e-5。
+        //      期望表由 ref.blend(name, overlap, premultiplied_src, src, dst) 生成（gen 命令见提交说明），不由被测代码算。
+        //   ③ 反证：目标快照换成源色时 OVERLAY 结果必须不等于期望（连错了 src / dst 也能被抓到）。
+        {
+            byte[] FsSpv(int adv, out int fb, out byte[] whole)
+            {
+                var req = System.Text.Json.Nodes.JsonNode.Parse(Encoding.UTF8.GetString(RequestJson(profile, "graphics", 1, 1, "adv-" + adv,
+                    Guest(false, new[] { Ald4(0), Ast4Pos(0) }),
+                    Guest(true, new[] { Fadd32i(0, 1f), Fadd32i(1, 0.5f), Fadd32i(2, 0f), Fadd32i(3, 0.5f) }))));
+                if (adv != 0) req["program"]["graphicsState"]["advancedBlend"] = adv;
+                whole = DirectShaderCompiler.Compile(Encoding.UTF8.GetBytes(req.ToJsonString()));
+                using JsonDocument doc = ParseResult(whole);
+                JsonElement content = doc.RootElement.GetProperty("content");
+                fb = content.GetProperty("bindings").EnumerateArray().Count(b => b.GetProperty("kind").GetString() == "framebuffer" && b.GetProperty("stage").GetString() == "fs");
+                return content.GetProperty("stages")[1].GetProperty("spirv").GetBytesFromBase64();
+            }
+            int CountOp(byte[] spv, uint op)
+            {
+                int n = 0;
+                for (int i = 5; i < spv.Length / 4;)
+                {
+                    uint head = BinaryPrimitives.ReadUInt32LittleEndian(spv.AsSpan(i * 4)); int wc = (int)(head >> 16); if (wc == 0) break;
+                    if ((head & 0xffff) == op) n++;
+                    i += wc;
+                }
+                return n;
+            }
+            byte[] plain = FsSpv(0, out int fbOff, out byte[] wholeOff), plain2 = FsSpv(0, out _, out byte[] wholeOff2);
+            Check(fbOff == 0 && CountOp(plain, 95) == 0 && wholeOff.SequenceEqual(wholeOff2), "no advanced blend: no snapshot fetch, no framebuffer binding, deterministic program bytes");
+            foreach (int adv in new[] { 0x17, 0x2A, 0x31, 0x12, 0x116, 0x417, 0x21B })
+            {
+                byte[] spv = FsSpv(adv, out int fb, out _);
+                Check(fb == 1 && CountOp(spv, 95) == 1, $"advanced blend 0x{adv:x}: fragment fetches the color snapshot once and declares one framebuffer binding (fetch {CountOp(spv, 95)}, fb {fb})");
+                string spvPath = Path.Combine(Path.GetTempPath(), "s2a-adv-blend-" + Environment.ProcessId + "-" + adv + ".spv");
+                File.WriteAllBytes(spvPath, spv);
+                try
+                {
+                    using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Environment.GetEnvironmentVariable("SPIRV_VAL") ?? "spirv-val",
+                        "--target-env vulkan1.1 \"" + spvPath + "\"") { RedirectStandardError = true, RedirectStandardOutput = true });
+                    string msg = proc.StandardError.ReadToEnd() + proc.StandardOutput.ReadToEnd(); proc.WaitForExit();
+                    Check(proc.ExitCode == 0, $"advanced blend 0x{adv:x} fragment SPIR-V passes spirv-val (vulkan1.1): " + msg.Trim());
+                }
+                catch (System.ComponentModel.Win32Exception) { Check(false, "spirv-val not found: set SPIRV_VAL (advanced blend SPIR-V must be validated)"); }
+                finally { File.Delete(spvPath); }
+            }
+            var cases = new (int mode, int overlap, bool pre, float[] src, float[] dst, float[] want)[]
+            {
+        (0x05, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0f, 0f, 0f, 0f }),   // ZERO
+        (0x05, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0f, 0f, 0f, 0f }),   // ZERO
+        (0x05, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0f, 0f, 0f, 0f }),   // ZERO
+        (0x05, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0f, 0f, 0f, 0f }),   // ZERO
+        (0x06, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.4f, 0.1f, 0.3f, 0.5f }),   // SRC
+        (0x06, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.4f, 0.1f, 0.3f, 0.5f }),   // SRC
+        (0x06, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.4f, 0.1f, 0.3f, 0.5f }),   // SRC
+        (0x06, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0.9f, 0.1f, 0.5f, 1f }),   // SRC
+        (0x07, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }),   // DST
+        (0x07, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }),   // DST
+        (0x07, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }),   // DST
+        (0x07, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }),   // DST
+        (0x08, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.55f, 0.4f, 0.375f, 0.875f }),   // SRC_OVER
+        (0x08, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.6f, 0.5f, 0.4f, 1f }),   // SRC_OVER
+        (0x08, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.5f, 0.3f, 0.35f, 0.75f }),   // SRC_OVER
+        (0x08, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0.9f, 0.1f, 0.5f, 1f }),   // SRC_OVER
+        (0x09, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.4f, 0.625f, 0.225f, 0.875f }),   // DST_OVER
+        (0x09, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.5f, 0.65f, 0.3f, 1f }),   // DST_OVER
+        (0x09, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }),   // DST_OVER
+        (0x09, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }),   // DST_OVER
+        (0x0a, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.3f, 0.075f, 0.225f, 0.375f }),   // SRC_IN
+        (0x0a, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.2f, 0.05f, 0.15f, 0.25f }),   // SRC_IN
+        (0x0a, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.4f, 0.1f, 0.3f, 0.5f }),   // SRC_IN
+        (0x0a, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0.9f, 0.1f, 0.5f, 1f }),   // SRC_IN
+        (0x0b, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.15f, 0.3f, 0.075f, 0.375f }),   // DST_IN
+        (0x0b, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.1f, 0.2f, 0.05f, 0.25f }),   // DST_IN
+        (0x0b, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.2f, 0.4f, 0.1f, 0.5f }),   // DST_IN
+        (0x0b, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }),   // DST_IN
+        (0x0c, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.1f, 0.025f, 0.075f, 0.125f }),   // SRC_OUT
+        (0x0c, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.2f, 0.05f, 0.15f, 0.25f }),   // SRC_OUT
+        (0x0c, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0f, 0f, 0f, 0f }),   // SRC_OUT
+        (0x0c, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0f, 0f, 0f, 0f }),   // SRC_OUT
+        (0x0d, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.15f, 0.3f, 0.075f, 0.375f }),   // DST_OUT
+        (0x0d, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.2f, 0.4f, 0.1f, 0.5f }),   // DST_OUT
+        (0x0d, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.1f, 0.2f, 0.05f, 0.25f }),   // DST_OUT
+        (0x0d, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0f, 0f, 0f, 0f }),   // DST_OUT
+        (0x0e, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.45f, 0.375f, 0.3f, 0.75f }),   // SRC_ATOP
+        (0x0e, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.4f, 0.45f, 0.25f, 0.75f }),   // SRC_ATOP
+        (0x0e, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.5f, 0.3f, 0.35f, 0.75f }),   // SRC_ATOP
+        (0x0e, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0.9f, 0.1f, 0.5f, 1f }),   // SRC_ATOP
+        (0x0f, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.25f, 0.325f, 0.15f, 0.5f }),   // DST_ATOP
+        (0x0f, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.3f, 0.25f, 0.2f, 0.5f }),   // DST_ATOP
+        (0x0f, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.2f, 0.4f, 0.1f, 0.5f }),   // DST_ATOP
+        (0x0f, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }),   // DST_ATOP
+        (0x10, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.25f, 0.325f, 0.15f, 0.5f }),   // XOR
+        (0x10, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.4f, 0.45f, 0.25f, 0.75f }),   // XOR
+        (0x10, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.1f, 0.2f, 0.05f, 0.25f }),   // XOR
+        (0x10, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0f, 0f, 0f, 0f }),   // XOR
+        (0x11, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.7f, 0.7f, 0.45f, 1.25f }),   // PLUS
+        (0x11, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.7f, 0.7f, 0.45f, 1.25f }),   // PLUS
+        (0x11, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.7f, 0.7f, 0.45f, 1.25f }),   // PLUS
+        (0x11, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 1.1f, 0.5f, 0.8f, 2f }),   // PLUS
+        (0x12, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.7f, 0.7f, 0.45f, 1f }),   // PLUS_CLAMPED
+        (0x12, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.7f, 0.7f, 0.45f, 1f }),   // PLUS_CLAMPED
+        (0x12, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.7f, 0.7f, 0.45f, 1f }),   // PLUS_CLAMPED
+        (0x12, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 1f, 0.5f, 0.8f, 1f }),   // PLUS_CLAMPED
+        (0x13, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.7f, 0.7f, 0.45f, 1f }),   // PLUS_CLAMPED_ALPHA
+        (0x13, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.7f, 0.7f, 0.45f, 1f }),   // PLUS_CLAMPED_ALPHA
+        (0x13, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.7f, 0.7f, 0.45f, 1f }),   // PLUS_CLAMPED_ALPHA
+        (0x13, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 1f, 0.5f, 0.8f, 1f }),   // PLUS_CLAMPED_ALPHA
+        (0x14, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.45f, 0.45f, 0.2f, 1f }),   // PLUS_DARKER
+        (0x14, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.45f, 0.45f, 0.2f, 1f }),   // PLUS_DARKER
+        (0x14, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.45f, 0.45f, 0.2f, 1f }),   // PLUS_DARKER
+        (0x14, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0.1f, 0f, 0f, 1f }),   // PLUS_DARKER
+        (0x15, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.37f, 0.385f, 0.195f, 0.875f }),   // MULTIPLY
+        (0x15, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.48f, 0.49f, 0.28f, 1f }),   // MULTIPLY
+        (0x15, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.26f, 0.28f, 0.11f, 0.75f }),   // MULTIPLY
+        (0x15, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0.18f, 0.04f, 0.15f, 1f }),   // MULTIPLY
+        (0x16, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.58f, 0.64f, 0.405f, 0.875f }),   // SCREEN
+        (0x16, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.62f, 0.66f, 0.42f, 1f }),   // SCREEN
+        (0x16, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.54f, 0.62f, 0.39f, 0.75f }),   // SCREEN
+        (0x16, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0.92f, 0.46f, 0.65f, 1f }),   // SCREEN
+        (0x17, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.49f, 0.58f, 0.24f, 0.875f }),   // OVERLAY
+        (0x17, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.56f, 0.62f, 0.31f, 1f }),   // OVERLAY
+        (0x17, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.42f, 0.54f, 0.17f, 0.75f }),   // OVERLAY
+        (0x17, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0.36f, 0.08f, 0.3f, 1f }),   // OVERLAY
+        (0x18, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.4f, 0.4f, 0.225f, 0.875f }),   // DARKEN
+        (0x18, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.5f, 0.5f, 0.3f, 1f }),   // DARKEN
+        (0x18, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.3f, 0.3f, 0.15f, 0.75f }),   // DARKEN
+        (0x18, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0.2f, 0.1f, 0.3f, 1f }),   // DARKEN
+        (0x19, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.55f, 0.625f, 0.375f, 0.875f }),   // LIGHTEN
+        (0x19, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.6f, 0.65f, 0.4f, 1f }),   // LIGHTEN
+        (0x19, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.5f, 0.6f, 0.35f, 0.75f }),   // LIGHTEN
+        (0x19, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0.9f, 0.4f, 0.5f, 1f }),   // LIGHTEN
+        (0x1a, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.625f, 0.7f, 0.3375f, 0.875f }),   // COLORDODGE
+        (0x1a, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.65f, 0.7f, 0.375f, 1f }),   // COLORDODGE
+        (0x1a, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.6f, 0.7f, 0.3f, 0.75f }),   // COLORDODGE
+        (0x1a, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 1f, 0.444444444f, 0.6f, 1f }),   // COLORDODGE
+        (0x1b, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.34375f, 0.325f, 0.15f, 0.875f }),   // COLORBURN
+        (0x1b, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.4625f, 0.45f, 0.25f, 1f }),   // COLORBURN
+        (0x1b, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.225f, 0.2f, 0.05f, 0.75f }),   // COLORBURN
+        (0x1b, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0.111111111f, 0f, 0f, 1f }),   // COLORBURN
+        (0x1c, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.535f, 0.445f, 0.285f, 0.875f }),   // HARDLIGHT
+        (0x1c, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.59f, 0.53f, 0.34f, 1f }),   // HARDLIGHT
+        (0x1c, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.48f, 0.36f, 0.23f, 0.75f }),   // HARDLIGHT
+        (0x1c, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0.84f, 0.08f, 0.3f, 1f }),   // HARDLIGHT
+        (0x1d, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.452302495f, 0.589f, 0.2436f, 0.875f }),   // SOFTLIGHT
+        (0x1d, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.53486833f, 0.626f, 0.3124f, 1f }),   // SOFTLIGHT
+        (0x1d, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.36973666f, 0.552f, 0.1748f, 0.75f }),   // SOFTLIGHT
+        (0x1d, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0.3984f, 0.208f, 0.3f, 1f }),   // SOFTLIGHT
+        (0x1e, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.4f, 0.55f, 0.3f, 0.875f }),   // DIFFERENCE
+        (0x1e, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.5f, 0.6f, 0.35f, 1f }),   // DIFFERENCE
+        (0x1e, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.3f, 0.5f, 0.25f, 0.75f }),   // DIFFERENCE
+        (0x1e, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0.7f, 0.3f, 0.2f, 1f }),   // DIFFERENCE
+        (0x1f, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { -0.1f, 0.5f, -0.15f, 0.25f }),   // MINUS
+        (0x1f, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { -0.1f, 0.5f, -0.15f, 0.25f }),   // MINUS
+        (0x1f, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { -0.1f, 0.5f, -0.15f, 0.25f }),   // MINUS
+        (0x1f, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { -0.7f, 0.3f, -0.2f, 0f }),   // MINUS
+        (0x20, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0f, 0.5f, 0f, 0.25f }),   // MINUS_CLAMPED
+        (0x20, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0f, 0.5f, 0f, 0.25f }),   // MINUS_CLAMPED
+        (0x20, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0f, 0.5f, 0f, 0.25f }),   // MINUS_CLAMPED
+        (0x20, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0f, 0.3f, 0f, 0f }),   // MINUS_CLAMPED
+        (0x21, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.46f, 0.58f, 0.36f, 0.875f }),   // EXCLUSION
+        (0x21, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.54f, 0.62f, 0.39f, 1f }),   // EXCLUSION
+        (0x21, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.38f, 0.54f, 0.33f, 0.75f }),   // EXCLUSION
+        (0x21, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0.74f, 0.42f, 0.5f, 1f }),   // EXCLUSION
+        (0x22, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.3525f, 0.3075f, 0.3525f, 0.75f }),   // CONTRAST
+        (0x22, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.3525f, 0.3075f, 0.3525f, 0.75f }),   // CONTRAST
+        (0x22, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.3525f, 0.3075f, 0.3525f, 0.75f }),   // CONTRAST
+        (0x22, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0.26f, 0.58f, 0.5f, 1f }),   // CONTRAST
+        (0x23, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.375f, 0.375f, 0.375f, 0.75f }),   // INVERT
+        (0x23, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.35f, 0.45f, 0.3f, 0.75f }),   // INVERT
+        (0x23, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.4f, 0.3f, 0.45f, 0.75f }),   // INVERT
+        (0x23, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0.8f, 0.6f, 0.7f, 1f }),   // INVERT
+        (0x24, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.33f, 0.315f, 0.255f, 0.75f }),   // INVERT_RGB
+        (0x24, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.32f, 0.41f, 0.22f, 0.75f }),   // INVERT_RGB
+        (0x24, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.34f, 0.22f, 0.29f, 0.75f }),   // INVERT_RGB
+        (0x24, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0.72f, 0.06f, 0.35f, 1f }),   // INVERT_RGB
+        (0x25, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.5f, 0.5f, 0.5f, 0.875f }),   // INVERT_OVG
+        (0x25, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.5f, 0.5f, 0.5f, 0.875f }),   // INVERT_OVG
+        (0x25, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.5f, 0.5f, 0.5f, 0.875f }),   // INVERT_OVG
+        (0x25, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0.8f, 0.6f, 0.7f, 1f }),   // INVERT_OVG
+        (0x26, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.625f, 0.7f, 0.45f, 0.875f }),   // LINEARDODGE
+        (0x26, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.65f, 0.7f, 0.45f, 1f }),   // LINEARDODGE
+        (0x26, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.6f, 0.7f, 0.45f, 0.75f }),   // LINEARDODGE
+        (0x26, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 1f, 0.5f, 0.8f, 1f }),   // LINEARDODGE
+        (0x27, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.325f, 0.325f, 0.15f, 0.875f }),   // LINEARBURN
+        (0x27, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.45f, 0.45f, 0.25f, 1f }),   // LINEARBURN
+        (0x27, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.2f, 0.2f, 0.05f, 0.75f }),   // LINEARBURN
+        (0x27, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0.1f, 0f, 0f, 1f }),   // LINEARBURN
+        (0x28, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.625f, 0.5125f, 0.24375f, 0.875f }),   // VIVIDLIGHT
+        (0x28, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.65f, 0.575f, 0.3125f, 1f }),   // VIVIDLIGHT
+        (0x28, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.6f, 0.45f, 0.175f, 0.75f }),   // VIVIDLIGHT
+        (0x28, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 1f, 0f, 0.3f, 1f }),   // VIVIDLIGHT
+        (0x29, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.625f, 0.4f, 0.3f, 0.875f }),   // LINEARLIGHT
+        (0x29, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.65f, 0.5f, 0.35f, 1f }),   // LINEARLIGHT
+        (0x29, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.6f, 0.3f, 0.25f, 0.75f }),   // LINEARLIGHT
+        (0x29, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 1f, 0f, 0.3f, 1f }),   // LINEARLIGHT
+        (0x2a, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.475f, 0.475f, 0.225f, 0.875f }),   // PINLIGHT
+        (0x2a, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.55f, 0.55f, 0.3f, 1f }),   // PINLIGHT
+        (0x2a, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.4f, 0.4f, 0.15f, 0.75f }),   // PINLIGHT
+        (0x2a, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0.8f, 0.2f, 0.3f, 1f }),   // PINLIGHT
+        (0x2b, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.625f, 0.7f, 0.15f, 0.875f }),   // HARDMIX
+        (0x2b, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.65f, 0.7f, 0.25f, 1f }),   // HARDMIX
+        (0x2b, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.6f, 0.7f, 0.05f, 0.75f }),   // HARDMIX
+        (0x2b, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 1f, 0f, 0f, 1f }),   // HARDMIX
+        (0x2c, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.4f, 0.6f, 0.15f, 0.75f }),   // RED
+        (0x2c, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.4f, 0.6f, 0.15f, 0.75f }),   // RED
+        (0x2c, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.4f, 0.6f, 0.15f, 0.75f }),   // RED
+        (0x2c, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0.9f, 0.4f, 0.3f, 1f }),   // RED
+        (0x2d, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.3f, 0.1f, 0.15f, 0.75f }),   // GREEN
+        (0x2d, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.3f, 0.1f, 0.15f, 0.75f }),   // GREEN
+        (0x2d, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.3f, 0.1f, 0.15f, 0.75f }),   // GREEN
+        (0x2d, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0.2f, 0.1f, 0.3f, 1f }),   // GREEN
+        (0x2e, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.3f, 0.6f, 0.3f, 0.75f }),   // BLUE
+        (0x2e, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.3f, 0.6f, 0.3f, 0.75f }),   // BLUE
+        (0x2e, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.3f, 0.6f, 0.3f, 0.75f }),   // BLUE
+        (0x2e, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0.2f, 0.4f, 0.5f, 1f }),   // BLUE
+        (0x2f, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.62125f, 0.47125f, 0.44625f, 0.875f }),   // HSL_HUE
+        (0x2f, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.6475f, 0.5475f, 0.4475f, 1f }),   // HSL_HUE
+        (0x2f, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.595f, 0.395f, 0.445f, 0.75f }),   // HSL_HUE
+        (0x2f, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0.458f, 0.258f, 0.358f, 1f }),   // HSL_HUE
+        (0x30, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.4f, 0.625f, 0.225f, 0.875f }),   // HSL_SATURATION
+        (0x30, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.5f, 0.65f, 0.3f, 1f }),   // HSL_SATURATION
+        (0x30, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }),   // HSL_SATURATION
+        (0x30, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0f, 0.510077519f, 0.25503876f, 1f }),   // HSL_SATURATION
+        (0x31, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.62125f, 0.47125f, 0.44625f, 0.875f }),   // HSL_COLOR
+        (0x31, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.6475f, 0.5475f, 0.4475f, 1f }),   // HSL_COLOR
+        (0x31, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.595f, 0.395f, 0.445f, 0.75f }),   // HSL_COLOR
+        (0x31, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0.845f, 0.045f, 0.445f, 1f }),   // HSL_COLOR
+        (0x32, 0, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.32875f, 0.55375f, 0.15375f, 0.875f }),   // HSL_LUMINOSITY
+        (0x32, 1, false, new[] { 0.8f, 0.2f, 0.6f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.4525f, 0.6025f, 0.2525f, 1f }),   // HSL_LUMINOSITY
+        (0x32, 2, true, new[] { 0.4f, 0.1f, 0.3f, 0.5f }, new[] { 0.3f, 0.6f, 0.15f, 0.75f }, new[] { 0.205f, 0.505f, 0.055f, 0.75f }),   // HSL_LUMINOSITY
+        (0x32, 0, false, new[] { 0.9f, 0.1f, 0.5f, 1f }, new[] { 0.2f, 0.4f, 0.3f, 1f }, new[] { 0.255f, 0.455f, 0.355f, 1f }),   // HSL_LUMINOSITY
+            };
+            int bad = 0;
+            foreach (var c in cases)
+            {
+                int fact = c.mode | c.overlap << 8 | (c.pre ? 1 << 10 : 0);
+                byte[] rw = DirectAdvancedBlend.Rewrite(plain, fact, 2, 99);
+                float[] got = rw == null ? null : AdvInterpret(rw, c.src, c.dst);
+                bool ok = got != null; for (int i = 0; ok && i < 4; i++) ok = Math.Abs(got[i] - c.want[i]) < 2e-5f;
+                if (!ok) { bad++; Check(false, $"advanced blend SPIR-V 0x{c.mode:x} overlap {c.overlap} pre {c.pre}: got ({(got == null ? "null" : string.Join(", ", got))}) want ({string.Join(", ", c.want)})"); }
+            }
+            Check(bad == 0, $"advanced blend SPIR-V interpreted for {cases.Length} mode / overlap / premultiplied cases matches nv_blend_advanced_ref.py");
+            float[] swapped = AdvInterpret(DirectAdvancedBlend.Rewrite(plain, 0x17, 2, 99), cases[0].src, cases[0].src);
+            var ov = cases.First(c => c.mode == 0x17 && c.overlap == 0 && !c.pre && c.src[0] == 0.8f);
+            Check(swapped != null && Math.Abs(swapped[0] - ov.want[0]) > 1e-3f, "advanced blend SPIR-V reverse check: feeding the source as the target changes the OVERLAY result");
         }
 
         // 10) 支持缓冲布局身份稳定。

@@ -181,6 +181,19 @@ namespace S2A.DirectCompiler
                     throw new DirectCompileException("TRANSLATION_DIAGNOSTIC",
                         accessor.Diagnostics[0] + " (stage " + accessorStage(accessor, translated) + ")");
 
+            // NVN 高级混合（颜色目标 0）：请求带事实、片元形状认得时，加目标快照、在片元收尾按公式自算（DirectAdvancedBlend）。
+            //   认不出不占绑定号：程序照常出、不带快照，回放按普通混合画并具名记账。不带事实的程序一字不动
+            int advancedBlend = program.Graphics?.AdvancedBlend ?? 0;
+            if (advancedBlend != 0)
+                for (int t = 0; t < translated.Count; t++)
+                {
+                    var (stage, shader, accessor) = translated[t];
+                    if (stage.Stage != "fs" || !DirectAdvancedBlend.CanRewrite(shader.BinaryCode, advancedBlend)) continue;
+                    SetBindingPair fb = allocator.Framebuffer("fs");
+                    byte[] spv = DirectAdvancedBlend.Rewrite(shader.BinaryCode, advancedBlend, fb.SetIndex, fb.Binding)
+                        ?? throw new DirectCompileException("UNSUPPORTED_PROGRAM", "fs: advanced blend rewrite failed after the shape was accepted");
+                    translated[t] = (stage, new ShaderProgram(shader.Info, shader.Language, spv), accessor);
+                }
             foreach (var entry in translated)
                 ValidateSpirv(entry.stage, entry.shader, entry.accessor, allocator, profile, kindCheck, program.StageOf("gs") != null);
             ResolvePoolSlots(translated, allocator);
