@@ -115,7 +115,7 @@ enum { WIDTH = 8, HEIGHT = 4, IMAGE_BYTES = WIDTH * HEIGHT * 4, OFF = 256, FIELD
        WORDS = FIRST_WORD + (COUNT - 1) * STRIDE + 1, TRANSFER_BYTES = (WORDS - 1) * 4 };
 enum mode { BASE, AA, AB, MISSING_FRONT, MISSING_TAIL, SHORT, BIND_CHANGED, PREFIX_CHANGED,
             AUTO, AUTO_HOST, AUTO_MISSING_FRONT, AUTO_MISSING_TAIL, AUTO_PRE, AUTO_COMMITTED, AUTO_ABORT, AUTO_CHANGED,
-            AUTO_FRAGMENTED_PRE, AUTO_FRAGMENTED_COMMITTED };
+            AUTO_FRAGMENTED_PRE, AUTO_FRAGMENTED_COMMITTED, AUTO_MISSING_DRV0, AUTO_STATIC_PREFIX };
 static const uint32_t formats[] = {NVN_FORMAT_RGBA8, NVN_FORMAT_RGBA8UI};
 
 static nvn_gpu_pipe make_pipe(nvn_gpu_shader vs, nvn_gpu_shader fs) {
@@ -236,6 +236,12 @@ static struct comparison run_case(nvn_gpu_pipe a, nvn_gpu_pipe b, nvn_gpu_pipe p
     REQUIRE(nvn_gpu_buf_access_span(src, OFF + TRANSFER_BYTES, sizeof words - TRANSFER_BYTES, &pub[1].span));
     const nvn_gpu_draw_args draw = {.prim = 4, .count = 3, .instances = 1, .first = 5};
     struct comparison r = {0};
+    if (mode == AUTO_MISSING_DRV0) domain.prefix.buf = NULL;
+    if (mode == AUTO_STATIC_PREFIX) {
+        // This fixture binds a constant DRIVER_VALUE. Supply its exact field offset directly.
+        domain.first_word = FIRST_WORD;
+        domain.prefix = (struct nvn_gpu_cold_prefix){0};
+    }
     if (mode == SHORT) domain.binding.bytes -= sizeof(uint32_t);
     if (mode == BIND_CHANGED) nvn_gpu_barrier(c, 0);
     if (automatic && nvn_vk_cold_guard_auto)
@@ -388,6 +394,10 @@ int main(int argc, char **argv) {
                   &ref, enabled, enabled, data);
         }
         if (data != 2) continue;
+        check("auto-static-prefix", run_case(a, b, producer, AUTO_STATIC_PREFIX, data, &signal),
+              &ref, enabled, enabled, data);
+        check("auto-missing-drv0", run_case(a, b, producer, AUTO_MISSING_DRV0, data, &signal),
+              &ref, 0, 0, data);
         check("missing-front", run_case(a, b, producer, MISSING_FRONT, data, &signal), &ref, 0, 0, data);
         check("missing-tail", run_case(a, b, producer, MISSING_TAIL, data, &signal), &ref, 0, 0, data);
         check("short-binding", run_case(a, b, producer, SHORT, data, &signal), &ref, 0, 0, data);

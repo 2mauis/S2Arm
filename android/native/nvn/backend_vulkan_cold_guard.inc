@@ -87,7 +87,8 @@ static int cold_guard_pipes(const struct nvn_gpu_pipe_s *a, const struct nvn_gpu
 static int cold_guard_prefix(const struct nvn_gpu_cmd_s *c, const struct nvn_gpu_pipe_s *p,
                              const struct nvn_gpu_cold_prefix *prefix, uint32_t *value) {
     *value = 0;
-    if (!prefix->buf) return 1;
+    // A nonzero mask selects a word from DRV0. Without that buffer its value is unknown.
+    if (!prefix->buf) return prefix->mask == 0;
     if (prefix->fragment_ent >= p->stage_nent[NVN_GPU_SH_FS] || !prefix->mask || prefix->mask > 255 ||
         (prefix->mask & (prefix->mask + 1)) || (prefix->byte & 3) || prefix->binding.aspects ||
         (uint64_t)prefix->byte + sizeof *value > prefix->binding.bytes ||
