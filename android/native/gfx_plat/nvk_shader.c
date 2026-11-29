@@ -56,6 +56,7 @@
 // merely until the managed compiler returns.
 #define NVK_SHADER_STOP_BIT (1u << 31)
 static _Atomic unsigned g_shader_admission;
+static _Atomic int g_libpack_fout_adapt;
 static int g_live_compile;   // 0 = 对照档，1 = 后台，-1 = 启动失败（具名退回原路径）；会话准备时定
 static uint32_t g_live_frame_ms, g_live_unsafe_ms;
 static uint64_t now_ns(void);
@@ -77,6 +78,7 @@ int nvk_shader_open(void) {
         shader_session_state_reset();   // 在途 / 静默位 / 代际清场
     } else if (expected != 0) return -1;
     g_live_compile = 0;
+    atomic_store_explicit(&g_libpack_fout_adapt, nvn_plat_flag("nvk_libpack_fout_adapt", 0), memory_order_relaxed);
     g_live_budget_frame = 0;
     g_live_spent_ns = 0;
     struct rp_shader_live_compile_stats discarded;
@@ -1507,24 +1509,32 @@ static struct s2a_libpack *libpack_for_locked(const char *root) {
     }
     return lp;
 }
-// 库件结果备忘（g_lp_mu 下读写）：图形程序（vs / vs+fs）的合成结果只取决于整组阶段键、阶段位和本局常量
-//   （direct_abi、profile_hash、翻译器闭包；s2a_libpack_program_v1 的其余输入只在几何程序里用到）。身份另含状态档案与源，
+// 库件结果备忘（g_lp_mu 下读写）：整组阶段键、阶段位、SSBO 窗口与片元颜色输出事实，
+//   再核对本局的 direct_abi、profile_hash、翻译器闭包。程序身份另外包含状态档案与源，
 //   同一套着色器换状态就是新身份：11-26 一款大型开放世界游戏室外一局库命中 28580 次，不同整组键只有 475 个（「库键不同」读数），
 //   每次都重读库件、整份核 JSON、把 SPIR-V 转 base64 再合成，是回放线程第一大项。改为按键备忘合成好的字节，命中拷一份
 //   （调用方照旧 free）。本局常量逐字比对，不一致按没备忘走原路并替换；库句柄换了整表清空。总量封顶 LP_MEMO_CAP，
 //   满了不再新记（照走原路，结果不变）。只记命中：没有 / 坏照旧每次如实取。几何程序（0x7）按输入图元挑变体，不进备忘。
-enum { LP_MEMO_KLEN = 60, LP_MEMO_CAP = 64u << 20 };
+enum { LP_MEMO_KLEN = 68, LP_MEMO_CAP = 64u << 20 };
 struct lp_memo { uint8_t *json; size_t n; uint32_t abi; char *profile_hash, *closure; };
 static nvn_hmap g_lp_memo; static int g_lp_memo_init; static const struct s2a_libpack *g_lp_memo_lp; static size_t g_lp_memo_bytes;
 static _Atomic uint64_t g_n_lp_memo_hit, g_n_lp_memo_full;
 static void lp_memo_free(void *v) { struct lp_memo *m = v; free(m->json); free(m->profile_hash); free(m->closure); free(m); }
 static int lp_streq(const char *a, const char *b) { return !strcmp(a ? a : "", b ? b : ""); }
 static void lp_memo_key(uint8_t k[LP_MEMO_KLEN], const uint8_t keys[6][8], uint32_t stages,
-                        uint32_t state, uint32_t storage_alignment) {
+                        uint32_t state, uint32_t storage_alignment, const struct s2a_libpack_color_outputs *color) {
     memcpy(k, keys, 48);
     memcpy(k + 48, &stages, 4);
     memcpy(k + 52, &state, 4);
     memcpy(k + 56, &storage_alignment, 4);
+    uint32_t writes = 0, types = 0;
+    if (color) {
+        writes = color->write_components;
+        types = color->uint_locations | (uint32_t)color->sint_locations << 8 |
+                (uint32_t)color->unknown_locations << 16;
+    }
+    memcpy(k + 60, &writes, 4);
+    memcpy(k + 64, &types, 4);
 }
 static struct lp_memo *lp_memo_get_locked(const struct s2a_libpack *lp, const uint8_t k[LP_MEMO_KLEN], const struct s2a_direct_compile_context *pc) {
     if (!g_lp_memo_init) { nvn_hm_init(&g_lp_memo, LP_MEMO_KLEN); g_lp_memo_init = 1; }
@@ -1547,10 +1557,9 @@ static void lp_memo_put_locked(const uint8_t k[LP_MEMO_KLEN], const struct s2a_d
     g_lp_memo_bytes += n;
 }
 // 取一份（图形：stages 是只有 vs 0x1、vs+fs 0x3 或 vs+fs+gs 0x7，keys 按 NVN 位序紧排 vs / fs / gs；计算：ckey 非空）。1 = 取到（*bytes 归调用方 free）
-//   topology：本笔绘制的输入图元名（fill_facts 的 topology()，快照里已算好——工作线程不碰 rp_S）；几何程序按它挑离线库里同图元那份，
-//   没有来源（NULL）几何程序 miss。本局 profile 的 geometryShader 没开时 libpack 照旧 miss（与现编同一字段）
+//   绘制快照提供图元与实绑颜色附件数值类，分别用于几何阶段和片元输出变体。后台只读快照。
 static int libpack_fetch(const uint8_t identity[32], const uint8_t (*gkeys)[8], uint32_t stages, const uint8_t *ckey, enum libpack_state state_ok,
-                         const char *topology, const struct s2a_direct_compile_context *pc, uint8_t **bytes, size_t *len) {
+                         const struct facts *facts, const struct s2a_direct_compile_context *pc, uint8_t **bytes, size_t *len) {
     const char *root = getenv("S2A_SHADER_REVISION_ROOT");
     // 窗口 ABI 必须经过库件校验。关闭时，计算走原对齐拒查与具名诊断。
     if (state_ok == LIBPACK_SSBO_WINDOW && !nvn_plat_flag("nvk_libpack_ssbo_window", 1))
@@ -1590,12 +1599,25 @@ static int libpack_fetch(const uint8_t identity[32], const uint8_t (*gkeys)[8], 
     if (lp) {
         nvn_gpu_caps caps;
         nvn_gpu_caps_get(&caps);
+        struct s2a_libpack_color_outputs color = {0};
+        const int adapt = facts && (stages & 2u) && atomic_load_explicit(&g_libpack_fout_adapt, memory_order_relaxed);
+        if (adapt) {
+            color.write_components = facts->color_writes;
+            for (unsigned i = 0; i < 8; i++) {
+                if (!(color.write_components >> (4 * i) & 15u)) continue;
+                const char *type = facts->gfx.fragment_output_types[i];
+                if (type && !strcmp(type, "Uint")) color.uint_locations |= 1u << i;
+                else if (type && !strcmp(type, "Sint")) color.sint_locations |= 1u << i;
+                else if (!type || strcmp(type, "Float")) color.unknown_locations |= 1u << i;
+            }
+        }
         const struct s2a_libpack_gfx g = {
-            .topology = topology,
+            .topology = facts ? facts->gfx.topology : NULL,
             .profile_json = pc->profile_json,
             .profile_bytes = pc->profile_bytes,
             .storage_alignment = caps.min_ssbo_align,
             .require_ssbo_window = state_ok == LIBPACK_SSBO_WINDOW,
+            .color_outputs = (color.uint_locations | color.sint_locations) ? &color : NULL,
         };
         if (ckey) {
             // 出库共享内存闸要设备 maxComputeSharedMemorySize 真值：取本局 provider profile（现编同一来源）；
@@ -1613,7 +1635,8 @@ static int libpack_fetch(const uint8_t identity[32], const uint8_t (*gkeys)[8], 
             uint8_t keys[6][8]; memset(keys, 0, sizeof keys);
             for (int st = 0; st < (stages == 0x7u ? 3 : stages == 0x3u ? 2 : 1); st++) memcpy(keys[st], gkeys[st], 8);
             const int memo_ok = stages != 0x7u;   // 几何程序按输入图元挑变体，不进备忘
-            uint8_t mk[LP_MEMO_KLEN]; lp_memo_key(mk, (const uint8_t (*)[8])keys, stages, state_ok, g.storage_alignment);
+            uint8_t mk[LP_MEMO_KLEN];
+            lp_memo_key(mk, (const uint8_t (*)[8])keys, stages, state_ok, g.storage_alignment, g.color_outputs);
             const struct lp_memo *m = memo_ok ? lp_memo_get_locked(lp, mk, pc) : NULL;
             if (m && (*bytes = malloc(m->n ? m->n : 1))) {
                 memcpy(*bytes, m->json, m->n); *len = m->n; lrc = S2A_LIBPACK_HIT;
@@ -2106,9 +2129,9 @@ static int capture_warm_request(const struct work_snap *s, const char *json, siz
     return 0;
 }
 #endif
-static int lib_outputs_ok(const struct entry *e, const struct facts *f) {
+static int lib_outputs_ok(const struct entry *e, const struct facts *f, int report) {
     if (e->outputs_unknown && f->color_writes) {
-        nvn_unimpl("shader", "lib_output_numeric_unproven", NULL);
+        if (report) nvn_unimpl("shader", "lib_output_numeric_unproven", NULL);
         return 0;
     }
     uint32_t written = f->color_writes & e->outputs.components;
@@ -2119,7 +2142,7 @@ static int lib_outputs_ok(const struct entry *e, const struct facts *f) {
                                e->outputs.sint_locations & bit ? "Sint" : "Float";
         const char *required = f->gfx.fragment_output_types[location];
         if (!required || strcmp(declared, required)) {
-            nvn_unimpl("shader", "lib_output_numeric_mismatch", NULL);
+            if (report) nvn_unimpl("shader", "lib_output_numeric_mismatch", NULL);
             return 0;
         }
     }
@@ -2209,11 +2232,11 @@ static struct entry *work_run(const struct work_snap *s, const struct rp_shader_
         atomic_fetch_add_explicit(&g_n_cache, 1, memory_order_relaxed);
         have_res = 1;
     }
-    if (!bytes && libpack_fetch(s->identity, (const uint8_t (*)[8])s->keys, s->stages, NULL, libpack_state_for_gate(s->lp_gate), s->f.gfx.topology, &s->pc, &bytes, &len)) {
+    if (!bytes && libpack_fetch(s->identity, (const uint8_t (*)[8])s->keys, s->stages, NULL, libpack_state_for_gate(s->lp_gate), &s->f, &s->pc, &bytes, &len)) {
         struct entry *le = build(bytes, len, s->views, s->stages, s->identity, 1);
         if (le) { le->prog.z_raw = 1; le->prog.lib_sourced = 1; }
         free(bytes); bytes = NULL; len = 0;
-        if (le && !le->failed && lib_outputs_ok(le, &s->f) && lib_sampled_numeric_ok(le, &s->f)) { libpack_note_hit(s->identity, "gfx", libpack_state_for_gate(s->lp_gate)); return le; }
+        if (le && !le->failed && lib_outputs_ok(le, &s->f, 1) && lib_sampled_numeric_ok(le, &s->f)) { libpack_note_hit(s->identity, "gfx", libpack_state_for_gate(s->lp_gate)); return le; }
         if (le) entry_free(le);
         libpack_mark_bad(s->identity, NULL);
     }
@@ -2998,18 +3021,34 @@ static int resolve_candidate(const struct rp_shader_req *q, const struct rp_prog
     return 0;
 }
 
-// 旧预热清单只有身份和阶段键，后台可预建，但首次真正采用时才有完整的请求事实。
+static void lib_entry_retire(const struct rp_prog *p) {
+    pthread_mutex_lock(&g_progs_mu);
+    ((struct rp_prog *)p)->lib_bad = 1;
+    pthread_mutex_unlock(&g_progs_mu);
+}
+
+// 预热清单没有实绑颜色附件。按实际绘制重取前，只淘汰预热建成的默认模块。
 static int resolve_slow(const struct rp_shader_req *q, const struct rp_prog **out, const struct s2a_direct_compile_context *pc,
                         uint32_t stages, int nst, uint64_t group) {
     static struct facts f;   // 提交线程独占；结构大，不放栈上
     int rc = resolve_candidate(q, out, pc, stages, nst, group, &f);
     if (rc || !(*out)->lib_sourced) return rc;
     // entry 的首成员是其拥有的 rp_prog。库件不参与跨身份的事实或结果别名。
-    if (lib_outputs_ok((struct entry *)*out, &f) && lib_sampled_numeric_ok((struct entry *)*out, &f)) return 0;
-    rp_shader_lib_reject(*out);
+    struct entry *e = (struct entry *)*out;
+    const int retry_warm = e->warm && atomic_load_explicit(&g_libpack_fout_adapt, memory_order_relaxed);
+    const int outputs_ok = lib_outputs_ok(e, &f, !retry_warm);
+    if (outputs_ok && lib_sampled_numeric_ok(e, &f)) return 0;
+    if (!outputs_ok && retry_warm) lib_entry_retire(*out);
+    else rp_shader_lib_reject(*out);
     *out = NULL;
     rc = resolve_candidate(q, out, pc, stages, nst, group, &f);
-    if (!rc && (*out)->lib_sourced) { *out = NULL; return -1; }
+    if (!rc && (*out)->lib_sourced) {
+        e = (struct entry *)*out;
+        if (lib_outputs_ok(e, &f, 1) && lib_sampled_numeric_ok(e, &f)) return 0;
+        rp_shader_lib_reject(*out);
+        *out = NULL;
+        return -1;
+    }
     return rc;
 }
 
@@ -3311,9 +3350,7 @@ static _Atomic uint64_t g_n_lib_reject;
 int rp_shader_lib_reject(const struct rp_prog *p) {
     if (!p || !p->lib_sourced) return 0;
     libpack_mark_bad(p->identity, NULL);
-    pthread_mutex_lock(&g_progs_mu);
-    ((struct rp_prog *)p)->lib_bad = 1;
-    pthread_mutex_unlock(&g_progs_mu);
+    lib_entry_retire(p);
     uint64_t n = atomic_fetch_add(&g_n_lib_reject, 1) + 1;
     if (n <= 4 || !(n & 63)) { char b[160]; snprintf(b, sizeof b, "出库程序绑定核对拒收、退回现编（第 %llu 个，身份 %02x%02x%02x%02x…）", (unsigned long long)n,
         p->identity[0], p->identity[1], p->identity[2], p->identity[3]); nvn_plat_log(NVN_PLAT_LOG_INFO, "shader", b); }

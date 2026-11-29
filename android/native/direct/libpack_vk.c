@@ -949,6 +949,22 @@ static int lp_stage_ssbo_window(struct s2a_jv top, const struct s2a_libpack_gfx 
     return 0;
 }
 
+#include "libpack_fout.h"
+
+static void lp_adapt_fragment(const struct s2a_libpack_color_outputs *color, uint8_t **spv, size_t *size) {
+    struct s2a_frag_outputs base;
+    if (!color || !(color->uint_locations | color->sint_locations) ||
+        s2a_libpack_spv_frag_interface(*spv, *size, &base)) return;
+    uint32_t components = base.components & color->write_components;
+    uint8_t active = 0;
+    for (unsigned i = 0; components; i++, components >>= 4)
+        if (components & 15u) active |= 1u << i;
+    uint8_t u = color->uint_locations & active, s = color->sint_locations & active;
+    if ((active & color->unknown_locations) || (u & s) ||
+        ((base.uint_locations & active) == u && (base.sint_locations & active) == s)) return;
+    lp_adapt_fout(spv, size, &base, active, u, s);
+}
+
 // gs_topology：几何程序的输入图元（InputTopology 编号，见 lp_input_topology），几何段按它取 _vg<t>；不是几何程序给 -1。
 static int lp_stage_emit(struct s2a_libpack *lp, const uint8_t key[8], unsigned nvn, int compute, int gs_topology,
                          uint32_t shared_limit, const struct s2a_libpack_gfx *gfx,
@@ -992,6 +1008,7 @@ static int lp_stage_emit(struct s2a_libpack *lp, const uint8_t key[8], unsigned 
             { lp_fail(why, why_size, "%s %s gs_input_topology is not %d", khex, jname, gs_topology); goto done; }
         if (sn < 20 || (sn & 3) || *(const uint32_t *)spv != 0x07230203u)
             { lp_fail_reflect(why, why_size, "%s %s is not a SPIR-V module", khex, sname); goto done; }
+        if (nvn == 1 && gfx) lp_adapt_fragment(gfx->color_outputs, &spv, &sn);
         const int stage_no = lp_stage_no(st);
         {
             int window = lp_stage_ssbo_window(top, gfx, stage_no, spv, sn, contract, why, why_size);

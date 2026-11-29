@@ -8,6 +8,7 @@
 #undef nvn_plat_flag
 #undef main
 #include "rp_shader.h"
+#include "nvk_session.h"
 #include "rp_state.h"
 #include "rp_res.h"
 #include "rp_exec.h"
@@ -28,12 +29,14 @@
 
 static int compile_calls;
 static int test_outputs;
+static int test_fout_adapt;
 enum warm_mode { WARM_NONE, WARM_DONOR, WARM_REUSE, WARM_LATE, WARM_ALIGNED, WARM_DIFFERENT };
 static enum warm_mode warm_mode;
 static const char profile_hash[] = "sha256-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 static const char translator_closure[] = "libpack-c0-test";
 static char warm_cache[1024], warm_manifest[1024];
 int nvn_plat_flag(const char *name, int dflt) {
+    if (!strcmp(name, "nvk_libpack_fout_adapt") && test_fout_adapt) return 1;
     if (warm_mode && !strcmp(name, "nvk_lp_used_slots")) return warm_mode != WARM_DONOR;
     if (warm_mode && !strcmp(name, "nvk_resolve_check")) return 1;
     return backend_fixture_flag(name, dflt);
@@ -347,7 +350,8 @@ static void test_warm_depth(nvn_gpu_tex depth) {
 
 int main(int argc, char **argv) {
     const int clip_control = argc == 3 && !strcmp(argv[2], "--clip-control");
-    test_outputs = argc == 3 && (!strcmp(argv[2], "mrt-float") || !strcmp(argv[2], "mrt-uint"));
+    test_fout_adapt = argc == 3 && (!strcmp(argv[2], "mrt-adapt-low") || !strcmp(argv[2], "mrt-adapt-high"));
+    test_outputs = test_fout_adapt || (argc == 3 && (!strcmp(argv[2], "mrt-float") || !strcmp(argv[2], "mrt-uint")));
     if (argc != 2 && argc != 3) return 2;
     if (argc == 3 && !clip_control && !test_outputs) {
         if (!strcmp(argv[2], "warm-donor")) warm_mode = WARM_DONOR;
@@ -378,13 +382,16 @@ int main(int argc, char **argv) {
     if (!open_backend()) return 1;
     make_library(clip_control ? "clip-control" : "vsonly", vs_spv, vs_n, fs_spv, fs_n);
     rp_shader_reset(); rp_state_reset();
+    if (test_outputs && nvk_shader_open()) return 1;
     p_bind_program_id bind = {&guest_program, guest_program.serial, clip_control ? 1u : 0x1fu, 0};
     CHECK(rp_state_op(OP_BIND_PROGRAM, &bind, sizeof bind + 8), "OP_BIND_PROGRAM accepted");
     dpool_t tp = {0}, sp = {0}; tp.n = 7; sp.n = 9; p_set_pool t = {&tp}, sm = {&sp};
     CHECK(rp_state_op(OP_SET_TEX_POOL, &t, sizeof t) && rp_state_op(OP_SET_SAMP_POOL, &sm, sizeof sm), "descriptor pools accepted");
     if (test_outputs) {
         free(vs_spv); free(fs_spv);
-        return test_mrt(!strcmp(argv[2], "mrt-uint"));
+        int result = test_mrt(test_fout_adapt || !strcmp(argv[2], "mrt-uint"));
+        nvk_shader_stop();
+        return result;
     }
     nvn_gpu_tex ctex = make_tex(4, 4, NVN_FORMAT_RGBA8, NVN_GPU_TEX_RENDER); color_view = make_view(ctex);
     nvn_gpu_tex dtex = make_tex(4, 4, NVN_FORMAT_DEPTH32F, NVN_GPU_TEX_RENDER | NVN_GPU_TEX_SAMPLED); depth_view = make_view(dtex);
