@@ -78,6 +78,37 @@ void rp_pass_land_reads(nvn_gpu_cmd c, const rp_pass_read *reads, int n);
 int rp_pass_parked(void);   // 现在挂着几条待折清除（绘制路径的快路门：0 = 不必为读路径收集贴图）
 void rp_pass_end(nvn_gpu_cmd c);
 void rp_pass_flush(nvn_gpu_cmd c);    // 提交前 / 通道外操作前：落地待折清除并结束通道
+extern int rp_tex_clear_active;
+void rp_pass_prepare_tex_clear(nvn_gpu_cmd c, const tex_t *t, int can_park);
+// 每条通过原清除校验的指令只记一个终局：未入表、折叠或在某个边界兑现。
+// 清除可能跨统计窗等到终局，按终局所属窗口计数。
+enum rp_tex_fold_result {
+    RP_TF_HIT, RP_TF_DISABLED, RP_TF_SHAPE, RP_TF_STORAGE, RP_TF_VIEW_POLICY,
+    RP_TF_FORMAT_VALUE, RP_TF_VIEW_FAILED, RP_TF_PARK_ORDER, RP_TF_PARK_REF,
+    RP_TF_FALL_ALIAS, RP_TF_FALL_FULL, RP_TF_FALL_CLEAR, RP_TF_FALL_READ,
+    RP_TF_FALL_BUFFER, RP_TF_FALL_TRANSFER, RP_TF_FALL_BOUNDARY,
+    RP_TF_FALL_END, RP_TF_FALL_AREA, RP_TF_FALL_PASS, RP_TF_FALL_TARGET, RP_TF_N
+};
+struct rp_tex_fold_stats {
+    uint64_t counts[RP_TF_N];
+    uint64_t read_cuts, other_cuts;  // 清除兑现时确实结束了开着的回放通道，每次收遍只记一次。
+};
+void rp_tex_fold_stats_take(struct rp_tex_fold_stats *stats);
+void rp_tex_fold_count(enum rp_tex_fold_result result);
+enum rp_tex_fold_result rp_pass_park_tex_clear(nvn_gpu_cmd c, const tex_t *t, const view_t *v, nvn_gpu_view gpu,
+                                               const nvn_gpu_clear *value, int is_int);
+void rp_pass_land_tex_clear(nvn_gpu_cmd c, enum rp_tex_fold_result reason);
+void rp_pass_tex_clear_before_tex(nvn_gpu_cmd c, const tex_t *t);
+void rp_pass_tex_clear_before_buf(nvn_gpu_cmd c, uint64_t addr, uint64_t len);
+// 传输访问的客体字节范围或贴图身份。
+struct rp_tex_clear_access {
+    const tex_t *tex;
+    nvn_gpu_tex image;
+    uint64_t addr, len;
+};
+// 兑现相交的待清项，并返回传输是否必须在主段排在清除之后。
+int rp_pass_tex_clear_xfer(nvn_gpu_cmd c, const struct rp_tex_clear_access *access);
+void rp_pass_flush_copy(nvn_gpu_cmd c);
 void rp_pass_reset(void);
 int rp_pass_is_open(void);
 int rp_pass_draws(void);      // 当前通道已画的笔数（通道没开 = 0）
