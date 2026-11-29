@@ -6036,6 +6036,10 @@
   "en": "The library drive “{0}” is not connected. Plug it in and try again."
  },
  {
+  "source": "游戏库文件夹找不到了：{0}。接上它所在的盘或把文件夹放回原处，会自动恢复；也可以在设置里重新选择游戏库。",
+  "en": "The game library folder can't be found: {0}. Reconnect its drive or put the folder back, and it will come back on its own. You can also choose another library in Settings."
+ },
+ {
   "source": "游戏库未连接或标识不符，请重新选择游戏库。",
   "en": "The game library is not connected or its ID does not match. Choose the game library again."
  },
