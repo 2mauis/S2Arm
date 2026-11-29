@@ -139,6 +139,21 @@ int main(void) {
             g_dsnap.valid = 1; cs_buf->tensor = 0; cs_buf->builtin = "test"; dsnap_stale_dispatch(cs_buf);
             CHECK(g_dsnap.valid == 0, "⑩ builtin!=NULL 保守失效深度快照");
 
+            // ⑪ img_wr_prescan 不能破坏 has_img 位掩码导致 IMGA 着色器跳过 dsnap 失效；TEXP(rw) 应保守失效
+            NvShader *cs_imga = [NvShader new];
+            cs_imga->rf.b = calloc(1, sizeof *cs_imga->rf.b); REQUIRE(cs_imga->rf.b); cs_imga->rf.nb = 1;
+            cs_imga->rf.b[0] = (nvn_rbind){.kind = NVN_RB_IMGA, .reg = 0, .rw = 1};
+            img_wr_prescan(cs_imga, 5);
+            g_dsnap.valid = 1; S.img[5][0] = 32;
+            dsnap_stale_dispatch(cs_imga);
+            CHECK(g_dsnap.valid == 0, "⑪ 先调 img_wr_prescan 后，NVN_RB_IMGA 重叠写入仍失效深度快照");
+
+            NvShader *cs_texp = [NvShader new];
+            cs_texp->rf.b = calloc(1, sizeof *cs_texp->rf.b); REQUIRE(cs_texp->rf.b); cs_texp->rf.nb = 1;
+            cs_texp->rf.b[0] = (nvn_rbind){.kind = NVN_RB_TEXP, .reg = 0, .rw = 1};
+            g_dsnap.valid = 1;
+            dsnap_stale_dispatch(cs_texp);
+            CHECK(g_dsnap.valid == 0, "⑪ NVN_RB_TEXP(rw=1) 计算核保守失效深度快照");
             nvn_be_pool_del(dpool);
         }
         unlink(map); unlink(user);

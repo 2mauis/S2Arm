@@ -8620,7 +8620,7 @@ static void shmap_load_once(void) {
     NSMutableDictionary<NSNumber *, id> *advb;   // NVN advanced-blend variants (nvn_advblend.inc) by mode: @[library, its main0's constants] ready / @0 being made / NSNull failed (g_atfn_lock)
     int load_depth_zero;   // captured with the identity, also used by its layer variant
     uint8_t u_mask;   // S2Arm gap 2 A: the colour outputs fn_u returns as uint, bit n = color(n) (json u_mask; dmsh_build.py fs_uint turns only the integer-bit writers)
-    uint16_t tf_stride[4]; uint32_t cb_ext[16], cb_cext[16] /* cb_extent.tsv c<reg>:bytes — constant reads of a slot that also reads dynamically: zero-padding only, never cb_len */, sb_ro; nvn_refl rf; uint8_t t3d /* 0 not looked at, 1 no 3D texture slot, 2 has one (tex3d_prepare) */, fb_tex /* 0 not looked at, 1 no NVN_RB_TEX < NTEX, 2 has one (fb_prepare) */, has_img /* 0 not looked at, 1 no NVN_RB_IMG/IMGU, 2 has one (img_wr_prescan) */; id<MTLArgumentEncoder> ae; NSUInteger arg_len; int stage, range_ro, afr, layer_out; const char *builtin; uint64_t logged; char key[24]; id<MTLBuffer> c1buf; uint64_t c1_gpu; size_t c1off;
+    uint16_t tf_stride[4]; uint32_t cb_ext[16], cb_cext[16] /* cb_extent.tsv c<reg>:bytes — constant reads of a slot that also reads dynamically: zero-padding only, never cb_len */, sb_ro; nvn_refl rf; uint8_t t3d /* 0 not looked at, 1 no 3D texture slot, 2 has one (tex3d_prepare) */, fb_tex /* 0 not looked at, 1 no NVN_RB_TEX < NTEX, 2 has one (fb_prepare) */, has_img /* bit0 scanned, bit1 IMG/IMGU, bit2 IMGA, bit3 TEXP rw */; id<MTLArgumentEncoder> ae; NSUInteger arg_len; int stage, range_ro, afr, layer_out; const char *builtin; uint64_t logged; char key[24]; id<MTLBuffer> c1buf; uint64_t c1_gpu; size_t c1off;
     uint32_t geo_vertices, geo_invocations, geo_output, geo_stride, geo_index_stride;
     // NVN2 task / mesh shader (json msl_entry_kind object / mesh, at stage 3 / 4; nvn_geometry.inc mesh_tasks_draw): mesh_kind 1 object 2 mesh (0 = neither); its workgroup's threads,
     //   the payload's bytes (task), a task shader feeds it (mesh), the most vertices / primitives a mesh workgroup emits (Switch2 line's interface contract, item 6)
@@ -18280,35 +18280,46 @@ static void fb_prepare(NvProg *pr) {
     if (g_fbc.forcing) { g_fbt.on = 1; memcpy(g_fbt.fx, g_fbc.fx, sizeof g_fbt.fx); g_fbt.fbmask = g_fbc.fbmask; memcpy(g_fbt.lmap, g_fbc.lmap, 8); g_fbt.fn = g_fbc.fn; return; }   // 双画检查的第二遍：强制 ⑤
     if (g_fb_rebind) { args_dirty_all(); g_fb_rebind = 0; }   // the previous draw had a substituted binding: re-encode with the original bindings this time
     tex3d_prepare(pr);   // #674: 3D copies of the 2D textures this draw's shaders read through 3D slots
-    if (!pr || !pr->sh[1] || !R.rt.n || g_fz.active || g_defer_replaying) return;
+    if (!pr || !pr->sh[1] || (!R.rt.n && !R.rt.depth) || g_fz.active || g_defer_replaying) return;
     __unsafe_unretained NvShader *fs = pr->sh[1]; if (g_fb_off) return;   // the program holds it
-    if (!fs->fb_tex) { int any = 0; for (int i = 0; i < fs->rf.nb; i++) any |= fs->rf.b[i].kind == NVN_RB_TEX && fs->rf.b[i].reg < NTEX; fs->fb_tex = any ? 2 : 1; }
-    if (fs->fb_tex != 2) return;
+    if (!fs->fb_tex) {
+        uint8_t flags = 0;
+        for (int i = 0; i < fs->rf.nb; i++) {
+            const nvn_rbind *b = &fs->rf.b[i];
+            if (b->kind == NVN_RB_TEX && b->reg < NTEX) flags |= 2;
+            else if (b->kind == NVN_RB_TEXU) flags |= 4;
+        }
+        fs->fb_tex = flags ? flags : 1;
+    }
+    if (!(fs->fb_tex & (2 | 4))) return;
     // Fast single-lock pre-scan: take g_rmu ONCE per draw (instead of once per texture binding) and only compute alias_key_of when a bound texture actually shares a serial or (pool, off) with a current attachment.
     struct { int idx, tid; uint64_t ser; alias_key sampled; } hits[32]; int nhits = 0;
     const tex_t *datt = R.rt.depth; uint64_t dser = datt ? datt->serial : 0;
     uint64_t dp = datt ? (uint64_t)(uintptr_t)datt->pool : 0, dof = datt ? datt->off : 0;
-    rmu_lock();
-    for (int i = 0; i < fs->rf.nb && nhits < 32; i++) { const nvn_rbind *b = &fs->rf.b[i]; if (b->kind != NVN_RB_TEX || b->reg >= NTEX) continue;
-        int tid = (int)(tex_slot_h(S.tex[1], S.img[1], b->reg) & 0xfffff);
-        if (tid < 0 || tid >= g_ntreg || !g_treg[tid].ok) continue;
-        const tex_t *st = &g_treg[tid].t; uint64_t ser = st->serial; if (!ser) continue;
-        uint64_t sp = (uint64_t)(uintptr_t)st->pool, so = st->off;
-        int match = (dser && (dser == ser || (dp && dp == sp && dof == so)));
-        if (!match) {
-            for (int k = 0; k < R.rt.n && k < 8; k++) { const tex_t *att = R.rt.color[k]; if (!att) continue;
-                if (att->serial == ser || (sp && sp == (uint64_t)(uintptr_t)att->pool && so == att->off)) { match = 1; break; } }
+    if (fs->fb_tex & 2) {
+        rmu_lock();
+        for (int i = 0; i < fs->rf.nb && nhits < 32; i++) { const nvn_rbind *b = &fs->rf.b[i]; if (b->kind != NVN_RB_TEX || b->reg >= NTEX) continue;
+            int tid = (int)(tex_slot_h(S.tex[1], S.img[1], b->reg) & 0xfffff);
+            if (tid < 0 || tid >= g_ntreg || !g_treg[tid].ok) continue;
+            const tex_t *st = &g_treg[tid].t; uint64_t ser = st->serial; if (!ser) continue;
+            uint64_t sp = (uint64_t)(uintptr_t)st->pool, so = st->off;
+            int match = (dser && (dser == ser || (dp && dp == sp && dof == so)));
+            if (!match) {
+                for (int k = 0; k < R.rt.n && k < 8; k++) { const tex_t *att = R.rt.color[k]; if (!att) continue;
+                    if (att->serial == ser || (sp && sp == (uint64_t)(uintptr_t)att->pool && so == att->off)) { match = 1; break; } }
+            }
+            if (!match) continue;
+            hits[nhits].idx = i; hits[nhits].tid = tid; hits[nhits].ser = ser; alias_key_of(&hits[nhits].sampled, st); nhits++;
         }
-        if (!match) continue;
-        hits[nhits].idx = i; hits[nhits].tid = tid; hits[nhits].ser = ser; alias_key_of(&hits[nhits].sampled, st); nhits++;
+        rmu_unlock();
     }
-    rmu_unlock();
-    if (!nhits) return;
-    int listed = fb_want(fs->key);
+    int want_texu = datt && (fs->fb_tex & 4);
+    if (!nhits && !want_texu) return;
+    int listed = nhits ? fb_want(fs->key) : 0;
     id<MTLTexture> cbase[4] = {nil}, csnap[4] = {nil}; NSUInteger ckey[4][4]; int ncopy = 0, settled = 0;   // ④ copies of this draw by real subresource (base, levels, slices); clears landed
     // Bindless textures in a uniform buffer are absent from the slot table.
     // Resolve the same IDs encode_args will bind, and isolate the pass depth.
-    if (datt) for (int i = 0; i < fs->rf.nb && g_fb_n < 4; i++) {
+    if (want_texu) for (int i = 0; i < fs->rf.nb && g_fb_n < 4; i++) {
         const nvn_rbind *b = &fs->rf.b[i]; if (b->kind != NVN_RB_TEXU) continue;
         int n = b->n ? b->n : 1;
         for (int k = 0; k < n && g_fb_n < 4; k++) {
@@ -18600,7 +18611,7 @@ static void ixc_prefetch(void) {
     const uint8_t *q; op_hdr h; const void *a;
     uint64_t ulo[256], uhi[256]; int nu = 0; int ubd = ubd_on();
     for (int guard = 0; guard < 16384 && fz_next(&cur, &q, &h, &a); guard++) {
-        if (h.op == OP_DISPATCH || h.op == OP_COPY_B2B || h.op == OP_CLEAR_BUF || h.op == OP_COPY_T2B || h.op == OP_WAIT_SYNC || h.op == OP_FENCE_SYNC) break;
+        if (h.op == OP_DISPATCH || h.op == OP_COPY_B2B || h.op == OP_CLEAR_BUF || h.op == OP_COPY_T2B || h.op == OP_BARRIER || h.op == OP_WAIT_SYNC || h.op == OP_FENCE_SYNC) break;
         if (h.op == OP_SET_RT) {
             p_set_rt rb; const p_set_rt *r = set_rt_rec(a, h.size, &rb);
             if (!r || !rt_same(&R.rt, r)) break;
@@ -20322,10 +20333,22 @@ static id<MTL4ComputeCommandEncoder> dispatch_enc(const disp_rng *rg) {
 // A dispatch's own image slots holding textures made without shader writes (see img_wr_note), or read in another class than their texture's with no format-view usage (img_fit):
 //   queued so they are upgraded before its encoder opens. Draws get both upgrades when their pass opens; a dispatch has no such point after its slots resolve, and img_fit left the
 //   format-view case for the next draw pass: the dispatch wrote into the dummy image, and a kernel run once (a precomputed table) lost its output for good (#768)
+static inline uint8_t shader_img_flags(NvShader *sh) {
+    if (!sh) return 0;
+    if (!sh->has_img) {
+        uint8_t fl = 1;
+        for (int i = 0; i < sh->rf.nb; i++) {
+            const nvn_rbind *b = &sh->rf.b[i];
+            if (b->kind == NVN_RB_IMGU || (b->kind == NVN_RB_IMG && b->reg < 32)) fl |= 2;
+            else if (b->kind == NVN_RB_IMGA) fl |= 4;
+            else if (b->kind == NVN_RB_TEXP && b->rw) fl |= 8;
+        }
+        sh->has_img = fl;
+    }
+    return sh->has_img;
+}
 static void img_wr_prescan(NvShader *sh, int nvn_stage) {
-    if (!sh) return;
-    if (!sh->has_img) { int any = 0; for (int i = 0; i < sh->rf.nb; i++) { int k = sh->rf.b[i].kind; any |= k == NVN_RB_IMGU || (k == NVN_RB_IMG && sh->rf.b[i].reg < 32); } sh->has_img = any ? 2 : 1; }
-    if (sh->has_img != 2) return;
+    if (!(shader_img_flags(sh) & 2u)) return;
     rmu_lock();
     for (int i = 0; i < sh->rf.nb; i++) { const nvn_rbind *b = &sh->rf.b[i];
         if (b->kind != NVN_RB_IMGU && (b->kind != NVN_RB_IMG || b->reg >= 32)) continue;
@@ -20344,8 +20367,9 @@ static void img_wr_prescan(NvShader *sh, int nvn_stage) {
 static void dsnap_stale_dispatch(NvShader *cs) {
     if (!g_dsnap.valid) return;
     if (!cs || cs->tensor == 1 || cs->builtin) { dsnap_stale(); return; }
-    if (!cs->has_img) { int any = 0; for (int i = 0; i < cs->rf.nb; i++) { int k = cs->rf.b[i].kind; any |= k == NVN_RB_IMGU || k == NVN_RB_IMGA || (k == NVN_RB_IMG && cs->rf.b[i].reg < 32); } cs->has_img = any ? 2 : 1; }
-    if (cs->has_img != 2) return;
+    uint8_t fl = shader_img_flags(cs);
+    if (fl & 8u) { dsnap_stale(); return; }
+    if (!(fl & (2u | 4u))) return;
     int tids[64]; int nt = 0;
     for (int i = 0; i < cs->rf.nb; i++) {
         const nvn_rbind *b = &cs->rf.b[i];

@@ -533,8 +533,8 @@ int main(void) {
             NSString *mOpt16 = mtk_opt_mesh_src(mSrc16, &dev16, &bstore16);
             VERIFY(dev16 == 1 && bstore16 == 1 && mOpt16 &&
                    [mOpt16 containsString:@"device uint* dm_scratch [[buffer(28)]]"] &&
-                   [mOpt16 containsString:@"reinterpret_cast<device uchar*>"],
-                   "⑯ mtk_opt_mesh_src 迁移阶段内存至设备暂存并改写字节写（dev=%d bstore=%d）", dev16, bstore16);
+                   [mOpt16 containsString:@"if (uint(_1) < 8192u) reinterpret_cast<device uchar*>"],
+                   "⑯ mtk_opt_mesh_src 迁移阶段内存至设备暂存并保留越界保护直接字节写（dev=%d bstore=%d）", dev16, bstore16);
             REQUIRE(mOpt16);
 
             NSString *mPack16 = nil, *fPack16 = nil, *layout16 = nil;
@@ -600,6 +600,31 @@ int main(void) {
             uint32_t busySlots16 = 0;
             if (shdr) for (uint32_t s = 0; s < g_mtk_scratch_slots; s++) if (shdr[MTK_SCRATCH_FLAGS + s]) busySlots16++;
             VERIFY(shdr && forced16 == 0 && busySlots16 == 0, "⑯ 设备暂存槽全数正常归还且无强制占用（forced=%u busy=%u）", forced16, busySlots16);
+            // ⑯b 越界字节写保护验证：构造调用 _16(8192, 0xAB, s_mem) 的优化源码并上 GPU 实跑，确认不踩邻接字也不引发故障
+            NSString *mOobIn = [mSrc16 stringByReplacingOccurrencesOfString:@"_16(o5, v5, s_mem);" withString:@"_16(o5, v5, s_mem); _16(8192, 0xAB, s_mem); _16(-1, 0xCD, s_mem);"];
+            int devOob = 0, bsOob = 0;
+            NSString *mOobOpt = mtk_opt_mesh_src(mOobIn, &devOob, &bsOob);
+            NSError *eOob = nil;
+            id<MTLLibrary> mLibOob = mOobOpt ? [g_dev newLibraryWithSource:mOobOpt options:dm_msl_opts() error:&eOob] : nil;
+            MTLMeshRenderPipelineDescriptor *dOob = mLibOob ? mtk_desc(&pk16, nil, m16, f16, nil, 0, nil) : nil;
+            if (dOob) { dOob.meshFunction = lib_entry(mLibOob, @"main0"); dOob.fragmentFunction = lib_entry(fLibOrig, @"main0"); }
+            id<MTLRenderPipelineState> psOob = dOob ? [g_dev newRenderPipelineStateWithMeshDescriptor:dOob options:MTLPipelineOptionNone reflection:nil error:&eOob] : nil;
+            REQUIRE(psOob);
+            os_unfair_lock_lock(&g_pso_mtk_lock); mtk_put_locked(&mk16, psOob); os_unfair_lock_unlock(&g_pso_mtk_lock);
+            frame_begin(); S.prog = &gp16; mesh_draw(&dw16, &w16);
+            int colsOob = frame_columns();
+            VERIFY(devOob == 1 && bsOob == 1 && colsOob == colsOrig && !mtl_last_commit_error(),
+                   "⑯b 越界字节写保护真跑等价且无 GPU 故障（cols=%#x）", colsOob);
+
+            // ⑯c mtk_pack_pair_src 拒绝多分支/不一致 v.aN 赋值或局部分量写
+            NSString *mDupDiff = [mSrc16 stringByReplacingOccurrencesOfString:@"dm_out.set_vertex(n, v);"
+                                                                    withString:@"if (dm_lid == 99u) { v.a0 = float4(0.9, 0.9, 0.9, 1.0); }\n        dm_out.set_vertex(n, v);"];
+            NSString *mOutC = nil, *fOutC = nil, *layC = nil; unsigned oC = 0, nC = 0;
+            int packDiff = mtk_pack_pair_src(mDupDiff, fSrc16, &mOutC, &fOutC, &layC, &oC, &nC);
+            NSString *mPart = [mSrc16 stringByReplacingOccurrencesOfString:@"dm_out.set_vertex(n, v);"
+                                                                 withString:@"v.a0.x = 0.5;\n        dm_out.set_vertex(n, v);"];
+            int packPart = mtk_pack_pair_src(mPart, fSrc16, &mOutC, &fOutC, &layC, &oC, &nC);
+            VERIFY(!packDiff && !packPart, "⑯c 变分打包拒绝不一致或局部分量写（dupDiff=%d partial=%d）", packDiff, packPart);
         }
         // ⑰ 间接任务/网格绘制开着渲染遍，且绑定阶段因短 UBO GPU 写触发 cbuf_pad_alloc(gpu_src=1) -> blit() -> rp_end()：
         //   必须在 g_enc != en 重试检查前绑定任务/网格参数（否则往已被关掉的渲染编码器发 RO_R_MESH_IND 崩在 dm-encode），
