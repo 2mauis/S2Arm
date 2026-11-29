@@ -10507,7 +10507,7 @@ static id<MTLTexture> tex_fit(int tid, id<MTLTexture> t, MTLTextureType want, in
     if (!ns && (want == MTLTextureTypeCube || want == MTLTextureTypeCubeArray) && (have == MTLTextureType2D || (have == MTLTextureType2DArray && t.arrayLength < 6))) {
         { static int once; if (!once++) MLOG("shader declares a cube, texture is 2D (texture ID %d): bound as the zero cube, as Ryujinx binds no texture there", tid); }
         id<MTLTexture> z = dummy_tex((int)want, dpf); *rid = g_dummy_tex_rid[want & 15][dpf & 3]; return z; }   // of the declared class (a uint cube sampler got a float zero cube, PR #490)
-    // #674: a 2D / 2D array texture read as 3D has no view; tex3d_prepare copied it into a 3D texture before this draw (nvn_tex3d_bridge.h). Not copied (another stage's slot, a format
+    // #674: a 2D / 2D array texture read as 3D has no view; tex3d_prepare copied it into a 3D texture before this draw (nvn_tex3d_bridge.h). Not copied (a format
     //   a 3D texture cannot take): nil, the caller's zero texture and report as before
     if (!ns && want == MTLTextureType3D && tid >= 0 && tid < g_ntreg) { treg_t *r3 = &g_treg[tid];
         if (r3->alt && r3->alt_copy && r3->alt_made && r3->alt_of == (__bridge void *)t) { *rid = r3->alt_rid; return (__bridge id<MTLTexture>)r3->alt; }
@@ -18148,8 +18148,9 @@ static id<MTLTexture> dsnap_storage(MTLPixelFormat pf, NSUInteger bw, NSUInteger
     g_dsnap_slot[lru].t = n; g_dsnap_slot[lru].used = ++g_dsnap_tick; return n;
 }
 // #674: the fragment shader's 3D texture slots that hold a 2D / 2D array texture get a 3D copy of it (nvn_tex3d_bridge.h), made here, before the draw binds: a blit cannot start inside the
-//   open pass, and tex_fit runs while the draw is being encoded. The copy is the ID's alt (treg_t), dropped with its views. Fragment stage only: every case seen is a lighting shader's slot;
-//   another stage's slot keeps the zero texture and the report. A copy is refreshed once a frame where no pass is open, so content the game changes later is at most a frame behind
+//   open pass, and tex_fit runs while the draw is being encoded. The copy is the ID's alt (treg_t), dropped with its views. Every graphics stage: first seen in lighting shaders' fragment
+//   slots; one game's vertex shader (6d820d025855ac1f, a battle-screen draw) declares slots 8 / 9 3D and binds an 8x8 RGBA8 2D texture there, which read 0 while only the fragment
+//   stage was bridged. A copy is refreshed once a frame where no pass is open, so content the game changes later is at most a frame behind
 static uint64_t g_t3b_made, g_t3b_copies;
 static int t3b_pf_plain(MTLPixelFormat pf) {
     switch (pf) { case MTLPixelFormatR8Unorm: case MTLPixelFormatR16Unorm: case MTLPixelFormatR16Float: case MTLPixelFormatRG8Unorm: case MTLPixelFormatR32Float: case MTLPixelFormatRG16Unorm:
@@ -18158,12 +18159,14 @@ static int t3b_pf_plain(MTLPixelFormat pf) {
         case MTLPixelFormatRGBA32Float: return 1; default: return 0; }
 }
 static void tex3d_prepare(NvProg *pr) {
-    NvShader *fs = pr ? pr->sh[1] : nil; if (!fs || g_fz.active || g_defer_replaying) return;
-    if (!fs->t3d) { int any = 0; for (int i = 0; i < fs->rf.nb; i++) any |= fs->rf.b[i].kind == NVN_RB_TEX && fs->rf.b[i].dtt == (uint8_t)MTLTextureType3D; fs->t3d = any ? 2 : 1; }
-    if (fs->t3d != 2) return;
+    if (!pr || g_fz.active || g_defer_replaying) return;
     uint64_t frame = atomic_load(&g_cur_frame); id<MTLTexture> src[8], dst[8]; int n = 0;
+    for (int st = 0; st < 5; st++) {   // 图形各阶段（0 顶点 / 1 片元 / 2 几何 / 3–4 曲面），下标同 NVN 阶段、S.tex[st]
+    NvShader *fs = pr->sh[st]; if (!fs) continue;
+    if (!fs->t3d) { int any = 0; for (int i = 0; i < fs->rf.nb; i++) any |= fs->rf.b[i].kind == NVN_RB_TEX && fs->rf.b[i].dtt == (uint8_t)MTLTextureType3D; fs->t3d = any ? 2 : 1; }
+    if (fs->t3d != 2) continue;
     for (int i = 0; i < fs->rf.nb && n < 8; i++) { const nvn_rbind *b = &fs->rf.b[i]; if (b->kind != NVN_RB_TEX || b->dtt != (uint8_t)MTLTextureType3D) continue;
-        int tid = (int)(tex_slot_h(S.tex[1], S.img[1], b->reg) & 0xfffff); id<MTLTexture> t = nil, have = nil; uint64_t made = 0;
+        int tid = (int)(tex_slot_h(S.tex[st], S.img[st], b->reg) & 0xfffff); id<MTLTexture> t = nil, have = nil; uint64_t made = 0;
         // g_rmu 是 os_unfair_lock：原先这里用 pthread_mutex_lock / unlock，签名不符直接返回错误、根本没上锁，游戏线程登记贴图让 g_treg 扩容（realloc）时
         //   这里读到已还给系统的旧表，提交线程缺页闪退（D-BHBZ / D-SCMX：两款 Switch 2 游戏、两台设备同址，draw 里内联的这一段）
         os_unfair_lock_lock(&g_rmu);
@@ -18185,6 +18188,7 @@ static void tex3d_prepare(NvProg *pr) {
         os_unfair_lock_unlock(&g_rmu);
         if (!keep) { defer_obj_release(have); continue; }   // the ID was registered again meanwhile: the next draw looks again
         src[n] = t; dst[n] = have; n++; }
+    }
     if (!n) return;
     { int pend = g_nlc || R.clear_d || R.clear_s; for (int c = 0; c < 8; c++) pend |= R.clear_c[c]; if (pend) { lc_land(); rp_flush(); memset(g_fb_dirty, 0, sizeof g_fb_dirty); } }   // a clear still waiting has not reached the source (as fb_prepare's copies)
     if (g_enc) rp_end();
@@ -18264,7 +18268,7 @@ static void fb_prepare(NvProg *pr) {
     if (!g_enc) memset(g_fb_dirty, 0, sizeof g_fb_dirty);   // no pass open: the last one ended and its writes are in memory (g_fb_dirty is only reset when a pass opens; a stale 1 sent the first self-sampling draw of the next pass to ④)
     if (g_fbc.forcing) { g_fbt.on = 1; memcpy(g_fbt.fx, g_fbc.fx, sizeof g_fbt.fx); g_fbt.fbmask = g_fbc.fbmask; memcpy(g_fbt.lmap, g_fbc.lmap, 8); g_fbt.fn = g_fbc.fn; return; }   // 双画检查的第二遍：强制 ⑤
     if (g_fb_rebind) { args_dirty_all(); g_fb_rebind = 0; }   // the previous draw had a substituted binding: re-encode with the original bindings this time
-    tex3d_prepare(pr);   // #674: 3D copies of the 2D textures this draw's fragment shader reads through 3D slots
+    tex3d_prepare(pr);   // #674: 3D copies of the 2D textures this draw's shaders read through 3D slots
     if (!pr || !pr->sh[1] || !R.rt.n || g_fz.active || g_defer_replaying) return;
     __unsafe_unretained NvShader *fs = pr->sh[1]; if (g_fb_off) return;   // the program holds it
     if (!fs->fb_tex) { int any = 0; for (int i = 0; i < fs->rf.nb; i++) any |= fs->rf.b[i].kind == NVN_RB_TEX && fs->rf.b[i].reg < NTEX; fs->fb_tex = any ? 2 : 1; }
