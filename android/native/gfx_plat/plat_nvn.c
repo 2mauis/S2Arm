@@ -66,6 +66,10 @@ int nvn_plat_flag(const char *name, int dflt) { (void)name; return dflt; }   // 
 // 在命令之间让它停到事务结束（android/native/runtime/fault/thread_android.inc）。诊断目标不链运行时：弱符号。
 extern void s2a_android_guest_host_safepoint(void) __attribute__((weak));
 void nvn_plat_safepoint(void) { if (s2a_android_guest_host_safepoint) s2a_android_guest_host_safepoint(); }
+extern void s2a_android_guest_host_safepoint_quiesce(void (*)(void)) __attribute__((weak));
+void nvn_plat_safepoint_quiesce(void (*quiesce)(void)) {
+    if (s2a_android_guest_host_safepoint_quiesce) s2a_android_guest_host_safepoint_quiesce(quiesce); else nvn_plat_safepoint();
+}
 
 const char *nvn_plat_dir(int which) {
     if (which == NVN_PLAT_DIR_CACHE) return nvk_session_cache_dir();

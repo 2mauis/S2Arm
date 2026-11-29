@@ -29,6 +29,9 @@ const char *nvn_plat_dir(int which);
 // 一次提交的回放可以连续跑几秒（现场编着色器、建管线），平台若有「要所有游戏线程停下」的事务（安卓运行时改内存映射），
 // 在这里让本线程停到事务结束；没有这类事务的平台实现成空函数。没有事务时必须便宜（一次原子读的量级）。
 void nvn_plat_safepoint(void);
+// 同上，另带「停驻前收尾」：真要停驻时平台先调 quiesce（回放把交给录制线程、还在读游戏内存的拷贝收回），再停驻。
+//   没有事务时不调 quiesce。可选：回放核心按弱符号调，平台没实现时退回 nvn_plat_safepoint。
+void nvn_plat_safepoint_quiesce(void (*quiesce)(void));
 
 #ifdef __cplusplus
 }
