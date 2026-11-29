@@ -28,22 +28,12 @@ struct gpu_write { uint64_t off, len, id; uint8_t mi, landing; uint64_t sub, cop
 // path：这份镜像走哪条核对路（建镜像时定，之后不变）：MP_LOG = 脏页追加日志（缺省，开关 nvk_buf_dirtylog=0 可关）；MP_PLAIN = 逐页（日志不可用时的退回路径）。
 // 脏页追加日志（#1501 A②）：stale 每页一位 =「这份镜像里这页是旧的」，stale_sum 每位汇总 stale 的一个字（一位管 64 页，一个字管 4096 页）；
 // log_cur / log_id：这份镜像在池的追加日志里读到哪（nvn_dirty_log_*）。两份镜像各有一套，互不影响。
-enum { MP_PLAIN = 0, MP_LOG = 2, EXACT_RANGES = 64 };
-enum { EXACT_INITIAL = 128, EXACT_MAX = 4096, EXACT_BLOCK = 64 * 1024 };
+enum { MP_PLAIN = 0, MP_LOG = 2 };
 // 本次提交读过的页：按起点排好、互不相交也不相邻的页区间 [lo, hi]（含）。精确记录，不取包络（见 mirror_note_read）。
 struct read_set { uint64_t sub; uint32_t n, cap; uint8_t all; struct { uint64_t lo, hi; } *r; };
-struct byte_range { uint64_t lo, hi; };        // 镜像内半开区间 [lo, hi)
-struct mirror_exact {
-    uint64_t sub;
-    uint64_t *coarse;
-    size_t coarse_words;
-    unsigned n, capacity;
-    int incomplete;
-    struct byte_range ranges[];
-};
 struct mirror { nvn_gpu_buf buf; uint64_t *synced, *sub, *checked; uint64_t seen_map; uint8_t seen_ok, path; uint64_t use_sub, use_fence, prev_fence;
                 uint64_t *stale, *stale_sum; uint64_t log_cur, log_id, alias_sub;
-                struct read_set reads; struct mirror_exact *exact; };
+                struct read_set reads; };
 // 每个池最多两份镜像。平时只有第 0 份；游戏的 Finish 被放行、不等上一帧做完时（rp_exec.c nvn_be_finish_publish），每帧换一份用：
 // 上一帧的活显卡还在做，读的是另一份。两份各记各的页代号，换回来时自己把这两帧里变过的页补上。
 // landing：正在锁外把 GPU 写回的内容拷进游戏内存（拷贝是 13 MB/帧量级，压在全局锁里会把提交线程挡住 11–21 毫秒/帧）。
@@ -66,9 +56,6 @@ static uint64_t g_sync_bytes, g_sync_runs;
 static nvn_gpu_buf g_null_storage;
 static int g_gw_live;   // 所有池的未落地登记数（含正在落地的项）
 static int g_untracked_shadows;   // 不受写跟踪的池里有镜像的个数（原子读写）：为 0（受跟踪的游戏全程如此）时 rp_write_note 不多走一步
-static int g_exact_on, g_exact_unknown;   // g_bmu 下，整次提交锁定，拆段不清零
-static int g_exact_guard = -1;   // 精确保护按会话锁定，默认关
-static uint64_t g_exact_mapping, g_exact_pool;
 static int g_gw_merge_on = -1; static unsigned g_gw_merge_k;   // 开关 nvk_land_merge 的缓存与读取计数（见 rp_buf_gpu_write_note2）
 static int g_land_noresync = -1;   // g_bmu 内按会话锁定
 static int land_noresync_on(void) {
@@ -93,11 +80,6 @@ int rp_test_gw_get(uint64_t pool_key, int i, uint64_t *off, uint64_t *len) {   /
 #endif
 
 int rp_pool_find(uint64_t addr, uint64_t len, const uint8_t **mem, uint64_t *size);   // rp_entry.c
-// 只链接镜像的后端夹具可能没有回放通道或池表。缺少任一证明时保留原同步顺序。
-// 弱链接[replay]：rp_pass_is_open
-int rp_pass_is_open(void) __attribute__((weak));
-// 弱链接[replay]：rp_pool_mirror_epoch
-uint64_t rp_pool_mirror_epoch(const uint8_t *mem, uint64_t size) __attribute__((weak));
 
 // ---------- 回放窗口：别的线程销毁池时，回放手里的镜像缓冲不能当场放 ----------
 // 一次提交的回放（rp_exec.c nvn_be_sub_begin → nvn_be_sub_commit）里，回放线程从 rp_buf_resolve 取到镜像缓冲句柄，到后端 cmd_ref 登记它之间没有任何锁护着；
@@ -118,8 +100,7 @@ static int limbo_push(nvn_gpu_buf b) {   // 调用方持 g_bmu；0 = 记不下�
 }
 static void mirror_free(struct mirror *m, int defer) {
     if (m->buf && !(defer && limbo_push(m->buf))) nvn_gpu_buf_release(m->buf, NULL, NULL);
-    if (m->exact) free(m->exact->coarse);
-    free(m->synced); free(m->sub); free(m->checked); free(m->stale); free(m->stale_sum); free(m->exact); free(m->reads.r); memset(m, 0, sizeof *m);
+    free(m->synced); free(m->sub); free(m->checked); free(m->stale); free(m->stale_sum); free(m->reads.r); memset(m, 0, sizeof *m);
 }
 static void shadow_free(struct shadow *s, int defer) { if (s->ngw) __atomic_sub_fetch(&g_gw_live, s->ngw, __ATOMIC_RELEASE); if (s->untracked) __atomic_sub_fetch(&g_untracked_shadows, 1, __ATOMIC_RELEASE);
                                                        mirror_free(&s->m[0], defer); mirror_free(&s->m[1], defer); free(s->gw); free(s); }
@@ -315,108 +296,6 @@ static int gw_covers_page(const struct shadow *s, int mi, uint64_t k, size_t ps,
     *bytes = end - a;
     return gw_covers(s, mi, a - base, end - base);
 }
-// 有序并集的尾端随起点严格递增。插入时并相邻段，查交时跳过相邻段。
-static unsigned exact_first_range(const struct mirror_exact *x, uint64_t lo, int adjacent) {
-    unsigned first = 0, end = x->n;
-    while (first < end) {
-        const unsigned mid = first + (end - first) / 2;
-        const uint64_t hi = x->ranges[mid].hi;
-        if (hi < lo || (hi == lo && !adjacent)) first = mid + 1;
-        else end = mid;
-    }
-    return first;
-}
-
-// 只把溢出的区间按 64 KiB 块记到池大小限定的位图。位图分配失败时放弃本提交的前移证明。
-static void exact_spill(struct mirror_exact *x, uint64_t size, uint64_t lo, uint64_t hi) {
-    if (!x->coarse) {
-        const uint64_t words = (size - 1) / EXACT_BLOCK / 64 + 1;
-        if (words <= SIZE_MAX / sizeof *x->coarse)
-            x->coarse = calloc((size_t)words, sizeof *x->coarse);
-        if (!x->coarse) { x->incomplete = 1; return; }
-        x->coarse_words = (size_t)words;
-    }
-    const uint64_t first = lo / EXACT_BLOCK, last = (hi - 1) / EXACT_BLOCK;
-    for (uint64_t i = first / 64; i <= last / 64; i++) {
-        const uint64_t low = i == first / 64 ? UINT64_MAX << (first % 64) : UINT64_MAX;
-        const uint64_t high = i == last / 64 ? UINT64_MAX >> (63 - last % 64) : UINT64_MAX;
-        x->coarse[i] |= low & high;
-    }
-}
-
-static int exact_coarse_hit(const struct mirror_exact *x, uint64_t lo, uint64_t hi) {
-    if (!x->coarse) return 0;
-    const uint64_t first = lo / EXACT_BLOCK, last = (hi - 1) / EXACT_BLOCK;
-    for (uint64_t i = first / 64; i <= last / 64; i++) {
-        const uint64_t low = i == first / 64 ? UINT64_MAX << (first % 64) : UINT64_MAX;
-        const uint64_t high = i == last / 64 ? UINT64_MAX >> (63 - last % 64) : UINT64_MAX;
-        if (x->coarse[i] & low & high) return 1;
-    }
-    return 0;
-}
-
-static void exact_touch(struct mirror *m, uint64_t size, uint64_t lo, uint64_t hi) {
-    struct mirror_exact *x = m->exact;
-    if (x->incomplete || lo >= hi) return;
-    const unsigned first = exact_first_range(x, lo, 1);
-    unsigned next = first;
-    while (next < x->n && x->ranges[next].lo <= hi) {
-        const struct byte_range r = x->ranges[next++];
-        if (r.lo <= lo && hi <= r.hi) return;
-        if (r.lo < lo) lo = r.lo;
-        if (r.hi > hi) hi = r.hi;
-    }
-    if (next == first && x->n == x->capacity) {
-        if (x->capacity == EXACT_MAX) { exact_spill(x, size, lo, hi); return; }
-        const unsigned cap = x->capacity * 2;
-        struct mirror_exact *grown = realloc(x, sizeof *x + cap * sizeof *x->ranges);
-        if (!grown) { x->incomplete = 1; return; }
-        m->exact = x = grown;
-        x->capacity = cap;
-    }
-    if (next != first + 1 && next < x->n)
-        memmove(&x->ranges[first + 1], &x->ranges[next], (x->n - next) * sizeof *x->ranges);
-    x->ranges[first] = (struct byte_range){lo, hi};
-    x->n = x->n - (next - first) + 1;
-}
-
-// 读、GPU 写和实际上传共用一张表。在客体提交边界清空，提交内拆段保留。
-static inline void mirror_touch(struct mirror *m, uint64_t size, uint64_t lo, uint64_t hi) {
-    if (!g_exact_on || g_exact_unknown) return;
-    if (g_exact_guard && hi > size) { g_exact_unknown = 1; return; }
-    const uint64_t sub = rp_sub_serial();
-    if (!m->exact) {
-        const unsigned cap = g_exact_guard ? EXACT_INITIAL : EXACT_RANGES;
-        m->exact = calloc(1, sizeof *m->exact + cap * sizeof *m->exact->ranges);
-        if (!m->exact) { g_exact_unknown = 1; return; }
-        m->exact->capacity = cap;
-    }
-    struct mirror_exact *x = m->exact;
-    if (x->sub != sub) {
-        x->sub = sub;
-        x->n = 0;
-        x->incomplete = 0;
-        if (x->coarse) memset(x->coarse, 0, x->coarse_words * sizeof *x->coarse);
-    }
-    if (g_exact_guard) { exact_touch(m, size, lo, hi); return; }
-    if (x->n > EXACT_RANGES) return;
-    for (unsigned i = 0; i < x->n;) {
-        const struct byte_range r = x->ranges[i];
-        if (r.lo <= lo && hi <= r.hi) return;
-        if (r.hi < lo || hi < r.lo) { i++; continue; }
-        if (r.lo < lo) lo = r.lo;
-        if (r.hi > hi) hi = r.hi;
-        x->ranges[i] = x->ranges[--x->n];
-    }
-    if (x->n == EXACT_RANGES) { x->n++; return; }
-    x->ranges[x->n++] = (struct byte_range){lo, hi};
-}
-
-static void mirror_unknown_address(void) {
-    pthread_mutex_lock(&g_bmu);
-    g_exact_unknown = 1;
-    pthread_mutex_unlock(&g_bmu);
-}
 
 // 把游戏内存的 [a, b)（池内偏移）传进镜像，绕开 GPU 写过、还没回写落地的那些段：
 // 那些字节镜像里的才是新的，游戏内存里是旧的（同步按页，一页里别的字节脏了不能连它一起盖回去）。
@@ -431,7 +310,6 @@ static void sync_write(nvn_gpu_cmd xc, uint8_t *direct, struct shadow *s, struct
         const uint64_t begin = a;
         if (direct) memcpy(direct + a, s->mem + a, (size_t)(stop - a));
         else nvn_gpu_buf_write(xc, m->buf, a, s->mem + a, stop - a);
-        mirror_touch(m, s->size, a, stop);
         a = stop;
         if (direct && nvn_vk_cold_mirror_host_write) nvn_vk_cold_mirror_host_write(m->buf, begin, stop - begin);
     }
@@ -450,7 +328,7 @@ uint64_t rp_buf_gpu_write_note_prefix(uint64_t addr, uint64_t len, uint64_t copy
     if (merged) *merged = 0;
     if (!copy_len || copy_len > len) return 0;
     addr = buf_address(addr, len);
-    if (!rp_pool_find(addr, len, &mem, &size)) { mirror_unknown_address(); return 0; }
+    if (!rp_pool_find(addr, len, &mem, &size)) return 0;
     if (g_gw_merge_on < 0 || !(++g_gw_merge_k & 255)) g_gw_merge_on = nvn_plat_flag("nvk_land_merge", 1) != 0;   // 开关：每 256 次登记重读一次
     const int merge_on = g_gw_merge_on;
     pthread_mutex_lock(&g_bmu);
@@ -482,7 +360,6 @@ uint64_t rp_buf_gpu_write_note_prefix(uint64_t addr, uint64_t len, uint64_t copy
             if (hit >= 0) {
                 struct gpu_write *g = &s->gw[hit];
                 g->off = lo; g->len = hi - lo; g->copy_len = copy_hi - lo;
-                mirror_touch(&s->m[mi], s->size, off, off + len);
                 const uint64_t grow = g->len > old_sum ? g->len - old_sum : 0;   // 这一段真正新增的字节；其余是和已登记的重叠（本来要多拷一遍的）
                 rp_perf_add(RP_PERF_GW_MERGED_N, 1);
                 rp_perf_add(RP_PERF_GW_MERGED_KB, (len > grow ? len - grow : 0) / 1024);
@@ -494,10 +371,8 @@ uint64_t rp_buf_gpu_write_note_prefix(uint64_t addr, uint64_t len, uint64_t copy
         if (s->ngw == s->cgw) { int nc = s->cgw ? s->cgw * 2 : 8; struct gpu_write *n = realloc(s->gw, (size_t)nc * sizeof *n); if (n) { s->gw = n; s->cgw = nc; } }
         if (s->ngw < s->cgw) { int mi = 0; mirror_pick(s, off, len, &mi);   // 和取这段缓冲时（rp_buf_resolve）挑的是同一份
             id = ++next_id; s->gw[s->ngw++] = (struct gpu_write){.off = off, .len = len, .copy_len = copy_len, .id = id, .mi = (uint8_t)mi, .landing = 0, .sub = sub}; *pool_key = (uint64_t)(uintptr_t)mem;
-            mirror_touch(&s->m[mi], s->size, off, off + len);
             __atomic_add_fetch(&g_gw_live, 1, __ATOMIC_RELEASE); }
     }
-    if (!id) g_exact_unknown = 1;
     pthread_mutex_unlock(&g_bmu);
     return id;
 }
@@ -659,31 +534,6 @@ static int mirror_read_hit(struct mirror *m, uint64_t lo, uint64_t hi) {
     return a < x->n && x->r[a].lo <= hi;
 }
 
-static int mirror_sync_class(const struct shadow *s, const struct mirror *m, uint64_t lo, uint64_t hi) {
-    const struct mirror_exact *x = m->exact;
-    if (g_exact_unknown || !x || x->sub != rp_sub_serial() ||
-        (!g_exact_guard && (x->n > EXACT_RANGES || s->ngw || s->landing)) ||
-        s->untracked || nvn_dirty_tracking_unreliable() ||
-        g_exact_mapping != nvn_dirty_mapping_generation() ||
-        !g_exact_pool || g_exact_pool != rp_pool_mirror_epoch(s->mem, s->size))
-        return g_exact_guard ? RP_PERF_MIRROR_FB_UNKNOWN : RP_PERF_MIRROR_FALLBACK;
-    if (g_exact_guard) {
-        if (lo >= hi || hi > s->size) return RP_PERF_MIRROR_FB_UNKNOWN;
-        // 完成线程登记区间后才释放 g_bmu、开始拷客体内存。同步也持这把锁。
-        if (landing_hit(s, lo, hi)) return RP_PERF_MIRROR_FB_LAND;
-        if (gpu_write_hit(s, lo, hi)) return RP_PERF_MIRROR_FB_GW;
-        const unsigned first = exact_first_range(x, lo, 0);
-        if (first < x->n && x->ranges[first].lo < hi) return RP_PERF_MIRROR_OVERLAP;
-        if (x->incomplete || exact_coarse_hit(x, lo, hi)) return RP_PERF_MIRROR_FB_OVERFLOW;
-        return RP_PERF_MIRROR_HOIST;
-    }
-    for (unsigned i = 0; i < x->n; i++) {
-        const struct byte_range r = x->ranges[i];
-        if (r.lo < hi && lo < r.hi) return RP_PERF_MIRROR_OVERLAP;
-    }
-    return RP_PERF_MIRROR_HOIST;
-}
-
 // 锁内版：调用方已持有 g_bmu，mem/size 是调用方查好的池。一笔绘制常要解析 3~4 段（顶点流 + 存储缓冲），
 // 逐段各抢一次全局锁时「找池取镜像」在重叠档读到 13.7–16.6 毫秒/帧（5627 次、每次约 2.4 微秒）——
 // 大头是这把锁与完成线程（落地 GPU 写）互抢，所以另给批量入口，一笔绘制只抢一次。
@@ -703,19 +553,8 @@ static inline void sync_cpu_run(struct shadow *s, struct mirror *m, const uint8_
         uint8_t *d = last != rp_sub_serial() && rp_fence_done(m->prev_fence) && !landing ? nvn_gpu_buf_cpu(m->buf) : NULL;
         if (d) { sync_write(NULL, d, s, m, lo, hi); last = rp_sub_serial(); rp_perf_add(RP_PERF_BUF_SYNC_DIRECT_KB, (b - a) / 1024); }
         else {
-            // 证明针对实际写入的整组裁剪页，不能只看当前绑定请求的字节。
-            const int classify = g_exact_on && last == rp_sub_serial() && rp_pass_is_open();
-            int result = classify ? mirror_sync_class(s, m, lo, hi) : RP_PERF_MIRROR_FALLBACK;
-            if (result == RP_PERF_MIRROR_HOIST) last = 0;   // 仍走 GPU 传输，只移到前置段
             nvn_gpu_cmd xc = rp_xfer_cmd(&last);
             if (xc) sync_write(xc, NULL, s, m, lo, hi);
-            if (classify) {
-                if (result == RP_PERF_MIRROR_HOIST && !rp_pass_is_open()) {
-                    rp_perf_add(RP_PERF_P_CUT_XFER, 1);   // 前置段分配失败，主段仍然收了通道
-                    result = g_exact_guard ? RP_PERF_MIRROR_FB_OTHER : RP_PERF_MIRROR_FALLBACK;
-                }
-                rp_perf_add(result, 1);
-            }
         }
         for (uint64_t k = i; k <= j; k++) { m->synced[k] = st; m->sub[k] = last; }
         g_sync_bytes += b - a; g_sync_runs++; rp_perf_add(RP_PERF_BUF_SYNC_KB, (b - a) / 1024);
@@ -827,7 +666,7 @@ static int resolve_inner(uint64_t addr, uint64_t len, const uint8_t *mem, uint64
 }
 static int resolve_locked(uint64_t addr, uint64_t len, const uint8_t *mem, uint64_t size) {
     struct shadow *s = shadow_get(mem, size);
-    if (!s) { g_exact_unknown = 1; return 0; }
+    if (!s) return 0;
     // 整段先选一次镜像：未落地的 GPU 写可能只覆盖其中一个摘要块。
     struct mirror *m = mirror_pick(s, addr - (uint64_t)(uintptr_t)mem, len, NULL);
     // 虚拟地址上的 CPU 写不经过物理地址的页保护。提交内首次访问这份镜像时
@@ -843,11 +682,8 @@ static int resolve_locked(uint64_t addr, uint64_t len, const uint8_t *mem, uint6
     if (ok) {
         const size_t ps = nvn_dirty_page_size();
         uint64_t lo = ((uintptr_t)addr - s->page0) / ps, hi = ((uintptr_t)addr + len - 1 - s->page0) / ps;
-        mirror_note_read(m, lo, hi);
-        // 按整个绑定范围记读，着色器实际用了其中哪些字节不用猜。
-        const uint64_t off = addr - (uintptr_t)mem;
-        mirror_touch(m, s->size, off, off + len);
-    } else g_exact_unknown = 1;
+        mirror_note_read(m, lo, hi);   // 按整个绑定范围记读，着色器实际用了其中哪些字节不用猜
+    }
     return ok;
 }
 // 宿主用例的替身钩子（弱符号，生产里没有实现）：返回非 0 时解析一律失败，
@@ -855,12 +691,11 @@ static int resolve_locked(uint64_t addr, uint64_t len, const uint8_t *mem, uint6
 int rp_test_buf_resolve_block(void) __attribute__((weak));
 
 int rp_buf_resolve(nvn_gpu_cmd c, uint64_t addr, uint64_t len, nvn_gpu_buf *buf, uint64_t *off) {
-    if (rp_test_buf_resolve_block && rp_test_buf_resolve_block()) { mirror_unknown_address(); return 0; }
+    if (rp_test_buf_resolve_block && rp_test_buf_resolve_block()) return 0;
     addr = buf_address(addr, len);
     (void)c;
     const uint8_t *mem; uint64_t size;
     if (!len || !rp_pool_find(addr, len, &mem, &size)) {
-        if (len) mirror_unknown_address();
         nvn_unimpl("buf", "address_outside_pools", (const void *)(uintptr_t)addr);
         return 0;
     }
@@ -887,9 +722,9 @@ static void resolve_multi_chunk(int n, const uint64_t *guest, const uint64_t *le
     pthread_mutex_lock(&g_bmu);
     if (w0) rp_perf_add(RP_PERF_RES_LW_NS, res_now() - w0);
     for (int i = 0; i < n; i++) {
-        if (!mem[i]) { if (len[i]) g_exact_unknown = 1; continue; }
+        if (!mem[i]) continue;
         struct shadow *s = shadow_get(mem[i], size[i]);
-        if (!s) { g_exact_unknown = 1; continue; }
+        if (!s) continue;
         if (!resolve_locked(addr[i], len[i], mem[i], size[i])) continue;
         struct mirror *m = mirror_pick(s, addr[i] - (uint64_t)(uintptr_t)mem[i], len[i], NULL);
         buf[i] = m->buf; off[i] = addr[i] - (uint64_t)(uintptr_t)mem[i]; ok[i] = 1;
@@ -936,21 +771,14 @@ void rp_buf_pool_gone(const void *mem) {
     if (said[0]) nvn_plat_log(NVN_PLAT_LOG_INFO, "buf", said);
 }
 void rp_buf_hold_begin(void) {
-    const int exact = rp_pass_is_open && rp_pool_mirror_epoch && nvn_plat_flag("nvk_mirror_disjoint", 0) != 0;
     pthread_mutex_lock(&g_bmu);
     g_hold = 1; g_hold_tid = pthread_self();
-    g_exact_on = exact; g_exact_unknown = 0;
-    if (exact) {
-        if (g_exact_guard < 0) g_exact_guard = nvn_plat_flag("nvk_mirror_exact_guard", 0) != 0;
-        g_exact_pool = rp_pool_mirror_epoch(NULL, 0);
-        g_exact_mapping = nvn_dirty_mapping_generation();
-    }
     pthread_mutex_unlock(&g_bmu);
 }
 void rp_buf_hold_end(void) {
     nvn_gpu_buf *take = NULL; int n = 0;
     pthread_mutex_lock(&g_bmu);
-    g_hold = 0; g_exact_on = 0;
+    g_hold = 0;
     if (g_nlimbo) { take = g_limbo; n = g_nlimbo; g_limbo = NULL; g_nlimbo = g_climbo = 0; }
     pthread_mutex_unlock(&g_bmu);
     for (int i = 0; i < n; i++) nvn_gpu_buf_release(take[i], NULL, NULL);   // 后端按引用计数退役：已被命令登记的缓冲留到段完成
@@ -984,13 +812,13 @@ void rp_buf_reset(void) {
     }
     for (uint32_t i = 0; i < g_shadow.cap; i++) { struct shadow *s = g_shadow.vals[i]; if (s) shadow_free(s, 0); }
     for (int i = 0; i < g_nlimbo; i++) nvn_gpu_buf_release(g_limbo[i], NULL, NULL);   // 收尾：没配上 end 的窗口里延后的缓冲也放掉
-    free(g_limbo); g_limbo = NULL; g_nlimbo = g_climbo = 0; g_hold = 0; g_exact_on = 0;
+    free(g_limbo); g_limbo = NULL; g_nlimbo = g_climbo = 0; g_hold = 0;
     if (g_null_storage) nvn_gpu_buf_release(g_null_storage, NULL, NULL);
     g_null_storage = NULL;
     free(aliases); aliases = NULL; alias_count = alias_cap = 0;
     __atomic_store_n(&aliases_live, 0, __ATOMIC_RELEASE);
     free(g_shadow.keys); free(g_shadow.vals); nvn_hm_init(&g_shadow, 8); g_mirror_cur = 0;
-    g_land_noresync = -1; g_exact_guard = -1;
+    g_land_noresync = -1;
     pthread_mutex_unlock(&g_bmu);
 }
 void rp_buf_stats(uint64_t *bytes, uint64_t *runs) { pthread_mutex_lock(&g_bmu); if (bytes) *bytes = g_sync_bytes; if (runs) *runs = g_sync_runs; pthread_mutex_unlock(&g_bmu); }

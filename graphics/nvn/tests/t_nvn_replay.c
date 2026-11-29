@@ -46,8 +46,6 @@ static int g_flag_spill = 1;    // 用例设：开关 nvk_spill（缺省同产�
 static int g_flag_sync_lag;     // 用例设：开关 nvk_sync_lag 的值（产品缺省 1＝允许一格在飞；用例固定 0，测的是「真等」这条契约）
 static int g_flag_binst_hoist = -1;   // 用例设：开关 nvk_binst_hoist（-1 = 缺省）
 static int g_flag_clear_only_attachments;
-static int g_flag_mirror_disjoint = -1;
-static int g_flag_mirror_exact_guard;
 static int g_flag_state_keep = 1, g_flag_rt_cont = 1, g_flag_clear_park = 1, g_flag_pass_area = 1;   // 用例设：开关 nvk_state_keep / nvk_rt_cont / nvk_clear_park / nvk_pass_area 的值（缺省同产品：都开）
 static int g_flag_pool_memo = 1;   // 用例设：开关 nvk_pool_memo 的值（缺省同产品：开）；备忘每 4096 次查找才重读一次，换值后要用 pm_flag() 推一下
 static int g_flag_land_merge = 1;  // 用例设：开关 nvk_land_merge 的值（缺省同产品：开）；每 256 次登记才重读一次，换值后要用 rp_test_gw_merge_reload() 推一下
@@ -80,8 +78,6 @@ int nvn_plat_flag(const char *name, int dflt) {
     if (!strcmp(name, "nvk_diag_load_dontcare")) return g_flag_diag_load_dc;
     if (!strcmp(name, "nvk_diag_store_dontcare")) return g_flag_diag_store_dc;
     if (!strcmp(name, "nvk_binst_hoist")) return g_flag_binst_hoist < 0 ? dflt : g_flag_binst_hoist;
-    if (!strcmp(name, "nvk_mirror_disjoint")) return g_flag_mirror_disjoint < 0 ? dflt : g_flag_mirror_disjoint;
-    if (!strcmp(name, "nvk_mirror_exact_guard") && g_flag_mirror_exact_guard) return 1;
     return dflt;
 }
 const char *nvn_plat_dir(int which) { (void)which; return NULL; }
@@ -7071,8 +7067,6 @@ static void t_mirror_disjoint(void) {
         pass_fresh(); g_pg_tracked = 1; g_buf_cpu_auto = 1; g_flag_buf_dirtylog = log;
         g_log_fake_on = log; g_log_fake_bad = 0; g_log_head = 0; g_log_ident++;
         memset(g_log_unarmed, 0, sizeof g_log_unarmed);
-        g_flag_mirror_disjoint = kind == DEFAULT_OFF ? -1 : 1;
-        g_flag_mirror_exact_guard = kind >= EXACT_GROWN_GAP;
         rp_split_draws = 0;
         g_block_mem = (uint8_t *)(((uintptr_t)g_block_arena + BLOCK_TEST_ALIGN - 1) & ~(uintptr_t)(BLOCK_TEST_ALIGN - 1));
         memset(g_block_mem, 0x11, BLOCK_TEST_PAGES * PG); memset(g_block_gen, 0, sizeof g_block_gen);
@@ -7165,11 +7159,8 @@ static void t_mirror_disjoint(void) {
         // 其余各档第 3 页没读过，这一笔是普通的第一次同步：镜像没在用就直接写进镜像（不录拷贝、不切通道、走不到前移判定）；
         // 第 3 页上有正在落地的区间（EXACT_LANDING_HIT）不能直写，录成前置段里的拷贝（绕开在途的 16 字节）。
         const int read3 = kind == OVERLAP || kind == EXACT_GROWN_HIT;
-        const int hoisted = 0;
         const int copied = read3 || landing_overlap;
         CHECK(copied ? (g_nbw == 1 && g_bw[0].off == 3 * PG && g_bw[0].len == (pending_overlap ? PG - 16 : PG)) : g_nbw == 0);
-        CHECK(perf[RP_PERF_MIRROR_HOIST] == 0 && perf[RP_PERF_MIRROR_FALLBACK] == 0);
-        CHECK(perf[RP_PERF_MIRROR_OVERLAP] == (uint64_t)read3);
         CHECK(perf[RP_PERF_P_CUT_XFER] == (uint64_t)read3);
 #ifdef S2A_GPU_LAND_TEST
         if (landing) {
@@ -7189,7 +7180,7 @@ static void t_mirror_disjoint(void) {
             stream last = {0}; mirror_draw_at(&last, target + 256); end(&last); nvn_be_exec(last.b);
             rp_perf_take(perf);
             CHECK(g_nbw == 1 && !g_bw[0].pre && g_bw[0].off == 3 * PG && g_bw[0].len == PG);
-            CHECK(perf[RP_PERF_MIRROR_OVERLAP] == 1 && perf[RP_PERF_P_CUT_XFER] == 1);
+            CHECK(perf[RP_PERF_P_CUT_XFER] == 1);
         }
         nvn_be_sub_commit();
         int draws = 0;
@@ -7209,7 +7200,7 @@ static void t_mirror_disjoint(void) {
         const int overlap = kind == OVERLAP;
         printf("mirror log=%d %s: pre=%d reopened=%d draw bytes=%02x/%02x/%02x/%02x\n",
                log, names[kind], pre, passes, observed[0], observed[1], observed[2], observed[3]);
-        CHECK(pre == (copied && !read3) && passes == read3); (void)hoisted;
+        CHECK(pre == (copied && !read3) && passes == read3);
         CHECK(g_order_seg == 1 && g_order_overflow == 0 && draws == 3 + overlap + twice);
         CHECK(observed[0] == 0x11 && observed[1] == 0x11 && observed[2 + overlap] == 0x22);
         CHECK(!overlap || observed[2] == 0x11);
@@ -7228,14 +7219,13 @@ static void t_mirror_disjoint(void) {
             rp_perf_take(perf);
             // 下一次提交里第 3 页没被读过：第一次同步直接写进镜像（不录拷贝、不切通道），内容是新的
             CHECK(g_nbw == 0 && b && b->cpu && b->cpu[3 * PG] == 0x44);
-            CHECK(perf[RP_PERF_MIRROR_HOIST] == 0 && perf[RP_PERF_MIRROR_FB_OVERFLOW] == 0 && perf[RP_PERF_P_CUT_XFER] == 0);
+            CHECK(perf[RP_PERF_P_CUT_XFER] == 0);
             nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
         }
         if (kind == ALIAS) nvn_be_pool_del(g_block_mem + 3 * PG + 160);
         nvn_be_pool_del(g_block_mem); g_block_mem = NULL; pass_fresh();
     }
-    g_buf_cpu_auto = 0; g_log_fake_on = 0; g_flag_buf_dirtylog = g_dirtylog_dflt; g_flag_mirror_disjoint = -1;
-    g_flag_mirror_exact_guard = 0;
+    g_buf_cpu_auto = 0; g_log_fake_on = 0; g_flag_buf_dirtylog = g_dirtylog_dflt;
     rp_split_draws = old_split;
 }
 
