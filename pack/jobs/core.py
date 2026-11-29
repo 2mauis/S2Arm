@@ -580,6 +580,10 @@ def record_sources(sources):
 #   不起后台商店查询、引擎副本有安装标记就直接用（逐文件复核留给真用引擎产物的作业，#304）。装机页每 5 秒一次的 installCheck、
 #   设备探测、刷新游戏库都在这里：原先每次都落三个文件，开一小时约 720 个作业记录
 PROBES = ("catalog", "installCheck", "targetDevice", "locations", "patchMatch")
+# 轮询作业（启动器开着时定时自己起，玩家没点）：这一轮什么事都没做、也没有诊断的，收尾时连记录带日志一起删掉，不进任务历史。
+#   11-29 #2354 D-3W2B：一份诊断 51 个任务里 45 个是 phoneKeptPull（每 2 分钟一轮），150 份诊断里它占任务记录的 55%，
+#   把玩家真正做过的出包 / 起局挤出任务历史和诊断包。有事做了（收回 / 补推 / 壳要更新 / 有没补进的款）、失败、取消的照常记
+IDLE_POLLS = {"phoneKeptPull": lambda r: not any(r.get(k) for k in ("new", "kept", "pushed", "shellUpdate", "stale"))}
 JOURNAL_PROGRESS_S = 5.0   # 进度事件最多隔这么久重写一次任务记录（剃刀 H5：原先每条事件都原子重写 + fsync）；阶段、诊断、终态每次都写并 fsync
 LOCK_WAIT_S = 30   # 短作业排队等游戏库锁的上限（秒）：出包这类长任务占着时，过了上限就如实报「在等谁」，不无限挂着
 OPERATION_NAMES = {"build": "出包", "ipa": "打 iPhone 包", "import": "导入游戏", "install": "推到 iPhone", "updateGame": "更新这款", "installUpdate": "更新 iPhone 上的 S2Arm", "installUpdatePrepare": "准备更新 iPhone 上的 S2Arm",
@@ -1389,7 +1393,10 @@ class Context:
         try:
             self.emit("result", message, state="succeeded" if state == "completed" else state,
                       result=result or {}, artifactRef=(result or {}).get("outputPath"), diagnostics=self.job["diagnostics"])
-            if self.recorded:
+            idle = IDLE_POLLS.get(self.operation)
+            if self.recorded and state == "completed" and idle and not self.job["diagnostics"] and idle(result or {}):
+                self.forget()
+            elif self.recorded:
                 atomic(self.jobpath, self.job)
         except (Failure, OSError) as error:
             # The job is over either way; what must not happen is the caller seeing success while nothing was recorded. main.py turns
@@ -1397,6 +1404,14 @@ class Context:
             self.journal_broken = True
             self.job["journalBroken"] = str(error)[:300]
             print(f"[s2a] 【红】任务记录写不进磁盘，这次不当作完成：{error}", file=sys.stderr, flush=True)
+
+    def forget(self):
+        """空转的一轮轮询（IDLE_POLLS）：删掉本任务的记录（记录 / 请求 / 事件）和日志根下属于本任务的文件，不进任务历史"""
+        for path in (self.jobpath, self.requestpath, self.events):
+            path.unlink(missing_ok=True)
+        for path in (list(self.logs.iterdir()) if self.logs.is_dir() else []):
+            if task_of_log(path.name) == self.task.lower() and not path.is_symlink():
+                shutil.rmtree(path, ignore_errors=True) if path.is_dir() else path.unlink(missing_ok=True)
 
 
 # ---- Journal readers and the job control plane (J10 / #186) ---------------------------------------------------------------------------------
