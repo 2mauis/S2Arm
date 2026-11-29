@@ -8,6 +8,16 @@ import NXLauncher
 @testable import NX2AppleUI
 
 @MainActor final class ControllerPopoverLayoutTests: XCTestCase {
+    /// 按条件等界面状态到位：满足立刻返回，30 秒兜底（同 SettingsLayoutTests.waitUntil；不按固定毫秒等，门禁机高负载下渲染慢于固定时长会假红）
+    private func waitUntil(_ ready: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
+        for _ in 0..<1500 {
+            if ready() { return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(ready(), "界面未在 30 秒内完成状态切换", file: file, line: line)
+    }
+    private func ids(_ navigation: LauncherPadNavigation, _ window: NSWindow) -> Set<String> { Set(navigation.controlTargets(in: window).map(\.id)) }
+
     func testSystemSnapshotHonorsConnectionEventsAndDeviceIdentity() {
         let dualSense = PopoverLayoutController("DualSense Wireless Controller")
         let xbox = PopoverLayoutController("Xbox Wireless Controller")
@@ -159,7 +169,8 @@ import NXLauncher
                     window.close(); defaults.removePersistentDomain(forName: suite)
                     try? FileManager.default.removeItem(at: order)
                 }
-                host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(80))
+                let panelIDs: Set<String> = ["controller.settings", "controller.system.settings", "controller.player.0.faceMap", "controller.player.0", "controller.assign"]
+                try await waitUntil { host.layoutSubtreeIfNeeded(); return ids(navigation, window) == panelIDs }
                 let frames = navigation.controlTargets(in: window).map { window.convertFromScreen($0.frame) }
                 XCTAssertEqual(Set(navigation.controlTargets(in: window).map(\.id)), ["controller.settings", "controller.system.settings", "controller.player.0.faceMap", "controller.player.0", "controller.assign"],
                                "Switch 2 连接 / 断开不给手柄按（只给鼠标）；齿轮、蓝牙设置、玩家选择与它那一行的四键方钮、分配玩家（四键编辑收在子页面）")
@@ -182,7 +193,8 @@ import NXLauncher
                     // 四键布局：同齿轮选单的浮层，开着时手柄方向键只在浮层里走，面板高度不变；改了立刻生效，B 关浮层回方钮
                     let panelHeight = host.bounds.height
                     navigation.focus("controller.player.0.faceMap"); navigation.handle(.confirm)
-                    host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(80))
+                    let faceIDs: Set<String> = ["controller.face.layout", "controller.face.0", "controller.face.1", "controller.face.2", "controller.face.3"]
+                    try await waitUntil { host.layoutSubtreeIfNeeded(); return Set(navigation.controlTargets(in: window).map(\.id)) == faceIDs }
                     let sub = Set(navigation.controlTargets(in: window).map(\.id))
                     XCTAssertEqual(sub, ["controller.face.layout", "controller.face.0", "controller.face.1", "controller.face.2", "controller.face.3"],
                                    "浮层开着只能在四键编辑里移动")
@@ -195,17 +207,19 @@ import NXLauncher
                     }
                     // B 只关最里面那一层：选单开着按 B 只收选单，浮层还在；改布局立刻写入，再按 B 关浮层回到面板
                     navigation.focus("controller.face.layout"); navigation.handle(.confirm)
-                    try await Task.sleep(for: .milliseconds(150))
+                    try await waitUntil { ids(navigation, window).contains("dropdown.switch") }
                     navigation.handle(.back)
-                    host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(150))
+                    try await waitUntil { host.layoutSubtreeIfNeeded(); let i = ids(navigation, window); return !i.contains("dropdown.switch") && i.contains("controller.face.layout") }
                     XCTAssertTrue(navigation.controlTargets(in: window).contains { $0.id == "controller.face.layout" }, "选单开着按 B：只关选单，四键浮层还在")
                     navigation.focus("controller.face.layout"); navigation.handle(.confirm)
-                    try await Task.sleep(for: .milliseconds(150))
+                    try await waitUntil { ids(navigation, window).contains("dropdown.switch") }
                     navigation.focus("dropdown.switch"); navigation.handle(.confirm)
-                    try await Task.sleep(for: .milliseconds(150))
+                    // 选中后写入是同步的、收选单是异步的：要等选单真收掉再按 B，否则这一下 B 只收了选单（B 只关最里面一层），浮层还在、永远回不到面板
+                    try await waitUntil { host.layoutSubtreeIfNeeded(); let i = ids(navigation, window); return !i.contains("dropdown.switch") && i.contains("controller.face.layout") }
                     XCTAssertEqual(controller.faceMaps.mapping(for: .playstation).code, 0xb1, "改了立刻写入")
                     navigation.handle(.back)
-                    host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(80))
+                    // 按条件等界面回到面板（11-28：原固定 80 ms，门禁机负载 30–50 时 SwiftUI 还没撤掉浮层 → 本行偶发红）
+                    try await waitUntil { host.layoutSubtreeIfNeeded(); return ids(navigation, window).contains("controller.assign") }
                     XCTAssertTrue(navigation.controlTargets(in: window).contains { $0.id == "controller.assign" }, "B 关浮层回到面板")
                     controller.faceMaps.set(nil, for: .playstation)
                 }
@@ -214,7 +228,7 @@ import NXLauncher
                     navigation.attach(window)
                     defer { navigation.detach() }
                     controller.setAssignmentForTesting(.init())
-                    try await Task.sleep(for: .milliseconds(100))
+                    try await waitUntil { host.layoutSubtreeIfNeeded(); let s = navigation.shortcutTargets(in: window); return s[.rightTrigger]?.count == 1 && s[.back]?.contains("controller.panel.back") == true }
                     let shortcuts = navigation.shortcutTargets(in: window)
                     XCTAssertEqual(shortcuts[.rightTrigger]?.count, 1, "分配玩家的完成按钮必须使用 R2")
                     XCTAssertTrue(shortcuts[.back]?.contains("controller.panel.back") == true, "B 由面板接住（分配中 = 取消分配），不落到系统取消 / Esc（会「叮」一声）")

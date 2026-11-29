@@ -23,7 +23,15 @@ import S2ArmAppleAdapter
             privateRoot: root, resources: root, library: root.appendingPathComponent("lib").path, libraryId: "fixture"), runner: runner))
     }
 
-    override func tearDown() async throws { try? FileManager.default.removeItem(at: root) }
+    /// 拆夹具前先收住本用例发起的作业（11-28 门禁偶发红：testCrashNoticeDoesNotBlockPlay 开局后模型还会接着起刷新类作业，
+    ///   高负载下排到删根之后，读不到请求文件，XCTUnwrap 把失败记到下一个用例头上）：先关替身执行器（之后再起的作业不读请求、直接按取消抛），
+    ///   按条件等在途作业收尾（30 秒兜底），断言没有在途作业，最后才删临时根——作业不跨用例
+    override func tearDown() async throws {
+        runner.close()
+        for _ in 0..<1500 where runner.inflight > 0 { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(runner.inflight, 0, "tearDown 结束时本用例不该还有在途作业")
+        try? FileManager.default.removeItem(at: root)
+    }
 
     func testListToggleAndImport() async throws {
         let (_, _, list, reason) = try await model.launchSettingsAll(gid)
@@ -86,7 +94,8 @@ import S2ArmAppleAdapter
         runner.crashed = ["Infinite Health", "One Hit Kill"]
         let game = GameSummary(id: gid, name: "D3")
         model.play(game, uiLanguage: nil)
-        for _ in 0..<200 where !runner.requests.contains(where: { $0["operation"] as? String == "launch" }) { try await Task.sleep(nanoseconds: 10_000_000) }
+        // 按条件等开局请求到位，30 秒兜底（原先 200×10 ms = 2 秒，门禁机负载 30–50 时作业链来不及走完会假红）
+        for _ in 0..<1500 where !runner.requests.contains(where: { $0["operation"] as? String == "launch" }) { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertEqual(model.crashPrompt?.names, ["Infinite Health", "One Hit Kill"])                       // 通知内容
         XCTAssertEqual(runner.requests.first { $0["crashAnswer"] != nil }?["crashAnswer"] as? String, "ack")
         XCTAssertTrue(runner.requests.contains { $0["operation"] as? String == "launch" })               // 照常开局
@@ -101,11 +110,19 @@ private final class CheatsRunner: JobProcessRunner {
     var mods: [[String: Any]] = []
     var modsImported: [String: Any]? = nil
     var sgrade: [String: Any] = [:]
+    private var closed = false
+    private var running = 0
+    /// 已起、还没回结局的作业数（start 里加、回结局时减；都在锁里）
+    var inflight: Int { objc_sync_enter(self); defer { objc_sync_exit(self) }; return running }
+    /// 用例收尾：之后再起的作业不读请求文件、直接按取消抛（模型 try? 吞掉），不碰马上要删的临时根
+    func close() { objc_sync_enter(self); closed = true; objc_sync_exit(self) }
 
     func start(executable: URL, arguments: [String], environment: [String: String],
                onLine: @escaping (Data) -> Void, onStderr: @escaping (Data) -> Void,
                onExit: @escaping (Int32) -> Void) throws -> JobProcessHandle {
         objc_sync_enter(self); defer { objc_sync_exit(self) }   // 作业客户端在并发线程池里同时调 start：替身状态串行改（无锁并发追加数组会 SIGSEGV 带崩整个测试进程）
+        if closed { throw CancellationError() }   // 用例已在收尾：不再读请求、不再回事件
+        running += 1
         let url = URL(fileURLWithPath: try XCTUnwrap(arguments.last))
         let request = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
         DispatchQueue.main.async { [self] in
@@ -121,6 +138,7 @@ private final class CheatsRunner: JobProcessRunner {
                                                    "sgradeState": sgrade, "mods": mods].merging(modsImported.map { ["modsImported": $0] } ?? [:]) { a, _ in a }, "message": ""]
             onLine(try! JSONSerialization.data(withJSONObject: event))
             onExit(0)
+            objc_sync_enter(self); running -= 1; objc_sync_exit(self)
         }
         return Handle()
     }
