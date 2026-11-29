@@ -103,5 +103,30 @@ o = subprocess.run([sys.executable, str(R / 'tools/ext_pso_collect.py'), str(T /
 got = (seeds5 / '0100FFFF00000000/ext_nx5.tsv').read_text().split('\n')[2:] if o.returncode == 0 else o.stderr[-300:]
 ck(o.returncode == 0 and got == ['S\t1111222233334444_b\t0', r_ok, 'R\t' + want, ''] and "'R 行（nxnative 不是整字节十六进制（879 位））': 1" in o.stdout,
    f'㉑ 整份照收：坏的那 1 条计数跳过，好的 S / 等长 R / 880 转换 R 三条都收（{got}；{o.stdout.strip()[-200:]}）')
-print(f'ext_pso_collect：{21 - fails}/21 通过'); sys.exit(1 if fails else 0)
+# ㉒–㉔（11-29：nxnative 上游把 pso_manifest.tsv 改成 .tsv.gz，旧代码 0 款、213 份全撤并发布）
+gzd = T / 'm' / 'gzsrc'; gzd.mkdir(parents=True)
+g = gzd / 'dm/games/0100DDDD00000000/pso_manifest.tsv.gz'; g.parent.mkdir(parents=True)
+with gzip.open(g, 'wt', encoding='utf-8') as fh: fh.write('# h\nS\t2222333344445555_b\t0\n')
+for c in (['init', '-q'], ['add', '-A'], ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'x']): subprocess.run(['git', '-C', str(gzd)] + c, check=True)
+src3 = T / 'src3.tsv'; src3.write_text('来源\tgzsrc\thttps://e.x/gz\tMIT\tnxnative\n'); seeds3 = T / 'seeds3'
+o = subprocess.run([sys.executable, str(R / 'tools/ext_pso_collect.py'), str(T / 'm'), str(seeds3), '--sources', str(src3)], capture_output=True, text=True)
+f3 = seeds3 / '0100DDDD00000000/ext_gzsrc.tsv'
+ck(o.returncode == 0 and f3.is_file() and f3.read_text().split('\n')[2] == 'S\t2222333344445555_b\t0', f'㉒ .tsv.gz 清单照认、解压后照收（{o.stdout.strip()[-120:]}{o.stderr.strip()[-120:]}）')
+md = T / 'm' / 'mass'; md.mkdir(parents=True)
+for i in range(12):
+    q = md / f'dm/games/0100EEEE000000{i:02d}/pso_manifest.tsv'; q.parent.mkdir(parents=True); q.write_text(f'S\t{i:016x}_b\t0\n')
+for c in (['init', '-q'], ['add', '-A'], ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'x']): subprocess.run(['git', '-C', str(md)] + c, check=True)
+src4 = T / 'src4.tsv'; src4.write_text('来源\tmass\thttps://e.x/mass\tMIT\tnxnative\n'); seeds4 = T / 'seeds4'
+run4 = lambda: subprocess.run([sys.executable, str(R / 'tools/ext_pso_collect.py'), str(T / 'm'), str(seeds4), '--sources', str(src4)], capture_output=True, text=True)
+o = run4(); n0 = len(list(seeds4.glob('*/ext_mass.tsv')))
+for q in md.glob('dm/games/*/pso_manifest.tsv'): q.rename(q.with_name('renamed_format.bin'))   # 上游改了格式，旧口径一份都认不出
+for c in (['add', '-A'], ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'y']): subprocess.run(['git', '-C', str(md)] + c, check=True)
+o = run4(); n1 = len(list(seeds4.glob('*/ext_mass.tsv')))
+ck(n0 == 12 and o.returncode == 1 and n1 == 12 and '【红】mass' in o.stdout and '这次不撤' in o.stdout, f'㉓ 一次要撤 12/12：退 1、报红、12 份照留（n0={n0} n1={n1} rc={o.returncode}）')
+for q in md.glob('dm/games/*/renamed_format.bin'): q.rename(q.with_name('pso_manifest.tsv'))
+(md / 'dm/games/0100EEEE00000000/pso_manifest.tsv').unlink()   # 真下架一款：12 → 11
+for c in (['add', '-A'], ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'z']): subprocess.run(['git', '-C', str(md)] + c, check=True)
+o = run4(); n2 = len(list(seeds4.glob('*/ext_mass.tsv')))
+ck(o.returncode == 0 and n2 == 11 and '撤 1 份' in o.stdout, f'㉔ 正常下架 1/12：照撤、退 0（n2={n2} rc={o.returncode}）')
+print(f'ext_pso_collect：{24 - fails}/24 通过'); sys.exit(1 if fails else 0)
 PY
