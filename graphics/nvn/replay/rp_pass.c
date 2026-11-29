@@ -108,6 +108,8 @@ static uint8_t select_colors(uint8_t wanted) {
         if ((wanted >> i & 1) && P.rt.color[i] && !dup_slot(i, selected)) selected |= (uint8_t)(1u << i);
     return selected;
 }
+// 弱链接[replay]：rp_tex_ensure_view_format
+#pragma weak rp_tex_ensure_view_format
 static int pass_begin_colors(nvn_gpu_cmd c, uint8_t colors, int layered, int clear_only);
 
 // ---------- 深度 / 块压缩贴图经颜色视图当渲染目标：影子 ----------
@@ -909,6 +911,14 @@ static int pass_begin_colors(nvn_gpu_cmd c, uint8_t colors, int layered, int cle
     int any_color = 0; for (int i = 0; i < P.rt.n && i < 8; i++) if (P.rt.color[i]) any_color = 1;
     if (P.rt.n < 0 || P.rt.n > 8) { nvn_unimpl("pass", "no_attachment", NULL); return 0; }
     if (!any_color && !P.rt.depth && !noatt_ok()) { nvn_unimpl("pass", "no_attachment", NULL); return 0; }   // 后端开不了无附件通道（iOS 现在）：这笔跳过
+    // 同一底图的不同层可同时挂接。先完成可能的换底，再借用任何附件视图。
+    if (rp_tex_ensure_view_format) for (int i = 0; i < P.rt.n; i++) {
+        const tex_t *t = P.rt.color[i];
+        const view_t *v = &P.rt.cview[i];
+        uint32_t shadow_bytes = 0;
+        if (t && (colors >> i & 1) && P.rt.has_cview[i] && v->set_format &&
+            !slot_kind(i, &shadow_bytes, NULL) && !rp_tex_ensure_view_format(t, v, c, 1)) return 0;
+    }
     rp_view_pin_begin();   // 下面取到的视图在本函数结束前不能被轮转放掉
     const int tm_ = rp_tm();   // 分时抽样（#1103）：只在采样帧里计时
     uint64_t pb_ = tm_ ? pb_now() : 0;   // 四段计时：取附件视图 / 屏障 / 后端开通道 / 记 GPU 写过

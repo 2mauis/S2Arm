@@ -11,6 +11,13 @@
 #include "rp_exec.h"
 #include "rp_state.h"
 #include "rp_res.h"
+// 弱链接[replay]：rp_tex_ensure_storage
+// 弱链接[replay]：rp_tex_afbc_generation
+#pragma weak rp_tex_ensure_storage
+#pragma weak rp_tex_afbc_generation
+
+static uint64_t afbc_generation(void) { return rp_tex_afbc_generation ? rp_tex_afbc_generation() : 0; }
+
 #include "rp_shader.h"
 #include "rp_access.h"
 #include "nvn_unimpl.h"
@@ -2142,6 +2149,8 @@ draw_rebind:   // 出库回退落地：g_prog 已换现编版（pso_dirty 已置
         if (copied) nvn_gpu_barrier(c, NVN_BARRIER_ORDER_INDIRECT_DATA_BIT | NVN_BARRIER_INVALIDATE_SHADER_BIT);   // transfer writes visible to driver uniform reads
     }
     static nvn_gpu_view tv[RP_PROG_STAGES][RP_PROG_ENT_MAX]; static nvn_gpu_samp ts[RP_PROG_STAGES][RP_PROG_ENT_MAX];
+afbc_draw_rebind:;
+    const uint64_t afbc_before = afbc_generation();
     memset(tv, 0, sizeof tv); memset(ts, 0, sizeof ts); memset(g_gimg, 0, sizeof g_gimg);
     char tl[520]; size_t tn = 0; tl[0] = 0;   // 逐笔日志用：这笔采样的贴图
     int narr[RP_PROG_STAGES] = {0};
@@ -2258,6 +2267,7 @@ draw_rebind:   // 出库回退落地：g_prog 已换现编版（pso_dirty 已置
             if (!ts[st][i]) { skip("separate_sampler_unresolved", rec); goto draw_done; }
         } else ts[st][i] = rp_samp_for_tex(h ? (int)(h >> 20) : rp_S.samp_base, h ? (int)(h & 0xFFFFF) : rp_S.tex_base);
     }
+    if (afbc_before != afbc_generation()) goto afbc_draw_retry;
     DT(RP_PERF_D_TEX);
     // 按这一笔真正取到的视图和池快照落清除，避免再按槽号推断采样来源。挂起表为空时不收集。
     if (rp_pass_parked()) {
@@ -2330,6 +2340,7 @@ draw_rebind:   // 出库回退落地：g_prog 已换现编版（pso_dirty 已置
         cold_active = cold_prepare(c, &recipe, &direct);
     }
     if (!rp_pass_begin(c)) { skip("pass_begin_failed", rec); goto draw_done; }
+    if (afbc_before != afbc_generation()) goto afbc_draw_retry;
     DT(RP_PERF_D_PASS);   // 开通道单独记；打印时与取管线合成原来那一项，另出一行细分
     for (int st = 0; st < RP_PROG_STAGES; st++) g_bind_keep[st] = !rp_args_dirty[st];
     g_pipe_set = 0;   // 换管线会把两个阶段都立脏，绑定状态变没变要在那之前取
@@ -2467,6 +2478,16 @@ draw_done:
     for (int st = 0; st < RP_PROG_STAGES; st++) for (uint32_t i = 0; i < g_prog->nent[st]; i++)
         if (texel_tmp(&rp_prog_ent(g_prog, st)[i]) && tv[st][i]) nvn_gpu_view_release(tv[st][i]);
     rp_view_pin_end();
+    return;
+
+afbc_draw_retry:
+    // 先取的采样视图可能还在旧图上。再次解析前交回借用和临时缓冲视图。
+    for (int st = 0; st < RP_PROG_STAGES; st++)
+        for (uint32_t i = 0; i < g_prog->nent[st]; i++)
+            if (texel_tmp(&rp_prog_ent(g_prog, st)[i]) && tv[st][i]) nvn_gpu_view_release(tv[st][i]);
+    rp_view_pin_end();
+    g_ntwb = 0;
+    goto afbc_draw_rebind;
 }
 
 // ---------- 调试：把「上屏那张图」和它上游几层的贴图读回落盘（开关 nvk_dump；rp_present 每 600 帧调一次） ----------
@@ -2492,7 +2513,7 @@ static void dump_chain(uint64_t present_serial, uint64_t frame, uint64_t *fence)
     if (!dir) { nvn_plat_log(NVN_PLAT_LOG_WARN, "dump", "没有可写目录，不落盘"); return; }
     uint64_t list[DUMP_MAX]; int depth[DUMP_MAX], n = 0; list[n] = present_serial; depth[n++] = 0;
     // 点名要读的贴图序号（调试开关 nvk_dump_s0 … s5）：不靠往上追，直接读；层号记 9
-    for (int k = 0; k < 6; k++) { char nm[16]; snprintf(nm, sizeof nm, "nvk_dump_s%d", k); int sv = nvn_plat_flag(nm, 0); if (sv > 0) { list[n] = (uint64_t)sv; depth[n++] = 9; } }
+    for (int k = 0; k < 6; k++) { char nm[24]; snprintf(nm, sizeof nm, "nvk_dump_s%d", k); int sv = nvn_plat_flag(nm, 0); if (sv > 0) { list[n] = (uint64_t)sv; depth[n++] = 9; } }
     uint32_t have = g_hist_n < HIST_N ? g_hist_n : HIST_N;
     for (int i = 0; i < n && n < DUMP_MAX; i++) {
         if (depth[i] >= 6) continue;
@@ -2595,6 +2616,8 @@ static const char *image_resolve(nvn_gpu_cmd c, const struct rp_prog *pg, int pi
     view_t fv; if (has_view) fv = view; else memset(&fv, 0, sizeof fv);
     int target_change = rp_decl_view_target(&snap, &fv, has_view, rp_prog_dtt(pg, pi)[i]);
     if (target_change < 0) return IMGW(4);
+    if (rp_tex_ensure_storage && !rp_tex_ensure_storage(&snap, c))
+        return gfx ? "graphics_image_storage_upgrade" : "compute_image_storage_upgrade";
     *out = rp_view_by_id((int)(h & 0xFFFFF), c, snapout);
     if (!*out || !snapout->serial) return IMGW(1);
     if (target_change || vfmt != format) {   // 目标和格式在同一份存储视图上组合。
@@ -2653,6 +2676,7 @@ void rp_dispatch(nvn_gpu_cmd c, const p_dispatch *dp, const void *rec) {
     int lib_retry = 0;   // 出库版绑定核对失败只回退现编一次：现编版再失败照旧具名跳过
 cs_rebind:
     g_ntwb = 0;
+    const uint64_t afbc_before = afbc_generation();
     memset(tv, 0, sizeof tv); memset(ts, 0, sizeof ts); memset(images, 0, sizeof images);
     struct timespec tr0; clock_gettime(CLOCK_MONOTONIC, &tr0); uint64_t r0 = (uint64_t)tr0.tv_sec * 1000000000ull + (uint64_t)tr0.tv_nsec;
     rp_perf_add(RP_PERF_DISP_ENTS, pg->nent[0]);
@@ -2721,6 +2745,12 @@ cs_rebind:
             ts[i] = rp_samp_for_tex(h ? (int)(h >> 20) : rp_S.samp_base, h ? (int)(h & 0xFFFFF) : rp_S.tex_base);
             if (tv[i] && !ts[i] && pg->sampler_unused[0][i]) ts[i] = rp_sampler_for_query();
         }
+    }
+    if (afbc_before != afbc_generation()) {
+        for (uint32_t i = 0; i < pg->nent[0]; i++)
+            if (texel_tmp(&pg->ent[0][i]) && tv[i]) nvn_gpu_view_release(tv[i]);
+        rp_view_pin_end();
+        goto cs_rebind;
     }
     { struct timespec tr1; clock_gettime(CLOCK_MONOTONIC, &tr1); rp_perf_add(RP_PERF_DISP_RESOLVE_NS, (uint64_t)tr1.tv_sec * 1000000000ull + (uint64_t)tr1.tv_nsec - r0); }
     { struct timespec tsb; clock_gettime(CLOCK_MONOTONIC, &tsb); uint64_t f0 = (uint64_t)tsb.tv_sec * 1000000000ull + (uint64_t)tsb.tv_nsec;

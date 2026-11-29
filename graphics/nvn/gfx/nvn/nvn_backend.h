@@ -39,7 +39,7 @@
 extern "C" {
 #endif
 
-#define NVN_GPU_CONTRACT_VERSION 28   // 改任何签名或语义 +1；两个后端与核心同批改，t_nvn_backend.c 的签名表同批改
+#define NVN_GPU_CONTRACT_VERSION 29   // 改任何签名或语义 +1；两个后端与核心同批改，t_nvn_backend.c 的签名表同批改
 /* 定稿 #1（调用形式）：链接期直接调用 nvn_gpu_*。每个平台构建只链一个后端，Metal 3 / 4 的选择留在 Metal 后端内部。
    理由：零间接、可内联；同进程 A/B 对照没有真实消费者，不为它新增注册实体（vickwv 同意）。 */
 
@@ -216,6 +216,8 @@ enum {   // 用途创建时给全（Vulkan 的 usage 与可变格式事后补不
     NVN_GPU_TEX_CPU_UPLOAD = 1u << 5, // 内容来自游戏内存，会经 nvn_gpu_tex_upload* 更新
     NVN_GPU_TEX_TRANSIENT = 1u << 6,  // 只活在一个通道里（memoryless / LAZILY_ALLOCATED）
     NVN_GPU_TEX_BC1_OPAQUE = 1u << 7, // 初始完整压缩快照已证无透明索引，允许宿主选 ASTC 存储。
+    NVN_GPU_TEX_RT_FORMAT_LIST = 1u << 8, // 附件首用只开放本格式及 sRGB 孪生。
+    NVN_GPU_TEX_RT_ANY_FORMAT = 1u << 9,   // 已实用异格式视图，重建时保留格式兼容类内的自由视图。
 };
 typedef struct {
     nvn_texdesc d;             // NVN 描述原样
@@ -237,6 +239,12 @@ int nvn_gpu_tex_bc1_snapshot(nvn_gpu_cmd c, nvn_gpu_tex t, const void *bytes, ui
 // 返回 1 = 重建已录，0 = 当前已是普通存储，-1 = 命令段失败。
 int nvn_gpu_tex_bc1_unwrap(nvn_gpu_cmd c, nvn_gpu_tex t, nvn_gpu_tex *replacement);
 
+// 可选：命令段可继续录制时返回 1，空句柄或段有粘滞错误时返回 0。
+int nvn_gpu_cmd_record_ok(nvn_gpu_cmd c);
+// 可选：通道外复制两张等规格的稠密颜色图，覆盖全部 mip 和数组层。
+int nvn_gpu_tex_copy_storage(nvn_gpu_cmd c, nvn_gpu_tex src, nvn_gpu_tex dst);
+// 仅对启用按需格式的颜色附件判定：0 = 已可建视图，1 = 要重建开放兼容类，-1 = 不能按原位重解释。
+int nvn_gpu_tex_view_format_upgrade(nvn_gpu_tex tex, uint32_t format, int attachment);
 void nvn_gpu_tex_release(nvn_gpu_tex t);
 // 视图：v 为 NVN 视图记录原样，NULL = 默认视图。视图让贴图存储活到视图 release。线程：[任意]。出错：格式不兼容或缺 VIEW_FMT → NVN_GPU_E_ARG。
 nvn_gpu_rc nvn_gpu_view_create(nvn_gpu_tex t, const view_t *v, nvn_gpu_view *out, nvn_gpu_err *err);

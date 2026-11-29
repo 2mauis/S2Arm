@@ -62,7 +62,7 @@
 #include "spirv_compliance.h"   // #1865 统一装载闸：能力 / 扩展 / 存储类字节声明扫描
 #include "../capprobe/capprobe.h"
 #include "direct/sha256.h"
-_Static_assert(NVN_GPU_CONTRACT_VERSION == 28, "核对 Vulkan 后端与新版 NVN GPU 契约");
+_Static_assert(NVN_GPU_CONTRACT_VERSION == 29, "核对 Vulkan 后端与新版 NVN GPU 契约");
 #include "nvn_vk_pass_dep.h"
 // 通道外部依赖只挡片元阶段（pass_deps）：下一个通道的顶点 / 分块可以和上一个通道的片元重叠，不再每开一个通道排空一次
 //   （0100F2C0115B6000 洞穴每帧 130 个通道，小通道每个 0.05–0.07 ms 固定开销；放松上限 GPU 忙 31.4 → 27.8 ms）。
@@ -181,6 +181,7 @@ struct nvn_gpu_tex_s {
 
 struct nvn_gpu_view_s {
     VkImageView view;
+    VkImageUsageFlags usage;   // 创建视图时的有效用途，含按格式和视图用途收窄的位。
     struct nvn_gpu_tex_s *tex;
     VkBufferView buffer_view;
     struct nvn_gpu_buf_s *buf;
@@ -5993,12 +5994,17 @@ nvn_gpu_rc nvn_gpu_cpipe_get(const nvn_gpu_stage_desc *cs, int mode, nvn_gpu_pip
 // EXTENDED_USAGE 建的图：视图默认继承整张图的用途，sRGB 的采样 / 附件视图带着存储用途会被拒（格式不支持存储），
 //   按视图自己的格式剥掉存储用途。不是这种图返回 NULL（pNext 不挂）。
 static const void *view_usage_next(const struct nvn_gpu_tex_s *t, VkFormat vf, VkImageViewUsageCreateInfo *u) {
-    if (!t->ext_usage) return NULL;
+    const int upgraded = (t->original_usage & NVN_GPU_TEX_RT_ANY_FORMAT) && vf != t->format;
+    if (!t->ext_usage && !upgraded) return NULL;
     VkFormatProperties fp; vkGetPhysicalDeviceFormatProperties(g.phys, vf, &fp);
     memset(u, 0, sizeof *u);
     u->sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO;
     u->usage = t->usage;
-    if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)) u->usage &= ~(VkImageUsageFlags)VK_IMAGE_USAGE_STORAGE_BIT;
+    if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)) u->usage &= ~VK_IMAGE_USAGE_STORAGE_BIT;
+    if (upgraded && !(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT))
+        u->usage &= ~(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT);
+    if (upgraded && !(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT))
+        u->usage &= ~(VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT);
     return u;
 }
 
@@ -6898,7 +6904,13 @@ void nvn_gpu_bind(nvn_gpu_cmd ch, nvn_gpu_stage st, const nvn_gpu_binding *b, ui
             cmd_ref(c, b[i].u.ts.samp, REF_SAMP);
         } else if (b[i].cls == NVN_GPU_RES_TEX && b[i].u.view) cmd_ref(c, b[i].u.view, REF_VIEW);
         else if (b[i].cls == NVN_GPU_RES_SAMP && b[i].u.samp) cmd_ref(c, b[i].u.samp, REF_SAMP);
-        else if (b[i].cls == NVN_GPU_RES_IMAGE && b[i].u.view) cmd_ref(c, b[i].u.view, REF_VIEW);
+        else if (b[i].cls == NVN_GPU_RES_IMAGE) {
+            if (!b[i].u.view || !(b[i].u.view->usage & VK_IMAGE_USAGE_STORAGE_BIT)) {
+                set_sticky(c, NVN_GPU_E_LAYOUT, "IMAGE 绑定需要具有存储用途的视图");
+                return;
+            }
+            cmd_ref(c, b[i].u.view, REF_VIEW);
+        }
         else if (b[i].cls == NVN_GPU_RES_TBUF || b[i].cls == NVN_GPU_RES_IMAGE_TBUF) {
             if (!cmd_ref_texel_view(c, b[i].u.view, b[i].cls)) return;
         }
@@ -7933,6 +7945,34 @@ static int tex_fmt_allowed(const struct nvn_gpu_tex_s *t, VkFormat f) {
     return 0;
 }
 
+static uint32_t rt_format_bytes(VkFormat host, uint32_t guest) {
+    uint32_t bytes = fmt_bpp(host);
+    if (bytes) return bytes;
+    nvn_fmt_info fi;
+    uint32_t expanded;
+    if (nvn_fmt_expand_target(guest, &expanded, NULL)) guest = expanded;
+    return nvn_fmt_info_of(guest, &fi) && fi.bw == 1 && fi.bh == 1 ? fi.bytes : 0;
+}
+
+int nvn_gpu_tex_view_format_upgrade(nvn_gpu_tex t, uint32_t format, int attachment) {
+    if (!t || !(t->original_usage & (NVN_GPU_TEX_RT_FORMAT_LIST | NVN_GPU_TEX_RT_ANY_FORMAT)) ||
+        format == t->nvn_format) return 0;
+    const VkFormat wanted = nvn_vk_tex_format(format);
+    if (wanted == t->format || wanted == t->sample_format || (!attachment && !t->view_fmt &&
+        rb_swap_stand_in(t, wanted) != VK_FORMAT_UNDEFINED)) return 0;
+
+    // Vulkan 的普通未压缩颜色格式以纹素位数划分兼容类。
+    const uint32_t bytes = rt_format_bytes(t->format, t->nvn_format);
+    if (wanted == VK_FORMAT_UNDEFINED || t->aspect != VK_IMAGE_ASPECT_COLOR_BIT || !bytes ||
+        nvn_vk_format_is_depth(wanted) || nvn_vk_format_is_compressed(wanted) ||
+        bytes != rt_format_bytes(wanted, format)) return -1;
+    VkFormatProperties fp;
+    vkGetPhysicalDeviceFormatProperties(g.phys, wanted, &fp);
+    if (!(fp.optimalTilingFeatures & (attachment ? VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT :
+                                                   VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT))) return -1;
+    return !tex_fmt_allowed(t, wanted);
+}
+
 nvn_gpu_rc nvn_gpu_tex_create(const nvn_gpu_tex_desc *d, nvn_gpu_tex *out, nvn_gpu_err *err) {
     const uint64_t tc_t0 = now_ns();
     if (!session_accepting()) return fail(err, NVN_GPU_E_STOPPED, "会话正在关闭 / 未打开");
@@ -8003,8 +8043,14 @@ nvn_gpu_rc nvn_gpu_tex_create(const nvn_gpu_tex_desc *d, nvn_gpu_tex *out, nvn_g
     const int want_view = (d->usage & NVN_GPU_TEX_VIEW_FMT) != 0;
     const int plain = want_view && !bc_decoded && sample_fmt == fmt && !(usage & VK_IMAGE_USAGE_STORAGE_BIT);
     const int depth_fmt = nvn_vk_format_is_depth(fmt);
-    const int fmt_list = plain && !depth_fmt && g.dev->image_format_list_enabled;   // 应用 apiVersion 1.1：按启用的扩展判，不按物理设备支持的版本
-    const int any_fmt = (want_view && !plain) || (want_view && !depth_fmt && !fmt_list) || sample_fmt != fmt;
+    const VkFormat twin = plain ? srgb_twin(fmt) : VK_FORMAT_UNDEFINED;
+    const int rt_list = plain && (d->usage & NVN_GPU_TEX_RT_FORMAT_LIST);
+    const int single_format = rt_list && twin == VK_FORMAT_UNDEFINED;
+    const int force_mutable = (d->usage & NVN_GPU_TEX_RT_ANY_FORMAT) != 0;
+    const int fmt_list = plain && !depth_fmt && !single_format && !force_mutable &&
+                         g.dev->image_format_list_enabled;
+    const int any_fmt = force_mutable || (want_view && !plain) ||
+                        (want_view && !depth_fmt && !fmt_list && !single_format) || sample_fmt != fmt;
     const VkImageCreateFlags mut_flag = (any_fmt || fmt_list) ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0;
 
     // 在 vkCreateImage 前按真实格式/usage 查询样本数；不把非法计数送到驱动或校验层。
@@ -8067,8 +8113,7 @@ nvn_gpu_rc nvn_gpu_tex_create(const nvn_gpu_tex_desc *d, nvn_gpu_tex *out, nvn_g
     t->view_fmt = any_fmt;
     if (fmt_list) {
         t->fmt_list[t->fmt_n++] = fmt;
-        VkFormat tw = srgb_twin(fmt);
-        if (tw != VK_FORMAT_UNDEFINED) t->fmt_list[t->fmt_n++] = tw;
+        if (twin != VK_FORMAT_UNDEFINED) t->fmt_list[t->fmt_n++] = twin;
     }
     t->ext_usage = (uint8_t)ext_usage;
     t->swz = d->swz;
@@ -8343,6 +8388,7 @@ static nvn_gpu_rc view_create(nvn_gpu_tex th, const view_t *v, int color_attachm
         return fail(err, NVN_GPU_E_UNSUPPORTED, "vkCreateImageView 拒绝（格式 / 范围）");
     }
     o->tex = t;
+    o->usage = ci.pNext ? vu.usage : t->usage;
     o->components = ci.components;
     o->base_level = base_level;
     o->levels = levels;
@@ -8834,8 +8880,8 @@ static int copy_block_region_ok(const struct nvn_gpu_tex_s *t, uint32_t level, c
            (e->height % fi->bh == 0 || (uint64_t)(uint32_t)o->y + e->height == h);
 }
 
-void nvn_gpu_copy_tex(nvn_gpu_cmd ch, nvn_gpu_tex sh, uint32_t slevel, uint32_t slayer, const NVNcopyRegion *sr,
-                      nvn_gpu_tex dh, uint32_t dlevel, uint32_t dlayer, const NVNcopyRegion *dr) {
+static void copy_tex_region(nvn_gpu_cmd ch, nvn_gpu_tex sh, uint32_t slevel, uint32_t slayer, const NVNcopyRegion *sr,
+                      nvn_gpu_tex dh, uint32_t dlevel, uint32_t dlayer, const NVNcopyRegion *dr, int replacement) {
     { struct nvn_gpu_cmd_s *cc = ch; if (cc && cc->in_pass && rc_is(cc->sticky, NVN_GPU_OK)) { set_sticky(cc, NVN_GPU_E_ORDER, "传输操作在通道内"); return; } }
     struct nvn_gpu_cmd_s *c = ch;
     if (!c || !rc_is(c->sticky, NVN_GPU_OK)) return;
@@ -8848,7 +8894,7 @@ void nvn_gpu_copy_tex(nvn_gpu_cmd ch, nvn_gpu_tex sh, uint32_t slevel, uint32_t 
         nvn_fmt_info_of(d->nvn_format, &di) && si.bw > 1 && si.bh > 1 &&
         si.bw == di.bw && si.bh == di.bh && si.bytes == di.bytes;
     const int fmt_ok = s && d && s->format == d->format &&
-        (fmt_bpp(s->format) || nvn_vk_format_is_depth(s->format) || compressed);
+        (fmt_bpp(s->format) || nvn_vk_format_is_depth(s->format) || compressed || replacement);
     VkOffset3D so, dof;
     VkExtent3D se, de;
     if (!fmt_ok || slayer >= s->layers || dlayer >= d->layers ||
@@ -8879,6 +8925,27 @@ void nvn_gpu_copy_tex(nvn_gpu_cmd ch, nvn_gpu_tex sh, uint32_t slevel, uint32_t 
     image_barrier(c, d, VK_IMAGE_LAYOUT_GENERAL);
     cmd_ref(c, s, REF_TEX);
     cmd_ref(c, d, REF_TEX);
+}
+
+void nvn_gpu_copy_tex(nvn_gpu_cmd ch, nvn_gpu_tex sh, uint32_t slevel, uint32_t slayer, const NVNcopyRegion *sr,
+                      nvn_gpu_tex dh, uint32_t dlevel, uint32_t dlayer, const NVNcopyRegion *dr) {
+    copy_tex_region(ch, sh, slevel, slayer, sr, dh, dlevel, dlayer, dr, 0);
+}
+
+int nvn_gpu_cmd_record_ok(nvn_gpu_cmd c) { return c && rc_is(c->sticky, NVN_GPU_OK); }
+
+int nvn_gpu_tex_copy_storage(nvn_gpu_cmd c, nvn_gpu_tex src, nvn_gpu_tex dst) {
+    if (!c || !c->recording || c->in_pass || !rc_is(c->sticky, NVN_GPU_OK) || !src || !dst ||
+        src->aspect != VK_IMAGE_ASPECT_COLOR_BIT || dst->aspect != src->aspect ||
+        src->format != dst->format || src->samples != dst->samples ||
+        src->target != dst->target || src->levels != dst->levels || src->layers != dst->layers ||
+        src->w != dst->w || src->h != dst->h || src->depth != dst->depth)
+        return 0;
+    for (uint32_t level = 0; level < src->levels; level++) {
+        for (uint32_t layer = 0; layer < src->layers; layer++)
+            copy_tex_region(c, src, level, layer, NULL, dst, level, layer, NULL, 1);
+    }
+    return rc_is(c->sticky, NVN_GPU_OK);
 }
 
 int nvn_gpu_cmd_keep_clear_view(nvn_gpu_cmd c, nvn_gpu_view v) {

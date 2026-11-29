@@ -10,6 +10,10 @@
 nvn_gpu_tex rp_tex_resolve(const tex_t *t, nvn_gpu_cmd c);
 // 拷贝端点必须保留源格式语义，调用方已结束通道。
 nvn_gpu_tex rp_tex_resolve_plain(const tex_t *t, nvn_gpu_cmd c);
+int rp_tex_ensure_storage(const tex_t *t, nvn_gpu_cmd c);
+int rp_tex_ensure_view_format(const tex_t *t, const view_t *v, nvn_gpu_cmd c, int pass_closed);
+uint64_t rp_tex_afbc_generation(void);
+int rp_tex_afbc_take(uint64_t counts[4]);
 void rp_res_xfer_aborted(uint64_t sub);
 void rp_res_byte_upload_failed(void);
 // 宿主整段读贴图存储的入口：整段在它的内存池里 → t->mem；伸出池子（真机：存储偏移 -1）→ 副本，池内照拷、池外按 0，*part 交调用方 free。
