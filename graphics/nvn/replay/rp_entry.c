@@ -33,10 +33,20 @@ static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 void mtl_init(void) {}
 
 // ---------- 内存池登记：按地址判断「这段在不在某个池里」----------
-enum { RP_NPOOL = 4096 };
-static struct { const uint8_t *mem; uint64_t size; } g_pool[RP_NPOOL];
-static uint64_t g_pool_maxend[RP_NPOOL];   // prefix max of pool end addresses (ranges may nest; prunes the walk-back)
-static int g_npool;
+// 池表按需增长（锁内翻倍 realloc）：原先固定 4096 项，真机走开阔地约 5 分钟池数就过 4096，之后新池不登记、落在里面的顶点 / 常量 / 存储缓冲
+//   绘制全被丢（S2Harmony 1b91dea4c 读数）。读写这张表的只有锁内路径（pool_find_locked、加池 / 删池 / 扩池）；无锁快路与线程备忘只读自己记下的副本，
+//   从不解引用表本身，所以锁内换数组是安全的。
+typedef struct { const uint8_t *mem; uint64_t size; } pool_ent;
+static pool_ent *g_pool;
+static uint64_t *g_pool_maxend;   // prefix max of pool end addresses (ranges may nest; prunes the walk-back)
+static int g_npool, g_pool_cap;
+static int pool_reserve_locked(void) {   // caller holds g_mu：保证还能再放一项；分配失败返回 0（两块分开放大，前一块成功后一块失败也不丢已有内容）
+    if (g_npool < g_pool_cap) return 1;
+    const int cap = g_pool_cap ? g_pool_cap * 2 : 1024;
+    pool_ent *p = realloc(g_pool, (size_t)cap * sizeof *p); if (!p) return 0; g_pool = p;
+    uint64_t *m = realloc(g_pool_maxend, (size_t)cap * sizeof *m); if (!m) return 0; g_pool_maxend = m;
+    g_pool_cap = cap; return 1;
+}
 // 池表按起点升序（插入时挪位）。查找走二分 + 「上次命中的池」快路：
 // 原来三条查找都是「抢全局锁 + 线性扫 4096 项」，而每笔绘制的顶点流解析要调两次；真机（重叠档）读到
 // 「找池取镜像」每帧 20.6–23.0 毫秒 / 5619 次调用（≈4 微秒一次），就是这把锁与这张线性表。
@@ -151,7 +161,7 @@ static int pool_find_fast(pool_tls *const t, uint64_t addr, uint64_t len, const 
 void nvn_be_pool_add(const void *mem, uint64_t size) {
     if (!mem || !size) return;
     pthread_mutex_lock(&g_mu);
-    if (g_npool < RP_NPOOL) {
+    if (pool_reserve_locked()) {
         uint64_t b = (uint64_t)(uintptr_t)mem;
         int at = g_npool;
         for (int i = 0; i < g_npool; i++) if ((uint64_t)(uintptr_t)g_pool[i].mem > b) { at = i; break; }
@@ -161,7 +171,7 @@ void nvn_be_pool_add(const void *mem, uint64_t size) {
         pool_maxend_recompute();
         __atomic_add_fetch(&g_pool_epoch, 1, __ATOMIC_RELEASE);
     }
-    else { pthread_mutex_unlock(&g_mu); nvn_unimpl("limit", "pool_table_full_4096", mem); return; }
+    else { pthread_mutex_unlock(&g_mu); nvn_unimpl("limit", "pool_table_alloc_failed", mem); return; }
     pthread_mutex_unlock(&g_mu);
 }
 // 池上伸出池尾的缓冲对象（D-6VG6，同 nvn_mtl.m nvn_be_pool_cover）：把这个池在本后端的登记扩到 [mem, mem + need)，越过池尾的访问落在池存储之后同一处内存（真机语义）。

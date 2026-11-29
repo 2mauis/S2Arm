@@ -952,6 +952,27 @@ static void t_pools(void) {
     CHECK(nvn_be_addr(b + 0x800, 0x100, &buf, &off) == 0 && rp_pool_count() == n0);
 }
 
+// 池表不设上限（rp_entry.c pool_reserve_locked）：期望（手算）：登记 5000 个互不重叠的 64 字节池，池数正好多 5000，
+//   第 1 / 4097 / 5000 个池里的地址都能查到、命中的就是那个池，不记「表满 / 分配失败」；全部注销后池数回到原值。
+//   改前表固定 4096 项：第 4097 个起不登记，查不到且记 pool_table_full_4096。
+int rp_pool_find(uint64_t addr, uint64_t len, const uint8_t **mem, uint64_t *size);   // rp_entry.c
+static void t_pool_many(void) {
+    enum { N = 5000, SZ = 64 };
+    uint8_t *arena = malloc((size_t)N * SZ); CHECK(arena != NULL); if (!arena) return;
+    nvn_unimpl_reset(); const int n0 = rp_pool_count();
+    for (int i = 0; i < N; i++) nvn_be_pool_add(arena + (size_t)i * SZ, SZ);
+    CHECK(rp_pool_count() == n0 + N);
+    const int probe[3] = {0, 4096, N - 1};
+    for (int k = 0; k < 3; k++) {
+        const uint8_t *m = NULL; uint64_t sz = 0; const uint64_t a = (uint64_t)(uintptr_t)(arena + (size_t)probe[k] * SZ);
+        CHECK(rp_pool_find(a + 8, 16, &m, &sz) == 1 && m == arena + (size_t)probe[k] * SZ && sz == SZ);
+    }
+    CHECK(nvn_unimpl_count("limit", "pool_table_alloc_failed") == 0 && nvn_unimpl_count("limit", "pool_table_full_4096") == 0);
+    for (int i = 0; i < N; i++) nvn_be_pool_del(arena + (size_t)i * SZ);
+    CHECK(rp_pool_count() == n0);
+    free(arena);
+}
+
 // ---------- 池查找的线程内备忘（rp_entry.c pool_find_memo，#974 问 3）----------
 // 契约：答案与「候选 = 起点不超过地址的最后一个池、装得下才算」逐位一致（rp_pool_find 与 nvn_be_addr 两个入口都对）；
 // 重复的查找真的命中备忘；池表一变（加池 / 删池 / 同起点换大小）旧记录整张作废；开关关着时不命中也不计数。
@@ -8593,6 +8614,7 @@ int main(int argc, char **argv) {
     t_program_bind_stages();
     // 一行一个调用：外部各支都往这里加用例，挤在一行时每两支必冲突
     t_pools();
+    t_pool_many();
     t_pool_memo();
     t_pool_nested();
     t_tex_init_registers_only();
