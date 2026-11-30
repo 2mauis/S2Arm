@@ -59,6 +59,14 @@ CGRect S2APlayDivision(UIView *view);
 void S2APlayFollowHold(UIWindow *window);
 #endif
 // 游戏壳和无商业资源的输入工作台共用铰链、方向和区域生命周期。
+#if TARGET_OS_TV
+// 电视（#2381）：普通 UIViewController 不接手柄事件，tvOS 把手柄的 B 键当遥控器 Menu（返回），在根界面一按就退回桌面。
+//   换成 GCEventViewController 并关掉系统接管（viewDidLoad 里 controllerUserInteractionEnabled = NO）：手柄键只走 GameController 交给游戏；
+//   退出游戏走手柄长按 + 的菜单（diag.m / controller.m）
+#import <GameController/GameController.h>
+@interface S2APlayViewController : GCEventViewController
+#else
 @interface S2APlayViewController : UIViewController
+#endif
 @end
 #endif
