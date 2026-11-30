@@ -12,9 +12,16 @@ static int failed;
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); failed++; } } while (0)
 static int64_t clock_ns;
 static int32_t thread_id;
+static uint64_t presenter_cpu_ns, recorder_cpu_ns;
+uint64_t s2a_adpf_test_cpu_now(int32_t tid) {
+    return tid == 42 ? presenter_cpu_ns : tid == 77 ? recorder_cpu_ns : 0;
+}
 static int creates, reports, closes, updates, fail_report, fail_create, fail_update;
 static int active_during_report;
+static uint64_t gpu_session_during_report;
 static int enabled = 1;
+static int device_api = 36;
+int s2a_adpf_test_device_api(void) { return device_api; }
 int s2a_adpf_test_enabled(void) { return enabled; }
 static int32_t created_tid;
 static int64_t created_target, actual, updated_target;
@@ -22,8 +29,20 @@ uint64_t s2a_adpf_test_now(void) { return (uint64_t)clock_ns; }
 int32_t s2a_adpf_test_tid(void) { return thread_id; }
 static int caps;                                   // 位：1 setThreads、2 report2、4 notifyWorkloadIncrease、8 图形管线会话
 int s2a_adpf_test_caps(void) { return caps; }
+static int pipeline_limit = 8;
+int s2a_adpf_test_pipeline_limit(void) { return pipeline_limit; }
 static int32_t created_tids[8]; static size_t created_n; static int created_pipeline;
 static int plain_creates, pipeline_creates, pipeline_result, pipeline_handle_on_error;
+static size_t pipeline_accept_limit;
+static int64_t pipeline_create_delay_ns;
+static void *last_closed;
+static int refused_handle_slots[8];
+static struct {
+    size_t n;
+    int32_t tids[8];
+    void *handle, *closed_before;
+} pipeline_attempts[8];
+static size_t pipeline_attempt_count;
 static void record_create(const int32_t *tids, size_t n, int64_t target, int pipeline) {
     creates++; created_tid=n ? tids[0] : 0; created_target=target;
     created_n = n; memcpy(created_tids, tids, sizeof tids[0] * (n < 8 ? n : 8));
@@ -36,19 +55,29 @@ void *s2a_adpf_test_create(const int32_t *tids, size_t n, int64_t target) {
 }
 int s2a_adpf_test_create_pipeline(const int32_t *tids, size_t n, int64_t target, void **out) {
     pipeline_creates++;
+    clock_ns += pipeline_create_delay_ns;
     record_create(tids, n, target, 1);
-    *out = !pipeline_result || pipeline_handle_on_error ? (void *)(uintptr_t)2 : NULL;
-    return pipeline_result;
+    const int result = pipeline_accept_limit && n > pipeline_accept_limit ? EBUSY : pipeline_result;
+    *out = !result ? (void *)(uintptr_t)2 : NULL;
+    if (result && pipeline_handle_on_error && n < 8) *out = &refused_handle_slots[n];
+    if (pipeline_attempt_count < 8 && n <= 8) {
+        const size_t i = pipeline_attempt_count++;
+        pipeline_attempts[i].n = n;
+        memcpy(pipeline_attempts[i].tids, tids, sizeof tids[0] * n);
+        pipeline_attempts[i].handle = *out;
+        pipeline_attempts[i].closed_before = last_closed;
+    }
+    return result;
 }
 static int set_threads_n, set_threads_fail; static int32_t set_tids[8]; static size_t set_n;
 int s2a_adpf_test_set_threads(void *s, const int32_t *tids, size_t n) {
     (void)s; set_threads_n++;
-    if (set_threads_fail) return 22;
+    if (set_threads_fail) return set_threads_fail;
     set_n = n; memcpy(set_tids, tids, sizeof tids[0] * (n < 8 ? n : 8)); return 0;
 }
-static int report2_n; static int64_t r2_start, r2_total, r2_cpu, r2_gpu;
+static int report2_n, fail_report2; static int64_t r2_start, r2_total, r2_cpu, r2_gpu;
 int s2a_adpf_test_report2(void *s, int64_t start, int64_t total, int64_t cpu, int64_t gpu) {
-    (void)s; report2_n++; r2_start=start; r2_total=total; r2_cpu=cpu; r2_gpu=gpu; return 0;
+    (void)s; report2_n++; r2_start=start; r2_total=total; r2_cpu=cpu; r2_gpu=gpu; return fail_report || fail_report2;
 }
 static int increase_n, inc_cpu, inc_gpu;
 int s2a_adpf_test_increase(void *s, int cpu, int gpu) { (void)s; increase_n++; inc_cpu=cpu; inc_gpu=gpu; return 0; }
@@ -67,9 +96,10 @@ int s2a_adpf_test_update(void *s, int64_t target) { (void)s; updates++; updated_
 int s2a_adpf_test_report(void *s, int64_t ns) {
     (void)s;
     active_during_report = s2a_adpf_session_active();
+    gpu_session_during_report = s2a_adpf_gpu_session();
     reports++; actual=ns; return fail_report;
 }
-void s2a_adpf_test_close(void *s) { (void)s; closes++; }
+void s2a_adpf_test_close(void *s) { last_closed = s; closes++; }
 static void test_lifecycle(void) {
     s2a_adpf_test_reset(); s2a_android_session_period_reset(); caps = 0;
     CHECK(!s2a_adpf_session_active());
@@ -206,8 +236,134 @@ static void test_pipeline_refused(void) {
     pipeline_result = pipeline_handle_on_error = 0;
     frame(10030, 12, 16666667);
     CHECK(pipeline_creates == pipe0 + 3 && plain_creates == plain0);
-    CHECK(s2a_adpf_session_active() && reports == report0 + 1 && created_pipeline);
+    CHECK(s2a_adpf_session_active() && reports == report0 && created_pipeline);
     s2a_adpf_stop();
+}
+
+static void test_pipeline_step_down(void) {
+    s2a_adpf_test_reset();
+    caps = 15;
+    pipeline_limit = 5;
+    pipeline_accept_limit = 2;
+    pipeline_handle_on_error = 1;
+    pipeline_attempt_count = 0;
+    logbuf[0] = 0;
+    s2a_adpf_set_foreground(1);
+    s2a_adpf_set_surface(1);
+    thread_id = 77;
+    s2a_adpf_pin_self();
+    thread_id = 78;
+    s2a_adpf_pin_self();
+    thread_id = 42;
+
+    const int plain0 = plain_creates, close0 = closes, set0 = set_threads_n;
+    frame(10500, 12, 16666667);
+    const int32_t prefix[] = {42, 77, 78};
+    CHECK(pipeline_attempt_count == 2);
+    CHECK(pipeline_attempts[0].n == 3 && !memcmp(pipeline_attempts[0].tids, prefix, sizeof prefix));
+    CHECK(pipeline_attempts[1].n == 2 && !memcmp(pipeline_attempts[1].tids, prefix, 2 * sizeof prefix[0]));
+    CHECK(closes == close0 + 1 && pipeline_attempts[0].handle &&
+          pipeline_attempts[1].closed_before == pipeline_attempts[0].handle);
+    CHECK(s2a_adpf_gpu_session() && s2a_adpf_session_active() && plain_creates == plain0);
+    CHECK(log_count("max_cap=5 actual_threads=2") == 1);
+
+    thread_id = 79;
+    s2a_adpf_pin_self();
+    thread_id = 42;
+    frame(10520, 12, 16666667);
+    CHECK(set_threads_n == set0 && pipeline_attempt_count == 2 && s2a_adpf_session_active());
+    s2a_adpf_set_surface(0);
+    CHECK(closes == close0 + 2 && last_closed == pipeline_attempts[1].handle);
+
+    // The next session probes afresh after the old one has been closed.
+    pipeline_accept_limit = pipeline_handle_on_error = 0;
+    s2a_adpf_set_surface(1);
+    frame(10540, 12, 16666667);
+    CHECK(pipeline_attempt_count == 3 && pipeline_attempts[2].n == 4);
+    CHECK(s2a_adpf_session_active());
+    s2a_adpf_stop();
+    pipeline_limit = 8;
+}
+
+static void test_pipeline_all_refused(void) {
+    s2a_adpf_test_reset();
+    caps = 15;
+    pipeline_limit = 5;
+    pipeline_result = EBUSY;
+    pipeline_handle_on_error = 1;
+    pipeline_create_delay_ns = 200000000;
+    pipeline_attempt_count = 0;
+    s2a_adpf_set_foreground(1);
+    s2a_adpf_set_surface(1);
+    thread_id = 77;
+    s2a_adpf_pin_self();
+    thread_id = 78;
+    s2a_adpf_pin_self();
+    thread_id = 42;
+
+    const int plain0 = plain_creates, reports0 = reports, report2_0 = report2_n, close0 = closes;
+    frame(10700, 12, 16666667);   // Last refusal at 11312 ms.
+    CHECK(pipeline_attempt_count == 3 && pipeline_attempts[0].n == 3 &&
+          pipeline_attempts[1].n == 2 && pipeline_attempts[2].n == 1);
+    CHECK(closes == close0 + 3 && pipeline_attempts[0].handle && pipeline_attempts[1].handle &&
+          pipeline_attempts[2].handle && pipeline_attempts[1].closed_before == pipeline_attempts[0].handle &&
+          pipeline_attempts[2].closed_before == pipeline_attempts[1].handle &&
+          last_closed == pipeline_attempts[2].handle);
+    CHECK(!s2a_adpf_session_active() && !s2a_adpf_gpu_session() &&
+          plain_creates == plain0 && reports == reports0 && report2_n == report2_0);
+
+    pipeline_result = pipeline_handle_on_error = 0;
+    pipeline_create_delay_ns = 0;
+    frame(11900, 12, 16666667);   // More than a second after the first attempt, less after the last.
+    CHECK(pipeline_attempt_count == 3 && !s2a_adpf_session_active());
+    frame(12313, 12, 16666667);
+    CHECK(pipeline_attempt_count == 4 && pipeline_attempts[3].n == 3 && s2a_adpf_gpu_session());
+    s2a_adpf_stop();
+    pipeline_limit = 8;
+}
+
+static void test_pipeline_limit(void) {
+    s2a_adpf_test_reset();
+    caps = 15;
+    pipeline_limit = 1;
+    s2a_adpf_set_foreground(1);
+    s2a_adpf_set_surface(1);
+    thread_id = 42;
+    s2a_adpf_pin_self();
+    thread_id = 77;
+    s2a_adpf_pin_self();
+    thread_id = 42;
+    const int pipe0 = pipeline_creates, plain0 = plain_creates;
+    frame(11000, 12, 16666667);
+    CHECK(pipeline_creates == pipe0 + 1 && created_n == 1 && created_tids[0] == 42);
+    s2a_adpf_stop();
+
+    s2a_adpf_test_reset();
+    pipeline_limit = 0;
+    s2a_adpf_set_foreground(1);
+    s2a_adpf_set_surface(1);
+    frame(12000, 12, 16666667);
+    CHECK(pipeline_creates == pipe0 + 1 && plain_creates == plain0);
+    CHECK(!s2a_adpf_session_active() && !s2a_adpf_gpu_session());
+    s2a_adpf_stop();
+
+    s2a_adpf_test_reset();
+    pipeline_limit = 2;
+    s2a_adpf_set_foreground(1);
+    s2a_adpf_set_surface(1);
+    s2a_adpf_pin_self();  // 已登记的呈现线程只能占一个名额
+    const int set0 = set_threads_n;
+    frame(13000, 12, 16666667);
+    CHECK(created_n == 1 && created_tids[0] == 42);
+    thread_id = 77;
+    s2a_adpf_pin_self();
+    thread_id = 78;
+    s2a_adpf_pin_self();
+    thread_id = 42;
+    frame(13020, 12, 16666667);
+    CHECK(set_threads_n == set0 + 1 && set_n == 2 && set_tids[0] == 42 && set_tids[1] == 77);
+    s2a_adpf_stop();
+    pipeline_limit = 8;
 }
 
 static void set_tasks(const struct s2a_adpf_task *t, int n) { memcpy(tasks, t, sizeof t[0] * (size_t)n); ntasks = n; }
@@ -259,92 +415,107 @@ static void test_pick(void) {
     CHECK(n == 4 && out[0] == 10 && out[1] == 20 && out[2] == 24 && out[3] == 22);
 }
 
-// 负载上升信号（周期 16,666,667 → 线 17,500,000，严格大于才算超）
-static void test_load(void) {
-    struct s2a_adpf_load st; memset(&st, 0, sizeof st);
-    const int64_t P = 16666667;
-    int fired[16] = {0};
-    const uint64_t t[] = {1000000000, 1017000000, 1034000000, 1051000000, 1068000000, 1085000000, 1102000000, 1119000000, 1534000000};
-    const int64_t w[] = {18000000, 18000000, 18000000, 18000000, 17500000, 18000000, 18000000, 18000000, 18000000};
-    for (int i = 0; i < 9; i++) fired[i] = s2a_adpf_load_step(&st, w[i], 0, P, t[i]);
-    // 第 3 帧发；第 4 帧离上次 17 ms 不发；第 5 帧 17.5 ms 不算超、清零；第 6–8 帧又连 3 帧但离上次 85 ms 不发；第 9 帧离上次正好 0.5 s 发
-    const int want[] = {0, 0, 1, 0, 0, 0, 0, 0, 1};
-    for (int i = 0; i < 9; i++) CHECK(fired[i] == want[i]);
-    memset(&st, 0, sizeof st);                                     // 线上：17,500,000 连 3 帧不发，17,500,001 连 3 帧发
-    for (int i = 0; i < 3; i++) CHECK(!s2a_adpf_load_step(&st, 17500000, 0, P, 10 + (uint64_t)i));
-    CHECK(!s2a_adpf_load_step(&st, 17500001, 0, P, 20)); CHECK(!s2a_adpf_load_step(&st, 17500001, 0, P, 21));
-    CHECK(s2a_adpf_load_step(&st, 17500001, 0, P, 22));
-    memset(&st, 0, sizeof st);                                     // GPU 超、CPU 不超也算
-    CHECK(!s2a_adpf_load_step(&st, 10000000, 18000000, P, 1)); CHECK(!s2a_adpf_load_step(&st, 10000000, 18000000, P, 2));
-    CHECK(s2a_adpf_load_step(&st, 10000000, 18000000, P, 3));
+// 同帧 upcall 与跨帧异步 GPU 完成各走真实入口。CPU/GPU 有重叠，不能相加当端到端。
+static void test_full(void) {
+    s2a_adpf_test_reset();
+    caps = 15;
+    logbuf[0] = 0;
+    set_threads_n = report2_n = increase_n = task_reads = 0;
+    thread_id = 77;
+    s2a_adpf_pin_self();
+    thread_id = 42;
+    s2a_adpf_set_foreground(1);
+    s2a_adpf_set_surface(1);
+    presenter_cpu_ns = recorder_cpu_ns = 1000000;
+    const int plain0 = reports;
+    frame(20000, 12, 16666667);
+    const uint64_t epoch = s2a_adpf_gpu_session();
+    CHECK(epoch && created_n == 2 && created_tids[0] == 42 && created_tids[1] == 77);
+    CHECK(reports == plain0 && report2_n == 0 && task_reads == 0);
+
+    frame(20020, 12, 16666667);
+    const uint64_t a = s2a_adpf_gpu_seq();
+    presenter_cpu_ns += 6000000;
+    recorder_cpu_ns += 4000000;
+    s2a_adpf_present_result(a, 1);
+    s2a_adpf_gpu_segment(epoch, a, 5000000, 1);
+    frame(20040, 12, 16666667);  // CPU 已进下一帧，前一帧还没有真实完成
+    const uint64_t b = s2a_adpf_gpu_seq();
+    CHECK(b == a + 1 && report2_n == 0);
+    s2a_adpf_gpu_segment(epoch, b, 2000000, 1);
+    s2a_adpf_gpu_segment(epoch, a, 3000000, 1);
+    s2a_adpf_gpu_frame_end(epoch, a, 20041000000ULL);
+    presenter_cpu_ns += 4000000;
+    recorder_cpu_ns += 1000000;
+    s2a_adpf_present_result(b, 1);
+    frame(20060, 12, 16666667);
+    CHECK(report2_n == 1 && r2_start == 20020000000LL && r2_total == 21000000);
+    CHECK(r2_cpu == 10000000 && r2_gpu == 8000000 && reports == plain0);
+    CHECK(log_count("total_ns=21000000 cpu_ns=10000000 gpu_ns=8000000") == 1);
+
+    s2a_adpf_gpu_segment(epoch, b, 0, 0);  // 一段未测，仍有真实的 CPU 与端到端时长
+    s2a_adpf_gpu_frame_end(epoch, b, 20057000000ULL);
+    frame(20080, 12, 16666667);
+    CHECK(report2_n == 2 && r2_start == 20040000000LL && r2_total == 17000000);
+    CHECK(r2_cpu == 5000000 && r2_gpu == 0 && reports == plain0);
+
+    const uint64_t rejected = s2a_adpf_gpu_seq();
+    s2a_adpf_gpu_segment(epoch, rejected, 3000000, 1);
+    s2a_adpf_gpu_frame_end(epoch, rejected, 20095000000ULL);
+    s2a_adpf_present_result(rejected, 0);
+    frame(20100, 12, 16666667);
+    CHECK(report2_n == 2 && reports == plain0);
+    s2a_adpf_stop();
 }
 
-// 全能力（API 36）接线：录制线程常驻、GPU 时长上报、负载信号、每 300 帧扫线程
-static void test_full(void) {
-    s2a_adpf_test_reset(); s2a_android_session_period_reset(); caps = 15; logbuf[0] = 0;
-    set_threads_n = report2_n = increase_n = task_reads = 0;
-    s2a_android_present_note(16666667);
-    s2a_adpf_set_foreground(1); s2a_adpf_set_surface(1);
-    thread_id = 77; s2a_adpf_pin_self();                           // 录制线程起点登记
+static void test_gpu_session_lifecycle(void) {
+    s2a_adpf_test_reset();
+    caps = 15;
+    report2_n = 0;
+    s2a_adpf_set_foreground(1);
+    s2a_adpf_set_surface(1);
     thread_id = 42;
-    const struct s2a_adpf_task a[] = {{42,1000},{77,1000},{20,1000},{21,1000},{22,1000},{23,1000},{24,1000}};
-    set_tasks(a, 7);
-    const int c0 = creates, r0 = reports;
-    frame(20000, 12, 16666667);                                    // 第 1 帧：建会话 + 记扫描基线
-    CHECK(creates == c0 + 1 && created_n == 2 && created_tids[0] == 42 && created_tids[1] == 77 && created_target == 12500000 && created_pipeline);
-    CHECK(log_count("[s2a-adpf] session tid=42 threads=2 api=36 pipeline=1 target_ns=12500000") == 1);
-    CHECK(task_reads == 1 && set_threads_n == 0);
-    // GPU：两段 5 + 3 ms 结成一帧，下一次上报带 8 ms；之后没有新帧就退回只报 CPU
-    s2a_adpf_gpu_segment(5000000); s2a_adpf_gpu_segment(3000000); s2a_adpf_gpu_frame_end();
-    frame(20020, 12, 16666667);
-    CHECK(report2_n == 1 && r2_gpu == 8000000 && r2_total == 12000000 && r2_cpu == 12000000 && r2_start == 20020000000LL);
-    CHECK(reports == r0 + 1);                                      // 第 2 帧走 report2，不再报一次旧接口
-    CHECK(log_count("[s2a-adpf] report2 ok") == 1);
-    frame(20040, 12, 16666667);
-    CHECK(report2_n == 1 && reports == r0 + 2);
-    // 负载：18 ms 连 3 帧（第 4、5、6 帧）→ 第 6 帧发一次；GPU 0 不到 70% → 只报 CPU
-    frame(20060, 18, 16666667); frame(20080, 18, 16666667); CHECK(increase_n == 0);
-    frame(20100, 18, 16666667); CHECK(increase_n == 1 && inc_cpu == 1 && inc_gpu == 0);
-    CHECK(log_count("[s2a-adpf] workload increase ok") == 1);
-    frame(20120, 18, 16666667); CHECK(increase_n == 1);            // 离上次 20 ms
-    // 帧按 20 ms 一格排（第 k 帧在 20000 + 20(k−1) ms）。第 8–35 帧 12 ms；第 36 帧 10 ms 清零；
-    //   第 37–39 帧 CPU 18 ms、GPU 12 ms（> 11,666,662 = 周期的 7/10）→ 第 39 帧发、带 GPU（离上次 0.66 s）
-    for (int k = 8; k <= 35; k++) frame(20000 + 20 * (k - 1), 12, 16666667);
-    frame(20000 + 20 * 35, 10, 16666667);
-    for (int k = 37; k <= 39; k++) {
-        s2a_adpf_gpu_segment(12000000); s2a_adpf_gpu_frame_end();
-        frame(20000 + 20 * (k - 1), 18, 16666667);
-        CHECK(increase_n == (k == 39 ? 2 : 1));
-    }
-    CHECK(inc_gpu == 1);
-    CHECK(log_count("[s2a-adpf] workload increase ok") == 1);      // 只打第一次
-    // 第 301 帧时扫第二次。第 1 帧结束在 20.012 s，第 301 帧结束在 26.012 s：窗口 6 s → 门槛 90 滴答
-    const struct s2a_adpf_task b[] = {{42,1400},{77,1010},{20,1500},{21,1089},{22,1200},{23,1090},{24,1300}};
-    set_tasks(b, 7);
-    for (int k = 40; k <= 300; k++) frame(20000 + 20 * (k - 1), 12, 16666667);
-    CHECK(task_reads == 1 && set_threads_n == 0);
-    frame(20000 + 20 * 300, 12, 16666667);
-    CHECK(task_reads == 2);
-    // 42 呈现、77 录制（只用 10 滴答也在）；20(500) 24(300) 22(200) 入；23(90 正好门槛) 被 5 条上限挤掉；21(89) 不够
-    CHECK(set_threads_n == 1 && set_n == 5 && set_tids[0] == 42 && set_tids[1] == 77 && set_tids[2] == 20 && set_tids[3] == 24 && set_tids[4] == 22);
-    CHECK(log_count("[s2a-adpf] threads=5: 42 77 20 24 22") == 1);
-    // 第 601 帧：20 闲了（增量 0）移出，23 用了 95 入
-    const struct s2a_adpf_task c[] = {{42,1800},{77,1020},{20,1500},{21,1100},{22,1400},{23,1185},{24,1600}};
-    set_tasks(c, 7);
-    for (int k = 302; k <= 601; k++) frame(20000 + 20 * (k - 1), 12, 16666667);
-    CHECK(task_reads == 3 && set_threads_n == 2 && set_n == 5);
-    CHECK(set_tids[0] == 42 && set_tids[1] == 77 && set_tids[2] == 24 && set_tids[3] == 22 && set_tids[4] == 23);
-    // setThreads 被拒：成员不变（下一次扫描时仍按旧成员比对，再试）
-    const struct s2a_adpf_task d[] = {{42,2200},{77,1030},{20,1700},{21,1100},{22,1400},{23,1185},{24,1600}};
-    set_tasks(d, 7); set_threads_fail = 1;
-    for (int k = 602; k <= 901; k++) frame(20000 + 20 * (k - 1), 12, 16666667);
-    CHECK(task_reads == 4 && set_threads_n == 3 && set_tids[2] == 24);
-    CHECK(log_count("[s2a-adpf] setThreads refused") == 1);
+    frame(40000, 12, 16666667);
+    const uint64_t old = s2a_adpf_gpu_session();
+    CHECK(old);
+    frame(40020, 12, 16666667);
+    const uint64_t old_frame = s2a_adpf_gpu_seq();
+    s2a_adpf_gpu_segment(old, old_frame, 6000000, 1);
+    s2a_adpf_set_surface(0);
+    CHECK(!s2a_adpf_gpu_session() && !s2a_adpf_gpu_seq());
+    s2a_adpf_set_surface(1);
+    frame(41120, 12, 16666667);
+    const uint64_t epoch = s2a_adpf_gpu_session();
+    CHECK(epoch && epoch != old);
+    frame(41140, 12, 16666667);
+    const uint64_t valid = s2a_adpf_gpu_seq();
+    s2a_adpf_gpu_segment(old, valid, 7000000, 1);
+    s2a_adpf_gpu_frame_end(old, old_frame, 41156000000ULL);
+    s2a_adpf_gpu_segment(epoch, valid, 2000000, 1);
+    s2a_adpf_gpu_frame_end(epoch, valid, 41157000000ULL); // GPU 可先于 present 返回
+    s2a_adpf_present_result(valid, 1);
+    frame(41160, 12, 16666667);
+    CHECK(report2_n == 1 && r2_gpu == 2000000 && r2_total == 17000000);
+
+    thread_id = 77;
+    s2a_adpf_pin_self();
+    thread_id = 42;
+    frame(41180, 12, 16666667);
+    const uint64_t prior_membership = s2a_adpf_gpu_seq();
+    s2a_adpf_present_result(prior_membership, 1);
+    s2a_adpf_gpu_segment(epoch, prior_membership, 2000000, 1);
+    s2a_adpf_gpu_frame_end(epoch, prior_membership, 41195000000ULL);
+    frame(41200, 12, 16666667);
+    CHECK(report2_n == 1);   // 前一帧的成员已在下一次结帧时发生变化。
+
+    thread_id = 78;
+    s2a_adpf_pin_self();
+    thread_id = 42;
+    const int close0 = closes;
+    set_threads_fail = EBUSY;
+    frame(41220, 12, 16666667);
+    CHECK(closes == close0 + 1 && !s2a_adpf_gpu_session());
     set_threads_fail = 0;
-    // 第二条常驻线程中途登记：下一帧补进会话（不等扫描）
-    thread_id = 78; s2a_adpf_pin_self(); thread_id = 42;
-    frame(20000 + 20 * 901, 12, 16666667);
-    CHECK(set_threads_n == 4 && set_tids[0] == 42 && set_tids[1] == 77 && set_tids[2] == 78);
     s2a_adpf_stop();
 }
 
@@ -358,21 +529,118 @@ static void test_api33(void) {
     CHECK(creates == c0 + 1 && created_n == 1 && !created_pipeline);
     CHECK(log_count("api=33 pipeline=0") == 1);
     thread_id = 77; s2a_adpf_pin_self(); thread_id = 42;
-    s2a_adpf_gpu_segment(9000000); s2a_adpf_gpu_frame_end();
+    CHECK(!s2a_adpf_gpu_session());
     for (int i = 1; i <= 400; i++) frame_us(30000000 + 20000 * i, 18000, 16666667);
     CHECK(creates == c0 + 2 && created_n == 2 && created_tids[1] == 77);
     CHECK(set_threads_n == 0 && report2_n == 0 && increase_n == 0 && task_reads == 0);
     s2a_adpf_stop();
 }
 
+static void test_plain_thread_scan(void) {
+    s2a_adpf_test_reset();
+    caps = 1;
+    task_reads = set_threads_n = 0;
+    s2a_adpf_set_foreground(1);
+    s2a_adpf_set_surface(1);
+    thread_id = 42;
+    const struct s2a_adpf_task before[] = {{42, 1000}, {77, 1000}};
+    const struct s2a_adpf_task after[] = {{42, 1200}, {77, 1200}};
+    set_tasks(before, 2);
+    frame(45000, 12, 16666667);
+    CHECK(task_reads == 1 && set_threads_n == 0);
+    set_tasks(after, 2);
+    for (int i = 1; i <= 300; i++) frame(45000 + 20 * i, 12, 16666667);
+    CHECK(task_reads == 2 && set_threads_n == 1 && set_n == 2 && set_tids[1] == 77);
+    s2a_adpf_stop();
+}
+
+static void test_graphics_wait_for_completion(void) {
+    s2a_adpf_test_reset();
+    caps = 15;
+    reports = report2_n = increase_n = task_reads = 0;
+    thread_id = 42;
+    s2a_adpf_set_foreground(1);
+    s2a_adpf_set_surface(1);
+    for (int i = 0; i <= 300; i++) frame(50000 + 24 * i, 21, 16666667);
+    CHECK(reports == 0 && report2_n == 0);  // 没有 GPU 完成证据，图形会话不得上报
+    CHECK(increase_n == 0);                // 持续过预算不代表下一帧即将有负载变化
+    CHECK(task_reads == 0);                // 图形会话不按全进程忙度选人
+    s2a_adpf_stop();
+}
+
+static void test_platform_default(void) {
+    for (device_api = 34; device_api <= 36; device_api++) {
+        s2a_adpf_test_reset();
+        caps = 11;   // 即使测试替身提供了全部符号，34/35 也走普通会话。
+        enabled = -1;   // debug.s2a.adpf 未设置
+        thread_id = 42;
+        s2a_adpf_set_foreground(1);
+        s2a_adpf_set_surface(1);
+        const int plain0 = plain_creates, pipe0 = pipeline_creates, reports0 = reports;
+        frame(60000, 12, 16666667);
+        if (device_api < 36) {
+            CHECK(plain_creates == plain0 + 1 && pipeline_creates == pipe0 && s2a_adpf_session_active());
+            CHECK(reports == reports0 + 1 && !s2a_adpf_gpu_session());
+        } else {
+            CHECK(plain_creates == plain0 && pipeline_creates == pipe0 + 1 && s2a_adpf_session_active());
+            CHECK(reports == reports0 && s2a_adpf_gpu_session());
+        }
+        enabled = 0;
+        frame(61100, 12, 16666667);
+        CHECK(!s2a_adpf_session_active());
+        s2a_adpf_stop();
+    }
+    enabled = 1;
+    device_api = 36;
+}
+
+static void test_api35_legacy_report2(void) {
+    s2a_adpf_test_reset();
+    device_api = 35;
+    caps = 3;
+    enabled = -1;
+    thread_id = 42;
+    s2a_adpf_set_foreground(1);
+    s2a_adpf_set_surface(1);
+    const int plain0 = plain_creates, reports0 = reports, report2_0 = report2_n;
+
+    s2a_adpf_legacy_gpu_segment(3000000);
+    frame(70000, 12, 16666667);   // 呈现段尚未完成。
+    CHECK(plain_creates == plain0 + 1 && reports == reports0 + 1 && report2_n == report2_0);
+    s2a_adpf_legacy_gpu_segment(4000000);
+    s2a_adpf_legacy_gpu_frame_end();
+    frame(70020, 12, 16666667);
+    CHECK(report2_n == report2_0 + 1 && reports == reports0 + 1);
+    CHECK(r2_start == 70020000000LL && r2_total == 12000000 && r2_cpu == r2_total && r2_gpu == 7000000);
+    frame(70040, 12, 16666667);   // 已经上报的 GPU 读数只用一次。
+    CHECK(report2_n == report2_0 + 1 && reports == reports0 + 2);
+
+    fail_report2 = 1;
+    s2a_adpf_legacy_gpu_segment(2000000);
+    s2a_adpf_legacy_gpu_frame_end();
+    frame(70060, 12, 16666667);
+    CHECK(report2_n == report2_0 + 2 && reports == reports0 + 3 && s2a_adpf_session_active());
+    fail_report2 = 0;
+    s2a_adpf_stop();
+    device_api = 36;
+    enabled = 1;
+}
+
 int main(void) {
     test_lifecycle();
     test_pipeline_refused();
+    test_pipeline_step_down();
+    test_pipeline_all_refused();
+    test_pipeline_limit();
     test_target();
     test_pick();
-    test_load();
     test_full();
+    test_gpu_session_lifecycle();
     test_api33();
+    test_plain_thread_scan();
+    test_graphics_wait_for_completion();
+    test_platform_default();
+    test_api35_legacy_report2();
     if (failed) { fprintf(stderr, "adpf: %d checks failed\n", failed); return 1; }
     printf("adpf host lifecycle: passed\n"); return 0;
 }
