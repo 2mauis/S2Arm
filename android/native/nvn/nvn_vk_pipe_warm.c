@@ -1035,9 +1035,15 @@ int nvk_pipe_warm_load(void) {
     g.count = cnt;
     // 冻结本局预热集：文件顺序（uses 降序）= 热点优先的一份值拷贝，之后的 note / 淘汰 / 重排都影响不到它。
     free(g.plan); g.plan = NULL; g.plan_n = g.plan_i = 0;
+    uint32_t plan_cs = 0;   // 本局预热集里排在最前的计算配方条数（读数）
     if (cnt) {
         g.plan = (struct nvk_pipe_rec *)malloc((size_t)cnt * sizeof *g.plan);
-        if (g.plan) { int cs = nvn_plat_flag("nvk_compute_warm", 0); for (uint32_t i = 0; i < cnt; i++) if (cs || g.recs[i].desc[0] != 0x80) g.plan[g.plan_n++] = g.recs[i]; }
+        // 计算配方排最前（文件顺序 = 热点在前，计算项是后记的、uses 小，原样会排到几千条图形之后）：单条计算管线驱动建要
+        //   7–8 秒，比图形贵两个数量级，预热线程还没走到时玩家就撞上了（11-29 真机：撞上时图形才建了 675 / 7903 条）。
+        if (g.plan) { int cs = nvn_plat_flag("nvk_compute_warm", 0);
+            if (cs) for (uint32_t i = 0; i < cnt; i++) if (g.recs[i].desc[0] == 0x80) g.plan[g.plan_n++] = g.recs[i];
+            plan_cs = g.plan_n;
+            for (uint32_t i = 0; i < cnt; i++) if (g.recs[i].desc[0] != 0x80) g.plan[g.plan_n++] = g.recs[i]; }
         else pw_log(1, "【红】管线预热清单：本局预热集快照分配失败（本局不预热，清单照常记录）");
     }
     g.clock = file_cnt;   // 最近序号接着文件里最大的那个往后发（种子滤掉几条时 seen 仍按文件位置算）
@@ -1048,8 +1054,8 @@ int nvk_pipe_warm_load(void) {
     g.st.loaded = cnt;
     pthread_mutex_unlock(&g.mu);
     free(buf);
-    if (from_seed) pw_log(0, "管线预热清单（随包种子，本机还没有清单）：%u 条（程序不在程序清单里的 %u 条不收；%s）", (unsigned)cnt, (unsigned)dropped, seed_path);
-    else pw_log(0, "管线预热清单：%u 条（%s，%zu 字节）", (unsigned)cnt, path, bytes);
+    if (from_seed) pw_log(0, "管线预热清单（随包种子，本机还没有清单）：%u 条（程序不在程序清单里的 %u 条不收；%s）；计算配方 %u 条排最前", (unsigned)cnt, (unsigned)dropped, seed_path, (unsigned)plan_cs);
+    else pw_log(0, "管线预热清单：%u 条（%s，%zu 字节）；计算配方 %u 条排最前", (unsigned)cnt, path, bytes, (unsigned)plan_cs);
     return (int)cnt;
 }
 
