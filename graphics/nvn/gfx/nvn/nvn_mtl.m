@@ -3605,6 +3605,37 @@ static _Atomic uint64_t g_ser_gen = 1;
 // and when the serial table replaces / deletes them it only drops its reference (defer_obj_unref), never removing them from the residency set. Entries go when their pool is finalized (nvn_be_alias_drop_pool)
 // or another texture takes over their storage (alias_take_over).
 typedef struct { uint64_t pool; int64_t off; nvn_texdesc d; } alias_key;
+// 等着被画的渲染目标（pool_unwritten_target 判为没画过、留在 g_punwritten 的纹理 ID）按事件重判（11-30）：它们只在两件事之后才可能变成可读——
+//   宿主为它的序列号建出了纹理（ser_map_put_locked），或共享表里加了同一存储、同一描述的纹理（alias_put_locked）。原先 pool_gpu 每见 g_ser_gen 变一次
+//   （全文件 23 处会加它）就把整张名单重判：0400486024DEC000 稳态名单 2139 个、每帧整张重扫约 2.5 次、每帧约 5400 次判（峰值 5.2 万），每次判要查表、现算布局、加锁，
+//   占提交线程约 21%（Mac 实机采样），而名单里的目标一直没画、全是白判。现在按序列号和别名键给名单建下标，上面两处只把对得上的 ID 放进待判（g_pu_woken），
+//   pool_unwritten_scan 只判它们。开发设施开着时每 300 次提交另整张对照一次（pu_check），事件漏了哪个就打红并当场补判
+typedef struct { uint32_t n, cap; int *id; } pu_ids;
+static nvn_hmap g_pu_by_ser = {.klen = 8}, g_pu_by_ak = {.klen = sizeof(alias_key)};   // 名单的下标（g_smu）：序列号 / 别名键 → 等它的 ID
+static int *g_pu_woken; static uint32_t g_pu_woken_cap; static _Atomic uint32_t g_pu_nwoken;   // 待判（g_smu；个数原子读，pool_gpu_settled 不拿锁看）
+static uint64_t g_pu_wakes, g_pu_missed;   // 事件放进待判的 ID 数、对照查出事件漏掉的 ID 数（诊断）
+static void pu_ids_add(nvn_hmap *m, const void *k, int id_) {
+    pu_ids *l = nvn_hm_get(m, k);
+    if (!l) { l = calloc(1, sizeof *l); if (!l) abort(); nvn_hm_put(m, k, l); }
+    for (uint32_t i = 0; i < l->n; i++) if (l->id[i] == id_) return;
+    if (l->n == l->cap) { uint32_t c = l->cap ? l->cap * 2 : 4; int *g = realloc(l->id, c * sizeof *g); if (!g) abort(); l->id = g; l->cap = c; }
+    l->id[l->n++] = id_;
+}
+static void pu_wake_locked(nvn_hmap *m, const void *k) {   // caller owns g_smu：这个键上等着的 ID 全进待判，下标里这一条删掉（一次性，没画成的重判时再挂回来）
+    if (!m->n) return;
+    pu_ids *l = nvn_hm_del(m, k); if (!l) return;
+    uint32_t w = atomic_load_explicit(&g_pu_nwoken, memory_order_relaxed);
+    if (w + l->n > g_pu_woken_cap) { uint32_t c = g_pu_woken_cap ? g_pu_woken_cap : 64; while (c < w + l->n) c *= 2; int *g = realloc(g_pu_woken, c * sizeof *g); if (!g) abort(); g_pu_woken = g; g_pu_woken_cap = c; }
+    memcpy(g_pu_woken + w, l->id, l->n * sizeof *l->id); g_pu_wakes += l->n;
+    atomic_store_explicit(&g_pu_nwoken, w + l->n, memory_order_release);
+    free(l->id); free(l);
+}
+static void pu_index_clear_locked(void) {   // caller owns g_smu
+    for (int t = 0; t < 2; t++) { nvn_hmap *m = t ? &g_pu_by_ak : &g_pu_by_ser;
+        for (uint32_t i = 0; i < m->cap; i++) if (m->vals[i]) { pu_ids *l = m->vals[i]; free(l->id); free(l); }
+        nvn_hm_clear(m, NULL); }
+    atomic_store_explicit(&g_pu_nwoken, 0, memory_order_relaxed);
+}
 // The key leaves out the texture flags that only state a use, not the storage layout (nvn_tex_layout reads LINEAR / SPARSE / LINEAR_RENDER_TARGET / VIDEO_DECODE; MINIMAL_LAYOUT and
 // DISPLAY are kept too): objects over the same storage that differ only in IMAGE, COMPRESSIBLE or the zcull hints are the same texture. Xenoblade Chronicles 3 makes its G-buffer
 // depth-stencil (COMPRESSIBLE) and, over the same storage, the object its material pass reads the stencil through (COMPRESSIBLE | IMAGE): keyed apart, the second was a new zero-filled
@@ -3673,6 +3704,7 @@ static void alias_put_locked(const alias_key *k, id o) {
     void *old = nvn_hm_put(&g_alias, k, (void *)CFBridgingRetain(o));
     if (old) CFRelease(old); else alias_pool_add_locked(k);
     CFSetAddValue(g_alias_set, (__bridge const void *)o);
+    pu_wake_locked(&g_pu_by_ak, k);   // 等这份存储、这个描述的渲染目标现在有共享纹理了：进待判
 }
 static void *alias_del_locked(const alias_key *k) {
     void *old = nvn_hm_del(&g_alias, k);
@@ -3802,6 +3834,7 @@ static void ser_map_put_locked(int tbl, nvn_hmap *m, uint64_t k, id o) {
     if (old) rev_del_ptr_locked(tbl, k, rev_tex_key((__bridge id)old));
     hm_put_id(m, &k, o);
     rev_add_ptr_locked(tbl, k, rev_tex_key(o));
+    pu_wake_locked(&g_pu_by_ser, &k);   // 等这个序列号的渲染目标现在有宿主纹理了：进待判
 }
 static void ser_map_del_locked(int tbl, nvn_hmap *m, uint64_t k) {
     void *old = nvn_hm_del(m, &k);
@@ -14531,7 +14564,8 @@ static void pool_samp_update(int id_) {
 // ----- What changed. Dirty IDs: registration paths mark them (under g_rmu) while a table exists; each is looked up again once at the next pool_gpu
 typedef struct { uint32_t *bits, *list; uint32_t n, cap, nbits; } pool_dset;
 static pool_dset g_pdirty[2], g_pleft, g_punwritten;   // [0] texture IDs, [1] sampler IDs; g_pleft: budget left out; g_punwritten: skipped by pool_unwritten_target until a pass writes them (#674)
-static uint64_t g_punwritten_ser = ~0ull;
+static void pu_watch(int id_);   // 进「等着被画」名单并挂事件下标（见 pool_unwritten_scan 前）
+static void pu_settle(int id_, int lr);   // 池条目重判之后：还在等着被画（lr == 2）就挂名单，否则（建了 / 被预算挡下 / 视图）从名单拿掉
 static void pool_dset_add(pool_dset *d, int id_) {
     if (id_ < 0 || id_ >= (1 << 20)) return;
     if (!d->bits) { d->bits = calloc((1u << 20) / 32, 4); if (!d->bits) MDIE("pool dirty set: out of memory"); }
@@ -14540,6 +14574,12 @@ static void pool_dset_add(pool_dset *d, int id_) {
     d->bits[w] |= b; d->list[d->n++] = (uint32_t)id_;
 }
 static void pool_dset_clear(pool_dset *d) { for (uint32_t j = 0; j < d->n; j++) d->bits[d->list[j] >> 5] &= ~(1u << (d->list[j] & 31)); d->n = 0; }
+static int pool_dset_has(const pool_dset *d, int id_) { return id_ >= 0 && id_ < (1 << 20) && d->bits && (d->bits[(uint32_t)id_ >> 5] >> (id_ & 31) & 1); }
+static void pool_dset_del(pool_dset *d, int id_) {   // 从集合里拿掉一个（名单按事件重判用；名单只有几千个、拿掉只在事件之后，线性找即可）
+    if (!pool_dset_has(d, id_)) return;
+    d->bits[(uint32_t)id_ >> 5] &= ~(1u << (id_ & 31));
+    for (uint32_t j = 0; j < d->n; j++) if (d->list[j] == (uint32_t)id_) { d->list[j] = d->list[--d->n]; break; }
+}
 static void pool_dirty(int samp, int id_) { if (atomic_load_explicit(&g_ptab_any, memory_order_relaxed)) { pool_dset_add(&g_pdirty[samp != 0], id_); if (!samp) pool_miss_set(id_, PM_DIRTY); } }
 // At most once a submission: the bits the shaders set since go into g_seen_done, and their textures are made (up to POOL_REQ_BYTES a frame; the rest, and targets not yet written, wait in
 // g_seen_todo) and put into the tables. The IDs shaders read are looked up again when a texture changed somewhere (g_ser_gen: storage swapped or taken over, a shared texture replaced
@@ -14565,7 +14605,7 @@ static void pool_seen_word(unsigned i, int recheck, int sg_chg, uint64_t sg) {
         if (unmade) { pthread_mutex_lock(&g_smu); uint64_t ser = g_treg[id_].t.serial;
             for (uint32_t k = 0; k < DROP_RING && k < g_drop_next; k++) { uint32_t j = (g_drop_next - 1 - k) % DROP_RING; if (g_drop_ring[j].ser == ser) { dwhy = g_drop_ring[j].why; dframe = g_drop_ring[j].frame; break; } }
             pthread_mutex_unlock(&g_smu); }
-        pool_tex_update(id_, 0); g_pool_upd_seen++;
+        { int lr = pool_tex_update(id_, 0); if (pool_dset_has(&g_punwritten, id_)) pu_settle(id_, lr); } g_pool_upd_seen++;
         int was_hot_pre = !unmade && ph_pre_take(id_);
         if ((unmade && (g_treg[id_].view || tex_get(g_treg[id_].t.serial))) || was_hot_pre) {
             if (!g_treg[id_].gone && tex_storage_live(&g_treg[id_])) ph_record_tex(&g_treg[id_].t);
@@ -14584,7 +14624,7 @@ static void pool_seen_word(unsigned i, int recheck, int sg_chg, uint64_t sg) {
         if (id_ < g_ntreg && g_treg[id_].ok) {
             const treg_t *r = &g_treg[id_];
             if (!sg_chg && r->view && r->view_ser == sg && !r->view_pkg) continue;   // guest-memory dirty bumps only affect CPU-written (view_pkg) textures
-            pool_tex_update(id_, 0); g_pool_upd_seen++;
+            { int lr = pool_tex_update(id_, 0); if (pool_dset_has(&g_punwritten, id_)) pu_settle(id_, lr); } g_pool_upd_seen++;
         }
     }
 }
@@ -14635,23 +14675,59 @@ static void pool_left_scan(void) {
         if (full || (pool_unmade(id_) && pool_tex_size(&g_treg[id_].t) > POOL_FRAME_BYTES)) { pool_dset_add(&g_pleft, id_); continue; }   // after the walk ended / never fits a frame: stays queued, in order
         uint64_t used = g_walk_spent - spent0, room = room0 > used ? room0 - used : 0;
         if (pool_unmade(id_) && pool_tex_size(&g_treg[id_].t) > room) { full = 1; pool_dset_add(&g_pleft, id_); continue; }
-        g_pool_upd_left++; int lr = pool_tex_update(id_, room); if (lr == 1) pool_dset_add(&g_pleft, id_); else if (lr == 2) pool_dset_add(&g_punwritten, id_);
+        g_pool_upd_left++; int lr = pool_tex_update(id_, room); if (lr == 1) pool_dset_add(&g_pleft, id_); pu_settle(id_, lr);
     }
     free(ids);
 }
-// When a render pass creates/writes a target that was previously skipped by pool_unwritten_target (g_ser_gen bumped), populate its pool entry immediately in the same submission (#674)
+// 进名单：这个 ID 等着被画（pool_unwritten_target 为真），按它现在的序列号与别名键挂下标，任一事件到了就进待判（caller holds g_rmu）
+static void pu_watch(int id_) {
+    pool_dset_add(&g_punwritten, id_);
+    const tex_t *t = &g_treg[id_].t; alias_key ak; alias_key_of(&ak, t); uint64_t ser = t->serial;
+    pthread_mutex_lock(&g_smu); pu_ids_add(&g_pu_by_ser, &ser, id_); pu_ids_add(&g_pu_by_ak, &ak, id_); pthread_mutex_unlock(&g_smu);
+    // 挂上下标之后再判一次：判「没画过」到挂下标之间，别的线程可能已经建了纹理 / 加了共享表（那时下标里还没有它，唤醒落空——0400486024DEC000 420 秒对照局漏 15 次的来路）
+    if (!pool_unwritten_target(t)) { pthread_mutex_lock(&g_smu); uint32_t w = atomic_load(&g_pu_nwoken);
+        if (w + 1 > g_pu_woken_cap) { uint32_t c = g_pu_woken_cap ? g_pu_woken_cap * 2 : 64; int *g = realloc(g_pu_woken, c * sizeof *g); if (!g) abort(); g_pu_woken = g; g_pu_woken_cap = c; }
+        g_pu_woken[w] = id_; atomic_store(&g_pu_nwoken, w + 1); pthread_mutex_unlock(&g_smu); }
+}
+static void pu_settle(int id_, int lr) { if (lr == 2) pu_watch(id_); else pool_dset_del(&g_punwritten, id_); }
+// 每 300 次提交一次：名单里已注销 / 已退的 ID 拿掉（它们不会再有事件）；开发设施开着时另把名单整张判一遍，与事件的结果对照——还在名单、没进待判、却已经不是
+//   「没画过」的，就是事件漏了：打红、当场补判（玩家包不判，只拿掉注销的）
+__attribute__((weak)) int s2a_dev_on(void);
+static void pool_unwritten_scan(void);
+static void pu_check(void) {
+    static uint64_t last; uint64_t f = g_fence; if (f - last < 300) return; last = f;
+    int dev = s2a_dev_on && s2a_dev_on(); uint32_t missed = 0; int first[4] = {0}; uint32_t pruned = 0;
+    uint32_t m = g_punwritten.n, *ids = m ? malloc(m * sizeof *ids) : NULL; if (!ids) return;
+    memcpy(ids, g_punwritten.list, m * sizeof *ids);
+    for (uint32_t j = 0; j < m; j++) { int id_ = (int)ids[j];
+        if (id_ <= 0 || id_ >= g_ntreg || !g_treg[id_].ok || g_treg[id_].gone) { pool_dset_del(&g_punwritten, id_); pruned++; continue; }
+        if (dev && (g_treg[id_].view || !pool_unwritten_target(&g_treg[id_].t))) {
+            pthread_mutex_lock(&g_smu); uint32_t w = atomic_load(&g_pu_nwoken); int queued = 0;
+            for (uint32_t q = 0; q < w && !queued; q++) queued = g_pu_woken[q] == id_;   // 别的线程刚唤醒、还没轮到判的不算漏
+            if (queued) { pthread_mutex_unlock(&g_smu); continue; }
+            if (missed < 4) first[missed] = id_; missed++;   // 漏了：直接放进待判（下面 pool_unwritten_scan 照常判）
+            if (w + 1 > g_pu_woken_cap) { uint32_t c = g_pu_woken_cap ? g_pu_woken_cap * 2 : 64; int *g = realloc(g_pu_woken, c * sizeof *g); if (!g) abort(); g_pu_woken = g; g_pu_woken_cap = c; }
+            g_pu_woken[w] = id_; atomic_store(&g_pu_nwoken, w + 1);
+            pthread_mutex_unlock(&g_smu);
+        } }
+    free(ids);
+    if (missed) { g_pu_missed += missed; MLOG("【红】 render targets waiting to be drawn: the event-driven recheck missed %u (first IDs %d %d %d %d; %llu so far), the whole-list check caught them: rechecked now", missed, first[0], first[1], first[2], first[3], (unsigned long long)g_pu_missed); pool_unwritten_scan(); }
+    static uint64_t said; if (dev && f - said >= 9000) { said = f; MLOG("render targets waiting to be drawn: %u on the list, %llu woken by events so far, %u pruned now, whole-list check %llu missed so far", g_punwritten.n, (unsigned long long)g_pu_wakes, pruned, (unsigned long long)g_pu_missed); }
+}
+// When a render pass creates/writes a target that was previously skipped by pool_unwritten_target, populate its pool entry immediately in the same submission (#674): only the IDs an event woke (g_pu_woken)
 static void pool_unwritten_scan(void) {
-    if (!g_punwritten.n || g_ser_gen == g_punwritten_ser) return;
-    g_punwritten_ser = g_ser_gen;
-    uint32_t m = g_punwritten.n, *ids = malloc(m * sizeof *ids); if (!ids) return;
-    memcpy(ids, g_punwritten.list, m * sizeof *ids); pool_dset_clear(&g_punwritten);
+    if (!atomic_load_explicit(&g_pu_nwoken, memory_order_acquire)) return;
+    pthread_mutex_lock(&g_smu); uint32_t m = atomic_load(&g_pu_nwoken); int *ids = malloc(m * sizeof *ids); if (ids) { memcpy(ids, g_pu_woken, m * sizeof *ids); atomic_store(&g_pu_nwoken, 0); } pthread_mutex_unlock(&g_smu);
+    if (!ids) return;
     for (uint32_t j = 0; j < m; j++) {
-        int id_ = (int)ids[j];
+        int id_ = ids[j];
+        if (!pool_dset_has(&g_punwritten, id_)) continue;   // 已判过（同一 ID 被两件事唤醒）
+        pool_dset_del(&g_punwritten, id_);
         if (id_ <= 0 || id_ >= g_ntreg || !g_treg[id_].ok || g_treg[id_].gone) continue;
-        if (!g_treg[id_].view && pool_unwritten_target(&g_treg[id_].t)) { pool_dset_add(&g_punwritten, id_); continue; }
+        if (!g_treg[id_].view && pool_unwritten_target(&g_treg[id_].t)) { pu_watch(id_); continue; }
         int left = 0; uint64_t rid = 0; void *o = pool_tex_obj(id_, 0, &left, &rid, 0);
         if (left == 1) pool_dset_add(&g_pleft, id_);
-        else if (left == 2) pool_dset_add(&g_punwritten, id_);
+        else if (left == 2) pu_watch(id_);
         else if (o) {
             for (int k = 0; k < POOL_TABS; k++) { const pool_tab *t = &g_ptab[k]; if (t->samp || t->rw || !pool_covers(t, id_)) continue;
                 uint64_t r = rid; void *f = pool_fit(t, id_, o, &r); pool_ent_put(k, (uint32_t)(id_ - t->base), f, r); }
@@ -14718,7 +14794,7 @@ static int pool_tab_new(int samp, int dtt, int dpf, int rw, int base) {   // the
             if (ilim && was_unmade && tex_get(g_treg[id_].t.serial)) { g_ph_spent += ilim; g_ph_hit_n++; ph_pre_set(id_); }
             o = pool_fit(t, id_, o, &rid);
         }
-        if (lft == 1) left++; else if (lft == 2) pool_dset_add(&g_punwritten, id_);
+        if (lft == 1) left++; pu_settle(id_, lft);
         if (o) { pool_ent_put(ti, (uint32_t)i, o, rid); real++; }
     }
     g_psnap_gen++;
@@ -14745,7 +14821,7 @@ static uint64_t pool_gpu(int samp, int dtt, int dpf, int rw, int base, __unsafe_
                 pthread_mutex_lock(&g_pin_mu); pin_list *l = nvn_hm_get(&g_pin, &rs[j]); uint32_t m = l ? l->n : 0; uint32_t *codes = m ? malloc(m * 4) : NULL; if (codes) memcpy(codes, l->e, m * 4); else m = 0; pthread_mutex_unlock(&g_pin_mu);
                 for (uint32_t q = 0; q < m; q++) { const pool_tab *t = &g_ptab[codes[q] >> 20]; uint32_t i = codes[q] & 0xfffff; if (!t->used || i >= t->n) continue;
                     g_pool_upd_ret++; if (t->samp) pool_samp_update(t->base + (int)i); else { int id_ = t->base + (int)i, lr = pool_tex_update(id_, pool_room_live());   // what replaced it is live too
-                        if (lr == 1) pool_dset_add(&g_pleft, id_); else if (lr == 2) pool_dset_add(&g_punwritten, id_); } }
+                        if (lr == 1) pool_dset_add(&g_pleft, id_); pu_settle(id_, lr); } }
                 free(codes);
             }
             free(rs);
@@ -14754,11 +14830,11 @@ static uint64_t pool_gpu(int samp, int dtt, int dpf, int rw, int base, __unsafe_
             uint32_t m = g_pdirty[s].n; uint32_t *ids = malloc(m * sizeof *ids); if (!ids) break;
             memcpy(ids, g_pdirty[s].list, m * sizeof *ids); pool_dset_clear(&g_pdirty[s]);
             uint64_t room0 = s ? 0 : pool_room_live(), spent0 = g_walk_spent;   // once a batch (headroom and device size are system calls); each texture then takes what the batch made so far off it
-            for (uint32_t j = 0; j < m; j++) { g_pool_upd_dirty++; if (s) pool_samp_update((int)ids[j]); else { uint64_t used = g_walk_spent - spent0, room = room0 > used ? room0 - used : 0; int lr = pool_tex_update((int)ids[j], room); if (lr == 1) pool_dset_add(&g_pleft, (int)ids[j]); else if (lr == 2) pool_dset_add(&g_punwritten, (int)ids[j]); } }
+            for (uint32_t j = 0; j < m; j++) { g_pool_upd_dirty++; if (s) pool_samp_update((int)ids[j]); else { uint64_t used = g_walk_spent - spent0, room = room0 > used ? room0 - used : 0; int lr = pool_tex_update((int)ids[j], room); if (lr == 1) pool_dset_add(&g_pleft, (int)ids[j]); pu_settle((int)ids[j], lr); } }
             if (!s) g_live_spent += g_walk_spent - spent0;   // this frame's registration batches so far (pool_room_live)
             free(ids);
         }
-        pool_unwritten_scan();
+        pool_unwritten_scan(); pu_check();
         pool_seen_scan();
         pool_left_scan();
     }
@@ -14799,7 +14875,7 @@ static int pool_gpu_settled(void) {
     for (int k = 0; k < POOL_TABS; k++) if (g_ptab[k].used && (g_ptab[k].samp ? g_nsreg : g_ntreg) - g_ptab[k].base > (int)g_ptab[k].n) return 0;
     if (atomic_load_explicit(&g_pin_has_new, memory_order_acquire)) return 0;
     if (g_pdirty[0].n || g_pdirty[1].n) return 0;
-    if (g_punwritten.n && g_ser_gen != g_punwritten_ser) return 0;   // pool_unwritten_scan
+    if (atomic_load_explicit(&g_pu_nwoken, memory_order_acquire)) return 0;   // pool_unwritten_scan
     if (g_seen_buf && (g_seen_sub != g_sub_serial || nvn_dirty_now() != g_seen_dirty || g_ser_gen != g_seen_ser)) return 0;   // pool_seen_scan
     if (g_pleft.n && atomic_load(&g_cur_frame) != g_left_frame) return 0;   // pool_left_scan
     return 1;
@@ -14816,7 +14892,7 @@ static void pool_session_reset(void) {
     atomic_store(&g_ptab_any, 0); g_pool_last_ntreg = g_pool_last_nsreg = 0;
     for (int s = 0; s < 2; s++) pool_dset_clear(&g_pdirty[s]);
     pool_dset_clear(&g_pleft);
-    pool_dset_clear(&g_punwritten); g_punwritten_ser = ~0ull;
+    pool_dset_clear(&g_punwritten); pthread_mutex_lock(&g_smu); pu_index_clear_locked(); pthread_mutex_unlock(&g_smu);
     memset(g_seen_done, 0, sizeof g_seen_done); memset(g_seen_todo, 0, sizeof g_seen_todo); memset(g_seen_listed, 0, sizeof g_seen_listed); g_nseen_words = 0; g_seen_sub = ~0ull;
     if (g_seen_buf) memset(g_seen_buf.contents, 0, (1 + POOL_TABS) * POOL_SEEN_WORDS * 4);
     g_psnap_gen++;
