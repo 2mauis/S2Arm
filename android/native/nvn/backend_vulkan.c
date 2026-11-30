@@ -5890,7 +5890,9 @@ static nvn_gpu_rc cpipe_build(const nvn_gpu_stage_desc *cs, int mode, nvn_gpu_pi
           char b[320]; int o = nvn_vk_compute_pipe_line(b, sizeof b, (double)dt / 1e6, sh->src_key, sh->precompiled, sh->spirv_digest);
           // 现编版补上这个键最近一次没走出包预编库的原因（nvk_shader.c 的备忘；对齐闸的逐条日志只打前 8 条，长局里后来的键看不到）
           const char *why = !sh->precompiled && nvk_shader_cs_lib_note ? nvk_shader_cs_lib_note(sh->src_key) : NULL;
-          if (why && o > 0 && (size_t)o < sizeof b) snprintf(b + o, sizeof b - (size_t)o, "（%s）", why);
+          if (why && o > 0 && (size_t)o < sizeof b) o += snprintf(b + o, sizeof b - (size_t)o, "（%s）", why);
+          // 谁建的 + 建完时刻（单调钟秒，同一局里各行可直接相减：预热建完是否早于绘制路径第一次撞上）
+          if (o > 0 && (size_t)o < sizeof b) snprintf(b + o, sizeof b - (size_t)o, " %s 完于 t=%.1f 秒", t_warm_scope ? "预热" : "绘制路径", (double)now_ns() / 1e9);
           nvn_plat_log(NVN_PLAT_LOG_INFO, "pipe", b); } }
     p->cshader = sh;   // 两条安装路径都保留实际计算阶段的身份
     if (sh->precompiled) p->lib_stages = 1u << NVN_GPU_SH_CS;
