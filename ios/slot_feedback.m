@@ -63,9 +63,17 @@ static dispatch_queue_t queue(void) {
 @end
 static NSMapTable<GCController *, S2ASlotRumbler *> *g_rumblers;   // 手柄断开时跟着丢
 
+static BOOL rumbler_channel_stop(S2ASlotRumbler *r, int k) {   // 第 k 路停震；停不下来就丢掉引擎从头建（s2a_hp_stop）
+    r->playing[k] = NO;
+    NSError *error = nil;
+    if (s2a_hp_stop(r->player[k], r->engine[k], &error)) return YES;
+    static BOOL said; if (!said) { said = YES; LOG("【黄】玩家手柄震动（%s）：停播放器失败（%s/%ld），停掉这一路引擎，下次震动从头建", r->device.vendorName.UTF8String ?: "?", error.domain.UTF8String ?: "-", error ? (long)error.code : 0L); }
+    r->player[k] = nil; r->engine[k] = nil;
+    return NO;
+}
 static void rumbler_stop(S2ASlotRumbler *r) {
     if (!r) return;
-    for (int k = 0; k < 2; k++) { if (r->player[k] && r->playing[k]) s2a_hp_stop(r->player[k]); r->playing[k] = NO; }
+    for (int k = 0; k < 2; k++) if (r->playing[k]) rumbler_channel_stop(r, k);
     if (r->timer) dispatch_source_set_timer(r->timer, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
 }
 static void rumbler_reset(S2ASlotRumbler *r) {
@@ -114,7 +122,7 @@ static BOOL rumbler_channel(S2ASlotRumbler *r, int k, GCHapticsLocality locality
         if (!r->player[k]) { rumbler_fail(r, "创建播放器失败", error); return NO; }
     }
     uint64_t now = up_ns();
-    if (r->playing[k] && !r->loops[k] && now - r->startedNs[k] > SLOT_RESTART_NS) { s2a_hp_stop(r->player[k]); r->playing[k] = NO; }
+    if (r->playing[k] && !r->loops[k] && now - r->startedNs[k] > SLOT_RESTART_NS && !rumbler_channel_stop(r, k)) { *retry_plain = YES; return NO; }
     if (!r->playing[k] && !s2a_hp_start(r->player[k], &error)) { rumbler_fail(r, "播放失败", error); return NO; }
     if (!r->playing[k]) r->startedNs[k] = now;
     r->playing[k] = YES;

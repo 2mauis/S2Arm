@@ -183,12 +183,19 @@ static int hp_start(void) {   // 持 g_hp_mu
 }
 
 // 反馈线程：整段 CoreHaptics 唯一入口。g_hp_mu 只在这里取，提交侧从不持有它。
+static void hp_stop_player(void) {   // 持 g_hp_mu；停不下来就丢掉引擎从头建（s2a_hp_stop）
+    g_playing = 0;
+    NSError *e = nil;
+    if (s2a_hp_stop(g_player, g_eng, &e)) return;
+    static int said; if (!said++) LOG("【黄】手机震动：停播放器失败（%s），停掉引擎，下次震动从头建", e.localizedDescription.UTF8String ?: "-");
+    g_player = nil; g_eng = nil;
+}
 static void hp_apply(const s2a_pad_vibration v[2], int kind) {
     pthread_mutex_lock(&g_hp_mu);
     if (atomic_exchange(&g_hp_stale, 0)) { g_player = nil; g_playing = 0; }   // 引擎被系统复位：下一次 hp_start 会重新 startAndReturnError
     if (kind == S2A_PHONE_RUMBLE_WARM) { hp_start(); pthread_mutex_unlock(&g_hp_mu); return; }
     if (kind == S2A_PHONE_RUMBLE_STOP || !v) {
-        if (g_player && g_playing) { s2a_hp_stop(g_player); g_playing = 0; }
+        if (g_player && g_playing) hp_stop_player();
         g_zero_since_ns = 0;
         pthread_mutex_unlock(&g_hp_mu); return;
     }
@@ -205,7 +212,7 @@ static void hp_apply(const s2a_pad_vibration v[2], int kind) {
     uint64_t t = hp_now_ns();
     if (amp <= 0.01f) {
         if (!g_zero_since_ns) g_zero_since_ns = t;
-        if (g_player && g_playing && t - g_zero_since_ns > 1000000000ull) { s2a_hp_stop(g_player); g_playing = 0; }
+        if (g_player && g_playing && t - g_zero_since_ns > 1000000000ull) hp_stop_player();
         if (g_player && g_playing) s2a_hp_send(g_player, @[[[CHHapticDynamicParameter alloc] initWithParameterID:CHHapticDynamicParameterIDHapticIntensityControl value:0 relativeTime:0]], NULL);
         pthread_mutex_unlock(&g_hp_mu); return;
     }

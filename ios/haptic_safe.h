@@ -11,10 +11,6 @@
 static inline NSError *s2a_hp_exc_error(NSException *e) {
     return [NSError errorWithDomain:@"S2AHapticException" code:-1 userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"%@: %@", e.name, e.reason ?: @""]}];
 }
-static inline void s2a_hp_stop(id<CHHapticPatternPlayer> p) {
-    if (!p) return;
-    @try { [p stopAtTime:CHHapticTimeImmediate error:nil]; } @catch (NSException *e) { (void)e; }
-}
 static inline BOOL s2a_hp_start(id<CHHapticPatternPlayer> p, NSError **err) {
     @try { return [p startAtTime:CHHapticTimeImmediate error:err]; }
     @catch (NSException *e) { if (err) *err = s2a_hp_exc_error(e); return NO; }
@@ -26,4 +22,13 @@ static inline BOOL s2a_hp_send(id<CHHapticPatternPlayer> p, NSArray<CHHapticDyna
 static inline void s2a_hp_engine_stop(CHHapticEngine *e) {
     if (!e) return;
     @try { [e stopWithCompletionHandler:nil]; } @catch (NSException *x) { (void)x; }
+}
+// 停播放器。停不下来（返回 NO / 抛异常）就停它的引擎——只记成「已停」的话，这一路马达会一直震到事件末尾（普通播放器一个事件 30 秒），
+//   之后游戏发的停止也不再送（调用方以为没在播）。返回 NO：引擎已停，调用方把这一路的播放器、引擎都清空，下次从头建；*err 带出原因
+static inline BOOL s2a_hp_stop(id<CHHapticPatternPlayer> p, CHHapticEngine *engine, NSError **err) {
+    if (!p) return YES;
+    BOOL ok = NO;
+    @try { ok = [p stopAtTime:CHHapticTimeImmediate error:err]; } @catch (NSException *e) { if (err) *err = s2a_hp_exc_error(e); }
+    if (!ok) s2a_hp_engine_stop(engine);
+    return ok;
 }

@@ -107,9 +107,17 @@ static BOOL g_phone_selected, g_phone_available, g_phone_pending, g_phone_stop;
 static uint64_t g_phone_epoch;
 static s2a_pad_vibration g_phone_pair[2];
 
+static BOOL system_channel_stop(int k) {   // 第 k 路停震；停不下来就丢掉引擎从头建（s2a_hp_stop）
+    g_haptic_playing[k] = NO;
+    NSError *error = nil;
+    if (s2a_hp_stop(g_haptic_player[k], g_haptic_engine[k], &error)) return YES;
+    static BOOL said; if (!said) { said = YES; LOG("【黄】系统手柄震动：停播放器失败（%s/%ld），停掉这一路引擎，下次震动从头建", error.domain.UTF8String ?: "-", error ? (long)error.code : 0L); }
+    g_haptic_player[k] = nil; g_haptic_engine[k] = nil;
+    return NO;
+}
 static void system_stop_on_queue(void) {
     s2a_ea_rumble_stop();
-    for (int k = 0; k < 2; k++) { if (g_haptic_player[k] && g_haptic_playing[k]) s2a_hp_stop(g_haptic_player[k]); g_haptic_playing[k] = NO; }
+    for (int k = 0; k < 2; k++) if (g_haptic_playing[k]) system_channel_stop(k);
     if (g_haptic_timer) dispatch_source_set_timer(g_haptic_timer, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
 }
 static void system_reset_on_queue(void) {
@@ -212,7 +220,7 @@ static BOOL system_channel_on_queue(int k, GCHapticsLocality locality, float amp
     }
     uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     if (g_haptic_playing[k] && !g_haptic_loops[k] && now - g_haptic_started_ns[k] > S2A_HAPTIC_RESTART_NS) {   // 普通播放器：事件 30 秒，连着震到 20 秒就重起一轮
-        s2a_hp_stop(g_haptic_player[k]); g_haptic_playing[k] = NO;
+        if (!system_channel_stop(k)) { *again = YES; return NO; }
     }
     if (!g_haptic_playing[k] && !s2a_hp_start(g_haptic_player[k], &error)) { system_fail_on_queue("播放失败", error); return NO; }
     if (!g_haptic_playing[k]) g_haptic_started_ns[k] = now;
