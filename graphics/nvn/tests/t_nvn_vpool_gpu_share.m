@@ -1,0 +1,109 @@
+// #2382：虚拟（稀疏）池上 GPU 画、换一个描述采样，要读到画的内容。公开 NVN 接口 → 宿主 → 真实 Metal 读回，期望按 NVN 语义手写，不由被测实现推出。
+//   Switch 上两张描述（同池同偏移同格式，只差用途位）指同一段内存：GPU 往其中一张画，另一张读到的就是画的。01007EF00011E000 足迹模式的路线：R8 渲染目标（COMPRESSIBLE）
+//   画路线，界面用无用途位的另一张描述采样。宿主把稀疏池里无用途位的采样贴图当「CPU 写的」从页里读，页里没有 GPU 画的 → 读到 0，路线没了。
+//   ⓪ 对照：物理池上同样两张描述，清写端成 191，读端读回 191（原先就对）
+//   ① 虚拟池块 0 ← 物理块 3（每字节 0x35）：读端先读一次 = 0x35（页里的）；清写端成 191 后读端 = 191
+//   ② 反例：虚拟块 0 改映射到物理块 7（每字节 0x75）：页换了，读端 = 0x75（新页的，不是先前画的 191）
+//   ③ 改映射后再清写端成 64：读端 = 64
+// 旧代码：① 后半读到 0x35、③ 读到 0x75，两项红；⓪ ② 绿
+#include "nvn_protos.h"
+#include "nvn_obj.h"
+#import <Foundation/Foundation.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <signal.h>
+
+extern void *h_nvnBootstrapLoader(const char *name);
+extern int mtl_last_commit_error(void);
+int s2a_direct_fault(void *addr, int is_write, void *uctx);
+static NVNdevice device;
+static NVNqueue queue;
+static NVNmemoryPool cmd_pool, phys, plain;
+static NVNcommandBuffer commands;
+static void *cmd_storage, *phys_storage, *plain_storage;
+static unsigned cases, checks, fails;
+static const char *phase = "初始化";
+enum { BLOCK = 0x10000, PHYS_SIZE = 16 * BLOCK, CMD_SIZE = 4 << 20, COMMAND_SIZE = 1 << 20, READ_OFFSET = 2 << 20, W = 256, H = 128 };
+#define REQUIRE(x) do { checks++; if (!(x)) { fprintf(stderr,"FAIL [%s] %s:%d: %s\n",phase,__FILE__,__LINE__,#x); exit(1); } } while (0)
+#define CHECK(x, ...) do { checks++; if (!(x)) { fails++; printf("FAIL [%s] %s：",phase,#x); printf(__VA_ARGS__); putchar('\n'); } else { printf("PASS [%s] ",phase); printf(__VA_ARGS__); putchar('\n'); } } while (0)
+static void *load(const char *name) { void *entry = h_nvnBootstrapLoader(name); REQUIRE(entry != NULL); return entry; }
+#define API(name) ((NVNT_##name)load(#name))
+typedef struct { NVNmemoryPool *phys; int64_t poff, voff; uint64_t size; int32_t storage_class, _pad; } map_req;   // NVNmappingRequest，0x28 字节
+static uint8_t block_byte(int b) { return (uint8_t)(0x10 * b + 5); }   // 物理块 b 的每个字节
+static void pool_init(NVNmemoryPool *p, void *storage, uint64_t size, int flags) {
+    NVNmemoryPoolBuilder pb; API(nvnMemoryPoolBuilderSetDefaults)(&pb); API(nvnMemoryPoolBuilderSetDevice)(&pb,&device);
+    API(nvnMemoryPoolBuilderSetStorage)(&pb,storage,size); API(nvnMemoryPoolBuilderSetFlags)(&pb,flags);
+    REQUIRE(API(nvnMemoryPoolInitialize)(p,&pb));
+}
+static void on_sig(int s, siginfo_t *si, void *uc) { if (s2a_direct_fault(si->si_addr, 1, uc)) return; signal(s, SIG_DFL); }
+static void setup(void) {
+    struct sigaction sa = {0}; sa.sa_sigaction = on_sig; sa.sa_flags = SA_SIGINFO; sigaction(SIGBUS, &sa, NULL); sigaction(SIGSEGV, &sa, NULL);
+    NVNdeviceBuilder db; API(nvnDeviceBuilderSetDefaults)(&db); REQUIRE(API(nvnDeviceInitialize)(&device,&db));
+    NVNqueueBuilder qb; API(nvnQueueBuilderSetDefaults)(&qb); API(nvnQueueBuilderSetDevice)(&qb,&device); REQUIRE(API(nvnQueueInitialize)(&queue,&qb));
+    REQUIRE(posix_memalign(&cmd_storage,65536,CMD_SIZE)==0); memset(cmd_storage,0,CMD_SIZE);
+    pool_init(&cmd_pool,cmd_storage,CMD_SIZE,NVN_MEMORY_POOL_FLAGS_CPU_UNCACHED|NVN_MEMORY_POOL_FLAGS_GPU_CACHED);
+    REQUIRE(posix_memalign(&phys_storage,65536,PHYS_SIZE)==0);
+    for (int b=0; b<PHYS_SIZE/BLOCK; b++) memset((uint8_t *)phys_storage+(size_t)b*BLOCK,block_byte(b),BLOCK);
+    pool_init(&phys,phys_storage,PHYS_SIZE,NVN_MEMORY_POOL_FLAGS_PHYSICAL|NVN_MEMORY_POOL_FLAGS_CPU_UNCACHED|NVN_MEMORY_POOL_FLAGS_GPU_CACHED);
+    REQUIRE(posix_memalign(&plain_storage,65536,PHYS_SIZE)==0); memset(plain_storage,block_byte(2),PHYS_SIZE);
+    pool_init(&plain,plain_storage,PHYS_SIZE,NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS|NVN_MEMORY_POOL_FLAGS_GPU_CACHED);
+    REQUIRE(API(nvnCommandBufferInitialize)(&commands,&device));
+    static uint8_t control[16384]; API(nvnCommandBufferAddControlMemory)(&commands,control,sizeof control);
+}
+static void begin(void) { API(nvnCommandBufferAddCommandMemory)(&commands,&cmd_pool,0,COMMAND_SIZE); API(nvnCommandBufferBeginRecording)(&commands); }
+static void submit(void) {
+    NVNcommandHandle handle=API(nvnCommandBufferEndRecording)(&commands); REQUIRE(handle!=0);
+    API(nvnQueueSubmitCommands)(&queue,1,&handle); API(nvnQueueFinish)(&queue); REQUIRE(mtl_last_commit_error()==0);
+}
+// R8 256x128：写端带 COMPRESSIBLE（渲染目标），读端无用途位；同池同偏移
+static void tex_init(NVNtexture *t, NVNmemoryPool *p, int64_t off, int flags) {
+    NVNtextureBuilder b; API(nvnTextureBuilderSetDefaults)(&b); API(nvnTextureBuilderSetDevice)(&b,&device); API(nvnTextureBuilderSetTarget)(&b,NVN_TEXTURE_TARGET_2D);
+    API(nvnTextureBuilderSetSize2D)(&b,W,H); API(nvnTextureBuilderSetLevels)(&b,1); API(nvnTextureBuilderSetFormat)(&b,NVN_FORMAT_R8); API(nvnTextureBuilderSetFlags)(&b,flags);
+    REQUIRE(API(nvnTextureBuilderGetStorageSize)(&b)<=BLOCK);
+    API(nvnTextureBuilderSetStorage)(&b,p,(ptrdiff_t)off); REQUIRE(API(nvnTextureInitialize)(t,&b));
+}
+static void clear(NVNtexture *t, uint8_t v) {   // GPU 写：整张清成 v（R8 单位化：v / 255 回到 v）
+    begin(); const NVNtexture *ts[1] = {t}; API(nvnCommandBufferSetRenderTargets)(&commands,1,ts,NULL,NULL,NULL);
+    API(nvnCommandBufferSetScissor)(&commands,0,0,W,H); float c[4] = {v / 255.0f, 0, 0, 1}; API(nvnCommandBufferClearColor)(&commands,0,c,15); submit();
+}
+// GPU 把整张拷到命令池 READ_OFFSET，数等于 want 的纹素
+static int count(NVNtexture *t, uint8_t want, int *first) {
+    memset((uint8_t *)cmd_storage+READ_OFFSET,0xA5,W*H);
+    NVNcopyRegion whole={0,0,0,W,H,1}; NVNbufferAddress dst=API(nvnMemoryPoolGetBufferAddress)(&cmd_pool)+READ_OFFSET;
+    begin(); API(nvnCommandBufferCopyTextureToBuffer)(&commands,t,NULL,&whole,dst,0); submit();
+    const uint8_t *p=(const uint8_t *)cmd_storage+READ_OFFSET; int n=0; for (int i=0; i<W*H; i++) n += p[i]==want;
+    *first = p[0]; return n;
+}
+static void expect(NVNtexture *t, uint8_t want, const char *what) {
+    int f, n = count(t,want,&f);
+    CHECK(n==W*H,"%s：等于 %u 的纹素 %d / %d（第一个纹素 %d）",what,want,n,W*H,f);
+}
+static void physical_control(void) {
+    phase="⓪ 对照：物理池"; NVNtexture wr, rd; tex_init(&wr,&plain,0,NVN_TEXTURE_FLAGS_COMPRESSIBLE); tex_init(&rd,&plain,0,0);
+    clear(&wr,191); expect(&wr,191,"写端"); expect(&rd,191,"读端读到写端画的 191");
+    API(nvnTextureFinalize)(&rd); API(nvnTextureFinalize)(&wr); cases++;
+}
+static void virtual_pool(void) {
+    NVNmemoryPool v; memset(&v,0,sizeof v); pool_init(&v,NULL,4*BLOCK,NVN_MEMORY_POOL_FLAGS_VIRTUAL|NVN_MEMORY_POOL_FLAGS_GPU_CACHED|NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS);
+    map_req r={&phys,3*BLOCK,0,BLOCK,0,0}; REQUIRE(API(nvnMemoryPoolMapVirtual)(&v,1,(const NVNmappingRequest *)&r));
+    NVNtexture wr, rd; tex_init(&wr,&v,0,NVN_TEXTURE_FLAGS_COMPRESSIBLE); tex_init(&rd,&v,0,0);
+    phase="① 虚拟池：先读、GPU 画后再读";
+    expect(&rd,block_byte(3),"画之前读端 = 物理块 3 的字节");
+    clear(&wr,191); expect(&wr,191,"写端");
+    expect(&rd,191,"GPU 画后读端读到 191"); cases++;
+    phase="② 反例：改映射到物理块 7";
+    map_req r7={&phys,7*BLOCK,0,BLOCK,0,0}; REQUIRE(API(nvnMemoryPoolMapVirtual)(&v,1,(const NVNmappingRequest *)&r7));
+    expect(&rd,block_byte(7),"改映射后读端 = 物理块 7 的字节（新页的，不是先前画的 191）"); cases++;
+    phase="③ 改映射后再画";
+    clear(&wr,64); expect(&rd,64,"读端读到新画的 64"); cases++;
+    API(nvnTextureFinalize)(&rd); API(nvnTextureFinalize)(&wr); API(nvnMemoryPoolFinalize)(&v);
+}
+int main(void) { @autoreleasepool {
+    setup();
+    physical_control();
+    virtual_pool();
+    printf("t_nvn_vpool_gpu_share：%u 例 %u 项，失败 %u\n",cases,checks,fails);
+    return fails ? 1 : 0;
+} }
