@@ -610,6 +610,7 @@ struct nvn_gpu_vk {
     uint32_t border_live;          // 存活的自定义边框色 VkSampler 个数，对照 dev->custom_border_max（g_mu 下改）
     struct nvn_gpu_shader_s *shaders;
     int float_blend_nan_guard;
+    int half_store_rewrite;   // 三维半浮点存储要改写（设备把有限上溢写成无穷；half_store_overflow_probe 开会话时实测）
     struct nvn_gpu_pipe_s *pipes;
     uint64_t stats[STAT_N];
     struct vk_land_slot land_slots[3];
@@ -2791,6 +2792,8 @@ static void plc_close(uint64_t deadline) {
     vkDestroyPipelineCache(g.d, pc, NULL);
 }
 
+#include "backend_vulkan_fp16_probe.inc"
+
 // ---------------------------------------------------------------- 打开 / 关闭 / 能力
 
 nvn_gpu_rc nvn_gpu_open(const nvn_gpu_open_desc *d, nvn_gpu_err *err) {
@@ -2873,6 +2876,7 @@ nvn_gpu_rc nvn_gpu_open(const nvn_gpu_open_desc *d, nvn_gpu_err *err) {
     report_timestamp_open();
     gpu_time_open();
     fill_caps(&g, d);
+    g.half_store_rewrite = half_store_overflow_probe() != 0;
     g_ref_n = g_ref_hit = 0;
     __atomic_store_n(&g_border_nearest_said, 0, __ATOMIC_RELAXED);   // 边框色就近那一行每局首个打一次
     if (pthread_create(&g.worker, NULL, worker_main, &g) != 0)
@@ -4647,7 +4651,7 @@ nvn_gpu_rc nvn_gpu_shader_load(const nvn_gpu_shader_src *s, nvn_gpu_shader *out,
             s2a_sha256_update(&hash, ci.pCode, ci.codeSize);
             s2a_sha256_final(&hash, sh->spirv_digest);
         }
-        if (module_result == VK_SUCCESS && sh->stage == NVN_GPU_SH_CS &&
+        if (module_result == VK_SUCCESS && sh->stage == NVN_GPU_SH_CS && g.half_store_rewrite &&
             half_store_prepare(sh, ci.pCode, ci.codeSize / sizeof(uint32_t)) < 0) {
             free(array_code);
             destroy_shader_objects(g.d, sh);
@@ -10619,6 +10623,8 @@ void nvn_gpu_vk_test_delay_segment(uint64_t signal, uint32_t ms) {
 
 // 测试钩子（同步校验的检测器负控）：on = 0 时派发前不再按传输写补屏障，用来证明用例测得出缺屏障。只给测试用。
 void nvn_gpu_vk_test_xfer_barrier(int on) { g_test_no_xfer_bar = !on; }
+// 用例：读 / 改「三维半浮点存储要改写」（-1 = 只读）。自测结论随设备变，用例两边都要跑到
+int nvn_gpu_vk_test_half_store(int rewrite) { if (rewrite >= 0) g.half_store_rewrite = rewrite; return g.half_store_rewrite; }
 
 // 只读诊断出口（连续 buf_write 合并，debug.s2a.nvk_xfer_batch）：out[0..4] = 写次数 / 实发屏障 / 实发拷贝命令 / 重叠WAW刷新 / STAT_WRITES取锁次数
 void nvn_vk_dbg_xfer_batch_stat(uint64_t out[5], int reset);

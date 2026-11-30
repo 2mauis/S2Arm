@@ -8,6 +8,7 @@
 #undef main
 
 static unsigned variants;
+int nvn_gpu_vk_test_half_store(int rewrite);
 
 void nvn_plat_log(int level, const char *cls, const char *text) {
     if (cls && !strcmp(cls, "fp16-store")) variants++;
@@ -95,6 +96,10 @@ int main(int argc, char **argv) {
     if (g_fail) return 1;
     g_desc = (nvn_gpu_open_desc){.host_device = &g_dev, .app_label = "fp16-store-rebind"};
     if (!open_backend()) return 1;
+    // 自测结论与改写前的实际写出一致：自测说「本来就钳」时不改写也必须读出有限端点（check_half），说「出无穷」时改写必须生效
+    const int probed = nvn_gpu_vk_test_half_store(-1);
+    printf("probe: rewrite=%d\n", probed);
+    nvn_gpu_vk_test_half_store(1);   // 改写这条路在哪台设备上都要走到
     const nvn_gpu_layout_ent entries[] = {
         {.binding = 0, .cls = NVN_GPU_RES_SSBO, .access = NVN_GPU_ACC_R, .count = 1, .stages = 1u << NVN_GPU_SH_CS},
         {.binding = 1, .cls = NVN_GPU_RES_IMAGE, .access = NVN_GPU_ACC_W, .count = 1, .stages = 1u << NVN_GPU_SH_CS},
@@ -110,6 +115,15 @@ int main(int argc, char **argv) {
     for (unsigned i = 0; i < sizeof flags / sizeof *flags; i++) {
         test_dispatch(pipe, input, flags[i], i + 1);
         CHECK(variants == expected_variants[i], "variants for mask %u: expected %u -> %u", flags[i], expected_variants[i], variants);
+    }
+    if (!probed) {   // 设备本来就钳：不改写的着色器一条变体都不建，读数照样对
+        nvn_gpu_vk_test_half_store(0);
+        nvn_gpu_shader plain_shader = NULL;
+        nvn_gpu_pipe plain = mk_cpipe(argv[1], "fp16_store_rebind", &layout, &plain_shader);
+        CHECK(plain && plain != pipe, "plain pipeline");
+        if (plain) test_dispatch(plain, input, 3, 7);
+        CHECK(variants == 3, "no variant without rewrite: expected 3 -> %u", variants);
+        nvn_gpu_shader_release(plain_shader);
     }
     nvn_gpu_buf_release(input, NULL, NULL);
     nvn_gpu_shader_release(shader);
