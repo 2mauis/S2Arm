@@ -13,6 +13,21 @@
     <string name="import_save_access_failed">请关闭正在运行的游戏，并确认备份文件可以读取。</string>
     <string name="import_save_failed">存档导入失败（%1$s）。%2$s</string>
     <string name="import_save_done">存档已恢复（%1$d 个文件）。打开游戏即可继续。</string>
+    <!-- 导出存档（#528 第 12 项）：前八条逐字同 iOS save.*（ios/l10n/zh-Hans.lproj），SaveExportTest 核对 -->
+    <string name="export_save">导出当前存档…</string>
+    <string name="export_save_backup">导出恢复前备份…</string>
+    <string name="export_save_running">正在处理存档，请稍候…</string>
+    <string name="export_save_ready">备份已生成，请选择保存位置。</string>
+    <string name="export_save_done">备份已导出。</string>
+    <string name="export_save_cancelled">已取消导出。</string>
+    <string name="export_save_none">尚无可导出的存档。可以导入备份，或开始游戏创建存档。</string>
+    <string name="export_save_dir_failed">无法创建导出目录，请检查设备剩余空间。</string>
+    <string name="export_save_select_game">请先选择要导出存档的游戏。</string>
+    <string name="export_save_no_backup">这款游戏还没有恢复前备份。在已有存档上恢复一份备份时才会留下。</string>
+    <string name="export_save_busy">这款游戏正在安装或处理存档，请稍后再导出。</string>
+    <string name="export_save_running_game">游戏正在运行：导出的是最近一次存盘的存档。%1$s</string>
+    <string name="export_save_changed">游戏正在存盘，请稍后再导出。</string>
+    <string name="export_save_failed">存档导出失败（%1$s）。%2$s</string>
     <string name="in_place_game">原地使用游戏文件夹…</string>
     <string name="in_place_access_title">需要「所有文件访问」</string>
     <string name="in_place_access_text">原地使用会直接读手机存储里的游戏文件，不再往 App 里拷一份，省下和游戏一样大的空间。请在接下来的系统设置里给本 App 打开「允许访问所有文件」，回来后再点一次「原地使用游戏文件夹…」选游戏文件夹。</string>

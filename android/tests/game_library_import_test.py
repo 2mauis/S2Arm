@@ -71,6 +71,7 @@ STUBS = {
 'android/content/pm/Signature.java': '''package android.content.pm; public class Signature { public byte[] toByteArray(){return new byte[0];} }''',
 'android/provider/DocumentsContract.java': '''package android.provider; import android.net.Uri;
  public class DocumentsContract { public static String getTreeDocumentId(Uri u){return "";}
+ public static boolean deleteDocument(android.content.ContentResolver r,Uri u) throws java.io.FileNotFoundException {throw new AssertionError("save export cleanup unexpectedly called");}
  public static Uri buildChildDocumentsUriUsingTree(Uri u,String s){return u;}
  public static Uri buildDocumentUriUsingTree(Uri u,String s){return u;}
  public static final String EXTRA_INITIAL_URI="android.provider.extra.INITIAL_URI";
@@ -78,7 +79,7 @@ STUBS = {
 'android/util/Log.java': '''package android.util; public class Log { public static final int DEBUG=3; public static int d(String a,String b){return 0;} public static boolean isLoggable(String a,int b){return false;} public static final java.util.List<String> messages=new java.util.concurrent.CopyOnWriteArrayList<>(); public static final java.util.concurrent.BlockingQueue<String> queue=new java.util.concurrent.LinkedBlockingQueue<>(); public static int i(String a,String b){messages.add(b);queue.add(b);return 0;} public static int w(String a,String b,Throwable t){return 0;} public static int e(String a,String b){messages.add(b);queue.add(b);return 0;} }''',
 'android/util/DisplayMetrics.java': '''package android.util; public class DisplayMetrics { public float density=1; }''',
 'android/content/res/Resources.java': '''package android.content.res; public class Resources { public android.util.DisplayMetrics getDisplayMetrics(){return new android.util.DisplayMetrics();} }''',
-'android/os/Bundle.java': '''package android.os; public class Bundle { public String getString(String k){return null;} public void putString(String k,String v){} }''',
+'android/os/Bundle.java': '''package android.os; public class Bundle { public String getString(String k){return null;} public void putString(String k,String v){} public boolean getBoolean(String k){return false;} public void putBoolean(String k,boolean v){} }''',
 'android/content/Intent.java': '''package android.content; import android.net.Uri; import java.util.*; public class Intent {
  public static final String ACTION_OPEN_DOCUMENT_TREE="android.intent.action.OPEN_DOCUMENT_TREE", ACTION_SEND="android.intent.action.SEND", EXTRA_STREAM="android.intent.extra.STREAM";
  public static final String ACTION_OPEN_DOCUMENT="android.intent.action.OPEN_DOCUMENT", ACTION_CREATE_DOCUMENT="android.intent.action.CREATE_DOCUMENT", CATEGORY_OPENABLE="android.intent.category.OPENABLE", EXTRA_TITLE="android.intent.extra.TITLE";
@@ -158,7 +159,7 @@ STUBS = {
  mods_err_missing=157, mods_err_name_taken=158, mods_note_other_game=159, mods_note_exefs=160, mods_note_empty=161, mods_note=162,
  stall_off_note=163, stall_reopen=164, stall_reopen_failed=165, ldn_settings=166,
  import_save=167, import_save_select_game=168, import_save_reading=169, import_save_summary=170,
- import_save_confirm_title=171, import_save_confirm=172, import_save_access_failed=173, import_save_failed=174, import_save_done=175; } }''',
+ import_save_confirm_title=171, import_save_confirm=172, import_save_access_failed=173, import_save_failed=174, import_save_done=175, export_save=176, export_save_backup=177, export_save_running=178, export_save_ready=179, export_save_done=180, export_save_cancelled=181, export_save_none=182, export_save_dir_failed=183, export_save_select_game=184, export_save_no_backup=185, export_save_busy=186, export_save_failed=187, export_save_running_game=188, export_save_changed=189; } }''',
 'org/s2arm/android/NativeBridge.java': '''package org.s2arm.android; final class NativeBridge {
  static RuntimeLibrary loaded(){throw new AssertionError("save import unexpectedly called");}
  static void load(RuntimeLibrary runtime,String apk,String[] splits,String nativeDir) throws RuntimeLibrary.Rejected {

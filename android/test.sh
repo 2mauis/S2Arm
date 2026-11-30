@@ -502,6 +502,13 @@ s2a_gate_step javac -encoding UTF-8 -d "$out/java" -cp "$out/java" \
     "$android_dir/app/src/main/java/org/s2arm/android/ImportReceiver.java" \
     "$android_dir/tests/ImportReceiverTest.java"
 s2a_gate_step java -cp "$out/java" org.s2arm.android.ImportReceiverTest
+# 游戏库导出存档（SaveExport，#528 第 12 项）：当前存档 / 恢复前备份，口径同 iOS 存档页；假服务核请求与清理，文案对 ios/l10n；
+#   游戏在跑时（维护方定）：请求带 hostRunning=true、save_changed 隔 1 秒共试 3 次；存储锁在别的进程（子 JVM 扮游戏）手里 → 不拿锁导
+s2a_gate_step javac -encoding UTF-8 -d "$out/java" \
+    "$android_dir/app/src/main/java/org/s2arm/android/SaveExport.java" \
+    "$android_dir/app/src/main/java/org/s2arm/android/GameStorage.java" \
+    "$android_dir/tests/SaveExportTest.java"
+s2a_gate_step java -cp "$out/java" org.s2arm.android.SaveExportTest "$android_dir/app/src/main/res" "$android_dir/../ios/l10n"
 s2a_gate_step "$PY" "$android_dir/tests/deploy_game_test.py"
 s2a_gate_step "$PY" "$android_dir/tests/test_app_id_test.py"
 s2a_gate_step "$PY" "$android_dir/tests/apk_assemble_test.py"   # 预编引擎 APK 组装：aapt2 造引擎，aapt2 dump / apksigner 判包名 / 显示名 / 图标 / 对齐 / v2 签名
