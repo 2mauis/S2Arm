@@ -7,6 +7,13 @@
 #include "nvn_fmt_info.h"
 #include <stdint.h>
 
+// 弱链接[replay]：rp_pass_tex_clear_xfer
+#pragma weak rp_pass_tex_clear_xfer
+// 弱链接[replay]：rp_tex_clear_active
+#pragma weak rp_tex_clear_active
+// 弱链接[replay]：rp_tex_backend_by_serial
+#pragma weak rp_tex_backend_by_serial
+
 static int mul64(uint64_t a, uint64_t b, uint64_t *out) {
     if (b && a > UINT64_MAX / b) return 0;
     *out = a * b; return 1;
@@ -64,6 +71,13 @@ void rp_op_copy_t2b(nvn_gpu_cmd c, const p_copy_b2t *o, const void *rec) {
     uint64_t img = o->image_stride ? o->image_stride : min_img;
     if (img < min_img || img / row > UINT32_MAX / (uint32_t)bh || !mul64(img, (uint32_t)nz, &total) ||
         o->src > UINT64_MAX - total) { nvn_unimpl("tex", "t2b_bad_stride", rec); return; }
+    if (rp_pass_tex_clear_xfer && &rp_tex_clear_active && rp_tex_clear_active) {
+        nvn_gpu_tex image = rp_tex_backend_by_serial ? rp_tex_backend_by_serial(t->serial) : NULL;
+        // rp_buf_resolve also checks the canonical interval when the destination has a guest alias.
+        rp_pass_tex_clear_xfer(c, &(struct rp_tex_clear_access){
+            .tex = t, .image = image, .addr = o->src, .len = total,
+        });
+    }
     nvn_gpu_tex gpu = rp_tex_resolve(t, c);
     if (!gpu) return;
     nvn_gpu_buf buf = NULL; uint64_t off = 0;

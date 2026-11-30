@@ -9,6 +9,12 @@
 #include <math.h>
 #include <string.h>
 
+// 弱链接[replay]：rp_pass_park_tex_clear
+#pragma weak rp_pass_park_tex_clear
+// 弱链接[replay]：rp_pass_prepare_tex_clear
+#pragma weak rp_pass_prepare_tex_clear
+// 弱链接[replay]：rp_tex_fold_count
+#pragma weak rp_tex_fold_count
 // 弱链接[replay]：nvn_gpu_view_create_color_attachment
 nvn_gpu_rc nvn_gpu_view_create_color_attachment(nvn_gpu_tex, const view_t *, nvn_gpu_view *, nvn_gpu_err *) __attribute__((weak));
 
@@ -24,6 +30,26 @@ static void clear_value(const p_clear_tex *o, int kind, nvn_gpu_clear *cl) {
         else if (kind == NVN_FMT_SINT) cl->value.i[k] = isnan(v) ? 0 : v <= -2147483648.0 ? INT32_MIN : v >= 2147483647.0 ? INT32_MAX : (int32_t)v;
         else cl->value.f[k] = (float)v;
     }
+}
+
+static int fold_clear_value(uint32_t fmt, const nvn_fmt_info *fi, const nvn_gpu_clear *cl) {
+    if (fi->kind != NVN_FMT_UINT && fi->kind != NVN_FMT_SINT) {
+        for (unsigned i = 0; i < fi->channels; i++) if (!isfinite(cl->value.f[i])) return 0;
+        return 1;
+    }
+    unsigned bits = 8u * fi->bytes / fi->channels;
+    if (fmt != NVN_FORMAT_RGB10A2UI && fmt != NVN_FORMAT_RGB10A2I &&
+        (fi->bytes % fi->channels || (bits != 8 && bits != 16 && bits != 32))) return 0;
+    for (unsigned i = 0; i < fi->channels; i++) {
+        if (fmt == NVN_FORMAT_RGB10A2UI || fmt == NVN_FORMAT_RGB10A2I) bits = i == 3 ? 2 : 10;
+        if (fi->kind == NVN_FMT_UINT) {
+            if (cl->value.u[i] >= (UINT64_C(1) << bits)) return 0;
+        } else {
+            const int64_t limit = INT64_C(1) << (bits - 1);
+            if (cl->value.i[i] < -limit || cl->value.i[i] >= limit) return 0;
+        }
+    }
+    return 1;
 }
 
 void rp_op_clear_tex(nvn_gpu_cmd c, const p_clear_tex *o, const void *rec) {
@@ -73,12 +99,25 @@ void rp_op_clear_tex(nvn_gpu_cmd c, const p_clear_tex *o, const void *rec) {
     int whole = !o->r.xoffset && !o->r.yoffset && (uint32_t)o->r.width == w && (uint32_t)o->r.height == h && mask == active;
     int transfer = whole && !reinterpret && (!volume || (!o->r.zoffset && (uint32_t)nz == layers));
     if (!transfer && !(nvn_gpu_format_caps(fmt) & NVN_GPU_FMT_RENDER)) { nvn_unimpl("tex", "clear_not_renderable", rec); return; }
-    nvn_gpu_tex storage = reinterpret ? rp_tex_resolve(t, c) : NULL;
-    if (reinterpret && !storage) return;
     nvn_gpu_clear cl = {0}; cl.color = 0; cl.color_mask = (uint8_t)mask; cl.stencil_mask = 0xff;
     cl.x = o->r.xoffset; cl.y = o->r.yoffset; cl.w = (uint32_t)o->r.width; cl.h = (uint32_t)o->r.height;
     clear_value(o, fi.kind, &cl);
     int is_int = fi.kind == NVN_FMT_UINT || fi.kind == NVN_FMT_SINT;
+    enum rp_tex_fold_result result = RP_TF_N;
+    if (!transfer || volume || nz != 1 || d.target != NVN_TEXTURE_TARGET_2D) result = RP_TF_SHAPE;
+    else if (!rp_pass_park_tex_clear) result = RP_TF_DISABLED;
+    else if (!t->serial || !t->mem || !t->L.size || !t->pool ||
+             (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) || (t->d.flags & NVN_TEXTURE_FLAGS_SPARSE) ||
+             t->off < 0 || (uint64_t)t->off > t->pool->size || t->L.size > t->pool->size - (uint64_t)t->off)
+        result = RP_TF_STORAGE;
+    else if (!(nvn_gpu_format_caps(fmt) & NVN_GPU_FMT_CLEAR_FOLD) || !fold_clear_value(fmt, &fi, &cl))
+        result = RP_TF_FORMAT_VALUE;
+    const int can_park = result == RP_TF_N;
+    if (rp_pass_prepare_tex_clear) rp_pass_prepare_tex_clear(c, t, can_park);
+    if (rp_tex_fold_count && !can_park) rp_tex_fold_count(result);
+    nvn_gpu_tex storage = reinterpret ? rp_tex_resolve(t, c) : NULL;
+    if (reinterpret && !storage) return;
+    // 即时与延后清除共用下方按级、层重建的视图。源视图的采样映射与目标类型不参与写入。
     // Vulkan 传输清图只能清 3D 的整级；其余清除用逐片的二维附件。
     const int whole_volume = volume && transfer;
     const int32_t views = whole_volume ? 1 : nz;
@@ -97,7 +136,21 @@ void rp_op_clear_tex(nvn_gpu_cmd c, const p_clear_tex *o, const void *rec) {
                 nvn_unimpl("tex", "clear_view_format", rec) == 1)
                 nvn_plat_log(NVN_PLAT_LOG_RED, "clear_view_format", err.why);
         } else gpu = rp_view_for(t, &v, c);
-        if (!gpu) { rp_view_pin_end(); return; }
+        if (!gpu) {
+            if (rp_tex_fold_count && can_park) rp_tex_fold_count(RP_TF_VIEW_FAILED);
+            rp_view_pin_end();
+            return;
+        }
+        if (can_park) {
+            result = rp_pass_park_tex_clear(c, t, &v, gpu, &cl, is_int);
+            if (result == RP_TF_N) {
+                // 与即时清除相同的资源所有权时刻；命令段已保活原视图。
+                rp_view_pin_end(); rp_tex_mark_gpu_written(t);
+                return;
+            }
+            if (rp_tex_fold_count) rp_tex_fold_count(result);
+            if (rp_pass_prepare_tex_clear) rp_pass_prepare_tex_clear(c, NULL, 0);
+        }
         if (transfer) nvn_gpu_clear_view(c, gpu, cl.value.f, cl.value.u, is_int);
         else {
             nvn_gpu_pass_desc pass = {0}; pass.ncolor = 1; pass.w = w; pass.h = h; pass.layers = 1;

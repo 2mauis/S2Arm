@@ -932,8 +932,23 @@ static void alias_take_over(const alias_key *nk, uint64_t nsize) {
     }
 }
 
+// 弱链接[replay]：rp_tex_clear_active
+// 弱链接[replay]：rp_pass_tex_clear_before_tex
+#pragma weak rp_tex_clear_active
+#pragma weak rp_pass_tex_clear_before_tex
+// 弱链接[replay]：rp_pass_tex_clear_xfer
+#pragma weak rp_pass_tex_clear_xfer
+static nvn_gpu_cmd tex_upload_cmd(const tex_t *t, struct rp_tex *x) {
+    if (rp_pass_tex_clear_xfer && rp_pass_tex_clear_xfer(NULL,
+            &(struct rp_tex_clear_access){.tex = t, .image = x->g}))
+        x->up_sub = rp_sub_serial();
+    return rp_xfer_cmd(&x->up_sub);
+}
+
 static nvn_gpu_tex tex_resolve(const tex_t *t, nvn_gpu_cmd c, int plain) {
     if (!t || !t->serial) return NULL;
+    if (c && rp_pass_tex_clear_before_tex && &rp_tex_clear_active && rp_tex_clear_active)
+        rp_pass_tex_clear_before_tex(c, t);
     // 分时抽样（#1103）：原先每次解析都取 3 次时钟（世界稳态每帧至少 2148 次），现在只在采样帧里计时（见 rp_exec.h 的 rp_tm）。
     const int tm_ = rp_tm();
     uint64_t r0_ = tm_ ? res_now() : 0;
@@ -986,7 +1001,7 @@ static nvn_gpu_tex tex_resolve(const tex_t *t, nvn_gpu_cmd c, int plain) {
     if (x->need_init && c) {   // 刚建的存储：CPU 贴图走下面的上传；其余的取一次存储里现有的内容，取不了的清零
         x->need_init = 0;
         if (!x->cpu && !x->gpu_written) {
-            nvn_gpu_cmd xc = rp_xfer_cmd(&x->up_sub);
+            nvn_gpu_cmd xc = tex_upload_cmd(t, x);
             if (xc) {   // 三段分别计时：扫存储定来源 / 整张上传 / 整张填零
                 uint64_t i0_ = res_now(); int from = init_from_storage(t); uint64_t i1_ = res_now(); rp_perf_add(RP_PERF_RES_SCAN, i1_ - i0_);
                 int zero = !from;
@@ -998,7 +1013,7 @@ static nvn_gpu_tex tex_resolve(const tex_t *t, nvn_gpu_cmd c, int plain) {
         }
     }
     if (x->zero_pending && !g_attach_intent && c) {   // 待清零没被通道取走（开通道失败），现在有别的用途要它：照旧填零
-        nvn_gpu_cmd xc = rp_xfer_cmd(&x->up_sub);
+        nvn_gpu_cmd xc = tex_upload_cmd(t, x);
         if (xc) { x->zero_pending = 0; if (!x->gpu_written) { zero_fill(t, x, xc); rp_perf_add(RP_PERF_RES_ZERON, 1); } }
     }
     if (x->cpu && !x->gpu_written && c && t->mem) {
@@ -1031,7 +1046,7 @@ static nvn_gpu_tex tex_resolve(const tex_t *t, nvn_gpu_cmd c, int plain) {
                 x->span = nvn_dirty_span(t->mem + wlo, whi - wlo);   // 换底 / 重新登记后重取句柄（NULL = 不再被跟踪，照旧每次都查）
             }
             if (!x->uploaded || x->check_dirty || (x->sparse ? !sparse_clean(x, t) : tex_content_dirty(x, t))) {
-                nvn_gpu_cmd xc = rp_xfer_cmd(&x->up_sub);   // 上传是传输：录进前置段（本次提交里第二次上传才回主段）
+                nvn_gpu_cmd xc = tex_upload_cmd(t, x);   // 上传是传输：录进前置段（本次提交里第二次上传才回主段）
                 if (g_texdiag_on < 0) g_texdiag_on = nvn_plat_flag("nvk_tex_reupload_diag", 0) != 0;
                 const int diag = xc && g_texdiag_on, first = !x->uploaded;
                 const char *trigger = NULL; texdiag_sample sample = {0};
