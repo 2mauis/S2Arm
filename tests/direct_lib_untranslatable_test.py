@@ -7,7 +7,8 @@
 ③ 没有「一个键都没出」（部分出库，有键出成）→ None
 ④ 一个键都没出、却没有任何汇总行（失败原因不明）→ None
 ⑤ 汇总行之外的方括号行（[RED] / [unity] / [直连库]）不算类别
-⑥「一个键都没出」和别的核验问题连成一行打出（LibPack 一次报几条）照样认"""
+⑥「一个键都没出」和别的核验问题连成一行打出（LibPack 一次报几条）照样认
+⑦ Windows 出包机的日志（行尾 \r\n）照样认，原因里不带 \r"""
 import os, sys, tempfile
 from pathlib import Path
 
@@ -35,6 +36,7 @@ ck('② 另有 metal failed', None, case(XL + ['  [metal failed]     2  program_
 ck('③ 有键出成（没有「一个键都没出」）', None, case(XL))
 ck('④ 一个键都没出、没有汇总行', None, case(['[RED] 一个键都没出']))
 ck('⑥ 一个键都没出和别的核验问题连成一行', (412, XL[0].split('  ', 3)[-1].strip()), case(XL + ['[RED] 一个键都没出；Mac 库 0 键、iOS 库 0 键']))
+ck('⑦ 行尾 \\r\\n（Windows）', (412, XL[0].split('  ', 3)[-1].strip()), case([l + '\r' for l in XL + ['[RED] 一个键都没出']]))
 ck('⑤ 方括号噪声行不算类别', (174 + 153 + 85, XL[0].split('  ', 3)[-1].strip()), case(NOISE + XL + ['[RED] 一个键都没出']))
-print(f'{"✓" if not bad else "✗"} direct_lib_untranslatable：6 例，{bad} 例不符')
+print(f'{"✓" if not bad else "✗"} direct_lib_untranslatable：7 例，{bad} 例不符')
 sys.exit(1 if bad else 0)
