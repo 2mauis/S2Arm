@@ -215,7 +215,7 @@ class PatchPackTests(unittest.TestCase):
             os.environ.pop("S2A_PATCH_SNAPSHOT", None); shutil.rmtree(res, ignore_errors=True)
 
     def test_pso_tsv_gz(self):
-        # 11-29 总指挥 / 开发甲定的格式：管线种子单独成 g/<号>.pso.tsv.gz，手机逐行流式解。期望按构造手写：
+        # 11-29 定的格式：管线种子单独成 g/<号>.pso.tsv.gz，手机逐行流式解。期望按构造手写：
         #   ① 内容 = 这款 pso 条目原文按包里先后拼接：外部清单那份「# source:」首行原样保留，我方那份没有就不加；不以换行结尾的补一个
         #   ② 单个 gzip 流；index 登记 "g/<号>.pso"：file、items、sha256 / size 与文件字节一致；JSON 包里的 pso 条目照留（老客户端）
         #   ③ 快照带上这份、自洽；v3 里这一项的原文 = ① 的文本   ④ 不带种子重出：这份删掉、index 不再有这一项
