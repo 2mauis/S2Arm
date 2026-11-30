@@ -86,15 +86,22 @@ public final class FpsOverlayInstrumentation extends Instrumentation {
             waitForIdleSync();
             runOnMainSync(diagnostic::finish);
             waitForIdleSync();
+            // 浮层一行「NN 帧 · X.X GB」（#528 第 15 项第二片，PerfBrief）：帧数和内存都没读到时两段都是「—」；帧数一段没读到时以「— 帧 · 」开头
+            final String brief = activity.getString(R.string.fps_overlay_brief);
+            final String nothing = String.format(java.util.Locale.ROOT, brief, "—", "—"), fpsNone = String.format(java.util.Locale.ROOT, brief, "—", "");
             runOnMainSync(() -> {
                 overlay = new FrameRateOverlay(activity);
                 ((ViewGroup) activity.findViewById(android.R.id.content)).addView(overlay);
                 overlay.setEnabledForGame(true);
                 overlay.setResumed(true);
-                check("FPS —".contentEquals(overlay.getText()), "first sample unavailable");
+                check(nothing.contentEquals(overlay.getText()), "first sample unavailable");
             });
             waitForIdleSync();
-            runOnMainSync(() -> check("FPS —".contentEquals(overlay.getText()), "diagnostic count remains unavailable"));
+            runOnMainSync(() -> check(overlay.getText().toString().startsWith(fpsNone), "diagnostic count remains unavailable"));
+            // 内存一段：PssSampler 开着就马上读一次 /proc/self/smaps_rollup，下一次每秒刷新时显示「X.X GB」（真机读的是本进程真实 PSS）
+            boolean mem = false;
+            for (int i = 0; i < 30 && !mem; i++) { Thread.sleep(100); final boolean[] got = {false}; runOnMainSync(() -> got[0] = overlay.getText().toString().matches(".* \\d+\\.\\d GB")); mem = got[0]; }
+            check(mem, "memory reading appears within 3 s");
             java.lang.reflect.Field handlerField = FrameRateOverlay.class.getDeclaredField("handler");
             java.lang.reflect.Field tickField = FrameRateOverlay.class.getDeclaredField("tick");
             handlerField.setAccessible(true); tickField.setAccessible(true);
@@ -104,9 +111,9 @@ public final class FpsOverlayInstrumentation extends Instrumentation {
                 check(handler.hasCallbacks(tick), "enabled overlay schedules refresh");
                 overlay.setResumed(false);
                 check(!handler.hasCallbacks(tick), "pause removes refresh");
-                check("FPS —".contentEquals(overlay.getText()), "pause clears old value");
+                check(nothing.contentEquals(overlay.getText()), "pause clears old value");
                 overlay.setResumed(true);
-                check("FPS —".contentEquals(overlay.getText()), "resume resets sample");
+                check(nothing.contentEquals(overlay.getText()), "resume resets sample");
                 overlay.setEnabledForGame(false);
                 check(overlay.getVisibility() == View.GONE, "disabled overlay hidden");
                 check(!handler.hasCallbacks(tick), "disabled overlay removes refresh");
