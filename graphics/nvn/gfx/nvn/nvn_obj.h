@@ -236,6 +236,18 @@ static inline const p_bind_program *bind_program_rec(const void *a, uint32_t siz
     return t;
 }
 typedef struct { int32_t kind; uint8_t bytes[0x18]; } p_bind_state;      // kind: 0 blend 1 color 2 chmask 3 ms 4 poly 5 ds
+// 状态记录里没有名字的位（位域没占满的填充）清零。记录是游戏状态对象的整份拷贝，这些位不是状态：对象里各 Set* / SetDefaults 只写有名字的位
+//   （真机引擎里 nvnColorStateSetDefaults 编成只写 2 字节的 strh，另 2 字节留着游戏内存里的残留；真 SDK 一条 str 写满 4 字节，没有「残留也算状态」这回事）。
+//   留着会进管线描述：后端按整份字节判等，同一状态成了多条管线；预热清单只存有名字的位、读回来填充为 0，预建的管线永远对不上正式绘制。
+enum { BLEND_ST_BITS = 47, COLOR_ST_BITS = 16, POLY_ST_BITS = 8, DS_ST_BITS = 39 };   // 有名字的位数（从最低位起连续）；chmask / ms / va / vs 没有填充
+_Static_assert(sizeof(blend_st) == 8 && sizeof(color_st) == 4 && sizeof(poly_st) == 4 && sizeof(ds_st) == 8 && sizeof(chmask_st) == 4 && sizeof(ms_st) == 10,
+               "状态记录的位宽变了：nvn_state_canon 的位数要同批改");
+static inline void nvn_state_canon(int kind, void *bytes) {
+    uint64_t v = 0; const unsigned n = kind == 0 || kind == 5 ? 8 : 4;
+    const unsigned bits = kind == 0 ? BLEND_ST_BITS : kind == 1 ? COLOR_ST_BITS : kind == 4 ? POLY_ST_BITS : kind == 5 ? DS_ST_BITS : 0;
+    if (!bits) return;
+    memcpy(&v, bytes, n); v &= (1ull << bits) - 1; memcpy(bytes, &v, n);
+}
 typedef struct { int32_t first, n; uint32_t st[16]; } p_bind_vattr;
 typedef struct { int32_t first, n; vs_st st[16]; } p_bind_vstream;
 typedef struct { int32_t first, n; NVNbufferRange r[16]; } p_bind_vbuf;
