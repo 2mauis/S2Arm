@@ -316,6 +316,18 @@ int main(void) {
         CHECK(nvk_prog_warm_pending() == 0, "take cursor drives pending to 0");
     }
 
+    // 3a') 计算程序保底不淘汰：上限 3，先记一条冷计算程序（stage_mask 32，uses 1、最早），再灌 5 条更热的图形程序。
+    //      原规则挑 uses 最小、最久没用的 = 正是计算那条；保底后它留在表里，落盘读回还在。变异体：去掉保底 → 红。
+    {
+        dir_reset(); g_warm_max = 3;
+        struct nvk_prog_rec cs = mkrec(60, 1); cs.stage_mask = 32u;
+        nvk_prog_warm_note(&cs);
+        for (int i = 0; i < 5; i++) { struct nvk_prog_rec r = mkrec(61 + i, 1); for (int k = 0; k < 2 + i; k++) nvk_prog_warm_note(&r); }
+        CHECK(nvk_prog_warm_contains(cs.identity), "the cold compute program survives a full table of hotter graphics programs");
+        nvk_prog_warm_save(); nvk_prog_warm_reset(); g_warm_max = -1;
+        CHECK(load_now() == 3 && nvk_prog_warm_contains(cs.identity), "the compute program is still there after save + load");
+    }
+
     // 3b) 缺省上限 8192（#1325）：没设 nvk_warm_max 时清单留 8192 条，挤掉的是最冷的。
     //     期望手算：热组 1..100 各记 3 次（uses 3），冷组 101..9000 各记 1 次（8900 条）。前 8192 条进表后表满
     //     （100 热 + 冷 101..8192），之后每进一条冷的就挤掉冷里最老的一条：8193..9000 共 808 条进来，挤掉 101..908；

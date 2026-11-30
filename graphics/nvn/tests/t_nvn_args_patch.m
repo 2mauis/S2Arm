@@ -144,11 +144,11 @@ int main(void) { @autoreleasepool {
         uint64_t sg = g_seen_ser; g_seen_ser = sg + 1; int seen_ser = pool_gpu_settled(); g_seen_ser = sg;
         uint32_t ln = g_pleft.n; uint64_t lf = g_left_frame; g_pleft.n = 1; g_left_frame = atomic_load(&g_cur_frame) + 1; int left = pool_gpu_settled();
         g_left_frame = atomic_load(&g_cur_frame); int left_same_frame = pool_gpu_settled(); g_pleft.n = ln; g_left_frame = lf;
-        uint32_t un = g_punwritten.n; uint64_t us = g_punwritten_ser; g_punwritten.n = 1; g_punwritten_ser = g_ser_gen + 1; int unw = pool_gpu_settled();
-        g_punwritten_ser = g_ser_gen; int unw_same = pool_gpu_settled(); g_punwritten.n = un; g_punwritten_ser = us;
+        uint32_t uw = atomic_load(&g_pu_nwoken); atomic_store(&g_pu_nwoken, 1); int unw = pool_gpu_settled();   // 「等着被画」的目标有事件唤醒待判（11-30 起按事件，不再看代号）
+        atomic_store(&g_pu_nwoken, 0); int unw_same = pool_gpu_settled(); atomic_store(&g_pu_nwoken, uw);
         uint32_t dn = g_pdirty[1].n; g_pdirty[1].n = 1; int dirty = pool_gpu_settled(); g_pdirty[1].n = dn;
         VERIFY(!grow && !seen_dirty && !seen_sub && !seen_ser && !left && left_same_frame && !unw && unw_same && !dirty && pool_gpu_settled(),
-               "⑩ 表要补长 %d / 脏页代号变 %d / 换提交 %d / 渲染写代号变 %d / 挡下的条目换帧 %d（同帧 %d）/ 未写目标代号变 %d（未变 %d）/ 脏条目 %d / 复原 %d（期望 0/0/0/0/0（1）/0（1）/0/1）",
+               "⑩ 表要补长 %d / 脏页代号变 %d / 换提交 %d / 渲染写代号变 %d / 挡下的条目换帧 %d（同帧 %d）/ 未写目标有待判 %d（无待判 %d）/ 脏条目 %d / 复原 %d（期望 0/0/0/0/0（1）/0（1）/0/1）",
                grow, seen_dirty, seen_sub, seen_ser, left, left_same_frame, unw, unw_same, dirty, pool_gpu_settled());
     }
   }

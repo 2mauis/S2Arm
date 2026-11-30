@@ -460,8 +460,9 @@ static int g_tbuf_created, g_tbuf_in_pass, g_tbuf_binds[6];
 static struct { nvn_gpu_buf buf; uint64_t off, bytes; uint32_t format; } g_tbuf_bound[6], g_itbuf_bound;   // g_itbuf_bound：最后一次绑的存储纹素缓冲（IMAGE_TBUF；视图编码后就释放，绑定时记下）
 nvn_gpu_rc nvn_gpu_view_create_buf(nvn_gpu_buf b, uint64_t off, uint64_t bytes, uint32_t fmt, nvn_gpu_view *out, nvn_gpu_err *err) {
     (void)err; *out = NULL;
-    // These two formats are the only ones exercised here, both four bytes.
-    if (!b || (fmt != NVN_FORMAT_R32UI && fmt != NVN_FORMAT_RGBA8UI) || !bytes || (off & 3) || (bytes & 3) || off > b->bytes || bytes > b->bytes - off)
+    // 本单测用到的四字节格式（SNORM 两种也收：负对照时看得到「绑的格式不对」，而不是建视图失败）
+    if (!b || (fmt != NVN_FORMAT_R32UI && fmt != NVN_FORMAT_RGBA8UI && fmt != NVN_FORMAT_RGBA8I && fmt != NVN_FORMAT_RG16I &&
+               fmt != NVN_FORMAT_RGBA8SN && fmt != NVN_FORMAT_RG16SN) || !bytes || (off & 3) || (bytes & 3) || off > b->bytes || bytes > b->bytes - off)
         return (nvn_gpu_rc){NVN_GPU_E_ARG};
     nvn_gpu_view v = calloc(1, sizeof *v); if (!v) return (nvn_gpu_rc){NVN_GPU_E_OOM};
     v->buf = b; v->off = off; v->bytes = bytes; v->format = fmt; v->rid = ++g_vid;
@@ -500,6 +501,13 @@ void s2a_frame_log_present_timed(uint64_t acquire_ns, uint64_t present_ns) { g_f
 static int g_adpf_begin_n, g_adpf_end_n, g_adpf_invis_n; static uint64_t g_adpf_begin_seq, g_adpf_end_seq; static int64_t g_adpf_end_target;
 void s2a_adpf_work_begin(uint64_t seq) { g_adpf_begin_n++; g_adpf_begin_seq = seq; }
 void s2a_adpf_frame_end(int64_t target_ns, uint64_t seq) { g_adpf_end_n++; g_adpf_end_seq = seq; g_adpf_end_target = target_ns; }
+static int g_adpf_result_n, g_adpf_accepted;
+static uint64_t g_adpf_result_seq;
+void s2a_adpf_present_result(uint64_t seq, int accepted) {
+    g_adpf_result_n++;
+    g_adpf_result_seq = seq;
+    g_adpf_accepted = accepted;
+}
 void s2a_adpf_invisible(void) { g_adpf_invis_n++; }
 void nvn_vk_frame_log_fence_wait(uint64_t wait_ns) { (void)wait_ns; g_fl_fences++; }
 static void t_framelog_fence(void) {   // 帧日志 fence 字段：同步等待 / Finish 等待每次记一次（口径同 RP_PERF_WAIT_N + WAIT_FIN_N），栅栏 0 不算等
@@ -4287,6 +4295,16 @@ static void t_tbuf_replay(void) {
     CHECK(g_ndisp == n + 3 && nvn_unimpl_count("draw", "tbuf_format_unsupported") == 1);
     v.format = NVN_FORMAT_RGBA8; nvn_be_reg_tex(3, &t, &v); rp_dispatch(&g_fake_cmd, &dp, NULL);
     CHECK(g_ndisp == n + 3 && nvn_unimpl_count("draw", "tbuf_format_mismatch") == 1);
+    // SNORM 纹素缓冲（采样读）：翻译器按「宿主不支持 SNORM 纹素缓冲」翻（supportsSnormBufferTextureFormat=false），着色器把读到的位当 SINT
+    //   自己 ×1/127（或 1/32767）规范化（Ryujinx TexturePass.InsertSnormNormalization）；视图必须按对应 SINT 建（Ryujinx TextureCache.GetCreateInfo）。
+    //   按 SNORM 建，读回的是 -1..1 的浮点、再按整数位解释成十亿量级，顶点被甩飞（0100A3501946E000 海湾几何爆炸：切线缓冲 R8G8B8A8Snorm）
+    { static const uint32_t sn[2][2] = {{NVN_FORMAT_RGBA8SN, NVN_FORMAT_RGBA8I}, {NVN_FORMAT_RG16SN, NVN_FORMAT_RG16I}};
+      for (int k = 0; k < 2; k++) {
+          const unsigned long long mm = nvn_unimpl_count("draw", "tbuf_format_mismatch"); const int nd = g_ndisp;
+          g_cprog.dcls[0][0] = 0; v.format = sn[k][0]; nvn_be_reg_tex(3, &t, &v); rp_dispatch(&g_fake_cmd, &dp, NULL);
+          CHECK(g_ndisp == nd + 1 && nvn_unimpl_count("draw", "tbuf_format_mismatch") == mm && g_tbuf_bound[NVN_GPU_SH_CS].format == sn[k][1]);
+      }
+      g_cprog.dcls[0][0] = 1; n = g_ndisp - 3; }
     v.format = NVN_FORMAT_RGBA8UI; nvn_be_reg_tex(3, &t, &v); g_cprog.dtt[0][0] = 0;
     rp_dispatch(&g_fake_cmd, &dp, NULL);
     CHECK(g_ndisp == n + 3 && nvn_unimpl_count("draw", "tbuf_format_mismatch") == 2);
@@ -7524,17 +7542,22 @@ void nvn_gpu_land_auto_present(uint64_t now, uint64_t acquire, uint64_t present,
 }
 static void t_present_adpf(void) {
     pass_fresh(); rp_present_reset(); memset(g_acq_script, 0, sizeof g_acq_script); g_acq_i = 0;
-    g_adpf_begin_n = g_adpf_end_n = g_adpf_invis_n = 0; g_adpf_begin_seq = g_adpf_end_seq = 0; g_adpf_end_target = 0;
+    g_adpf_begin_n = g_adpf_end_n = g_adpf_invis_n = 0; g_adpf_begin_seq = g_adpf_end_seq = 0; g_adpf_end_target = 0; g_adpf_result_n = 0;
     tex_t t = mk_tex(72, 0, NVN_FORMAT_RGBA8, 640, 360, 1, 0);
     rp_present_set_surface(NULL, 0);
     nvn_be_present(&t, 1.0 / 30, NULL);
     CHECK(g_adpf_invis_n == 1 && g_adpf_end_n == 0 && g_adpf_begin_n == 0);
     rp_present_set_surface(&g_fake_surf, 60);
     nvn_be_present(&t, 1.0 / 30, NULL);
+    CHECK(g_adpf_result_n == 1 && g_adpf_result_seq == 1 && g_adpf_accepted);
     CHECK(g_land_period == 1.0 / 30);   // 60 Hz 显示面上的实际 30 fps 呈现上限
     CHECK(g_adpf_end_n == 1 && g_adpf_end_seq == 1 && g_adpf_end_target == 33333333 && g_adpf_begin_n == 1 && g_adpf_begin_seq == 2);
     nvn_be_present(&t, 1.0 / 30, NULL);
     CHECK(g_adpf_end_n == 2 && g_adpf_end_seq == 2 && g_adpf_begin_n == 2 && g_adpf_begin_seq == 3 && g_adpf_invis_n == 1);
+    CHECK(g_adpf_result_n == 2 && g_adpf_result_seq == 2 && g_adpf_accepted);
+    g_acq_i = 0; g_acq_script[0] = NVN_GPU_E_TIMEOUT;
+    nvn_be_present(&t, 1.0 / 30, NULL);
+    CHECK(g_adpf_result_n == 3 && g_adpf_result_seq == 3 && !g_adpf_accepted);
     rp_present_set_surface(NULL, 0);
 }
 

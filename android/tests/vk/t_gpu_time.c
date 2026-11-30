@@ -7,7 +7,11 @@
 //   no-ts    假的设备能力：图形队列 timestampValidBits 报 0（包 vkGetPhysicalDeviceQueueFamilyProperties）→ 每段 NONE、每帧 -1
 //   off      开关 nvk_gpu_time=0：同 no-ts
 //   withdraw 负对照：开关关着却按 on 验收，必须报红退出 1
+//   debug-ts  双方复用逐通道诊断的首尾槽；no-session：只有 #48 的读数
+//   legacy-debug 普通会话兼容路径：ADPF 使用原诊断时钟入口
+// 每段开段时锁存 ADPF 帧号。上屏段也计入 ADPF 并报告完成，单独检查它的时钟与帧号。
 // argv: <shader_dir> <mode> <dq: 0|1>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,7 +24,49 @@
 #include "rp_gpu_time.h"
 
 extern void __real_vkGetPhysicalDeviceQueueFamilyProperties(VkPhysicalDevice, uint32_t *, VkQueueFamilyProperties *);
-static int g_no_ts, g_flag_off, g_dq_on;
+enum { W = 256, H = 256, FRAMES = 4, SEGS = 2, FIRST_FRAME = 100 };
+static int g_no_ts, g_flag_off, g_dq_on, g_debug_ts, g_legacy_mode;
+static int legacy_segments, legacy_frames;
+static uint64_t adpf_epoch, present_completed_ns;
+static _Atomic uint64_t adpf_seq;
+static int present_completions;
+static struct { uint64_t ns; int calls, measured; } adpf_frames[FRAMES + 1];
+uint64_t s2a_adpf_gpu_session(void) { return adpf_epoch; }
+uint64_t s2a_adpf_gpu_seq(void) { return atomic_load(&adpf_seq); }
+void s2a_adpf_gpu_segment(uint64_t epoch, uint64_t seq, uint64_t gpu_ns, int measured) {
+    if (!adpf_epoch || epoch != adpf_epoch || seq < FIRST_FRAME || seq > FIRST_FRAME + FRAMES) abort();
+    const size_t i = (size_t)(seq - FIRST_FRAME);
+    adpf_frames[i].ns += gpu_ns;
+    adpf_frames[i].calls++;
+    adpf_frames[i].measured += measured;
+}
+void s2a_adpf_gpu_frame_end(uint64_t epoch, uint64_t seq, uint64_t completed) {
+    if (!adpf_epoch || epoch != adpf_epoch || seq != FIRST_FRAME + FRAMES) abort();
+    present_completions++;
+    present_completed_ns = completed;
+}
+void s2a_adpf_legacy_gpu_segment(uint64_t gpu_ns) {
+    if (g_legacy_mode && gpu_ns) legacy_segments++;
+}
+void s2a_adpf_legacy_gpu_frame_end(void) {
+    if (g_legacy_mode) legacy_frames++;
+}
+const char *const *nvn_plat_vk_instance_exts(uint32_t *count) {
+    static const char *const extensions[] = {"VK_KHR_surface", "VK_EXT_headless_surface"};
+    *count = 2;
+    return extensions;
+}
+VkResult nvn_plat_vk_surface_create(VkInstance instance, void *native, VkSurfaceKHR *out) {
+    (void)native;
+    const VkHeadlessSurfaceCreateInfoEXT info = {.sType = VK_STRUCTURE_TYPE_HEADLESS_SURFACE_CREATE_INFO_EXT};
+    return vkCreateHeadlessSurfaceEXT(instance, &info, NULL, out);
+}
+int nvn_plat_window_size(void *native, uint32_t *width, uint32_t *height) {
+    (void)native;
+    *width = W;
+    *height = H;
+    return 1;
+}
 void __wrap_vkGetPhysicalDeviceQueueFamilyProperties(VkPhysicalDevice phys, uint32_t *n, VkQueueFamilyProperties *props) {
     __real_vkGetPhysicalDeviceQueueFamilyProperties(phys, n, props);
     if (g_no_ts && props) for (uint32_t i = 0; i < *n; i++) props[i].timestampValidBits = 0;
@@ -28,7 +74,7 @@ void __wrap_vkGetPhysicalDeviceQueueFamilyProperties(VkPhysicalDevice phys, uint
 int nvn_plat_flag(const char *name, int dflt) {
     if (!name) return dflt;
     if (!strcmp(name, "nvk_gpu_time")) return g_flag_off ? 0 : dflt;
-    if (!strcmp(name, "nvk_gputime")) return 0;   // 调试读数关着：走逐帧 GPU 时间自己的两槽池
+    if (!strcmp(name, "nvk_gputime")) return g_debug_ts;
     if (!strcmp(name, "nvk_dq")) return g_dq_on;
     return dflt;
 }
@@ -60,7 +106,6 @@ static int load_spv(const char *path, void **buf, size_t *len) {
 }
 static uint64_t mono_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
 
-enum { W = 256, H = 256, FRAMES = 4, SEGS = 2 };
 struct done_rec { uint32_t status, kind; uint64_t ns; int calls; };
 static void on_done(void *user, const nvn_gpu_done *d) {
     struct done_rec *r = user;
@@ -68,14 +113,17 @@ static void on_done(void *user, const nvn_gpu_done *d) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 4) { fprintf(stderr, "usage: %s <shader_dir> <on|no-ts|off|withdraw> <dq>\n", argv[0]); return 2; }
+    if (argc != 4) { fprintf(stderr, "usage: %s <shader_dir> <on|no-ts|off|debug-ts|no-session|legacy-debug|withdraw> <dq>\n", argv[0]); return 2; }
     const char *sdir = argv[1], *mode = argv[2];
     g_dq_on = atoi(argv[3]) != 0;
     const int withdraw = !strcmp(mode, "withdraw");
     if (!strcmp(mode, "no-ts")) g_no_ts = 1;
     else if (!strcmp(mode, "off") || withdraw) g_flag_off = 1;
-    else if (strcmp(mode, "on") != 0) return 2;
-    const int expect_time = !strcmp(mode, "on") || withdraw;
+    else if (!strcmp(mode, "debug-ts")) g_debug_ts = 1;
+    else if (!strcmp(mode, "legacy-debug")) g_debug_ts = g_legacy_mode = 1;
+    else if (strcmp(mode, "on") && strcmp(mode, "no-session")) return 2;
+    adpf_epoch = !g_legacy_mode && strcmp(mode, "no-session") ? 19 : 0;
+    const int expect_time = (!g_no_ts && !g_flag_off) || withdraw;
 
     char vp[512], fp[512];
     snprintf(vp, sizeof vp, "%s/fullscreen.vert.spv", sdir);
@@ -105,7 +153,7 @@ int main(int argc, char **argv) {
     GPU(nvn_gpu_pipe_get(&pd, NVN_GPU_PIPE_SYNC, &pipe, &err));
     nvn_gpu_tex_desc td = {0};
     td.d.width = W; td.d.height = H; td.d.depth = 1; td.d.levels = 1;
-    td.d.target = NVN_TEXTURE_TARGET_2D; td.d.format = NVN_FORMAT_RGBA8; td.usage = NVN_GPU_TEX_RENDER;
+    td.d.target = NVN_TEXTURE_TARGET_2D; td.d.format = NVN_FORMAT_RGBA8; td.usage = NVN_GPU_TEX_RENDER | NVN_GPU_TEX_SAMPLED;
     nvn_gpu_tex tex = NULL;
     GPU(nvn_gpu_tex_create(&td, &tex, &err));
     nvn_gpu_view view = NULL;
@@ -116,7 +164,8 @@ int main(int argc, char **argv) {
     double ms[FRAMES], wall_ms[FRAMES];
     uint64_t signal = 0;
     for (int f = 0; f < FRAMES; f++) {
-        const uint64_t frame = 100 + (uint64_t)f, t0 = mono_ns();
+        const uint64_t frame = FIRST_FRAME + (uint64_t)f, t0 = mono_ns();
+        atomic_store(&adpf_seq, frame);
         for (int k = 0; k < SEGS; k++) {
             nvn_gpu_cmd_desc cd = {0};
             nvn_gpu_cmd cmd = NULL;
@@ -130,6 +179,8 @@ int main(int argc, char **argv) {
             nvn_gpu_draw_args draw = {.prim = NVN_DRAW_PRIMITIVE_TRIANGLES, .count = 3, .instances = 8};
             nvn_gpu_draw(cmd, &draw);
             nvn_gpu_pass_end(cmd);
+            // 故意在开段至交段之间切帧：旧段必须归回开段时的帧。
+            if (k == SEGS - 1) atomic_store(&adpf_seq, frame + 1);
             GPU(rp_gt_commit(cmd, ++signal, on_done, &rec[f][k], frame, &err));
         }
         GPU(nvn_gpu_fence_wait(signal, 5000000000ull, &err));   // done 先于已完成值发布：等到了，这一帧每段的回调都已调过
@@ -138,6 +189,17 @@ int main(int argc, char **argv) {
     }
     const double none_ms = rp_gt_frame_ms(99);   // 没交段的帧
 
+    uint64_t present_begin = 0;
+    if (!withdraw) {
+        nvn_gpu_surface surface = NULL;
+        nvn_gpu_drawable drawable;
+        nvn_gpu_present_desc present = {.src = view, .filter = 1};
+        GPU(nvn_gpu_surface_attach((void *)1, &surface, &err));
+        GPU(nvn_gpu_drawable_acquire(surface, 1000000000ull, NULL, &drawable, &err));
+        present_begin = mono_ns();
+        GPU(nvn_gpu_present(surface, &drawable, &present, 1, NULL, NULL, &err));
+        GPU(nvn_gpu_surface_detach(surface, 5000000000ull, &err));
+    }
     nvn_gpu_view_release(view);
     nvn_gpu_tex_release(tex);
     nvn_gpu_shader_release(vs);
@@ -146,7 +208,7 @@ int main(int argc, char **argv) {
     s2a_vk_device_destroy(&dev, 1);
     free(vspv); free(fspv);
 
-    int ok = none_ms == -1, timed = 0;
+    int ok = none_ms == -1, timed = 0, adpf_timed = 0;
     for (int f = 0; f < FRAMES; f++) {
         for (int k = 0; k < SEGS; k++) {
             const struct done_rec *r = &rec[f][k];
@@ -160,8 +222,29 @@ int main(int argc, char **argv) {
         const int frame_ok = expect_time ? ms[f] > 0 && ms[f] <= wall_ms[f] : ms[f] == -1;
         if (!frame_ok) fprintf(stderr, "【红】帧 %d 读数 %.4f 毫秒（这一帧墙钟 %.3f 毫秒；期望 %s）\n", f, ms[f], wall_ms[f], expect_time ? "> 0 且不超过墙钟" : "-1");
         ok &= frame_ok;
+        const int calls = adpf_epoch ? SEGS : 0;
+        const int measured = expect_time ? calls : 0;
+        const uint64_t ns = adpf_frames[f].ns;
+        adpf_timed += adpf_frames[f].measured;
+        const int adpf_ok = adpf_frames[f].calls == calls && adpf_frames[f].measured == measured &&
+                            (measured ? ns > 0 && (double)ns / 1e6 <= wall_ms[f] : ns == 0);
+        if (!adpf_ok)
+            fprintf(stderr, "【红】帧 %d ADPF 回调 %d 次、有效 %d 段、时长 %llu 纳秒（期望回调 %d 次、有效 %d 段）\n",
+                    f, adpf_frames[f].calls, adpf_frames[f].measured, (unsigned long long)ns, calls, measured);
+        ok &= adpf_ok;
     }
-    printf("gpu-time mode=%s dq=%d timed_segments=%d/%d frame_ms=%.4f,%.4f,%.4f,%.4f none=%.0f %s\n", mode, g_dq_on, timed, FRAMES * SEGS,
-           ms[0], ms[1], ms[2], ms[3], none_ms, ok ? "ok" : "FAIL");
+    if (!withdraw) {
+        REQUIRE(present_completions == !!adpf_epoch && adpf_frames[FRAMES].calls == !!adpf_epoch);
+        REQUIRE(adpf_frames[FRAMES].measured == (adpf_epoch && expect_time));
+        REQUIRE(!adpf_epoch || (present_completed_ns >= present_begin && present_completed_ns <= mono_ns()));
+    }
+    if (g_legacy_mode) {
+        REQUIRE(legacy_segments == FRAMES * SEGS && legacy_frames == 1);
+        printf("gpu-time legacy dq=%d segments=%d/%d present_complete=%d\n",
+               g_dq_on, legacy_segments, FRAMES * SEGS, legacy_frames);
+    }
+    printf("gpu-time mode=%s dq=%d timed_segments=%d/%d frame_ms=%.4f,%.4f,%.4f,%.4f none=%.0f ADPF=%d/%d present_complete=%d present_measured=%d %s\n",
+           mode, g_dq_on, timed, FRAMES * SEGS, ms[0], ms[1], ms[2], ms[3], none_ms,
+           adpf_timed, FRAMES * SEGS, present_completions, adpf_frames[FRAMES].measured, ok ? "ok" : "FAIL");
     return ok ? 0 : 1;
 }

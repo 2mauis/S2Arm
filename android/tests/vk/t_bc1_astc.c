@@ -12,6 +12,7 @@
 #include "backend_vulkan_bc1_astc_spv.h"
 #include "nvn_bcdec.h"
 
+static int bc_timing;
 static unsigned bc_timed_dispatches, bc_missing_dispatches;
 void nvn_plat_log(int level, const char *category, const char *message) {
     if (!strcmp(category, "bc-upload")) {
@@ -24,9 +25,43 @@ void nvn_plat_log(int level, const char *category, const char *message) {
 }
 
 int nvn_plat_flag(const char *name, int dflt) {
-    if (!strcmp(name, "nvk_bc_upload_time")) return 1;
-    if (!strcmp(name, "nvk_bc1_astc")) return 1;
+    if (!strcmp(name, "nvk_bc_upload_time")) return bc_timing;
     return backend_fixture_flag(name, dflt);
+}
+
+// 仅在开会话时替换能力记录，核对后端声明。这里不创建 ASTC 图像。
+static int check_snapshot_caps(void) {
+    static const struct {
+        VkBool32 bc, astc;
+        int timing, snapshot;
+    } cases[] = {
+        {VK_FALSE, VK_TRUE, 0, 1},
+        {VK_TRUE, VK_TRUE, 0, 0},
+        {VK_FALSE, VK_FALSE, 0, 0},
+        {VK_FALSE, VK_FALSE, 1, 1},
+    };
+    const VkPhysicalDeviceFeatures features = g_dev.core_features;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        g_dev.core_features.textureCompressionBC = cases[i].bc;
+        g_dev.core_features.textureCompressionASTC_LDR = cases[i].astc;
+        bc_timing = cases[i].timing;
+        const int opened = open_backend();
+        g_dev.core_features = features;
+        if (!opened) return 0;
+        nvn_gpu_caps caps;
+        nvn_gpu_caps_get(&caps);
+        const int snapshot = (caps.caps & NVN_GPU_CAP_BC1_SNAPSHOT) != 0;
+        printf("BC1 snapshot caps BC=%u ASTC=%u timing=%d expected=%d snapshot=%d\n",
+               cases[i].bc, cases[i].astc, cases[i].timing, cases[i].snapshot, snapshot);
+        CHECK(snapshot == cases[i].snapshot,
+              "BC1 snapshot default caps BC=%u ASTC=%u timing=%d expected=%d got=%d",
+              cases[i].bc, cases[i].astc, cases[i].timing, cases[i].snapshot, snapshot);
+        nvn_gpu_err err = {0};
+        const int closed = OK(nvn_gpu_close(5000000000ull, &err));
+        CHECK(closed, "BC1 snapshot caps close: %s", err.why);
+        if (!closed) return 0;
+    }
+    return 1;
 }
 
 enum { BLOCK_X = 64, BLOCK_Y = 64, BLOCKS = BLOCK_X * BLOCK_Y,
@@ -120,7 +155,7 @@ static void transparent_fallback(void) {
     const VkBool32 old_astc = g_dev.core_features.textureCompressionASTC_LDR;
     const VkBool32 old_bc = g_dev.core_features.textureCompressionBC;
     g_dev.bc_decode_mask |= bit;
-    // 能力负控只删设备事实。打开开关、给不透明提示，缺 ASTC 时仍须走 RGBA8。
+    // 能力负控只删设备事实。即使给不透明提示，缺 ASTC 时仍须走 RGBA8。
     g_dev.core_features.textureCompressionASTC_LDR = VK_FALSE;
     g_dev.core_features.textureCompressionBC = VK_FALSE;
     nvn_gpu_tex tex = make_tex(4, 4, NVN_FORMAT_RGBA_DXT1,
@@ -179,6 +214,8 @@ int main(int argc, char **argv) {
     printf("device: %s ASTC_LDR=%d\n", g_dev.properties.deviceName, g_dev.core_features.textureCompressionASTC_LDR);
     g_desc.host_device = &g_dev;
     g_desc.app_label = "bc1-astc-encoder";
+    if (!check_snapshot_caps()) return 2;
+    bc_timing = 1;
     if (!open_backend()) return 2;
 
     const uint32_t cs = 1u << NVN_GPU_SH_CS;

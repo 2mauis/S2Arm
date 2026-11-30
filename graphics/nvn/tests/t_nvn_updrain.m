@@ -1,6 +1,7 @@
 // 一次提交里连着上传多张打包贴图（nvn_mtl.m up_begin，延后编码 DM_NVN_ENC_THREAD 缺省开）：公开 NVN 接口 → 真实 Metal 提交 → GPU 读回。
-//   CPU 解排布的贴图（怪猎崛起那种稀疏虚拟池上的，只能经页表在 CPU 上读）每张第一次给 GPU 用时各自成一个上传批次（pkg_upload_ 的 CPU 路径：up_begin … up_flush），
-//   批次占 3 个槽轮转；第 4 批开头要等第 1 批在 GPU 上做完。单测进程里搭不出稀疏池（地址窗口要本款 main.npdm），所以直接包含生产 nvn_mtl.m、关掉 GPU 解排布
+//   CPU 解排布的贴图（怪猎崛起那种稀疏虚拟池上的，只能经页表在 CPU 上读）原先每张第一次给 GPU 用时各自成一个上传批次；11-30 #2393 起同 GPU 路径，
+//   一次回放提交里的都进同一批（期望 6 张 1 批）。批次占 3 个槽轮转，第 4 批开头要等第 1 批在 GPU 上做完：这条路现在只在批内暂存超封顶时走到，
+//   下面另用 4 次 up_begin / up_flush 直接走一遍（延后编码开着，第 1 批的提交还在本线程录制块里）。单测进程里搭不出稀疏池（地址窗口要本款 main.npdm），所以直接包含生产 nvn_mtl.m、关掉 GPU 解排布
 //   （g_nvn_deswz_gpu = 0），普通池的贴图就走同一段 CPU 路径。
 //   延后编码时第 1 批的提交只是本线程录制块里的一条记录，没交给编码线程之前 GPU 看不到它：旧实现在这里死等（10-26 怪猎崛起真机第 721 帧停住 45 秒，
 //   宿主栈 up_wait_zero ← up_begin ← pkg_upload ← tex_mtl ← encode_args ← draw）。
@@ -75,7 +76,11 @@ int main(void) {
             for (int k = 0; k < U_SIDE * U_SIDE; k++) bad += memcmp(p + 4 * k, rgba[i], 4) != 0;
             checks++; if (bad) { fails++; printf("FAIL 第 %d 张：%d/%d 纹素不符（第 0 个 %02x %02x %02x %02x，期望 %02x %02x %02x %02x）\n", i, bad, U_SIDE * U_SIDE, p[0], p[1], p[2], p[3], rgba[i][0], rgba[i][1], rgba[i][2], rgba[i][3]); }
         }
-        checks++; if (begins < 4) { fails++; printf("FAIL 这次提交只开了 %u 个上传批次，不到 4 个，碰不到第 4 批等第 1 批的情形（单测没走到要测的路径）\n", begins); }
+        checks++; if (begins != 1) { fails++; printf("FAIL 一次提交里 6 张 CPU 解排布贴图开了 %u 个上传批次，期望 1 个（同一提交里的上传进同一批，不每张一批、不等槽）\n", begins); }
+        else puts("✓ 一次提交里 6 张 CPU 解排布贴图进同一个上传批（不每张一批）");
+        // 第 4 批等第 1 批（up_begin 先把录制块交给编码线程再等）：4 次 up_begin / up_flush，期望开 4 批、120 秒闹钟内不卡死
+        { unsigned q0 = g_up_seq; for (int i = 0; i < 4; i++) { up_begin(); up_flush(); } API(nvnQueueFinish)(&queue);
+          checks++; if (g_up_seq - q0 != 4) { fails++; printf("FAIL 4 次 up_begin 开了 %u 批（期望 4）\n", g_up_seq - q0); } else puts("✓ 连开 4 个上传批：第 4 批等第 1 批不卡死"); }
         // 批内暂存封顶（nvn_mtl.m up_begin / UP_KEEP_CAP）：一次提交开着时上传批不提交，换下的暂存都攒在 g_up_keep 等这批提交后回收；帧回放一次提交上传全部贴图
         //   曾攒到 2729 块 116 GB、本机锁定内存约 110 GB。照生产调用顺序（每次上传先 up_begin 再挂暂存）挂 12 块 32 MB：期望（手算，256 MB = 8 块）第 9 次 up_begin
         //   先提交这批（提前提交恰好 1 次），挂完 12 块后批内只剩 4 块 128 MB；正对照：第 1–8 次 up_begin 都不提交
@@ -165,7 +170,7 @@ int main(void) {
         for (int k = 0; k < U_SIDE * U_SIDE; k++) REQUIRE(memcmp(readback + 4 * k, expected, 4) == 0);
         alarm(0);
         puts("✓ fresh ReadTexels after deferred replay: 64 expected texels, no unpublished upload wait");
-        printf("%s t_nvn_updrain：一次提交里 CPU 解排布上传 %d 张贴图（%u 个上传批次），20 秒内做完、逐纹素对上（%u 条检查，%u 条不符）\n", fails ? "✗" : "✓", U_NTEX, begins, checks, fails);
+        printf("%s t_nvn_updrain：一次提交里 CPU 解排布上传 %d 张贴图（%u 个上传批次），120 秒内做完、逐纹素对上（%u 条检查，%u 条不符）\n", fails ? "✗" : "✓", U_NTEX, begins, checks, fails);
         return fails != 0;
     }
 }

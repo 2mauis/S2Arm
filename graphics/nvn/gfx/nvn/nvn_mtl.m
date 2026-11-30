@@ -107,6 +107,7 @@ static int grow_(void **p, size_t n, const char *what) {
 static void warm_start(void), warm_announce(void);
 static void warm_claim(void);
 static void warm_bump(const char *vk, const char *fk);   // 游戏登记着色器程序时把预热清单里这对着色器的管线提到队头（warm_pick）
+static void cloud_od_bump(const char *vk, const char *fk);   // 同一时刻：云端种子按需表里这一对的管线行交后台建（nvn_warm.h warm_od）
 
 static id<MTLDevice> g_dev;
 // 零拷贝缓冲一律从这里建（#1827）：Metal 的 currentAllocatedSize 把每个零拷贝缓冲按全长记一遍，同一段内存包几次记几次（11-20 本机：包 64 MB +64 MB、
@@ -1818,19 +1819,52 @@ static uint16_t g_sbw_list[SBW_N];   // the slots this submission took, in order
 // Storage writes too large for the page set (over SBW_PAGES pages) are kept as ranges (#41): they used to mark the submission over, which refused every partly covered uniform shadow
 //   after them and, through gw_commit, every shadow of the next submission while this one ran (g_gw_all). A Switch 2 title (0400380020056000) binds a 53 MB writable storage buffer
 //   to a compute dispatch every frame: from then on each of its 180–285 occlusion-query quads a frame, 7 inline updates of one uniform block before each, ended its render pass and
-//   loaded a whole 6400x6400 (outdoors) or 880x880 color + depth-stencil map, ~50 GB of attachment loads and ~250 ms a frame. Over only once the list is full
+//   loaded a whole 6400x6400 (outdoors) or 880x880 color + depth-stencil map, ~50 GB of attachment loads and ~250 ms a frame. A full list joins ranges (sbw_wide_add)
 enum { SBW_WIDE = 128 };
-static struct { uint64_t lo, hi; } g_sbw_wide[SBW_WIDE]; static int g_nsbw_wide;   // this submission's (pend_reset clears them)
+typedef struct { uint64_t lo, hi; } sbw_rg;
+static sbw_rg g_sbw_wide[SBW_WIDE]; static int g_nsbw_wide;   // this submission's (pend_reset clears them)
+// The wide list stays sorted by start and never fails: a range joins any it overlaps (ranges that only touch stay apart); with all SBW_WIDE taken, the two neighbours with the smallest gap
+//   between them (the new range counted among them) become one range. A full list used to mark the submission over (g_sbw_over: every later indexed geometry draw waited
+//   for the GPU, and through gw_commit every read of the next submission while this one ran); joining keeps the doubt to the bytes between two real writes
+static uint64_t g_sbw_joins;   // ranges joined across a gap because the list was full (log line: sbw_note)
+// On the list w with *pn ranges (room for cap): the single body behind sbw_wide_add, on an array of the caller's so the unit test can put a guard after it (t_nvn_ubd_index ⑮)
+static void wide_add(sbw_rg *w, int *pn, int cap, uint64_t lo, uint64_t hi) {
+    int n = *pn, i = 0, at;
+    for (int r = n; i < r; ) { int m = (i + r) / 2; if (w[m].lo <= lo) i = m + 1; else r = m; }   // the new range goes before i (the first range starting after lo)
+    if (!(i > 0 && w[i - 1].hi > lo) && !(i < n && w[i].lo < hi) && n == cap) {   // no room and nothing to join: close the smallest gap
+        uint64_t best = UINT64_MAX; int k = -1;   // the smallest gap between two old ranges: k and k + 1
+        for (int j = 0; j + 1 < n; j++) if (j + 1 != i && w[j + 1].lo - w[j].hi < best) { best = w[j + 1].lo - w[j].hi; k = j; }
+        uint64_t gl = i > 0 ? lo - w[i - 1].hi : UINT64_MAX, gr = i < n ? w[i].lo - hi : UINT64_MAX;
+        g_sbw_joins++;
+        if (MIN(gl, gr) <= best) {   // the new range reaches its nearer neighbour
+            if (gl <= gr) { w[i - 1].hi = MAX(w[i - 1].hi, hi); at = i - 1; goto swallow; }
+            else { w[i].lo = lo; if (hi > w[i].hi) w[i].hi = hi; return; }   // the right neighbour starts at lo now (it stays clear of i − 1: gl > gr ≥ 0)
+        } else { w[k].hi = w[k + 1].hi; memmove(w + k + 1, w + k + 2, sizeof *w * (size_t)(n - k - 2)); n--; if (i > k + 1) i--; }
+    }
+    if (i > 0 && w[i - 1].hi > lo) { at = i - 1; if (hi > w[at].hi) w[at].hi = hi; }
+    // Overlapping only the right neighbour: it takes the range in place. Inserting would shift a full list one past its end before the swallow below shrinks it back
+    //   (review of #2392: a 16-byte write past g_sbw_wide)
+    else if (i < n && w[i].lo < hi) { w[i].lo = lo; if (hi > w[i].hi) w[i].hi = hi; at = i; }
+    else { memmove(w + i + 1, w + i, sizeof *w * (size_t)(n - i)); w[i].lo = lo; w[i].hi = hi; n++; at = i; }
+swallow:
+    while (at + 1 < n && w[at + 1].lo < w[at].hi) {   // swallow the ranges it now reaches
+        if (w[at + 1].hi > w[at].hi) w[at].hi = w[at + 1].hi;
+        memmove(w + at + 1, w + at + 2, sizeof *w * (size_t)(n - at - 2)); n--; }
+    *pn = n;
+}
+static void sbw_wide_add(uint64_t lo, uint64_t hi) { wide_add(g_sbw_wide, &g_nsbw_wide, SBW_WIDE, lo, hi); }
+// DM_NVN_SBW_CAP=<pages>: a smaller page set than SBW_N (tests and frame replays reach the full set without a heavy scene); unset = SBW_N
+static int sbw_cap(void) { static int v; if (!v) { const char *e = getenv("DM_NVN_SBW_CAP"); int c = e ? atoi(e) : 0; v = c > 0 && c < SBW_N ? c : SBW_N; if (v != SBW_N) MLOG("DM_NVN_SBW_CAP: storage-write page set capped at %d pages", v); } return v; }
 static int sbw_slot(uint64_t pg, int add) {   // open addressing; −1 = not there (or no room to add)
     unsigned h = (unsigned)((pg * 0x9E3779B97F4A7C15ull) >> 50) & (SBW_N - 1);
     for (int i = 0; i < 64; i++, h = (h + 1) & (SBW_N - 1)) {
-        if (g_sbwp[h].gen != g_pend_gen) { if (!add || g_nsbw >= SBW_N) return -1; g_sbwp[h].page = pg; g_sbwp[h].gen = g_pend_gen; g_sbwp[h].src = 0; g_sbw_list[g_nsbw++] = (uint16_t)h; return (int)h; }
+        if (g_sbwp[h].gen != g_pend_gen) { if (!add || g_nsbw >= sbw_cap()) return -1; g_sbwp[h].page = pg; g_sbwp[h].gen = g_pend_gen; g_sbwp[h].src = 0; g_sbw_list[g_nsbw++] = (uint16_t)h; return (int)h; }
         if (g_sbwp[h].page == pg) return (int)h; }
     return -1;
 }
 enum { SBW_GPU = 1, SBW_REPORT = 2 };
 static uint32_t g_sbw_gen;   // bumped by every write noted that this submission's shadows must respect (a cached shadow made before it is checked again)
-static uint64_t g_sbw_pages;   // pages walked by sbw_note (submit cost line, hle_nvn.c)
+static uint64_t g_sbw_pages, g_sbw_wide_fb;   // pages walked by sbw_note (submit cost line, hle_nvn.c); writes the full page set sent to the wide list (log line)
 // Ranges already noted whole in this submission (same start, size and source): noting one again changes no page and no shadow verdict, so it returns at once
 //   and does not bump g_sbw_gen (10-31 Monster Hunter Rise: the same multi-MB writable storage buffer bound draw after draw walked ~280k pages a frame on the submit thread)
 enum { SBW_MEMO = 64 };
@@ -1846,17 +1880,23 @@ static void sbw_note(uint64_t lo, uint64_t n, int src) {
     if (n > (uint64_t)SBW_PAGES << 12 && src == SBW_GPU) {   // a range of its own (see g_sbw_wide)
         int covered = 0;
         for (int i = 0; i < g_nsbw_wide; i++) if (g_sbw_wide[i].lo <= lo && lo + n <= g_sbw_wide[i].hi) { covered = 1; break; }
-        if (!covered) {
-            if (g_nsbw_wide < SBW_WIDE) { g_sbw_gen++; g_sbw_wide[g_nsbw_wide].lo = lo; g_sbw_wide[g_nsbw_wide++].hi = lo + n; }
-            else { g_sbw_gen++; g_sbw_over = 1; return; }
-        }
+        if (!covered) { g_sbw_gen++; sbw_wide_add(lo, lo + n); }
         uint8_t had = g_sbw_memo[m].gen == g_pend_gen && g_sbw_memo[m].lo == lo && g_sbw_memo[m].n == n ? g_sbw_memo[m].src : 0;
         g_sbw_memo[m].lo = lo; g_sbw_memo[m].n = n; g_sbw_memo[m].gen = g_pend_gen; g_sbw_memo[m].src = (uint8_t)(had | src);
         return; }
     if (src == SBW_GPU) g_sbw_gen++;
     if (!n || n > (uint64_t)SBW_PAGES << 12) { if (src == SBW_GPU) g_sbw_over = 1; return; }   // a report too large to keep cannot happen (16 bytes)
     g_sbw_pages += ((lo + n - 1) >> 12) - (lo >> 12) + 1;
-    for (uint64_t pg = lo >> 12; pg <= (lo + n - 1) >> 12; pg++) { int k = sbw_slot(pg, 1); if (k < 0) { g_sbw_over = 1; return; } g_sbwp[k].src |= (uint8_t)src; }
+    for (uint64_t pg = lo >> 12; pg <= (lo + n - 1) >> 12; pg++) { int k = sbw_slot(pg, 1);
+        // The page set is full (a platform action game binds a fresh ~15 KB writable storage buffer to most of its 7,000–8,400 draws: ~30k pages a submission against
+        //   16,384 slots): the rest of this write goes to the wide list as a range (gw_commit and sbw_hits read it too) instead of marking the submission over, which made
+        //   every geometry draw after it wait for the GPU (~2,000 waits a frame, 300–700 ms frames in bursts). A report (16 bytes, the host writes it after completion) still goes over
+        if (k < 0) { if (src != SBW_GPU) { g_sbw_over = 1; return; }
+            sbw_wide_add(pg << 12, lo + n);
+            if (!(++g_sbw_wide_fb & (g_sbw_wide_fb - 1))) MLOG("storage writes: the page set (%d pages) was full, writes went to the range list instead (%llu so far, %llu ranges joined across a gap; %d ranges this submission)",
+                sbw_cap(), (unsigned long long)g_sbw_wide_fb, (unsigned long long)g_sbw_joins, g_nsbw_wide);
+            break; }
+        g_sbwp[k].src |= (uint8_t)src; }
     uint8_t had = g_sbw_memo[m].gen == g_pend_gen && g_sbw_memo[m].lo == lo && g_sbw_memo[m].n == n ? g_sbw_memo[m].src : 0;
     g_sbw_memo[m].lo = lo; g_sbw_memo[m].n = n; g_sbw_memo[m].gen = g_pend_gen; g_sbw_memo[m].src = (uint8_t)(had | src);   // only after every page went in
 }
@@ -2640,7 +2680,8 @@ static void gw_put(uint64_t lo, uint64_t hi, uint64_t fence, uint64_t done) {
     if (p1 - p0 >= GW_PAGES) { int f = -1;
         for (int i = 0; i < GW_WIDE; i++) { if (g_gw_wide[i].lo == lo && g_gw_wide[i].hi == hi) { f = i; break; } if (f < 0 && g_gw_wide[i].fence <= done) f = i; }
         if (f >= 0) { g_gw_wide[f].lo = lo; g_gw_wide[f].hi = hi; if (fence > g_gw_wide[f].fence) g_gw_wide[f].fence = fence; }
-        else if (fence > g_gw_all) g_gw_all = fence;
+        else { if (fence > g_gw_all) g_gw_all = fence;
+            static uint64_t full; if (!(++full & (full - 1))) MLOG("running writes: all %d wide slots held unfinished writes, a %llu-page write made every read wait for fence %llu (%llu so far)", GW_WIDE, (unsigned long long)(p1 - p0 + 1), (unsigned long long)fence, (unsigned long long)full); }
         return; }
     for (uint64_t pg = p0; pg <= p1; pg++) { unsigned s = gw_slot(pg);
         g_gw[s].page = g_gw[s].page == pg || g_gw[s].fence <= done ? pg : ~0ull;
@@ -2751,7 +2792,8 @@ static int ifw_hits(uint64_t lo, uint64_t hi) {   // any running submission's in
 }
 static void gw_commit(uint64_t fence) {
     uint64_t done = g_done;
-    if ((g_pend_over || g_sbw_over) && fence > g_gw_all) g_gw_all = fence;
+    if ((g_pend_over || g_sbw_over) && fence > g_gw_all) { g_gw_all = fence;
+        static uint64_t over; if (!(++over & (over - 1))) MLOG("running writes: submission %llu could not list its writes (%s), every read waits for it (%llu so far)", (unsigned long long)fence, g_sbw_over ? "storage writes over" : "pending writes over", (unsigned long long)over); }
     for (int e = 0; e < g_npend; e++) {
         if (g_pend_kind[e] == 1 && g_pend_upd[e] && ifw_on()) { const upd_ent *u = &g_upd[g_pend_upd[e] - 1];
             if (ifw_put(g_pend_lo[e], g_pend_hi[e], (const uint8_t *)u->buf.contents + u->off + (g_pend_lo[e] - u->lo), fence, done)) continue; }
@@ -3563,6 +3605,37 @@ static _Atomic uint64_t g_ser_gen = 1;
 // and when the serial table replaces / deletes them it only drops its reference (defer_obj_unref), never removing them from the residency set. Entries go when their pool is finalized (nvn_be_alias_drop_pool)
 // or another texture takes over their storage (alias_take_over).
 typedef struct { uint64_t pool; int64_t off; nvn_texdesc d; } alias_key;
+// 等着被画的渲染目标（pool_unwritten_target 判为没画过、留在 g_punwritten 的纹理 ID）按事件重判（11-30）：它们只在两件事之后才可能变成可读——
+//   宿主为它的序列号建出了纹理（ser_map_put_locked），或共享表里加了同一存储、同一描述的纹理（alias_put_locked）。原先 pool_gpu 每见 g_ser_gen 变一次
+//   （全文件 23 处会加它）就把整张名单重判：0400486024DEC000 稳态名单 2139 个、每帧整张重扫约 2.5 次、每帧约 5400 次判（峰值 5.2 万），每次判要查表、现算布局、加锁，
+//   占提交线程约 21%（Mac 实机采样），而名单里的目标一直没画、全是白判。现在按序列号和别名键给名单建下标，上面两处只把对得上的 ID 放进待判（g_pu_woken），
+//   pool_unwritten_scan 只判它们。开发设施开着时每 300 次提交另整张对照一次（pu_check），事件漏了哪个就打红并当场补判
+typedef struct { uint32_t n, cap; int *id; } pu_ids;
+static nvn_hmap g_pu_by_ser = {.klen = 8}, g_pu_by_ak = {.klen = sizeof(alias_key)};   // 名单的下标（g_smu）：序列号 / 别名键 → 等它的 ID
+static int *g_pu_woken; static uint32_t g_pu_woken_cap; static _Atomic uint32_t g_pu_nwoken;   // 待判（g_smu；个数原子读，pool_gpu_settled 不拿锁看）
+static uint64_t g_pu_wakes, g_pu_missed;   // 事件放进待判的 ID 数、对照查出事件漏掉的 ID 数（诊断）
+static void pu_ids_add(nvn_hmap *m, const void *k, int id_) {
+    pu_ids *l = nvn_hm_get(m, k);
+    if (!l) { l = calloc(1, sizeof *l); if (!l) abort(); nvn_hm_put(m, k, l); }
+    for (uint32_t i = 0; i < l->n; i++) if (l->id[i] == id_) return;
+    if (l->n == l->cap) { uint32_t c = l->cap ? l->cap * 2 : 4; int *g = realloc(l->id, c * sizeof *g); if (!g) abort(); l->id = g; l->cap = c; }
+    l->id[l->n++] = id_;
+}
+static void pu_wake_locked(nvn_hmap *m, const void *k) {   // caller owns g_smu：这个键上等着的 ID 全进待判，下标里这一条删掉（一次性，没画成的重判时再挂回来）
+    if (!m->n) return;
+    pu_ids *l = nvn_hm_del(m, k); if (!l) return;
+    uint32_t w = atomic_load_explicit(&g_pu_nwoken, memory_order_relaxed);
+    if (w + l->n > g_pu_woken_cap) { uint32_t c = g_pu_woken_cap ? g_pu_woken_cap : 64; while (c < w + l->n) c *= 2; int *g = realloc(g_pu_woken, c * sizeof *g); if (!g) abort(); g_pu_woken = g; g_pu_woken_cap = c; }
+    memcpy(g_pu_woken + w, l->id, l->n * sizeof *l->id); g_pu_wakes += l->n;
+    atomic_store_explicit(&g_pu_nwoken, w + l->n, memory_order_release);
+    free(l->id); free(l);
+}
+static void pu_index_clear_locked(void) {   // caller owns g_smu
+    for (int t = 0; t < 2; t++) { nvn_hmap *m = t ? &g_pu_by_ak : &g_pu_by_ser;
+        for (uint32_t i = 0; i < m->cap; i++) if (m->vals[i]) { pu_ids *l = m->vals[i]; free(l->id); free(l); }
+        nvn_hm_clear(m, NULL); }
+    atomic_store_explicit(&g_pu_nwoken, 0, memory_order_relaxed);
+}
 // The key leaves out the texture flags that only state a use, not the storage layout (nvn_tex_layout reads LINEAR / SPARSE / LINEAR_RENDER_TARGET / VIDEO_DECODE; MINIMAL_LAYOUT and
 // DISPLAY are kept too): objects over the same storage that differ only in IMAGE, COMPRESSIBLE or the zcull hints are the same texture. Xenoblade Chronicles 3 makes its G-buffer
 // depth-stencil (COMPRESSIBLE) and, over the same storage, the object its material pass reads the stencil through (COMPRESSIBLE | IMAGE): keyed apart, the second was a new zero-filled
@@ -3586,6 +3659,19 @@ static void alias_key_of(alias_key *k, const tex_t *t) {
 static nvn_hmap g_alias = {.klen = sizeof(alias_key)};
 static nvn_hmap g_alias_seen = {.klen = sizeof(alias_key)};   // key → g_fence + 1 at its last lookup or creation (alias_take_over spares entries looked up lately)
 static nvn_hmap g_alias_wrote = {.klen = sizeof(alias_key)};   // key → g_fence + 1 at its last GPU write (gpw_mark), under g_smu
+// GPU writes over a virtual pool, for the textures read through its page table there (#2382, 01007EF00011E000's hero path: a COMPRESSIBLE R8 target the GPU draws the route into,
+//   sampled through another descriptor of the same storage with no flags; the sampled one was read from the pages, which hold none of what the GPU drew, and the route came out empty).
+//   key → the mapping generation and dirty stamp at the shared texture's last GPU write (alias_note_write), under g_smu: a sampled texture over that storage reads the shared texture
+//   while no mapping in its range changed and the CPU wrote none of its physical pages since (vpkg_gpu_shared). g_vpw_n counts keys, read without the lock to skip the lookup
+typedef struct { uint64_t gen, stamp; const void *o; } vpw_rec;   // o: the shared texture that write went to (another one under the key since has not been written)
+static nvn_hmap g_vpw = {.klen = sizeof(alias_key)};
+static _Atomic uint64_t g_vpw_n;
+static void vpw_del_locked(const alias_key *k) { void *w = nvn_hm_del(&g_vpw, k); if (w) { free(w); atomic_fetch_sub(&g_vpw_n, 1); } }
+// Serials resolved that way → their range and the write they took: a later mapping change in the range drops the serial, so it is read from its pages again (vpsh_sweep). Under g_smu
+typedef struct { const void *pool; uint64_t a, n, gen, stamp; const void *o; } vpsh_rec;
+static nvn_hmap g_vpsh = {.klen = 8};
+static _Atomic uint64_t g_vpsh_n;
+uint64_t nvn_sparse_gen(void); int nvn_sparse_since(const void *pool, uint64_t a, uint64_t n, uint64_t gen, uint64_t stamp);
 static CFMutableSetRef g_alias_set;   // Textures in the sharing table (non-owning; used to ask "is this shared")
 static uint64_t g_alias_evicted;   // shared textures evicted on pool Finalize so far (for the memory report)
 static int alias_has(id o) { return g_alias_set && o && CFSetContainsValue(g_alias_set, (__bridge const void *)o); }
@@ -3618,11 +3704,12 @@ static void alias_put_locked(const alias_key *k, id o) {
     void *old = nvn_hm_put(&g_alias, k, (void *)CFBridgingRetain(o));
     if (old) CFRelease(old); else alias_pool_add_locked(k);
     CFSetAddValue(g_alias_set, (__bridge const void *)o);
+    pu_wake_locked(&g_pu_by_ak, k);   // 等这份存储、这个描述的渲染目标现在有共享纹理了：进待判
 }
 static void *alias_del_locked(const alias_key *k) {
     void *old = nvn_hm_del(&g_alias, k);
     if (!old) return NULL;
-    nvn_hm_del(&g_alias_seen, k); nvn_hm_del(&g_alias_wrote, k);
+    nvn_hm_del(&g_alias_seen, k); nvn_hm_del(&g_alias_wrote, k); vpw_del_locked(k);
     if (g_alias_set) CFSetRemoveValue(g_alias_set, old);
     alias_pool_remove_locked(k);
     return old;
@@ -3662,7 +3749,7 @@ void nvn_be_alias_drop_pool(const void *pool) {
             const alias_key *k = &pl->e[j].k;
             void *old = nvn_hm_del(&g_alias, k);
             if (!old) continue;
-            nvn_hm_del(&g_alias_seen, k); nvn_hm_del(&g_alias_wrote, k);
+            nvn_hm_del(&g_alias_seen, k); nvn_hm_del(&g_alias_wrote, k); vpw_del_locked(k);
             id o = CFBridgingRelease(old);
             if (g_alias_set) CFSetRemoveValue(g_alias_set, (__bridge const void *)o);
             defer_obj_release(o);
@@ -3747,6 +3834,7 @@ static void ser_map_put_locked(int tbl, nvn_hmap *m, uint64_t k, id o) {
     if (old) rev_del_ptr_locked(tbl, k, rev_tex_key((__bridge id)old));
     hm_put_id(m, &k, o);
     rev_add_ptr_locked(tbl, k, rev_tex_key(o));
+    pu_wake_locked(&g_pu_by_ser, &k);   // 等这个序列号的渲染目标现在有宿主纹理了：进待判
 }
 static void ser_map_del_locked(int tbl, nvn_hmap *m, uint64_t k) {
     void *old = nvn_hm_del(m, &k);
@@ -3785,7 +3873,14 @@ static int alias_overwritten(const alias_key *a, int64_t lo, int64_t hi, uint64_
 static void cpu_key_gpu_write(const alias_key *k, const tex_t *t);   // with tex_cpu_content
 static void alias_note_write(const tex_t *t) {   // gpw_mark: the texture's storage was GPU-written now
     alias_key ak; alias_key_of(&ak, t);
-    pthread_mutex_lock(&g_smu); int shared = nvn_hm_get(&g_alias, &ak) != NULL; if (shared) nvn_hm_put(&g_alias_wrote, &ak, (void *)(uintptr_t)(g_fence + 1)); pthread_mutex_unlock(&g_smu);
+    int virt = t->pool && (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL); uint64_t vg = virt ? nvn_sparse_gen() : 0, vs = virt ? nvn_dirty_now() : 0;   // taken before the lock (the page table has its own)
+    pthread_mutex_lock(&g_smu); void *sho = nvn_hm_get(&g_alias, &ak); int shared = sho != NULL; if (shared) nvn_hm_put(&g_alias_wrote, &ak, (void *)(uintptr_t)(g_fence + 1));
+    if (shared && virt) {   // over a virtual pool: what the pages held is overwritten from here on (g_vpw)
+        vpw_rec *w = nvn_hm_get(&g_vpw, &ak);
+        if (!w) { if (!(w = calloc(1, sizeof *w))) MDIE("virtual-pool GPU write table allocation failed"); nvn_hm_put(&g_vpw, &ak, w); atomic_fetch_add(&g_vpw_n, 1); }
+        w->gen = vg; w->stamp = vs; w->o = sho;
+    }
+    pthread_mutex_unlock(&g_smu);
     cpu_key_gpu_write(&ak, t);   // CPU-written textures over the same storage (g_cpu_key)
 }
 // 存储接管后被丢掉的贴图（弱引用）：它们本该在 GPU 用完后释放；还活着的就是有别处留着（内存统计行报数量 / 大小、其中多少被块压缩别名表留着）
@@ -5677,7 +5772,10 @@ static id<MTLTexture> pkg_upload_(const tex_t *t, uint64_t *stamp, id<MTLTexture
     }
     free(part);
     stl_add(STL_CPU, stl0);   // flush timed apart (STL_FLUSH)
-    up_flush();
+    // 同 GPU 解排布那条路：在一次回放提交里就留在本批，随提交一起交（回放命令提交前先交上传批，同一条队列按序执行，首次采样前已传完）；不在提交里才当场交。
+    //   原先这里无条件交：一次提交里每张 CPU 路径的贴图各成一批，3 个槽轮转，第 4 批起每批开头等前面的批在 GPU 上做完——#2393 iPad mini 8 一款大型开放世界游戏
+    //   第 196907 帧 23 张拆 23 批、等槽 47.9 ms、整帧 69.9 ms，长局 ≥25 ms 的帧里 61.9% 等槽 ≥3 ms。暂存照旧挂本批，批内超 UP_KEEP_CAP 由 up_begin 先交
+    if (!g_cb) up_flush();
     return mt;
 }
 // Zero newly created non-packaged textures: a new Metal texture's content is undefined, while a freshly mapped memory pool on the Switch reads as 0. Games depend on it: SMBW's fountain water surface uses a 512×1 RGBA16F wave texture
@@ -6793,11 +6891,66 @@ static int pkg_sparse_clean(NvPkg *pk, const tex_t *t) {
     }
     return 1;
 }
+// A texture read through a virtual pool's page table (vpkg in tex_mtl_) over storage the GPU wrote through a shared texture (#2382, see g_vpw): on the console the GPU write went
+//   into the same pages, so the texture reads what was drawn. Here the drawing is only in the shared texture, so the texture resolves to it, as one over a physical pool does
+//   (the sharing table lookup below), while no mapping in its range changed and the CPU wrote none of its physical pages since that write; otherwise the pages decide (nil)
+static id vpkg_gpu_shared(const tex_t *t) {
+    if (!atomic_load_explicit(&g_vpw_n, memory_order_relaxed)) return nil;
+    alias_key ak; alias_key_of(&ak, t);
+    pthread_mutex_lock(&g_smu);
+    __unsafe_unretained id cur = hm_get_id(&g_alias, &ak); const vpw_rec *w = cur ? nvn_hm_get(&g_vpw, &ak) : NULL;
+    id sh = w && w->o == (__bridge const void *)cur ? cur : nil; vpw_rec wr = sh ? *w : (vpw_rec){0};
+    pthread_mutex_unlock(&g_smu);
+    if (!sh || ![sh conformsToProtocol:@protocol(MTLTexture)]) return nil;
+    uint64_t a = (uint64_t)(uintptr_t)t->mem, n = t->L.size;
+    if (nvn_sparse_since(t->pool, a, n, wr.gen, wr.stamp)) return nil;   // remapped, or the CPU wrote a page behind it, after the GPU write: the pages hold the newer content
+    pthread_mutex_lock(&g_smu);
+    if (hm_get_id(&g_alias, &ak) != sh) { pthread_mutex_unlock(&g_smu); return nil; }   // taken over meanwhile
+    if (hm_get_id(&g_by_serial, &t->serial) != sh) tex_put_locked(t->serial, sh);   // an NvPkg made before the write is dropped (deferred, as any replaced entry)
+    nvn_hm_put(&g_alias_seen, &ak, (void *)(uintptr_t)(g_fence + 1));
+    vpsh_rec *r = nvn_hm_get(&g_vpsh, &t->serial);
+    if (!r) { if (!(r = calloc(1, sizeof *r))) MDIE("virtual-pool shared texture table allocation failed"); nvn_hm_put(&g_vpsh, &t->serial, r); atomic_fetch_add(&g_vpsh_n, 1); }
+    *r = (vpsh_rec){t->pool, a, n, wr.gen, wr.stamp, (__bridge const void *)sh};
+    pthread_mutex_unlock(&g_smu);
+    static _Atomic uint64_t nl; if (atomic_fetch_add(&nl, 1) < 4) MLOG("texture ser=%llu %ux%u format %#x read through a virtual pool's page table: the GPU drew over its storage through a shared texture, which it reads (#2382)",
+                                                                     (unsigned long long)t->serial, t->d.width, t->d.height, t->d.format);
+    return sh;
+}
+// A mapping change in the range of a texture vpkg_gpu_shared resolved: the serial is dropped and resolves again, from its pages if they changed (submit thread, with cpu_unc_drop)
+static void vpsh_sweep(void) {
+    static uint64_t seen;
+    if (!atomic_load_explicit(&g_vpsh_n, memory_order_relaxed)) return;
+    uint64_t g = nvn_sparse_gen(); if (g == seen) return; seen = g;
+    pthread_mutex_lock(&g_smu);
+    if (!g_vpsh.n) { pthread_mutex_unlock(&g_smu); return; }
+    uint32_t n = 0; vpsh_rec *rs = malloc((size_t)g_vpsh.n * sizeof *rs); uint64_t *ks = malloc((size_t)g_vpsh.n * sizeof *ks);
+    if (!rs || !ks) MDIE("vpsh_sweep: out of memory");
+    for (uint32_t i = 0; i < g_vpsh.cap; i++) {
+        vpsh_rec *r = g_vpsh.vals[i]; if (!r) continue;
+        uint64_t k; memcpy(&k, g_vpsh.keys + (size_t)i * 8, 8);
+        if ((__bridge const void *)hm_get_id(&g_by_serial, &k) != r->o) continue;   // resolved otherwise since: dropped below
+        ks[n] = k; rs[n++] = *r;
+    }
+    for (uint32_t i = 0; i < g_vpsh.cap;) {   // entries whose serial no longer resolves to the shared texture
+        vpsh_rec *r = g_vpsh.vals[i]; uint64_t k; if (!r) { i++; continue; } memcpy(&k, g_vpsh.keys + (size_t)i * 8, 8);
+        if ((__bridge const void *)hm_get_id(&g_by_serial, &k) != r->o) { free(nvn_hm_del(&g_vpsh, &k)); atomic_fetch_sub(&g_vpsh_n, 1); } else i++;
+    }
+    pthread_mutex_unlock(&g_smu);
+    for (uint32_t i = 0; i < n; i++) {
+        if (!nvn_sparse_since(rs[i].pool, rs[i].a, rs[i].n, rs[i].gen, rs[i].stamp)) continue;
+        pthread_mutex_lock(&g_smu);
+        vpsh_rec *r = nvn_hm_get(&g_vpsh, &ks[i]); int same = r && r->o == rs[i].o && (__bridge const void *)hm_get_id(&g_by_serial, &ks[i]) == rs[i].o;
+        if (r) { free(nvn_hm_del(&g_vpsh, &ks[i])); atomic_fetch_sub(&g_vpsh_n, 1); }
+        pthread_mutex_unlock(&g_smu);
+        if (same) serial_del(ks[i]);   // g_ser_gen moves: it resolves again (vpkg_gpu_shared declines, the pages are read)
+    }
+    free(rs); free(ks);
+}
 static uint64_t g_texinfo_ser[8]; static int g_texinfo_n;
 static id<MTLTexture> tex_mtl_(const tex_t *ct) {
     tex_t *t = (tex_t *)ct;
     if (!t || !t->serial) return nil;
-    if (on_sub_thread()) cpu_unc_drop();
+    if (on_sub_thread()) { cpu_unc_drop(); vpsh_sweep(); }
     if (t->magic != MAGIC('T', 'E', 'X', 0)) { RED_ONCE(70, "texture object no longer valid (magic %#x, first case ser=%llu): no MTLTexture created", t->magic, (unsigned long long)t->serial); return nil; }
     // A sampled texture in a sparse virtual pool holds what the CPU wrote into the physical pages mapped there (Monster Hunter Rise: the hunter's innerwear, ASTC 6x6 with no packaged
     // layout, came out magenta, and the face black): it is read through the page table like a packaged one. Render targets, linear and buffer textures stay GPU textures (as ft_add).
@@ -6859,6 +7012,10 @@ static id<MTLTexture> tex_mtl_(const tex_t *ct) {
                                            pk0 ? "already uploaded" : "never uploaded", pk0 ? "the current copy is used, a dirty one is re-uploaded on the submit thread" : "used as a GPU texture");
         if (pk0) return pk0->view ? pk0->view : pk0->tex;
         packaged = 0;
+    }
+    if (packaged && vpkg && !vimg && !t->has_layout && !cpuw && !content) {   // read through the page table only for want of a CPU write: a GPU write over its storage reads as drawn (#2382)
+        NvPkg *pk0 = [have isKindOfClass:[NvPkg class]] ? have : nil;
+        if (!pk0 || !g_cb || !g_pkg_epoch || pk0->check_epoch != g_pkg_epoch) { id sh = vpkg_gpu_shared(t); if (sh) return sh; }   // an uploaded one: once per submission, with its page check
     }
     if (packaged) {
         NvPkg *pk = [have isKindOfClass:[NvPkg class]] ? have : nil;   // resolved as GPU-only before the CPU wrote it: dropped and rebuilt as packaged
@@ -7188,6 +7345,10 @@ void nvn_be_background_purge(int bg) {
                 os_unfair_lock_lock(&g_up_lost_lk); if (!g_up_lost) g_up_lost = [NSHashTable weakObjectsHashTable];
                 for (id t in emptied) [g_up_lost addObject:t];
                 atomic_store(&g_up_lost_n, (int)g_up_lost.allObjects.count); os_unfair_lock_unlock(&g_up_lost_lk);
+                // 贴图编号的视图缓存（tex_by_id / tex_fast_rid）在序号表代数没变、客体内存也没再写时直接用缓存的视图，不走 tex_mtl——被清的打包贴图只在那里
+                //   查 g_up_lost 重传，于是回前台后一直读被清空的全零，直到游戏写了某处内存才重传（#2292，01008CF01BAAC000 iPad：从主屏幕回来整个界面变红、
+                //   操作一下就恢复；那次 494 张被清、回来后重传 0 张）。代数前进一次，所有编号走一遍慢路，被清的下次取用就整张重传
+                pthread_mutex_lock(&g_smu); g_ser_gen++; pthread_mutex_unlock(&g_smu);
             }
             LOG("[nvn] 回前台：%lu 张贴图标回不可清除，其中 %llu 张 %llu MB 在后台被系统清掉（打包贴图下次取用整张重新上传、渲染目标下一帧重画），实占 %llu → %llu MB",
                 (unsigned long)g_bg_purged.count, (unsigned long long)lost, (unsigned long long)(lost_b >> 20), (unsigned long long)f0, (unsigned long long)bg_fp_mb());
@@ -9789,7 +9950,7 @@ static void *prog_get_ptr(const prog_t *cp) {   // Called only on the submit thr
         if (!sh && st == 2) strlcpy(o->gs_miss, k.UTF8String, sizeof o->gs_miss);
     }
     prog_fold_gs(o);   // a slice-writing geometry shader: the vertex shader's layer entry points instead
-    if (o->sh[0]) warm_bump(o->sh[0]->key, o->sh[1] ? o->sh[1]->key : NULL);   // 预热还在跑：这对着色器的管线插到队头（warm_pick）
+    if (o->sh[0]) { warm_bump(o->sh[0]->key, o->sh[1] ? o->sh[1]->key : NULL); cloud_od_bump(o->sh[0]->key, o->sh[1] ? o->sh[1]->key : NULL); }   // 预热还在跑：这对着色器的管线插到队头（warm_pick）；云端种子按需表里这一对的行交后台建
     if (o->sh[4] && !o->sh[4]->mesh_kind) {   // S2Arm tessellation: 从domain shader解析曲面细分参数（NVN2 网格着色器也在 4 号位，不是域着色器）（prog_get时，首次使用该程序绘制前）
         uint32_t dm = o->sh[4]->tess_mode;
         o->tess_dom = dm & 3; o->tess_part = (dm >> 4) & 3;
@@ -12460,20 +12621,25 @@ static int pso_fout_variant(NvProg *pr, NvShader *fs, const pso_key *k, int merg
 static int g_first_skipped;   // pso_get_ returned nil to skip this draw (the draw counts it instead of logging a failure)
 static uint64_t g_fsk_draws, g_fsk_frames, g_fsk_run, g_fsk_run_max, g_fsk_last_f, g_fsk_occl;   // g_fsk_occl: skipped while an occlusion query counted (its sample count reads low that frame)
 static int shader_writes(NvShader *s) { if (!s) return 0; for (int i = 0; i < s->rf.nb; i++) if (s->rf.b[i].rw) return 1; return 0; }
-static uint64_t g_fsk_no[4], g_fsk_no_n;   // why a first use was built here instead: [0] a shader writes storage [1] a target is loaded, not started fresh [2] a target not drawn every frame [3] background table full
-static const char *const g_fsk_no_s[4] = {"a shader writes storage", "a target not started fresh this frame", "a target not drawn in the last two frames", "background table full"};
+static uint64_t g_fsk_no[5], g_fsk_no_n;   // why a first use was built here instead: [0] a shader writes storage [1] a target is loaded, not started fresh [2] a target not drawn every frame [3] background table full [4] an occlusion query counts it
+static const char *const g_fsk_no_s[5] = {"a shader writes storage", "a target not started fresh this frame", "a target not drawn in the last two frames", "background table full", "an occlusion query counts it"};
 static int fsk_no(int i) {
     g_fsk_no[i]++; uint64_t n = ++g_fsk_no_n;
-    if (!(n & (n - 1))) MLOG("first-use skip: %llu first uses built on the submit thread instead (%s %llu, %s %llu, %s %llu, %s %llu); %llu draws skipped so far",
+    if (!(n & (n - 1))) MLOG("first-use skip: %llu first uses built on the submit thread instead (%s %llu, %s %llu, %s %llu, %s %llu, %s %llu); %llu draws skipped so far",
                              (unsigned long long)n, g_fsk_no_s[0], (unsigned long long)g_fsk_no[0], g_fsk_no_s[1], (unsigned long long)g_fsk_no[1], g_fsk_no_s[2], (unsigned long long)g_fsk_no[2],
-                             g_fsk_no_s[3], (unsigned long long)g_fsk_no[3], (unsigned long long)g_fsk_draws);
+                             g_fsk_no_s[3], (unsigned long long)g_fsk_no[3], g_fsk_no_s[4], (unsigned long long)g_fsk_no[4], (unsigned long long)g_fsk_draws);
     return 0;
 }
 #define FSKN(i) fsk_no(i)
 // Whether losing this draw costs at most a frame: no shader writes storage, every target is started fresh this frame and was drawn in the last two frames (first_skip_ok's rules).
 //   Every skip goes through it: the first-use skip, a compile past its limit and a frame past its wait budget (pso_pend_take)
+// A draw an occlusion query counts, with a report before the query's next reset, is not skipped either: its samples go into a result the game reads back, and a game that waits on
+//   that result to go on (0100F2C0115B6000 at boot with every shader compiled on the device: the frame stayed black for minutes, behind the title it never reached) reads the count
+//   short. The draw is drawn with its pair's pulling pipeline when there is one (the hybrid stand-in, before any skip), else it waits for its own (zskip_vis_dead, below)
+static int zskip_vis_dead(void);
 static int skip_safe(NvShader *vs, NvShader *fs) {
     if (shader_writes(vs) || shader_writes(fs)) return 0;
+    if (!zskip_vis_dead()) return 0;
     for (int i = 0; i < R.rt.n; i++) if (R.rt.color[i] && (!rt_fresh_now(R.rt.color[i]) || !rt_seen_steady(R.rt.color[i]))) return 0;
     if (R.rt.depth && (!rt_fresh_now(R.rt.depth) || !rt_seen_steady(R.rt.depth))) return 0;
     return 1;
@@ -12481,6 +12647,7 @@ static int skip_safe(NvShader *vs, NvShader *fs) {
 static int first_skip_ok(const pso_key *k, NvShader *vs, NvShader *fs) {
     if (!first_skip_on()) return 0;
     if (shader_writes(vs) || shader_writes(fs)) return FSKN(0);
+    if (!zskip_vis_dead()) return FSKN(4);   // an occlusion query counts it (see skip_safe)
     // Drawn every frame is not enough: a temporal history, accumulated decals or a partly updated shadow atlas are attached every frame and drawn on top of the last frame's content
     //   (direct line 10-26): a draw skipped there leaves its hole for good. Only a target started fresh this frame (cleared / covered) gets it back next frame
     for (int i = 0; i < R.rt.n; i++) if (R.rt.color[i] && !rt_fresh_now(R.rt.color[i])) return FSKN(1);
@@ -13469,8 +13636,10 @@ static int warm_prepare(NSArray<WarmTask *> *tasks, long lines) {
          lines, (unsigned long long)g_warm_shaders, (unsigned long long)g_warm_rps, (unsigned long long)g_warm_cps, (bp_now() - t0) / 1e9, workers, (bp_now() - t0) / 1e6, shown ? ", a long wait" : "");
     return 1;
 }
-// The prewarm lists: DM_PSO_MANIFEST (off = none), else the package's seed beside the shader map, the cloud seed beside the user list (pso_cloud.tsv) and this device's user list, each when it exists. nil = none. say: log why
-static _Atomic int g_warm_listed, g_warm_had_cloud;   // 本局清单定了没有、那时有没有云端种子（s2a_warm_cloud_arrived 判要不要另起一批）
+// The prewarm lists: DM_PSO_MANIFEST (off = none), else the package's seed beside the shader map and this device's user list, each when it exists. nil = none. say: log why
+//   The cloud seed (pso_cloud.tsv) is not a prewarm list: it is the on-demand table (cloud_od_load, nvn_warm.h warm_od)
+static NSString *cloud_seed_path(void) { NSString *user = pso_user_path(); return user ? [user.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"pso_cloud.tsv"] : nil; }
+static void cloud_od_load(NSString *path);
 static NSArray<NSString *> *warm_paths(int say) {
     const char *e = getenv("DM_PSO_MANIFEST");
     if (e && !strcmp(e, "off")) return nil;
@@ -13484,10 +13653,8 @@ static NSArray<NSString *> *warm_paths(int say) {
     else if (say) MLOG("pipeline prewarm: this package has no seed list (%s): prewarm uses this device's user list only", seed.UTF8String);
     NSString *user = pso_user_path();
     // 云端管线种子（11-25：手机直导 .s2arm 不经电脑出包，包里的种子表是导出那一刻的、常为空表）：App 导入 / 首次开这一款时按程序号取云端统一包
-    //   g/<号> 的管线种子（ios/cloud_seed.m），原样存在本机清单旁的 pso_cloud.tsv。行格式同 pso_user.tsv，别的版本的键、旧结构的行由 warm_parse 按本包库滤掉
-    //   （第 1 代键经 key_alias.tsv 换代），与包里种子表、本机清单的重复行只建一次
-    NSString *cloud = user ? [user.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"pso_cloud.tsv"] : nil;
-    if (cloud && [NSFileManager.defaultManager fileExistsAtPath:cloud]) { [all addObject:cloud]; if (say) atomic_store(&g_warm_had_cloud, 1); }
+    //   g/<号> 的管线种子（ios/cloud_seed.m），原样存在本机清单旁的 pso_cloud.tsv。11-29 #1842 起不进这里的整张预热（全体玩家的并集：iPad 上一款大型开放世界游戏（01007EF00011E000）8.7 万行，
+    //   后台编 231 秒、常驻 3 万条管线、实占 +1.4 GB、长帧）：warm_start 把它读成按需表（cloud_od_load），游戏登记哪一对着色器才建那一对的行
     if (user && [NSFileManager.defaultManager fileExistsAtPath:user]) [all addObject:user];
     else if (say) MLOG("pipeline prewarm: this device's user list %s%s", user ? "does not exist yet: " : "has no path (neither DM_PSO_USER nor DM_SAVE is set)", user ? user.UTF8String : "");
     return all.count ? all : nil;
@@ -13512,7 +13679,8 @@ static void warm_start(void) {
     // 混合管线的随包首查预热（nvn_hybrid.inc hybrid_pkg_warm）：进程里第一次从 Metal 4 归档查中有一次性初始化，开局在后台付掉，不落在提交线程的第一次首遇上
     if (@available(macOS 26.0, iOS 26.0, *)) if (hybrid_on()) dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ @autoreleasepool { if (@available(macOS 26.0, iOS 26.0, *)) hybrid_pkg_warm(); } });
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ pso_user_seen_load(); });   // the record's dedupe set, off the submit thread (pso_user_seen_load)
-    NSArray<NSString *> *paths = warm_paths(1); atomic_store(&g_warm_listed, 1);
+    { NSString *cloud = cloud_seed_path(); if (cloud && [NSFileManager.defaultManager fileExistsAtPath:cloud]) dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ @autoreleasepool { cloud_od_load(cloud); } }); }
+    NSArray<NSString *> *paths = warm_paths(1);
     if (!paths) return;
     if (!g_warm_items) g_warm_items = [NSMutableArray array];
     g_warm_t0 = bp_now(); atomic_store(&g_wp_t0, g_warm_t0);
@@ -13535,43 +13703,44 @@ static void warm_start(void) {
         });
         dispatch_group_notify(g, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ warm_finish(); }); } });
 }
-// 本局中途到的云端管线种子（11-28 时之笛首装：种子起局后约十几秒才下到，本局清单已定、没用它；开局 2–3 分钟进新场景时约 550 条首遇全不在清单里，
-//   一条条在提交线程上现编、合计 30 秒，出图停住。3 局清缓存首装 3 局都停）：种子写好就另起一批后台预热——等本局这一批收尾（工人与急件索引是一批一份），
-//   再按种子的顺序（录制局首次用到的先后）先建拉取基础管线、后编精确管线，同 warm_prepare 放行后那一段；游戏登记程序时这批照样插队（warm_bump）。
-//   判要不要起见 nvn_warm.h warm_cloud_late_due。编完照常 warm_finish（整张编完记「本包已完整预热」）
+// 云端种子按需表（11-29 #1842，nvn_warm.h warm_od）：本局读一次（开局 warm_start 见到文件就读；起局后才下到的，cloud_seed.m 写好时 s2a_warm_cloud_arrived 读）。
+//   游戏登记一对着色器（prog_get → cloud_od_bump，在首次用它绘制之前）时，表里这一对的管线行交给一条后台串行队列建（WARM_BG_QOS，编好的照常写进设备归档）；
+//   每行只建一次，没登记过的一行都不建。表读成之前已登记的程序不补（首遇照常走首遇路径）。
+//   11-28 0400486024DEC000 首装（种子起局后才下到、进新场景约 550 条首遇在提交线程上现编 30 秒）那件仍由这里接住：进场景时游戏先登记程序，这一对的行随即在后台建
+static os_unfair_lock g_cd_lock = OS_UNFAIR_LOCK_INIT;
+static warm_od g_cd;                      // 下标（g_cd_lock）
+static NSArray<WarmTask *> *g_cd_tasks;   // 表的行（读成后不变）
+static _Atomic int g_cd_loaded;           // 本局读过了（读一次）
+static _Atomic uint64_t g_cd_built;       // 按需交出去的行数
+static dispatch_queue_t cloud_od_queue(void) { static dispatch_queue_t q; static dispatch_once_t once; dispatch_once(&once, ^{ q = dispatch_queue_create("dm.nvn.cloud-od", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, WARM_BG_QOS, 0)); }); return q; }
+static void cloud_od_load(NSString *path) {
+    if (!path || atomic_exchange(&g_cd_loaded, 1)) return;
+    long lines = 0; NSArray<WarmTask *> *ts = warm_parse(@[path], &lines);
+    uint64_t *keys = calloc(ts.count ? ts.count : 1, sizeof *keys); long pairs = 0;
+    for (NSUInteger i = 0; i < ts.count; i++) { WarmTask *t = ts[i]; if (t->kind != 1 && t->kind != 4) continue;
+        keys[i] = warm_od_hash(t->vkey.UTF8String, t->fkey ? t->fkey.UTF8String : NULL); if (!keys[i]) keys[i] = 1; pairs++; }
+    warm_od o; memset(&o, 0, sizeof o); int ok = warm_od_build(&o, keys, (long)ts.count) == 0; free(keys);
+    if (!ok) { warm_od_free(&o); MLOG("【红】 pipeline prewarm: the cloud seed's on-demand table could not be built (out of memory): %s unused this run", path.UTF8String); return; }
+    os_unfair_lock_lock(&g_cd_lock); warm_od_free(&g_cd); g_cd = o; g_cd_tasks = ts; os_unfair_lock_unlock(&g_cd_lock);
+    MLOG("pipeline prewarm: the cloud seed %s: %ld lines kept as an on-demand table (%ld pipeline lines, built when the game registers their shader pair), none prewarmed in bulk", path.UTF8String, lines, pairs);
+}
+static void cloud_od_bump(const char *vk, const char *fk) {
+    if (!vk || !atomic_load(&g_cd_loaded)) return;
+    long rows[64]; uint64_t h = warm_od_hash(vk, fk); if (!h) h = 1;
+    os_unfair_lock_lock(&g_cd_lock); long n = warm_od_bump(&g_cd, h, rows, 64); NSArray<WarmTask *> *ts = g_cd_tasks; os_unfair_lock_unlock(&g_cd_lock);
+    if (n <= 0) return;
+    uint64_t total = atomic_fetch_add(&g_cd_built, (uint64_t)n) + (uint64_t)n, before = total - (uint64_t)n;
+    if (!before || (before ^ total) > before) MLOG("pipeline prewarm: cloud seed on demand: %llu lines handed to the background so far (the game registered their shader pairs)", (unsigned long long)total);
+    for (long k = 0; k < n; k++) { WarmTask *t = ts[(NSUInteger)rows[k]]; dispatch_async(cloud_od_queue(), ^{ @autoreleasepool { if (!dm_gfx_session_stopping()) warm_task(t); } }); }
+}
+// ios/cloud_seed.m：云端种子写好时调（多款容器别的款不算）。开局前到的 warm_start 自己读；起局后才到的在这里读成按需表
 __attribute__((visibility("default"))) void s2a_warm_cloud_arrived(const char *path) {
     if (!path || !*path) return;
     NSString *got = @(path);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ @autoreleasepool {
-        NSString *user = pso_user_path(), *mine = user ? [user.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"pso_cloud.tsv"] : nil;
-        int same = mine && [mine.stringByStandardizingPath isEqualToString:got.stringByStandardizingPath], due;
-        while ((due = warm_cloud_late_due(g_warm_started > 0, atomic_load(&g_warm_listed), atomic_load(&g_warm_had_cloud), same)) < 0 && !dm_gfx_session_stopping()) usleep(100000);
-        if (due <= 0 || !prepare_on()) return;
-        while (atomic_load(&g_warm_running) && !dm_gfx_session_stopping()) usleep(200000);   // 本局这一批（多半是本机清单）先收尾
-        if (dm_gfx_session_stopping()) return;
-        atomic_store(&g_warm_had_cloud, 1);   // 一局只起一次
-        long lines = 0; NSArray<WarmTask *> *ts = warm_parse(@[got], &lines);
-        if (!lines) { MLOG("pipeline prewarm: the cloud seed arrived during this run but holds nothing to build here"); return; }
-        warm_urgent_index(ts);
-        g_warm_t0 = bp_now(); atomic_store(&g_wp_t0, g_warm_t0); atomic_store(&g_wp_total, lines);
-        atomic_store(&g_warm_running, 1); atomic_store(&g_wp_why, WARM_WHY_CONFIG); atomic_store(&g_wp_phase, WARM_BG);
-        const char *e = getenv("DM_PSO_BG_THREADS"); int workers = e && atoi(e) > 0 ? atoi(e) : 2; long n = (long)ts.count;
-        int base_first = hybrid_on();
-        MLOG("pipeline prewarm: the cloud seed arrived during this run: %ld lines in the background on %d workers%s", lines, workers,
-             base_first ? ", the pulling bases of their pairs first, then the exact pipelines" : "");
-        __block _Atomic long next = 0, bnext = 0; __block _Atomic int base_left = base_first ? workers : 0; uint64_t bt0 = bp_now();
-        dispatch_group_t g = dispatch_group_create();
-        for (int w = 0; w < workers; w++) dispatch_group_async(g, dispatch_get_global_queue(WARM_BG_QOS, 0), ^{
-            if (base_first) {
-                for (;;) { warm_yield(); if (dm_gfx_session_stopping()) break;
-                    long u = warm_pick_urgent(); if (u >= 0) { warm_task(ts[(NSUInteger)u]); continue; }
-                    long j = atomic_fetch_add(&bnext, 1); if (j >= n) break; warm_task_base(ts[(NSUInteger)j]); }
-                if (atomic_fetch_sub(&base_left, 1) == 1) MLOG("pipeline prewarm: cloud seed pulling bases done in %.1f s: %llu from the package, %llu built, %llu failed; the exact pipelines follow",
-                    (bp_now() - bt0) / 1e9, (unsigned long long)atomic_load(&g_hy_pb_pkg), (unsigned long long)atomic_load(&g_hy_pb_built), (unsigned long long)atomic_load(&g_hy_pb_fail));
-            }
-            for (;;) { long i = warm_pick(&next, n); if (i < 0 || dm_gfx_session_stopping()) break; warm_task(ts[(NSUInteger)i]); }
-        });
-        dispatch_group_notify(g, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ warm_finish(); });
+        NSString *mine = cloud_seed_path();
+        if (!mine || ![mine.stringByStandardizingPath isEqualToString:got.stringByStandardizingPath] || !g_warm_started) return;
+        cloud_od_load(got);
     } });
 }
 // S2Arm pso harvest (S2A_PSO_HARVEST=<folder>, Mac only, shader line 10-26): the pack builds the package's pipeline archives without running the game ("no trial run at pack
@@ -14395,7 +14564,8 @@ static void pool_samp_update(int id_) {
 // ----- What changed. Dirty IDs: registration paths mark them (under g_rmu) while a table exists; each is looked up again once at the next pool_gpu
 typedef struct { uint32_t *bits, *list; uint32_t n, cap, nbits; } pool_dset;
 static pool_dset g_pdirty[2], g_pleft, g_punwritten;   // [0] texture IDs, [1] sampler IDs; g_pleft: budget left out; g_punwritten: skipped by pool_unwritten_target until a pass writes them (#674)
-static uint64_t g_punwritten_ser = ~0ull;
+static void pu_watch(int id_);   // 进「等着被画」名单并挂事件下标（见 pool_unwritten_scan 前）
+static void pu_settle(int id_, int lr);   // 池条目重判之后：还在等着被画（lr == 2）就挂名单，否则（建了 / 被预算挡下 / 视图）从名单拿掉
 static void pool_dset_add(pool_dset *d, int id_) {
     if (id_ < 0 || id_ >= (1 << 20)) return;
     if (!d->bits) { d->bits = calloc((1u << 20) / 32, 4); if (!d->bits) MDIE("pool dirty set: out of memory"); }
@@ -14404,6 +14574,12 @@ static void pool_dset_add(pool_dset *d, int id_) {
     d->bits[w] |= b; d->list[d->n++] = (uint32_t)id_;
 }
 static void pool_dset_clear(pool_dset *d) { for (uint32_t j = 0; j < d->n; j++) d->bits[d->list[j] >> 5] &= ~(1u << (d->list[j] & 31)); d->n = 0; }
+static int pool_dset_has(const pool_dset *d, int id_) { return id_ >= 0 && id_ < (1 << 20) && d->bits && (d->bits[(uint32_t)id_ >> 5] >> (id_ & 31) & 1); }
+static void pool_dset_del(pool_dset *d, int id_) {   // 从集合里拿掉一个（名单按事件重判用；名单只有几千个、拿掉只在事件之后，线性找即可）
+    if (!pool_dset_has(d, id_)) return;
+    d->bits[(uint32_t)id_ >> 5] &= ~(1u << (id_ & 31));
+    for (uint32_t j = 0; j < d->n; j++) if (d->list[j] == (uint32_t)id_) { d->list[j] = d->list[--d->n]; break; }
+}
 static void pool_dirty(int samp, int id_) { if (atomic_load_explicit(&g_ptab_any, memory_order_relaxed)) { pool_dset_add(&g_pdirty[samp != 0], id_); if (!samp) pool_miss_set(id_, PM_DIRTY); } }
 // At most once a submission: the bits the shaders set since go into g_seen_done, and their textures are made (up to POOL_REQ_BYTES a frame; the rest, and targets not yet written, wait in
 // g_seen_todo) and put into the tables. The IDs shaders read are looked up again when a texture changed somewhere (g_ser_gen: storage swapped or taken over, a shared texture replaced
@@ -14429,7 +14605,7 @@ static void pool_seen_word(unsigned i, int recheck, int sg_chg, uint64_t sg) {
         if (unmade) { pthread_mutex_lock(&g_smu); uint64_t ser = g_treg[id_].t.serial;
             for (uint32_t k = 0; k < DROP_RING && k < g_drop_next; k++) { uint32_t j = (g_drop_next - 1 - k) % DROP_RING; if (g_drop_ring[j].ser == ser) { dwhy = g_drop_ring[j].why; dframe = g_drop_ring[j].frame; break; } }
             pthread_mutex_unlock(&g_smu); }
-        pool_tex_update(id_, 0); g_pool_upd_seen++;
+        { int lr = pool_tex_update(id_, 0); if (pool_dset_has(&g_punwritten, id_)) pu_settle(id_, lr); } g_pool_upd_seen++;
         int was_hot_pre = !unmade && ph_pre_take(id_);
         if ((unmade && (g_treg[id_].view || tex_get(g_treg[id_].t.serial))) || was_hot_pre) {
             if (!g_treg[id_].gone && tex_storage_live(&g_treg[id_])) ph_record_tex(&g_treg[id_].t);
@@ -14448,7 +14624,7 @@ static void pool_seen_word(unsigned i, int recheck, int sg_chg, uint64_t sg) {
         if (id_ < g_ntreg && g_treg[id_].ok) {
             const treg_t *r = &g_treg[id_];
             if (!sg_chg && r->view && r->view_ser == sg && !r->view_pkg) continue;   // guest-memory dirty bumps only affect CPU-written (view_pkg) textures
-            pool_tex_update(id_, 0); g_pool_upd_seen++;
+            { int lr = pool_tex_update(id_, 0); if (pool_dset_has(&g_punwritten, id_)) pu_settle(id_, lr); } g_pool_upd_seen++;
         }
     }
 }
@@ -14499,23 +14675,60 @@ static void pool_left_scan(void) {
         if (full || (pool_unmade(id_) && pool_tex_size(&g_treg[id_].t) > POOL_FRAME_BYTES)) { pool_dset_add(&g_pleft, id_); continue; }   // after the walk ended / never fits a frame: stays queued, in order
         uint64_t used = g_walk_spent - spent0, room = room0 > used ? room0 - used : 0;
         if (pool_unmade(id_) && pool_tex_size(&g_treg[id_].t) > room) { full = 1; pool_dset_add(&g_pleft, id_); continue; }
-        g_pool_upd_left++; int lr = pool_tex_update(id_, room); if (lr == 1) pool_dset_add(&g_pleft, id_); else if (lr == 2) pool_dset_add(&g_punwritten, id_);
+        g_pool_upd_left++; int lr = pool_tex_update(id_, room); if (lr == 1) pool_dset_add(&g_pleft, id_); pu_settle(id_, lr);
     }
     free(ids);
 }
-// When a render pass creates/writes a target that was previously skipped by pool_unwritten_target (g_ser_gen bumped), populate its pool entry immediately in the same submission (#674)
+// 进名单：这个 ID 等着被画（pool_unwritten_target 为真），按它现在的序列号与别名键挂下标，任一事件到了就进待判（caller holds g_rmu）
+static void pu_watch(int id_) {
+    pool_dset_add(&g_punwritten, id_);
+    const tex_t *t = &g_treg[id_].t; alias_key ak; alias_key_of(&ak, t); uint64_t ser = t->serial;
+    pthread_mutex_lock(&g_smu); pu_ids_add(&g_pu_by_ser, &ser, id_); pu_ids_add(&g_pu_by_ak, &ak, id_); pthread_mutex_unlock(&g_smu);
+    // 挂上下标之后再判一次：判「没画过」到挂下标之间，别的线程可能已经建了纹理 / 加了共享表（那时下标里还没有它，唤醒落空——0400486024DEC000 420 秒对照局漏 15 次的来路）
+    if (!pool_unwritten_target(t)) { pthread_mutex_lock(&g_smu); uint32_t w = atomic_load(&g_pu_nwoken);
+        if (w + 1 > g_pu_woken_cap) { uint32_t c = g_pu_woken_cap ? g_pu_woken_cap * 2 : 64; int *g = realloc(g_pu_woken, c * sizeof *g); if (!g) abort(); g_pu_woken = g; g_pu_woken_cap = c; }
+        g_pu_woken[w] = id_; atomic_store(&g_pu_nwoken, w + 1); pthread_mutex_unlock(&g_smu); }
+}
+static void pu_settle(int id_, int lr) { if (lr == 2) pu_watch(id_); else pool_dset_del(&g_punwritten, id_); }
+// 每 300 次提交一次：名单里已注销 / 已退的 ID 拿掉（它们不会再有事件）；开发设施开着时另把名单整张判一遍，与事件的结果对照——还在名单、没进待判、却已经不是
+//   「没画过」的，就是事件漏了：打红、当场补判（玩家包不判，只拿掉注销的）
+// 弱链接[nvntest]：s2a_dev_on（runtime/src/os.c 提供；宿主 / iOS 照常链上，NVN 单测不链原生层，按这行放行未定义）
+int s2a_dev_on(void) __attribute__((weak_import));
+static void pool_unwritten_scan(void);
+static void pu_check(void) {
+    static uint64_t last; uint64_t f = g_fence; if (f - last < 300) return; last = f;
+    int dev = s2a_dev_on && s2a_dev_on(); uint32_t missed = 0; int first[4] = {0}; uint32_t pruned = 0;
+    uint32_t m = g_punwritten.n, *ids = m ? malloc(m * sizeof *ids) : NULL; if (!ids) return;
+    memcpy(ids, g_punwritten.list, m * sizeof *ids);
+    for (uint32_t j = 0; j < m; j++) { int id_ = (int)ids[j];
+        if (id_ <= 0 || id_ >= g_ntreg || !g_treg[id_].ok || g_treg[id_].gone) { pool_dset_del(&g_punwritten, id_); pruned++; continue; }
+        if (dev && (g_treg[id_].view || !pool_unwritten_target(&g_treg[id_].t))) {
+            pthread_mutex_lock(&g_smu); uint32_t w = atomic_load(&g_pu_nwoken); int queued = 0;
+            for (uint32_t q = 0; q < w && !queued; q++) queued = g_pu_woken[q] == id_;   // 别的线程刚唤醒、还没轮到判的不算漏
+            if (queued) { pthread_mutex_unlock(&g_smu); continue; }
+            if (missed < 4) first[missed] = id_; missed++;   // 漏了：直接放进待判（下面 pool_unwritten_scan 照常判）
+            if (w + 1 > g_pu_woken_cap) { uint32_t c = g_pu_woken_cap ? g_pu_woken_cap * 2 : 64; int *g = realloc(g_pu_woken, c * sizeof *g); if (!g) abort(); g_pu_woken = g; g_pu_woken_cap = c; }
+            g_pu_woken[w] = id_; atomic_store(&g_pu_nwoken, w + 1);
+            pthread_mutex_unlock(&g_smu);
+        } }
+    free(ids);
+    if (missed) { g_pu_missed += missed; MLOG("【红】 render targets waiting to be drawn: the event-driven recheck missed %u (first IDs %d %d %d %d; %llu so far), the whole-list check caught them: rechecked now", missed, first[0], first[1], first[2], first[3], (unsigned long long)g_pu_missed); pool_unwritten_scan(); }
+    static uint64_t said; if (dev && f - said >= 9000) { said = f; MLOG("render targets waiting to be drawn: %u on the list, %llu woken by events so far, %u pruned now, whole-list check %llu missed so far", g_punwritten.n, (unsigned long long)g_pu_wakes, pruned, (unsigned long long)g_pu_missed); }
+}
+// When a render pass creates/writes a target that was previously skipped by pool_unwritten_target, populate its pool entry immediately in the same submission (#674): only the IDs an event woke (g_pu_woken)
 static void pool_unwritten_scan(void) {
-    if (!g_punwritten.n || g_ser_gen == g_punwritten_ser) return;
-    g_punwritten_ser = g_ser_gen;
-    uint32_t m = g_punwritten.n, *ids = malloc(m * sizeof *ids); if (!ids) return;
-    memcpy(ids, g_punwritten.list, m * sizeof *ids); pool_dset_clear(&g_punwritten);
+    if (!atomic_load_explicit(&g_pu_nwoken, memory_order_acquire)) return;
+    pthread_mutex_lock(&g_smu); uint32_t m = atomic_load(&g_pu_nwoken); int *ids = malloc(m * sizeof *ids); if (ids) { memcpy(ids, g_pu_woken, m * sizeof *ids); atomic_store(&g_pu_nwoken, 0); } pthread_mutex_unlock(&g_smu);
+    if (!ids) return;
     for (uint32_t j = 0; j < m; j++) {
-        int id_ = (int)ids[j];
+        int id_ = ids[j];
+        if (!pool_dset_has(&g_punwritten, id_)) continue;   // 已判过（同一 ID 被两件事唤醒）
+        pool_dset_del(&g_punwritten, id_);
         if (id_ <= 0 || id_ >= g_ntreg || !g_treg[id_].ok || g_treg[id_].gone) continue;
-        if (!g_treg[id_].view && pool_unwritten_target(&g_treg[id_].t)) { pool_dset_add(&g_punwritten, id_); continue; }
+        if (!g_treg[id_].view && pool_unwritten_target(&g_treg[id_].t)) { pu_watch(id_); continue; }
         int left = 0; uint64_t rid = 0; void *o = pool_tex_obj(id_, 0, &left, &rid, 0);
         if (left == 1) pool_dset_add(&g_pleft, id_);
-        else if (left == 2) pool_dset_add(&g_punwritten, id_);
+        else if (left == 2) pu_watch(id_);
         else if (o) {
             for (int k = 0; k < POOL_TABS; k++) { const pool_tab *t = &g_ptab[k]; if (t->samp || t->rw || !pool_covers(t, id_)) continue;
                 uint64_t r = rid; void *f = pool_fit(t, id_, o, &r); pool_ent_put(k, (uint32_t)(id_ - t->base), f, r); }
@@ -14582,7 +14795,7 @@ static int pool_tab_new(int samp, int dtt, int dpf, int rw, int base) {   // the
             if (ilim && was_unmade && tex_get(g_treg[id_].t.serial)) { g_ph_spent += ilim; g_ph_hit_n++; ph_pre_set(id_); }
             o = pool_fit(t, id_, o, &rid);
         }
-        if (lft == 1) left++; else if (lft == 2) pool_dset_add(&g_punwritten, id_);
+        if (lft == 1) left++; pu_settle(id_, lft);
         if (o) { pool_ent_put(ti, (uint32_t)i, o, rid); real++; }
     }
     g_psnap_gen++;
@@ -14609,7 +14822,7 @@ static uint64_t pool_gpu(int samp, int dtt, int dpf, int rw, int base, __unsafe_
                 pthread_mutex_lock(&g_pin_mu); pin_list *l = nvn_hm_get(&g_pin, &rs[j]); uint32_t m = l ? l->n : 0; uint32_t *codes = m ? malloc(m * 4) : NULL; if (codes) memcpy(codes, l->e, m * 4); else m = 0; pthread_mutex_unlock(&g_pin_mu);
                 for (uint32_t q = 0; q < m; q++) { const pool_tab *t = &g_ptab[codes[q] >> 20]; uint32_t i = codes[q] & 0xfffff; if (!t->used || i >= t->n) continue;
                     g_pool_upd_ret++; if (t->samp) pool_samp_update(t->base + (int)i); else { int id_ = t->base + (int)i, lr = pool_tex_update(id_, pool_room_live());   // what replaced it is live too
-                        if (lr == 1) pool_dset_add(&g_pleft, id_); else if (lr == 2) pool_dset_add(&g_punwritten, id_); } }
+                        if (lr == 1) pool_dset_add(&g_pleft, id_); pu_settle(id_, lr); } }
                 free(codes);
             }
             free(rs);
@@ -14618,11 +14831,11 @@ static uint64_t pool_gpu(int samp, int dtt, int dpf, int rw, int base, __unsafe_
             uint32_t m = g_pdirty[s].n; uint32_t *ids = malloc(m * sizeof *ids); if (!ids) break;
             memcpy(ids, g_pdirty[s].list, m * sizeof *ids); pool_dset_clear(&g_pdirty[s]);
             uint64_t room0 = s ? 0 : pool_room_live(), spent0 = g_walk_spent;   // once a batch (headroom and device size are system calls); each texture then takes what the batch made so far off it
-            for (uint32_t j = 0; j < m; j++) { g_pool_upd_dirty++; if (s) pool_samp_update((int)ids[j]); else { uint64_t used = g_walk_spent - spent0, room = room0 > used ? room0 - used : 0; int lr = pool_tex_update((int)ids[j], room); if (lr == 1) pool_dset_add(&g_pleft, (int)ids[j]); else if (lr == 2) pool_dset_add(&g_punwritten, (int)ids[j]); } }
+            for (uint32_t j = 0; j < m; j++) { g_pool_upd_dirty++; if (s) pool_samp_update((int)ids[j]); else { uint64_t used = g_walk_spent - spent0, room = room0 > used ? room0 - used : 0; int lr = pool_tex_update((int)ids[j], room); if (lr == 1) pool_dset_add(&g_pleft, (int)ids[j]); pu_settle((int)ids[j], lr); } }
             if (!s) g_live_spent += g_walk_spent - spent0;   // this frame's registration batches so far (pool_room_live)
             free(ids);
         }
-        pool_unwritten_scan();
+        pool_unwritten_scan(); pu_check();
         pool_seen_scan();
         pool_left_scan();
     }
@@ -14663,7 +14876,7 @@ static int pool_gpu_settled(void) {
     for (int k = 0; k < POOL_TABS; k++) if (g_ptab[k].used && (g_ptab[k].samp ? g_nsreg : g_ntreg) - g_ptab[k].base > (int)g_ptab[k].n) return 0;
     if (atomic_load_explicit(&g_pin_has_new, memory_order_acquire)) return 0;
     if (g_pdirty[0].n || g_pdirty[1].n) return 0;
-    if (g_punwritten.n && g_ser_gen != g_punwritten_ser) return 0;   // pool_unwritten_scan
+    if (atomic_load_explicit(&g_pu_nwoken, memory_order_acquire)) return 0;   // pool_unwritten_scan
     if (g_seen_buf && (g_seen_sub != g_sub_serial || nvn_dirty_now() != g_seen_dirty || g_ser_gen != g_seen_ser)) return 0;   // pool_seen_scan
     if (g_pleft.n && atomic_load(&g_cur_frame) != g_left_frame) return 0;   // pool_left_scan
     return 1;
@@ -14680,7 +14893,7 @@ static void pool_session_reset(void) {
     atomic_store(&g_ptab_any, 0); g_pool_last_ntreg = g_pool_last_nsreg = 0;
     for (int s = 0; s < 2; s++) pool_dset_clear(&g_pdirty[s]);
     pool_dset_clear(&g_pleft);
-    pool_dset_clear(&g_punwritten); g_punwritten_ser = ~0ull;
+    pool_dset_clear(&g_punwritten); pthread_mutex_lock(&g_smu); pu_index_clear_locked(); pthread_mutex_unlock(&g_smu);
     memset(g_seen_done, 0, sizeof g_seen_done); memset(g_seen_todo, 0, sizeof g_seen_todo); memset(g_seen_listed, 0, sizeof g_seen_listed); g_nseen_words = 0; g_seen_sub = ~0ull;
     if (g_seen_buf) memset(g_seen_buf.contents, 0, (1 + POOL_TABS) * POOL_SEEN_WORDS * 4);
     g_psnap_gen++;
@@ -23901,7 +24114,7 @@ void nvn_be_alloc_stats(uint64_t *waits, uint64_t *grown, int *n) { *waits = g_a
 #include "nvn_snap.inc"   // 即时存档：图形实时状态存 / 取
 #pragma clang attribute pop
 
-_Static_assert(NVN_GPU_CONTRACT_VERSION == 27, "核对 Metal 兼容入口与新版 NVN GPU 契约");
+_Static_assert(NVN_GPU_CONTRACT_VERSION == 28, "核对 Metal 兼容入口与新版 NVN GPU 契约");
 
 // This backend still uses its own PoolArrays implementation; the new cross-platform
 // contract is not connected to Metal replay and must fail explicitly.

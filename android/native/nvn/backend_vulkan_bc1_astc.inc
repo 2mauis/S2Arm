@@ -54,13 +54,11 @@ static int bc1_astc_can_encode(uint64_t blocks) {
 
 static int bc1_astc_storage(uint32_t nvn_format, const nvn_gpu_tex_desc *d, VkImageType type,
                             uint32_t layers, VkImageCreateFlags flags, VkFormat *format) {
-    const VkPhysicalDeviceFeatures *features = &g.dev->core_features;
     if (!(d->usage & NVN_GPU_TEX_BC1_OPAQUE) ||
         !(d->usage & NVN_GPU_TEX_SAMPLED) || (d->usage & (NVN_GPU_TEX_RENDER | NVN_GPU_TEX_STORAGE)) ||
         (nvn_format != NVN_FORMAT_RGBA_DXT1 && nvn_format != NVN_FORMAT_RGBA_DXT1_SRGB) ||
         type != VK_IMAGE_TYPE_2D || d->d.samples > 1 ||
-        features->textureCompressionBC || !features->textureCompressionASTC_LDR ||
-        !g.bc1_astc_on) return 0;
+        !bc1_astc_supported(&g.dev->core_features)) return 0;
     if (!d->d.width || !d->d.height || !bc1_astc_can_encode(((uint64_t)d->d.width + 3) / 4 * (((uint64_t)d->d.height + 3) / 4))) return 0;
     const VkFormat astc = nvn_format == NVN_FORMAT_RGBA_DXT1_SRGB ? VK_FORMAT_ASTC_4x4_SRGB_BLOCK : VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
     const VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;

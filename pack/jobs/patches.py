@@ -6,8 +6,8 @@
     条目字节与上游原文件一致（编号按内容算），带来源库 / 提交号 / 原路径 / 作者 / 许可。
   · 本地优先、云端兜底（11-13 维护者）：启动器自带完整快照（<资源>/CommunityPatches/patches-v2.tar）；每次出包现取云端清单，
     只比这一款的包，本地没有 / 旧了就增量下这一个；云端取不到就用本地。来源可换：S2A_PATCH_BASE（目录或网址）、S2A_PATCH_SNAPSHOT（快照文件）。
-  · 管线种子（kind = cat = pso，11-13 维护者定：我方真跑记下的管线、放补丁包、按程序号取）：不进改写阶段，
-    落到私有缓存 games/<程序号>/pso/，交 S2A_PSO_SOURCES_EXTRA 给管线种子阶段（graphics/tools/direct/run_knowledge.py 排在本机来源之后），
+  · 管线种子（11-13 维护者定：我方真跑记下的与外部公开清单、按程序号取；11-29 起单独成 g/<程序号>.pso.tsv.gz，清单键 g/<程序号>.pso，不再放统一包条目）：不进改写阶段，
+    落到私有缓存 games/<程序号>/pso/cloud.tsv，交 S2A_PSO_SOURCES_EXTRA 给管线种子阶段（graphics/tools/direct/run_knowledge.py 排在本机来源之后），
     出成随包 pso_manifest.tsv，首局加载页后台预建；别的版本的行按本包直连库的键滤掉（pso_seed.py）。
   · 任何一步失败都静默跳过（记 stderr），不挡出包。仓库与安装包不放补丁字节。"""
 from __future__ import annotations
@@ -26,7 +26,7 @@ from pathlib import Path
 
 BASE = "https://dl.s2arm.com/patches/v2"
 TIMEOUT = 10
-MAX_BYTES = 4 << 20
+MAX_BYTES = 64 << 20   # 防异常的安全阀（同 ios/cloud_seed.m kMaxBytes）：原先 4 MB，11-29 0400486024DEC000 / 0100F2C0115B6000的统一包超过、整包被拒
 UA = "S2Arm-patches"
 FIELDS = {"fps": "target_fps", "widescreen": "aspect", "gfx": "dir", "other": None}   # other：认不出是画面的（声音 / 玩法等，tools/patch_index.py）
 
@@ -101,7 +101,7 @@ def _snapshot(c):
                     blk = lzma.decompress(t.extractfile(f"blk/{meta['block']:04d}.xz").read())
                     data, want = blk[meta["off"]:meta["off"] + meta["len"]], meta.get("raw_sha256")
                 else:
-                    data, want = t.extractfile(key + ".json.gz").read(), meta.get("sha256")
+                    data, want = t.extractfile(_file(key, meta)).read(), meta.get("sha256")
         except (OSError, KeyError, ValueError, tarfile.TarError, lzma_error()):
             return None
         return data if want and hashlib.sha256(data).hexdigest() == want else None
@@ -118,18 +118,35 @@ def cloud_manifest():
         return None
 
 
+def _file(key, meta):
+    """包在下载站 / 快照里的文件名：清单条目写了 file 的用它（管线种子 g/<程序号>.pso → g/<程序号>.pso.tsv.gz），否则 <键>.json.gz"""
+    return (meta or {}).get("file") or key + ".json.gz"
+
+
 def bundle(c, key, cloud, snap, snap_get):
-    """这一款的一个包 → 条目列表。本地优先、云端兜底（11-13 维护者）：
+    """这一款的一个统一包 → 条目列表（bundle_bytes 取字节、这里解 JSON）"""
+    data = bundle_bytes(c, key, cloud, snap, snap_get)
+    if data is None:
+        return []
+    try:   # 增量缓存 / 云端 / v2 快照给 gz，v3 快照给原文
+        return json.loads(gzip.decompress(data) if data[:2] == b"\x1f\x8b" else data).get("items", [])
+    except (OSError, ValueError):
+        return []
+
+
+def bundle_bytes(c, key, cloud, snap, snap_get):
+    """这一款的一个包的字节（gz 或 v3 快照给的原文）；没有 = None。本地优先、云端兜底（11-13 维护者）：
       云端取得到：以云端清单为准——本地（之前增量下过的 / 随启动器装的快照）有同 sha256 的直接用，没有才下这一个包（增量），下好存进私有缓存；
                   云端清单里已经没有这个包（上游删了）= 不用；
       云端取不到 / 云端有更新但这个包没下下来：用本地已有的（增量下过的优先，其次快照）。核不过 sha256 的一律不用"""
     cache = Path(c.private) / "community-cache" / "v2"
-    p = cache / (key + ".json.gz")
+    name = _file(key, (cloud or {}).get(key) or (snap or {}).get(key))
+    p = cache / name
     have = p.read_bytes() if p.is_file() else None
     if cloud is not None:
         want = (cloud.get(key) or {}).get("sha256")
         if not want:
-            return []
+            return None
         data = None
         if have is not None and hashlib.sha256(have).hexdigest() == want:
             data = have
@@ -137,7 +154,7 @@ def bundle(c, key, cloud, snap, snap_get):
             data = snap_get(key)
         else:
             try:
-                got = _get(f"{_base()}/{key}.json.gz")
+                got = _get(f"{_base()}/{name}")
             except Exception as e:
                 print(f"补丁：{key} 没取到（{type(e).__name__}）", file=sys.stderr)
                 got = None
@@ -148,16 +165,22 @@ def bundle(c, key, cloud, snap, snap_get):
                 print(f"补丁：{key} 内容与云端清单不符，不收", file=sys.stderr)
         if data is None:   # 云端有更新却没下下来（断网 / 下载站不通 / 内容不符）：退回本地已有的（增量下过的 > 随启动器装的快照），不因为下不到更新就一条都不打（11-14 维护者：内置补丁库优先）
             data = _local(have, snap, snap_get, key)
-        if data is None:
-            return []
     else:
         data = _local(have, snap, snap_get, key)
-        if data is None:
-            return []
-    try:   # 增量缓存 / 云端 / v2 快照给 gz，v3 快照给原文
-        return json.loads(gzip.decompress(data) if data[:2] == b"\x1f\x8b" else data).get("items", [])
-    except (OSError, ValueError):
-        return []
+    return data
+
+
+def pso_text(c, gid, src=None):
+    """这款的云端管线种子（下载站 g/<程序号>.pso.tsv.gz：全部种子拼成的一份 pso_user.tsv 格式文本，tools/patch_pack.py 出；清单键 g/<程序号>.pso）→ 原文字节；没有 = None。
+    11-29 起种子不再放统一包 JSON 的 kind = pso 条目里（手机整份解开 119 MB、峰值 432 MB），只认这一种"""
+    key = f"g/{gid.upper()}.pso"
+    cloud, snap, snap_get = src or sources(c)
+    data = bundle_bytes(c, key, cloud, snap, snap_get)
+    try:
+        return gzip.decompress(data) if data and data[:2] == b"\x1f\x8b" else data
+    except (OSError, EOFError):
+        print(f"补丁：{key} 解不开，不收", file=sys.stderr)
+        return None
 
 
 def _local(have, snap, snap_get, key):
@@ -183,12 +206,16 @@ def version_key(c, gid, main_bid=""):
     return hashlib.sha256("|".join(f"{k}={(src.get(k) or {}).get('sha256', '')}" for k in keys).encode()).hexdigest()[:12]
 
 
-def items_for(c, gid, main_bid):
+def sources(c):
+    """（云端清单, 快照清单, 快照取包函数）：一次出包取一次，统一包与管线种子共用（不重复请求下载站清单）"""
+    return (cloud_manifest(),) + _snapshot(c)
+
+
+def items_for(c, gid, main_bid, src=None):
     """这款的条目：按程序号的包 + 按主程序构建号的包（没写程序号、只认构建号的；sdk 等公共模块不按它认：各游戏同一份二进制，
     按它认会串款，11-12 实测暗黑 3 的 sdk 认上古惑狼赛车的帧率补丁）。每条核内容 sha256，对不上的不收"""
     keys = [f"g/{gid.upper()}"] + ([f"b/{main_bid[:16].upper()}"] if len(main_bid) >= 16 else [])
-    cloud = cloud_manifest()
-    snap, snap_get = _snapshot(c)
+    cloud, snap, snap_get = src or sources(c)
     out = []
     for k in keys:
         for it in bundle(c, k, cloud, snap, snap_get):
@@ -236,9 +263,10 @@ def index_dirs(c, game, exefs, target="mac"):
     gid = game["id"].upper()
     cache = Path(c.private) / "community-cache"
     bids = module_bids(exefs)
-    rows = [x for x in items_for(c, gid, bids.get("main", "")) if x[0].get("kind") != "cheat"] if bids else []   # 金手指走 pack/jobs/cheats.py
-    seeds = [x for x in rows if x[0].get("kind") == "pso"]; rows = [x for x in rows if x[0].get("kind") != "pso"]
-    pso_write(cache / "games" / gid / "pso", seeds)
+    src = sources(c)
+    rows = [x for x in items_for(c, gid, bids.get("main", ""), src) if x[0].get("kind") != "cheat"] if bids else []   # 金手指走 pack/jobs/cheats.py
+    rows = [x for x in rows if x[0].get("kind") != "pso"]   # 统一包里旧的管线种子条目不用：种子只认 g/<程序号>.pso.tsv.gz（pso_text）
+    pso_write(cache / "games" / gid / "pso", pso_text(c, gid, src))
     if target == "ios":
         rows = [x for x in rows if (x[0].get("cat") if x[0].get("cat") in FIELDS else "other") != "other"
                 and (x[0].get("cat") != "gfx" or x[0].get("dir") == "load")]   # iPhone 不打其它类；画面类只打降负载的
@@ -273,15 +301,14 @@ def index_dirs(c, game, exefs, target="mac"):
     return dirs
 
 
-def pso_write(d, seeds):
-    """管线种子条目 → d/<条目编号>.tsv；每次整目录重写（上游撤掉的种子不留旧文件）"""
+def pso_write(d, text):
+    """云端管线种子原文 → d/cloud.tsv；每次整目录重写（上游撤掉的种子不留旧文件）"""
     import shutil
     shutil.rmtree(d, ignore_errors=True)
-    for it, data in seeds:
+    if text:
         make_dirs(d)
-        (d / (it["sha256"][:16] + ".tsv")).write_bytes(data)
-    if seeds:
-        print(f"补丁：管线种子 {len(seeds)} 份", file=sys.stderr)
+        (d / "cloud.tsv").write_bytes(text)
+        print(f"补丁：管线种子 {len(text)} 字节", file=sys.stderr)
 
 
 def pso_dir(c, game):

@@ -41,6 +41,7 @@ class PatchesTests(unittest.TestCase):
             "b/FF1D1C05670DB602": [it(self.fps, "pchtxt", "fps", "fps.pchtxt", [], ["FF1D1C05670DB6021C85B624A710B963"], path="a/fps.pchtxt", fps="60", lic="MIT")],   # 按主程序构建号
             f"b/{SDK[:16]}": [it(b"sdk60", "pchtxt", "fps", "sdk60.pchtxt", [], [SDK])],   # sdk 构建号各游戏相同：不按它要包
         }
+        self.pso = None   # 这款的管线种子原文（g/<程序号>.pso.tsv.gz；None = 下载站没有）
         self.publish()
         self._base_was = os.environ.get("S2A_PATCH_BASE")   # 收尾放回原值（jobcase 给的「不连网」缺省），不 pop——同进程后面的出包用例别又去连网
         os.environ["S2A_PATCH_BASE"] = str(self.base)
@@ -51,6 +52,11 @@ class PatchesTests(unittest.TestCase):
             blob = gzip.compress(json.dumps(dict(schema=2, key=k, items=items)).encode())
             (self.base / k).parent.mkdir(parents=True, exist_ok=True); (self.base / (k + ".json.gz")).write_bytes(blob)
             man[k] = dict(sha256="f" * 64 if k == bad else hashlib.sha256(blob).hexdigest(), size=len(blob), items=len(items))
+        pf = self.base / "g" / f"{GID}.pso.tsv.gz"
+        if self.pso is not None:
+            blob = gzip.compress(self.pso); pf.parent.mkdir(parents=True, exist_ok=True); pf.write_bytes(blob)
+            man[f"g/{GID}.pso"] = dict(sha256=hashlib.sha256(blob).hexdigest(), size=len(blob), file=f"g/{GID}.pso.tsv.gz")
+        elif pf.exists(): pf.unlink()
         (self.base / "index.json").write_text(json.dumps(dict(schema=2, generated=1, upstreams={}, bundles=man)))
 
     def tearDown(self):
@@ -104,10 +110,11 @@ class PatchesTests(unittest.TestCase):
         self.assertEqual((Path(row["path"]).name, row["aspect"], row["origin"]), ("1.0.pchtxt", "21:9", f"o/r/G [{GID}].zip/[21x9]/exefs/1.0.pchtxt"))
 
     def test_pso_seeds_go_to_seed_stage_not_rewriter(self):
-        # 期望手写：统一包里 kind = pso 的条目不进 S2A_CPATCH_DIRS（目录仍只有 fps / widescreen），字节原样落到 games/<程序号>/pso/<编号>.tsv，
-        #   prepare 交 S2A_PSO_SOURCES_EXTRA；云端撤掉种子后再出包 → 旧文件清掉、不再交
+        # 期望手写：管线种子（下载站 g/<程序号>.pso.tsv.gz）不进 S2A_CPATCH_DIRS（目录仍只有 fps / widescreen），解开的原文原样落到 games/<程序号>/pso/cloud.tsv，
+        #   prepare 交 S2A_PSO_SOURCES_EXTRA；统一包里旧式 kind = pso 条目不用（只认一种）；云端撤掉种子后再出包 → 旧文件清掉、不再交
         seed = b"R\t" + b"00" * 432 + b"\n"
-        self.bundles[f"g/{GID}"].append(it(seed, "pso", "pso", "a.tsv", [GID], [], repo="S2Arm/pso-seeds"))
+        self.bundles[f"g/{GID}"].append(it(b"R\told\n", "pso", "pso", "a.tsv", [GID], [], repo="S2Arm/pso-seeds"))
+        self.pso = seed
         self.publish()
         import cheats
         real = cheats.main_build; cheats.main_build = lambda c, g: "FF1D1C05670DB602"; self.addCleanup(setattr, cheats, "main_build", real)
@@ -116,14 +123,14 @@ class PatchesTests(unittest.TestCase):
         patches.prepare(self.c, dict(id=GID), self.t, env)
         self.assertEqual([Path(d).name for d in env["S2A_CPATCH_DIRS"].split(os.pathsep)], ["fps", "widescreen"])
         d = Path(env["S2A_PSO_SOURCES_EXTRA"])
-        self.assertEqual([(f.name, f.read_bytes()) for f in d.iterdir()], [(hashlib.sha256(seed).hexdigest()[:16] + ".tsv", seed)])
+        self.assertEqual([(f.name, f.read_bytes()) for f in d.iterdir()], [("cloud.tsv", seed)])
         # 出包页取消「S 级优化（Beta）」（请求 sgrade = false）：不带社区补丁与金手指、改写阶段整体不编（S2A_CPATCH=none），管线种子照带
         self.c.r = {"sgrade": False}
         env = {"S2A_CPATCH_DIRS": "x", "S2A_CHEATS_DIRS": "y"}
         patches.prepare(self.c, dict(id=GID), self.t, env)
         self.assertEqual(env, {"S2A_CPATCH": "none", "S2A_PSO_SOURCES_EXTRA": str(d)})
         self.c.r = {}
-        self.bundles[f"g/{GID}"].pop(); self.publish()
+        self.pso = None; self.publish()
         env = {}
         patches.prepare(self.c, dict(id=GID), self.t, env)
         self.assertNotIn("S2A_PSO_SOURCES_EXTRA", env)
@@ -134,7 +141,7 @@ class PatchesTests(unittest.TestCase):
         #   seen 只有别的文件 / 没有 seen → 同原来只交云端目录；云端也没有、只有 seen → 只交 seen
         import layout
         seed = b"R\t" + b"00" * 432 + b"\n"
-        self.bundles[f"g/{GID}"].append(it(seed, "pso", "pso", "a.tsv", [GID], [], repo="S2Arm/pso-seeds"))
+        self.pso = seed
         self.publish()
         import cheats
         real = cheats.main_build; cheats.main_build = lambda c, g: "FF1D1C05670DB602"; self.addCleanup(setattr, cheats, "main_build", real)
@@ -146,7 +153,7 @@ class PatchesTests(unittest.TestCase):
         (seen / "phone1.tsv").write_text("S\t1111222233334444_b\t0\n")
         env = {}; patches.prepare(self.c, dict(id=GID), self.t, env)
         self.assertEqual(env["S2A_PSO_SOURCES_EXTRA"].split(os.pathsep), [str(seen), cloud])
-        self.bundles[f"g/{GID}"].pop(); self.publish()
+        self.pso = None; self.publish()
         env = {}; patches.prepare(self.c, dict(id=GID), self.t, env)
         self.assertEqual(env["S2A_PSO_SOURCES_EXTRA"], str(seen))             # 云端撤了种子、本机见过表还在：只交 seen
 

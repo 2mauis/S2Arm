@@ -24,6 +24,8 @@ void nvn_gpu_seg_cost_take(uint64_t out[8]) __attribute__((weak));   // 后端�
 #pragma weak rp_shader_live_compile_take
 // 弱链接[replay]：s2a_direct_diag_frame
 __attribute__((weak)) void s2a_direct_diag_frame(void);
+// 弱链接[replay]：rp_shader_tally_window
+__attribute__((weak)) void rp_shader_tally_window(void);
 // 弱链接[replay]：nvn_gpu_stats
 
 enum { PT_RING = 256 };
@@ -87,7 +89,8 @@ static void frame_gap_note(void) {
     if (hl) {
         uint64_t fr[RP_FR_N]; rp_fr_perf_take(fr);   // 本帧分项：与回放账同一个帧边界，每帧只取一次
         fr[RP_FR_PLC] = plc_save_ns_frame();          // 管线缓存写盘：后端统计项的帧差分
-        if (d > 80000000ull) {
+        static int hms = -1; if (hms < 0) { hms = nvn_plat_flag("nvk_hitch_ms", 80); if (hms < 1) hms = 80; }   // 长帧日志的门槛（毫秒，缺省 80）：查 25–30 毫秒级的顿卡时调低
+        if (d > (uint64_t)hms * 1000000ull) {
             char lb[512];
             rp_hitch_line(lb, sizeof lb, d, ex, dr, sb, fr);
             nvn_plat_log(NVN_PLAT_LOG_INFO, "present", lb);
@@ -182,17 +185,55 @@ void nvn_gpu_land_auto_present(uint64_t now, uint64_t acquire, uint64_t present,
 // 弱链接[replay]：s2a_frame_log_present_timed
 void s2a_frame_log_present_timed(uint64_t acquire_ns, uint64_t present_ns) __attribute__((weak));
 // ADPF 帧负载上报（android/native/adpf_hint.c；原先只接在旧层 mtl_vk_shim.c，缺省的新回放层构建不编它，CPU 调度器一直拿不到帧负载）：
-//   一帧的工作 = 上一次出图返回 → 这一次取图之前（游戏逻辑 + 录命令 + 回放），取图 / 呈现的阻塞是节拍不是工作。
-//   每次出图前对本帧报 frame_end（目标 = 游戏登记的上屏周期），出图后对下一帧开 work_begin；没有显示面时关会话（invisible），不报。
+//   上一次出图返回标记生产起点。这次出图前更新目标，接受呈现后按同一帧号登记 CPU 工作。
+//   图形会话等对应呈现段 GPU 完成才上报端到端工作。没有显示面时关会话。
 //   序号独立计（不借票号：票号在出图锁里发，ADPF 不该在出图锁里调）。弱引用：回放核心宿主单测与鸿蒙不链 ADPF，地址为空就不调。
 // 弱链接[replay]：s2a_adpf_work_begin
 void s2a_adpf_work_begin(uint64_t seq) __attribute__((weak));
 // 弱链接[replay]：s2a_adpf_frame_end
 void s2a_adpf_frame_end(int64_t target_ns, uint64_t seq) __attribute__((weak));
+// 弱链接[replay]：s2a_adpf_present_result
+void s2a_adpf_present_result(uint64_t seq, int accepted) __attribute__((weak));
 // 弱链接[replay]：s2a_adpf_invisible
 void s2a_adpf_invisible(void) __attribute__((weak));
 static _Atomic uint64_t g_adpf_seq;
-static uint64_t present_impl(const tex_t *t, double period_s, const int crop[4]);
+static void tex_fold_log_window(void) {
+    struct rp_tex_fold_stats stats;
+    rp_tex_fold_stats_take(&stats);
+    const uint64_t *counts = stats.counts;
+    uint64_t rejected = 0, fallback = 0;
+    for (int i = RP_TF_DISABLED; i < RP_TF_FALL_ALIAS; i++) rejected += counts[i];
+    for (int i = RP_TF_FALL_ALIAS; i < RP_TF_N; i++) fallback += counts[i];
+    const uint64_t hit = counts[RP_TF_HIT];
+    char line[1024];
+    // 原路径整图清除在通道外，固定录一个 full_barrier，不另开通道。
+    // 这里记回放计划实际替掉的命令，不估算 GPU 执行耗时或全帧净屏障数。
+    snprintf(line, sizeof line,
+             "window attempts=%llu parked=%llu whole_hit=%llu rejected=%llu fallback=%llu "
+             "saved_clear=%llu saved_full_barrier=%llu saved_pass=0 "
+             "disabled=%llu shape=%llu storage=%llu view_policy=%llu format_value=%llu "
+             "view_failed=%llu park_order=%llu park_ref=%llu "
+             "alias=%llu capacity=%llu clear_boundary=%llu read=%llu buffer=%llu transfer=%llu "
+             "boundary=%llu list_end=%llu subrect_RenderArea=%llu subrect_expanded=0 subrect_fallback=%llu pass_mode=%llu target=%llu "
+             "open_pass_cuts=%llu read_pass_cuts=%llu",
+             (unsigned long long)(hit + rejected + fallback), (unsigned long long)(hit + fallback),
+             (unsigned long long)hit, (unsigned long long)rejected, (unsigned long long)fallback,
+             (unsigned long long)hit, (unsigned long long)hit,
+             (unsigned long long)counts[RP_TF_DISABLED], (unsigned long long)counts[RP_TF_SHAPE],
+             (unsigned long long)counts[RP_TF_STORAGE], (unsigned long long)counts[RP_TF_VIEW_POLICY],
+             (unsigned long long)counts[RP_TF_FORMAT_VALUE], (unsigned long long)counts[RP_TF_VIEW_FAILED],
+             (unsigned long long)counts[RP_TF_PARK_ORDER], (unsigned long long)counts[RP_TF_PARK_REF],
+             (unsigned long long)counts[RP_TF_FALL_ALIAS], (unsigned long long)counts[RP_TF_FALL_FULL],
+             (unsigned long long)counts[RP_TF_FALL_CLEAR], (unsigned long long)counts[RP_TF_FALL_READ],
+             (unsigned long long)counts[RP_TF_FALL_BUFFER], (unsigned long long)counts[RP_TF_FALL_TRANSFER],
+             (unsigned long long)counts[RP_TF_FALL_BOUNDARY], (unsigned long long)counts[RP_TF_FALL_END],
+             (unsigned long long)counts[RP_TF_FALL_AREA], (unsigned long long)counts[RP_TF_FALL_AREA],
+             (unsigned long long)counts[RP_TF_FALL_PASS], (unsigned long long)counts[RP_TF_FALL_TARGET],
+             (unsigned long long)(stats.read_cuts + stats.other_cuts), (unsigned long long)stats.read_cuts);
+    nvn_plat_log(NVN_PLAT_LOG_INFO, "tex-clear-fold", line);
+}
+
+static uint64_t present_impl(const tex_t *t, double period_s, const int crop[4], int *accepted);
 uint64_t nvn_be_present(const tex_t *t, double period_s, const int crop[4]) {
     pthread_mutex_lock(&g_pmu); const int surf = g_surf != NULL; pthread_mutex_unlock(&g_pmu);
     const uint64_t seq = atomic_load_explicit(&g_adpf_seq, memory_order_relaxed);
@@ -201,12 +242,14 @@ uint64_t nvn_be_present(const tex_t *t, double period_s, const int crop[4]) {
         const double ns = period_s * 1e9;
         s2a_adpf_frame_end(ns > 0 && ns < 9.0e18 ? (int64_t)ns : 0, seq);
     }
-    const uint64_t ticket = present_impl(t, period_s, crop);
+    int accepted = 0;
+    const uint64_t ticket = present_impl(t, period_s, crop, &accepted);
+    if (surf && seq && s2a_adpf_present_result) s2a_adpf_present_result(seq, accepted);
     const uint64_t next = atomic_fetch_add_explicit(&g_adpf_seq, 1, memory_order_relaxed) + 1;
     if (surf && s2a_adpf_work_begin) s2a_adpf_work_begin(next);
     return ticket;
 }
-static uint64_t present_impl(const tex_t *t, double period_s, const int crop[4]) {
+static uint64_t present_impl(const tex_t *t, double period_s, const int crop[4], int *accepted) {
     rp_pool_stats_frame();   // 池统计（开关 pool_stats；关着每帧只读一次开关，回放与池查找路径不动）
     rp_tm_frame_end();   // 一帧结束：刚结束的是采样帧就记一帧，再定下一帧要不要逐步计时（分时抽样，#1103）
     pthread_mutex_lock(&g_pmu);
@@ -259,6 +302,7 @@ static uint64_t present_impl(const tex_t *t, double period_s, const int crop[4])
       clock_gettime(CLOCK_MONOTONIC, &p1); present_ns = (uint64_t)(p1.tv_sec - p0.tv_sec) * 1000000000ull + (uint64_t)p1.tv_nsec - (uint64_t)p0.tv_nsec; rp_perf_add(RP_PERF_PRESENT_NS, present_ns); }
     nvn_gpu_view_release(v);   // 录完就放：后端段按引用保活到段完成
     if (nvn_gpu_ok(r)) {
+        *accepted = 1;
         if (s2a_direct_diag_frame) s2a_direct_diag_frame();
         if (s2a_frame_log_present_timed) s2a_frame_log_present_timed(acquire_ns, present_ns);
         if (rp_shader_live_compile_take) {
@@ -307,6 +351,7 @@ static uint64_t present_impl(const tex_t *t, double period_s, const int crop[4])
                         (double)sc[0] / f, (double)sc[1] / 1e6 / f, (double)sc[3] / f, (double)sc[2] / 1e6 / f, (double)sc[4] / f, (double)sc[5] / 1e6 / f, (double)sc[6] / f, (double)sc[7] / f);
                     nvn_plat_log(NVN_PLAT_LOG_INFO, "present", sb);
                 }
+                if (rp_shader_tally_window) rp_shader_tally_window();   // 「程序累计」随分时窗口打（有变化才打）：全靠预热建好的局里也读得到
                 {   // 上屏线程 CPU（见 rp_present_tc_note）：每样本 = 相邻两次上屏
                     uint64_t tc[4]; rp_present_tc_take(tc); const double tn = tc[2] ? (double)tc[2] : 1.0;
                     snprintf(b, sizeof b, "分时（上屏线程 CPU，每帧）：两次上屏之间墙钟 %.1f 毫秒、本线程 CPU %.1f 毫秒（占 %.0f%%）；同线程样本 %llu、跨线程样本 %llu（不计）",
@@ -364,6 +409,7 @@ static uint64_t present_impl(const tex_t *t, double period_s, const int crop[4])
                 snprintf(b, sizeof b, "分时（绑定，每帧）：整组没重建直接沿用 %.0f 个、整组重建后没发的阶段 %.0f 个、段内切片表命中 %.0f 块；可沿用却没用成：命令变 %.0f、段变 %.0f、全局写代号变 %.0f、贴图登记代号变 %.0f、程序变 %.0f、base_instance 变 %.0f、换过管线 %.0f、逐项校验不过 %.0f", (double)pf[RP_PERF_BIND_FAST] / f, (double)pf[RP_PERF_BIND_SKIP] / f, (double)pf[RP_PERF_BIND_SLICE_HIT] / f,
                          (double)pf[RP_PERF_KEEP_F_CMD] / f, (double)pf[RP_PERF_KEEP_F_SEG] / f, (double)pf[RP_PERF_KEEP_F_GEN] / f, (double)pf[RP_PERF_KEEP_F_REG] / f,
                          (double)pf[RP_PERF_KEEP_F_PG] / f, (double)pf[RP_PERF_KEEP_F_BI] / f, (double)pf[RP_PERF_KEEP_F_PIPESET] / f, (double)pf[RP_PERF_KEEP_F_ITEMS] / f);
+                tex_fold_log_window();
                 nvn_plat_log(NVN_PLAT_LOG_INFO, "present", b);
                 { uint64_t bt_tot = 0, bt_be = 0, bt_n = 0; rp_bind_tm_take(&bt_tot, &bt_be, &bt_n);
                   uint64_t bt_drv = 0, bt_buf = 0, bt_rest = 0; rp_bind_tm_take2(&bt_drv, &bt_buf, &bt_rest);

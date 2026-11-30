@@ -190,6 +190,7 @@ void rp_pass_noatt_size(uint32_t *w, uint32_t *h) { (void)w; (void)h; }
 void rp_pass_note_draw(int d) { (void)d; }
 int rp_pass_parked(void) { return 0; }
 void rp_pass_prepare_draw(nvn_gpu_cmd c, uint32_t color_write_mask) { (void)c; (void)color_write_mask; }
+void rp_pass_force_feedback(void) {}   // 高级混合每笔强制重拍（rp_draw.c）：本夹具不链 rp_pass.c，同 rp_pass_prepare_draw 补桩
 void rp_pass_want_layered(nvn_gpu_cmd c, int layered) { (void)c; (void)layered; }
 void rp_pass_land_reads(nvn_gpu_cmd c, const rp_pass_read *ts, int n) { (void)c; (void)ts; (void)n; }
 int nvn_dirty_log_open(const void *s, uint64_t *i, uint64_t *c) { (void)s; (void)i; (void)c; return 0; }

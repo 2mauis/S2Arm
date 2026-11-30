@@ -200,6 +200,21 @@ def which(name):
 GAP_RED = re.compile(r'^\[RED\] ([0-9a-f]{16}: (vertex shader of shader type 0 without a VertexB part|compute code area)|vertex shader without a main0 main function)')
 
 
+XLATE_SUM = re.compile(r'^\s+\[([a-zA-Z][a-zA-Z ]*)\]\s+(\d+)\s{2}(.*?)\s*$')   # 行尾空白不进原因（Windows 出包机上 C# 输出带 \r）
+
+
+def all_untranslatable(log):
+    """dsh_batch 一个键都没出、而且没出成的全是「翻译失败」（Build.cs 收尾的汇总行「  [<类别>] <支数>  <原因>」只有 translation failed 一类）→ (支数, 最多的原因)；否则 None。
+    这是抽取给的不是这款能翻的着色器代码（11-22 / 11-29 0400DDB020648000：几百支每支都在 0x0 读到像头部的数据，NotSupportedException Ampere instruction 000 / fff），
+    不是出包机环境（Metal 编不过、原生库缺件各有自己的类别 / 红行，照旧报红）。运行时现编读的是游戏内存里的真代码，不经这份抽取"""
+    ls = lines_of(log) or []
+    if not any(l.startswith('[RED] ') and '一个键都没出' in l for l in ls): return None
+    cats = [(m.group(1), int(m.group(2)), m.group(3)) for m in (XLATE_SUM.match(l) for l in ls) if m]
+    if not cats or any(c != 'translation failed' for c, _, _ in cats): return None
+    top = max(cats, key=lambda x: x[1])
+    return sum(n for _, n, _ in cats), top[2]
+
+
 def gap(log, step):
     """只认确定的内容缺口形状，认出就打黄、退 3，认不出就返回（调用方照旧报红）：
     · 有 Python 异常栈 → 判不清（脚本异常）
@@ -769,6 +784,17 @@ class Lib:
         bcmd = [PY, self.TR + '/dsh_batch.py', 'build', *BA]; brc = self.nostall([MS, OUT], bcmd, log, env=dict(os.environ, TMPDIR=BT))
         DF = rc127_note(brc, log, [BT, C])
         if brc != 0:
+            un = all_untranslatable(log) if brc == 1 else None
+            if un:   # 离线一支都翻不了（抽取给的不是这款能翻的代码）：出运行时现编空直连库、照常换进位，同抽取缺口（上面 xrc == 3）；不挡出包
+                n, top = un
+                put(W + '/direct_gap.txt', f'直连库失败：离线翻译 0 支成功（{n} 支全部翻不了，最多的一类：{top[:160]}），疑抽取给的不是这款能翻的着色器代码；运行时首遇现编\n')
+                cmd = [PY, R + '/graphics/tools/direct/runtime_only_lib.py', OS, V, TID, 'auto', W + '/direct_gap.txt', P + '/game.tsv',
+                       '--swap-to', OUT, '--logs-from', W, '--logs-to', C]
+                rc, o = run(cmd, capture=True)
+                if o: print(o, flush=True)
+                if rc != 0: red('出运行时现编空直连库失败', cmd, rc, run.err + '\n' + o)
+                # 不悄悄过（11-30 维护者）：黄行写明对玩家意味着什么，带支数，玩家帖子和诊断对得上
+                self.done[0] = True; say(f'🟡 {TID} 这款着色器抽取格式未支持，改为游戏内现编，开头会卡（离线 {n} 支全部翻不了：{top[:120]}）'); raise Exit(0)
             if brc == 1: gap(log, 'NVN 着色器')
             why = fail_why(log)
             red(f'出库失败 rc={brc}{"：" + why if why else ""}{DF}', bcmd, brc, log_text(log), log)

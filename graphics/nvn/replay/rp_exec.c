@@ -492,6 +492,7 @@ static void seg_cut(int next_occ) {
     struct mid *m = calloc(1, sizeof *m);
     if (!m) { nvn_unimpl("timestamp", "segment_context_oom", NULL); return; } // 保留当前段，不丢捕获入口
     nvn_gpu_err err = {0};
+    if (rp_tex_clear_active) rp_pass_land_tex_clear(g_cmd, RP_TF_FALL_BOUNDARY);
     submit_pre(&err);
     nvn_gpu_cmd c = g_cmd; g_cmd = NULL;
     if (m) { m->s = g_sub; m->ts = g_sub->ts_current; m->base = g_occ_base; m->t_commit = now_ns(); }
@@ -841,9 +842,28 @@ void s2a_rp_test_count_exit(uint32_t pending);
 // 回放循环的安全点。交给录制线程的常量缓冲拷贝（rp_draw.c alloc_fill → nvn_gpu_arena_fill）在提交返回前才保证拷完，
 //   回放线程在命令之间停驻时它们可能还在别的线程上读游戏内存；停世界只等客体线程，不等录制线程。所以真要停驻时先把它们
 //   收回（rp_ub_fill_fence 覆盖整个地址空间：还没开始的由本线程代拷，正在拷的等它拷完），再停驻。平台没有带收尾的安全点时退回原样。
+// 待折清除持有本段保活的宿主视图、清除值与纹理描述副本，恢复后按命令顺序兑现。
 void nvn_plat_safepoint_quiesce(void (*quiesce)(void)) __attribute__((weak));
 static void replay_quiesce(void) { rp_ub_fill_fence(0, UINT64_MAX); }
 static void replay_safepoint(void) { if (nvn_plat_safepoint_quiesce) nvn_plat_safepoint_quiesce(replay_quiesce); else nvn_plat_safepoint(); }
+
+// 未列出的命令可能观察先前写入，先兑现待清。
+static int tex_clear_can_cross(uint32_t op) {
+    switch (op) {
+        case OP_SET_RT: case OP_SCISSOR: case OP_VIEWPORTS: case OP_DEPTH_RANGE:
+        case OP_DEPTH_CLAMP: case OP_VP_SWIZZLE: case OP_BIND_PROGRAM: case OP_BIND_STATE:
+        case OP_BIND_VATTR: case OP_BIND_VSTREAM: case OP_BIND_VBUF: case OP_BIND_UBO: case OP_BIND_SSBO:
+        case OP_BIND_TEX: case OP_BIND_TEX1: case OP_BIND_SAMP: case OP_BIND_IMG:
+        case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: case OP_STENCIL: case OP_POLY_OFFSET:
+        case OP_BLEND_COLOR: case OP_RAST_DISCARD: case OP_PRIM_RESTART: case OP_SET_PATCH_SIZE:
+        case OP_ALPHA_REF: case OP_PUSH_CONST: case OP_DRAW: case OP_DRAW_IDX: case OP_CLEAR_TEX:
+        case OP_BARRIER: case OP_CLEAR_COLOR: case OP_CLEAR_DS:
+        case OP_COPY_T2T: case OP_COPY_B2T: case OP_COPY_T2B:
+            return 1;
+        default:
+            return 0;
+    }
+}
 
 static uint64_t exec_list(const uint8_t *p) {
     static int inited; if (!inited) { inited = 1; rp_state_reset(); }
@@ -865,8 +885,18 @@ static uint64_t exec_list(const uint8_t *p) {
     for (;;) {
         replay_safepoint();   // 一次提交可连续回放数秒：让平台的停世界事务在命令之间越过本线程（nvn_plat.h）
         op_hdr h; memcpy(&h, p, sizeof h);
-        if (rec_bad(h)) { count_flush(&count_group, tm); nvn_unimpl("rec", "bad_record", p); break; }   // 按这条列表的 END 处理：走下面唯一的出口
+        if (rec_bad(h)) {
+            count_flush(&count_group, tm);
+            if (rp_tex_clear_active) rp_pass_land_tex_clear(g_cmd, RP_TF_FALL_BOUNDARY);
+            nvn_unimpl("rec", "bad_record", p);
+            break;
+        }
         if ((h.op != OP_DRAW && h.op != OP_DRAW_IDX && h.op != OP_JUMP) || g_rc_skip) count_flush(&count_group, tm);
+        if (rp_tex_clear_active && !tex_clear_can_cross(h.op)) {
+            enum rp_tex_fold_result reason = RP_TF_FALL_BOUNDARY;
+            if (h.op == OP_END) reason = RP_TF_FALL_END;
+            rp_pass_land_tex_clear(g_cmd, reason);
+        }
         uint64_t t_cmd = tm ? now_ns() : 0;
         const void *a = p + 8;
         switch (h.op) {
@@ -898,18 +928,33 @@ static uint64_t exec_list(const uint8_t *p) {
                 break; }
             case OP_RESET_COUNTER: { uint64_t t; memcpy(&t, a, 8); if (t == NVN_COUNTER_TYPE_SAMPLES_PASSED) occ_reset(g_cmd); break; }   // 其余计数器的报告值本来就写 0，复位无事可做
             case OP_RENDER_COND: rc_cond(a); break;
-            case OP_DRAW: { if (g_rc_skip) break; if (!count_group.n) pass_split(); p_draw t; rp_draw_stream = p; count_feed(&count_group, draw_rec(a, h.size, &t), NULL, p, tm); rp_draw_stream = NULL; break; }
-            case OP_DRAW_IDX: { if (g_rc_skip) break; if (!count_group.n) pass_split(); p_draw_idx t; rp_draw_stream = p; count_feed(&count_group, NULL, draw_idx_rec(a, h.size, &t), p, tm); rp_draw_stream = NULL; break; }
+            case OP_DRAW: {
+                if (g_rc_skip) break;
+                if (!count_group.n) pass_split();
+                p_draw t; const p_draw *dr = draw_rec(a, h.size, &t);
+                if (rp_tex_clear_active && (dr->ind || dr->tfc)) rp_pass_land_tex_clear(g_cmd, RP_TF_FALL_READ);
+                rp_draw_stream = p; count_feed(&count_group, dr, NULL, p, tm); rp_draw_stream = NULL;
+                break; }
+            case OP_DRAW_IDX: {
+                if (g_rc_skip) break;
+                if (!count_group.n) pass_split();
+                p_draw_idx t; const p_draw_idx *di = draw_idx_rec(a, h.size, &t);
+                if (rp_tex_clear_active && di->ind) rp_pass_land_tex_clear(g_cmd, RP_TF_FALL_READ);
+                rp_draw_stream = p; count_feed(&count_group, NULL, di, p, tm); rp_draw_stream = NULL;
+                break; }
             case OP_MULTI_DRAW: { if (g_rc_skip) break; if (!count_group.n) pass_split(); p_multi_draw m; if (h.size - 8 < sizeof m) { nvn_unimpl("rec", "multi_draw_short", p); break; } memcpy(&m, a, sizeof m); rp_multi_draw(g_cmd, &m, p); break; }
             case OP_SET_RT: { p_set_rt t; rp_pass_set_rt(g_cmd, set_rt_rec(a, h.size, &t)); sub_split(); break; }
             case OP_CLEAR_COLOR: if (!g_rc_skip) rp_pass_clear_color(g_cmd, a, p); break;
             case OP_CLEAR_DS: if (!g_rc_skip) rp_pass_clear_ds(g_cmd, a, p); break;
             case OP_BARRIER: { int32_t bits; memcpy(&bits, a, 4); rp_pass_barrier((uint32_t)bits); break; }
-            case OP_COPY_T2B: rp_pass_flush(g_cmd); rp_op_copy_t2b(g_cmd, a, p); break;
-            case OP_CLEAR_TEX: rp_pass_flush(g_cmd); rp_op_clear_tex(g_cmd, a, p); break;
+            case OP_COPY_T2B: rp_pass_flush_copy(g_cmd); rp_op_copy_t2b(g_cmd, a, p); break;
+            case OP_CLEAR_TEX:
+                if (!rp_tex_clear_active) rp_pass_flush(g_cmd);
+                rp_op_clear_tex(g_cmd, a, p);
+                break;
             case OP_DRAW_TEX: { if (g_rc_skip) break; p_draw_tex t; if (h.size - 8 < sizeof t) { nvn_unimpl("rec", "draw_tex_short", p); break; } memcpy(&t, a, sizeof t); rp_op_draw_tex(g_cmd, &t, p); break; }   // 通道内画，不收通道
-            case OP_COPY_B2T: rp_pass_flush(g_cmd); rp_op_copy_b2t(g_cmd, a, p); break;   // 传输在通道外
-            case OP_COPY_T2T: rp_pass_flush(g_cmd); rp_op_copy_t2t(g_cmd, a, p); break;   // 先落地待折清除：拷贝可能读写那些目标
+            case OP_COPY_B2T: rp_pass_flush_copy(g_cmd); rp_op_copy_b2t(g_cmd, a, p); break;   // 传输在通道外
+            case OP_COPY_T2T: rp_pass_flush_copy(g_cmd); rp_op_copy_t2t(g_cmd, a, p); break;   // 先落地待折清除：拷贝可能读写那些目标
             case OP_UPDATE_UB: if (!rp_op_update_ub_gpu(g_cmd, a, p)) rp_op_update_ub(a, p); break;   // 碰到还没落地的 GPU 写才走 GPU（#1022）
             case OP_COPY_B2B: if (!rp_op_copy_b2b_gpu(g_cmd, a, p)) rp_op_copy_b2b(a, p); break;
             case OP_CLEAR_BUF: if (!rp_op_clear_buf_gpu(g_cmd, a, p)) rp_op_clear_buf(a, p); break;

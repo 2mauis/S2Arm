@@ -604,6 +604,14 @@ int nvk_prog_warm_load(void) {
         if (cs || merged[at].rec.stage_mask != 32u) plan[plan_n++] = merged[at].rec;
         loaded++;
     }
+    // 计算程序排最前（稳定，其余保持热点顺序）：计算程序后记、uses 小，原样排在几千条图形之后；它的管线是最贵的那种
+    //   （单条 7–8 秒），管线预热要等程序发布才建得了，程序这一层也得先走到它（nvn_vk_pipe_warm.c 同理）。
+    uint32_t plan_cs = 0;
+    if (cs) for (uint32_t i = 0; i < plan_n; i++) if (plan[i].stage_mask == 32u) {
+        struct nvk_prog_rec r = plan[i];
+        memmove(plan + plan_cs + 1, plan + plan_cs, (size_t)(i - plan_cs) * sizeof *plan);
+        plan[plan_cs++] = r;
+    }
     // Loaded history and pre-load live notes are distinct domains. Normalize
     // each in order, placing live notes after disk without affecting the plan.
     uint64_t max_rank = n > g.n ? rebase_ranks(merged + g.n, n - g.n, refs, 0) : 0;
@@ -622,8 +630,8 @@ int nvk_prog_warm_load(void) {
     free(buf);
     {
         char m[224];
-        snprintf(m, sizeof m, "程序清单%s：可用 %u 条（上限 %u，过滤 %u 条），热点优先", from_seed ? "（随包种子，本机还没有清单）" : "",
-                 (unsigned)loaded, (unsigned)limit, (unsigned)filtered);
+        snprintf(m, sizeof m, "程序清单%s：可用 %u 条（上限 %u，过滤 %u 条），热点优先；计算程序 %u 条排最前", from_seed ? "（随包种子，本机还没有清单）" : "",
+                 (unsigned)loaded, (unsigned)limit, (unsigned)filtered, (unsigned)plan_cs);
         nvn_plat_log(NVN_PLAT_LOG_INFO, "warm", m);
     }
     return (int)loaded;
@@ -701,12 +709,16 @@ void nvk_prog_warm_note(const struct nvk_prog_rec *rec_in) {
     if (limit < 1) limit = 1;
     if (g.n >= limit) {
         // 满了淘汰最冷的一条（uses 最低；同 uses 最久没用），不拒绝新条目：热点优先。
-        uint32_t cold = 0;
-        for (uint32_t i = 1; i < g.n; i++) {
-            if (g.v[i].rec.uses < g.v[cold].rec.uses ||
-                (g.v[i].rec.uses == g.v[cold].rec.uses && g.v[i].last_use_rank < g.v[cold].last_use_rank))
-                cold = i;
-        }
+        //   计算程序保底不淘汰（每局几十条，它的管线单条要建 7–8 秒；图形程序流转快，满表时别让它们把计算项挤掉），
+        //   全表都是计算程序时（实际碰不到）照旧挑最冷的。
+        uint32_t cold = UINT32_MAX;
+        for (int pass = 0; pass < 2 && cold == UINT32_MAX; pass++)
+            for (uint32_t i = 0; i < g.n; i++) {
+                if (!pass && g.v[i].rec.stage_mask == 32u) continue;
+                if (cold == UINT32_MAX || g.v[i].rec.uses < g.v[cold].rec.uses ||
+                    (g.v[i].rec.uses == g.v[cold].rec.uses && g.v[i].last_use_rank < g.v[cold].last_use_rank))
+                    cold = i;
+            }
         ix_del_locked(cold);
         g.v[cold] = (struct slot){ .rec = *rec, .last_use_rank = rank };
         ix_add_locked(cold);

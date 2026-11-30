@@ -19,6 +19,17 @@
 #include <stdio.h>
 #include <string.h>
 
+// 弱链接[replay]：rp_pass_tex_clear_xfer
+#pragma weak rp_pass_tex_clear_xfer
+static int clear_xfer_buf(uint64_t addr, uint64_t len) {
+    return rp_pass_tex_clear_xfer &&
+           rp_pass_tex_clear_xfer(NULL, &(struct rp_tex_clear_access){.addr = addr, .len = len});
+}
+// 弱链接[replay]：rp_tex_clear_active
+// 弱链接[replay]：rp_pass_tex_clear_before_buf
+#pragma weak rp_tex_clear_active
+#pragma weak rp_pass_tex_clear_before_buf
+
 // off/len 是镜像持有的完整区间；copy_len 是从 off 起需要回写到客体的字节数。只在同次提交、同一镜像内合并。
 struct gpu_write { uint64_t off, len, id; uint8_t mi, landing; uint64_t sub, copy_len; };
 // 一份镜像。synced[i]：第 i 页上次同步取的脏页代号，0 = 从没同步；sub[i]：那次同步所在的提交序号；
@@ -550,6 +561,7 @@ static inline void sync_cpu_run(struct shadow *s, struct mirror *m, const uint8_
         // 正在拷回的段数多于登记数（表满 16 段没记上）→ 说不清哪段在拷，按原口径整池退回录拷贝
         const uint64_t lo = a - (uintptr_t)mem, hi = b - (uintptr_t)mem;
         const int landing = landing_hit(s, lo, hi);
+        if (clear_xfer_buf(a, b - a)) last = rp_sub_serial();
         uint8_t *d = last != rp_sub_serial() && rp_fence_done(m->prev_fence) && !landing ? nvn_gpu_buf_cpu(m->buf) : NULL;
         if (d) { sync_write(NULL, d, s, m, lo, hi); last = rp_sub_serial(); rp_perf_add(RP_PERF_BUF_SYNC_DIRECT_KB, (b - a) / 1024); }
         else {
@@ -693,7 +705,8 @@ int rp_test_buf_resolve_block(void) __attribute__((weak));
 int rp_buf_resolve(nvn_gpu_cmd c, uint64_t addr, uint64_t len, nvn_gpu_buf *buf, uint64_t *off) {
     if (rp_test_buf_resolve_block && rp_test_buf_resolve_block()) return 0;
     addr = buf_address(addr, len);
-    (void)c;
+    if (&rp_tex_clear_active && rp_tex_clear_active && rp_pass_tex_clear_before_buf)
+        rp_pass_tex_clear_before_buf(c, addr, len);
     const uint8_t *mem; uint64_t size;
     if (!len || !rp_pool_find(addr, len, &mem, &size)) {
         nvn_unimpl("buf", "address_outside_pools", (const void *)(uintptr_t)addr);
@@ -718,6 +731,9 @@ static void resolve_multi_chunk(int n, const uint64_t *guest, const uint64_t *le
     for (int i = 0; i < n; i++) addr[i] = buf_address(guest[i], len[i]);
     const uint8_t *mem[16]; uint64_t size[16];
     for (int i = 0; i < n; i++) { mem[i] = NULL; size[i] = 0; ok[i] = 0; if (len[i]) rp_pool_find(addr[i], len[i], &mem[i], &size[i]); }
+    if (&rp_tex_clear_active && rp_tex_clear_active && rp_pass_tex_clear_before_buf)
+        for (int i = 0; i < n; i++)
+            if (mem[i]) rp_pass_tex_clear_before_buf(NULL, addr[i], len[i]);
     const uint64_t w0 = (g_res_tm && n) ? res_now() : 0;
     pthread_mutex_lock(&g_bmu);
     if (w0) rp_perf_add(RP_PERF_RES_LW_NS, res_now() - w0);
@@ -931,6 +947,14 @@ void rp_op_clear_buf(const p_clear_buf *cb, const void *rec) {   // 32 位样式
 }
 
 // 缓冲到贴图：未落地的 GPU 写在池镜像中，纯 CPU 源仍走上传入口（含格式转换）。
+// 弱链接[replay]：rp_tex_backend_by_serial
+#pragma weak rp_tex_backend_by_serial
+static void clear_xfer_tex(nvn_gpu_cmd c, const tex_t *t) {
+    if (!rp_pass_tex_clear_xfer || !(&rp_tex_clear_active && rp_tex_clear_active)) return;
+    nvn_gpu_tex g = rp_tex_backend_by_serial ? rp_tex_backend_by_serial(t->serial) : NULL;
+    rp_pass_tex_clear_xfer(c, &(struct rp_tex_clear_access){.tex = t, .image = g});
+}
+
 void rp_op_copy_b2t(nvn_gpu_cmd c, const p_copy_b2t *o, const void *rec) {
     const tex_t *t = o->tex;
     if (!t || !c) return;
@@ -971,6 +995,12 @@ void rp_op_copy_b2t(nvn_gpu_cmd c, const p_copy_b2t *o, const void *rec) {
     }
     uint64_t total = img * nz;
     if (!in_pool(o->src, total)) { nvn_unimpl("buf", "b2t_source_outside_pools", rec); return; }
+    clear_xfer_tex(c, t);
+    if (&rp_tex_clear_active && rp_tex_clear_active) {
+        const uint64_t canonical = buf_address(o->src, total);
+        clear_xfer_buf(o->src, total);
+        if (canonical != o->src) clear_xfer_buf(canonical, total);
+    }
     nvn_gpu_buf source = NULL;
     uint64_t off = 0;
     if (rp_buf_gpu_pending(o->src, total)) {
@@ -1008,6 +1038,8 @@ void rp_op_copy_b2t(nvn_gpu_cmd c, const p_copy_b2t *o, const void *rec) {
 // 降采样记录（DM_COPY_RESOLVE）在两边采样数、格式、尺寸都相同时就是整张拷贝。缩放、换格式、镜像、多重采样解析：iOS 是画出来 / 解析出来的，这里还没接，分开记账。
 void rp_op_copy_t2t(nvn_gpu_cmd c, const p_copy_t2t *o, const void *rec) {
     const tex_t *s = o->src, *d = o->dst; if (!s || !d || !c) return;
+    clear_xfer_tex(c, s);
+    clear_xfer_tex(c, d);
     uint32_t sl = o->has_sv && o->sv.set_levels ? o->sv.base_level : 0, dl = o->has_dv && o->dv.set_levels ? o->dv.base_level : 0;
     uint32_t sz0 = o->has_sv && o->sv.set_layers ? o->sv.min_layer : 0, dz0 = o->has_dv && o->dv.set_layers ? o->dv.min_layer : 0;
     int sfmt = o->has_sv && o->sv.set_format ? o->sv.format : s->d.format, dfmt = o->has_dv && o->dv.set_format ? o->dv.format : d->d.format;

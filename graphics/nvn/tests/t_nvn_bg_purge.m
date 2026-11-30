@@ -7,6 +7,7 @@
 //     ③a 被清掉、登记了重传还没取用的 A 不进文件；内容在的 C、D 进文件
 //     ③b 进后台标成可清除、内容还在的 D 照存，存完仍是可清除（瘦身不因存快照失效）
 //     ③c 进后台后被系统清掉、还没回前台的 D 不进文件，状态仍是已清（回前台标回时照常登记重传）
+//   ⑤ 回前台有贴图被系统清掉：序号表代数前进（贴图编号的视图缓存走慢路、被清的下次取用就重传，#2292）；回前台没有贴图被清：代数不动（不白让缓存全部失效）
 //   ④ 恢复时认「记录内容全零」（修好之前存的快照里被清掉的贴图是这样存的，snap_put_pkg 不写回）：全零 → 是；任何一个字节非零（首、中、尾）→ 不是；空 → 不是
 #include "../gfx/nvn/nvn_mtl.m"
 static unsigned checks, failures;
@@ -33,8 +34,9 @@ int main(void) { @autoreleasepool {
     MTLPurgeableState sa = [A setPurgeableState:MTLPurgeableStateKeepCurrent], sb = [B setPurgeableState:MTLPurgeableStateKeepCurrent], sc = [C setPurgeableState:MTLPurgeableStateKeepCurrent];
     CHECK(sa == MTLPurgeableStateVolatile && sb == MTLPurgeableStateNonVolatile && sc == MTLPurgeableStateNonVolatile,
           "① 进后台：打包贴图 A %s（应可清除）、纯 GPU 贴图 B %s、GPU 写过的打包贴图 C %s（都应不可清除）", st(sa), st(sb), st(sc));
-    nvn_be_background_purge(0);
+    uint64_t g0 = atomic_load(&g_ser_gen); nvn_be_background_purge(0); uint64_t g1 = atomic_load(&g_ser_gen);
     sa = [A setPurgeableState:MTLPurgeableStateKeepCurrent];
+    if (sa == MTLPurgeableStateNonVolatile) CHECK(g1 == g0, "⑤a 回前台没有贴图被清：序号表代数 %llu → %llu（应不变）", (unsigned long long)g0, (unsigned long long)g1);
     CHECK(sa == MTLPurgeableStateNonVolatile || sa == MTLPurgeableStateEmpty, "② 回前台：A %s（应标回不可清除；被系统清了则为已清、登记重传）", st(sa));
     // ③ 前置：建 D → 进后台 → 系统清掉 A → 回前台，A 登记重传、还没取用；C（GPU 写过）、D 内容都在
     id<MTLTexture> D = [g_dev newTextureWithDescriptor:d]; REQUIRE(D);
@@ -44,7 +46,8 @@ int main(void) { @autoreleasepool {
     nvn_be_background_purge(1);
     REQUIRE([A setPurgeableState:MTLPurgeableStateKeepCurrent] == MTLPurgeableStateVolatile && [D setPurgeableState:MTLPurgeableStateKeepCurrent] == MTLPurgeableStateVolatile);
     [A setPurgeableState:MTLPurgeableStateEmpty];                 // 模拟后台里系统清掉 A
-    nvn_be_background_purge(0);
+    g0 = atomic_load(&g_ser_gen); nvn_be_background_purge(0); g1 = atomic_load(&g_ser_gen);
+    CHECK(g1 > g0, "⑤b 回前台有贴图被清（A）：序号表代数 %llu → %llu（应前进，贴图编号缓存走慢路重传）", (unsigned long long)g0, (unsigned long long)g1);
     os_unfair_lock_lock(&g_up_lost_lk); int a_lost = g_up_lost && [g_up_lost containsObject:A]; os_unfair_lock_unlock(&g_up_lost_lk);
     REQUIRE(a_lost && [D setPurgeableState:MTLPurgeableStateKeepCurrent] == MTLPurgeableStateNonVolatile);
     char path[256]; snprintf(path, sizeof path, "%s/t_nvn_bg_purge_pkg.%d.bin", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp", (int)getpid());
