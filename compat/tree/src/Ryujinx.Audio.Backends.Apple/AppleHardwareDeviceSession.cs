@@ -96,6 +96,9 @@ namespace Ryujinx.Audio.Backends.Apple
         private bool _closedStuck;   // S2Arm (11-14): Dispose left the queue allocated (TrySuspend failed): a Pump returning later submits nothing
         private const int CreditBurstGapMicroseconds = 2000;
         private const int CreditMaxLeadMilliseconds = 100;
+        // S2Arm (D-VTR4): 设备这么久没交还（在途有数据）时，交还额度不再等设备、按采样率往下放到已交设备的为止（见 PlaybackCredit 类注释）。
+        //   正常回调间隔 iPhone 21 ms / Mac 11 ms，超过 40 ms 只会是设备停了或回调被拖住；设备随后交还的照常记账，游戏等设备追上，没有可听的代价
+        private const int CreditStallMilliseconds = 40;
         private readonly ManualResetEvent _updateRequiredEvent;
 
         private readonly AudioQueueOutputCallback _callbackDelegate;
@@ -137,14 +140,23 @@ namespace Ryujinx.Audio.Backends.Apple
 
         // S2Arm (10-23 维护者 塞尔达「杂音后没声」): 输出流自愈。开着播、在途有数据，设备却超过 VirtualAfterMs 不回调 = 设备停了
         //   （系统停了队列：会话被打断 / 路由切换 / 媒体服务重置……，我们不会收到任何通知，之前就此永久没声）：
-        //   iOS 重新激活音频会话 → 同步停队列 → 收回在途缓冲 → 重新排进去 → 开播。看门狗线程每 250 ms 查一次已登记会话。
+        //   iOS 重新激活音频会话 → 同步停队列 → 收回在途缓冲 → 重新排进去 → 开播。看门狗线程每 WatchTickMs 查一次已登记会话。
         //   S2A_AUDIO_HEAL=0 关（同包 A/B）；S2A_AUDIO_TEST_STALL_AT=<秒>：开播后到点暂停一次队列（模拟系统停播，测试用）
         // S2Arm (11-23 D-GJCX / D-4T8M 宝可梦剑中止)：交还永不停。Switch 的声音硬件从不停交还；游戏在跑、设备却不回调时（系统中断、路由切换、
         //   失焦而客机还没冻结……），游戏约 0.8–1 秒收不到交还就自己关掉音频输出再重开，有的游戏重开路径不销毁上一个 SystemEvent，
         //   nn::audio::OpenDefaultAudioOut 查到事件已初始化就中止（sdk：注册缓冲事件后 ldrb [事件+0x28] 非 0 → Abort；CloseAudioOut 不碰这个事件，
         //   销毁归游戏，真机上这条重开路径走不到）。所以不论原因，设备超过 VirtualAfterMs 不回调就改走无设备播放（按采样率照常交还），
         //   远早于游戏的阈值；系统中断时等「中断结束」/ 每 10 秒试重新激活，其余原因 VirtualProbeMs 后就试回设备，回不去再进无设备播放
-        private const int VirtualAfterMs = 200;
+        // S2Arm (D-VTR4 宝可梦剑 / 盾中止，0.6.10 起 5 单)：200 ms + 看门狗 250 ms 一拍不够早。5 单都是回前台 / 系统中断 / 路由切换后设备停回调，
+        //   兜底在停回调后 227–363 ms 才进无设备播放，游戏随后 29–292 ms 关掉重开 → 中止；同局 208–223 ms 接住的都没事（游戏的阈值约四分之一秒，
+        //   不是上面估的 0.8–1 秒）。现在两层：① 交还额度停回调 40 ms 起就按采样率继续放（CreditStallMilliseconds，不动设备、没有可听代价），
+        //   在途 4096–5120 帧时把游戏看到的空档补到停回调后约 110–130 ms；② 150 ms 仍不回调进无设备播放，判停回调每 25 ms 一拍（WatchTickMs），
+        //   最晚停回调后 175 ms 交还接上。游戏看到的最长空档约 50–70 ms（在途很少的游戏约 135 ms）
+        private const int VirtualAfterMs = 150;
+        // 看门狗一拍：判「设备停回调」与系统通知每拍都看；其余（时间轴自愈、交设备卡死、解冻重启、无设备时试回设备、补开播）照旧每 WatchFullMs 一次。
+        //   看门狗自己晚醒超过 4 拍（本进程整体停顿：GC、挂起，回调线程同样没跑）：这一拍不按「设备没回调」下结论，停播起算点刷新到现在
+        private const int WatchTickMs = 25;
+        private const int WatchFullMs = 250;
         private const int VirtualProbeMs = 500;
         private const int HealBackoffMs = 2000;
         // #1921：队列时钟越过交付量多少帧算真跑前（10 ms @48k；正常播放时时钟不会越过交付量，留一点读数时差）
@@ -327,11 +339,21 @@ namespace Ryujinx.Audio.Backends.Apple
         {
             S2AAudioNotes.Install();
 
+            long prev = Stopwatch.GetTimestamp(), lastFull = prev;
+
             while (true)
             {
-                Thread.Sleep(250);
+                Thread.Sleep(WatchTickMs);
 
                 long now = Stopwatch.GetTimestamp();
+                bool paused = now - prev > 4L * WatchTickMs * Stopwatch.Frequency / 1000;   // 见 WatchTickMs
+                bool full = now - lastFull >= (long)WatchFullMs * Stopwatch.Frequency / 1000;
+                prev = now;
+                if (full)
+                {
+                    lastFull = now;
+                }
+
                 int notes = S2AAudioNotes.TakePending();
 
                 // Removing a session during Dispose waits for a watchdog pass that already
@@ -347,7 +369,15 @@ namespace Ryujinx.Audio.Backends.Apple
                     }
 
                     s.S2ATestHooks(now);
-                    s.S2APrimeFallback();
+                    if (full)
+                    {
+                        s.S2APrimeFallback();
+                    }
+
+                    if (paused && !Volatile.Read(ref s._virtual))
+                    {
+                        Volatile.Write(ref s._lastCallbackTicks, now);   // 见 WatchTickMs：停顿期间设备不回调不算设备停了
+                    }
 
                     // 主路径：系统通知。中断结束 → 重新激活 + 重启；媒体服务重置 → 重建队列
                     if ((notes & (S2AAudioNotes.Ended | S2AAudioNotes.Reset)) != 0)
@@ -360,11 +390,18 @@ namespace Ryujinx.Audio.Backends.Apple
                     }
                     else if (Volatile.Read(ref s._virtual))
                     {
-                        s.S2AVirtualProbe(now);
+                        if (full)
+                        {
+                            s.S2AVirtualProbe(now);
+                        }
+                    }
+                    else if (full)
+                    {
+                        s.S2ACheckStall(now);
                     }
                     else
                     {
-                        s.S2ACheckStall(now);
+                        s.S2AFastStall(now);
                     }
                 }
             }
@@ -574,6 +611,28 @@ namespace Ryujinx.Audio.Backends.Apple
                 _suspectWindowTicks = now;
             }
 
+            S2AStallToVirtual(now);
+        }
+
+        // 两拍之间（见 WatchTickMs）只查设备停回调。没在播、冻结中、或有一次解冻整拍还没处理（iOS / tvOS 停播起算点要先刷新，Mac 要先重启输出队列）时不查
+        private void S2AFastStall(long now)
+        {
+            if (!_started || !_queueRunning || Ryujinx.Audio.Integration.S2AGuestFreeze.Frozen != 0)
+            {
+                return;
+            }
+
+            long seq = Interlocked.Read(ref Ryujinx.Audio.Integration.S2AGuestFreeze.Seq);
+            if (seq != (OperatingSystem.IsMacOS() ? _thawSeq : _graceSeq))   // 平台例外：苹果后端内部，Mac 解冻走 #1384 的重启、iOS / tvOS 走解冻宽限
+            {
+                return;
+            }
+
+            S2AStallToVirtual(now);
+        }
+
+        private void S2AStallToVirtual(long now)
+        {
             long stall = now - Volatile.Read(ref _lastCallbackTicks);
 
             if (stall < (long)VirtualAfterMs * Stopwatch.Frequency / 1000 || _pump.InFlightBytes == 0)
@@ -797,7 +856,8 @@ namespace Ryujinx.Audio.Backends.Apple
                 _samples = _pump.Samples;
                 _credit = new PlaybackCredit(_bytesPerFrame, (long)_bytesPerFrame * RequestedSampleRate,
                                              (long)_bytesPerFrame * RequestedSampleRate * CreditMaxLeadMilliseconds / 1000,
-                                             Stopwatch.Frequency * CreditBurstGapMicroseconds / 1_000_000);
+                                             Stopwatch.Frequency * CreditBurstGapMicroseconds / 1_000_000,
+                                             Stopwatch.Frequency * CreditStallMilliseconds / 1000);
                 _timeline = new QueueTimelineWatch((long)_bytesPerFrame * RequestedSampleRate);
             }
         }
