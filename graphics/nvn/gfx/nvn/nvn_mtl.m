@@ -1819,19 +1819,52 @@ static uint16_t g_sbw_list[SBW_N];   // the slots this submission took, in order
 // Storage writes too large for the page set (over SBW_PAGES pages) are kept as ranges (#41): they used to mark the submission over, which refused every partly covered uniform shadow
 //   after them and, through gw_commit, every shadow of the next submission while this one ran (g_gw_all). A Switch 2 title (0400380020056000) binds a 53 MB writable storage buffer
 //   to a compute dispatch every frame: from then on each of its 180–285 occlusion-query quads a frame, 7 inline updates of one uniform block before each, ended its render pass and
-//   loaded a whole 6400x6400 (outdoors) or 880x880 color + depth-stencil map, ~50 GB of attachment loads and ~250 ms a frame. Over only once the list is full
+//   loaded a whole 6400x6400 (outdoors) or 880x880 color + depth-stencil map, ~50 GB of attachment loads and ~250 ms a frame. A full list joins ranges (sbw_wide_add)
 enum { SBW_WIDE = 128 };
-static struct { uint64_t lo, hi; } g_sbw_wide[SBW_WIDE]; static int g_nsbw_wide;   // this submission's (pend_reset clears them)
+typedef struct { uint64_t lo, hi; } sbw_rg;
+static sbw_rg g_sbw_wide[SBW_WIDE]; static int g_nsbw_wide;   // this submission's (pend_reset clears them)
+// The wide list stays sorted by start and never fails: a range joins any it overlaps (ranges that only touch stay apart); with all SBW_WIDE taken, the two neighbours with the smallest gap
+//   between them (the new range counted among them) become one range. A full list used to mark the submission over (g_sbw_over: every later indexed geometry draw waited
+//   for the GPU, and through gw_commit every read of the next submission while this one ran); joining keeps the doubt to the bytes between two real writes
+static uint64_t g_sbw_joins;   // ranges joined across a gap because the list was full (log line: sbw_note)
+// On the list w with *pn ranges (room for cap): the single body behind sbw_wide_add, on an array of the caller's so the unit test can put a guard after it (t_nvn_ubd_index ⑮)
+static void wide_add(sbw_rg *w, int *pn, int cap, uint64_t lo, uint64_t hi) {
+    int n = *pn, i = 0, at;
+    for (int r = n; i < r; ) { int m = (i + r) / 2; if (w[m].lo <= lo) i = m + 1; else r = m; }   // the new range goes before i (the first range starting after lo)
+    if (!(i > 0 && w[i - 1].hi > lo) && !(i < n && w[i].lo < hi) && n == cap) {   // no room and nothing to join: close the smallest gap
+        uint64_t best = UINT64_MAX; int k = -1;   // the smallest gap between two old ranges: k and k + 1
+        for (int j = 0; j + 1 < n; j++) if (j + 1 != i && w[j + 1].lo - w[j].hi < best) { best = w[j + 1].lo - w[j].hi; k = j; }
+        uint64_t gl = i > 0 ? lo - w[i - 1].hi : UINT64_MAX, gr = i < n ? w[i].lo - hi : UINT64_MAX;
+        g_sbw_joins++;
+        if (MIN(gl, gr) <= best) {   // the new range reaches its nearer neighbour
+            if (gl <= gr) { w[i - 1].hi = MAX(w[i - 1].hi, hi); at = i - 1; goto swallow; }
+            else { w[i].lo = lo; if (hi > w[i].hi) w[i].hi = hi; return; }   // the right neighbour starts at lo now (it stays clear of i − 1: gl > gr ≥ 0)
+        } else { w[k].hi = w[k + 1].hi; memmove(w + k + 1, w + k + 2, sizeof *w * (size_t)(n - k - 2)); n--; if (i > k + 1) i--; }
+    }
+    if (i > 0 && w[i - 1].hi > lo) { at = i - 1; if (hi > w[at].hi) w[at].hi = hi; }
+    // Overlapping only the right neighbour: it takes the range in place. Inserting would shift a full list one past its end before the swallow below shrinks it back
+    //   (review of #2392: a 16-byte write past g_sbw_wide)
+    else if (i < n && w[i].lo < hi) { w[i].lo = lo; if (hi > w[i].hi) w[i].hi = hi; at = i; }
+    else { memmove(w + i + 1, w + i, sizeof *w * (size_t)(n - i)); w[i].lo = lo; w[i].hi = hi; n++; at = i; }
+swallow:
+    while (at + 1 < n && w[at + 1].lo < w[at].hi) {   // swallow the ranges it now reaches
+        if (w[at + 1].hi > w[at].hi) w[at].hi = w[at + 1].hi;
+        memmove(w + at + 1, w + at + 2, sizeof *w * (size_t)(n - at - 2)); n--; }
+    *pn = n;
+}
+static void sbw_wide_add(uint64_t lo, uint64_t hi) { wide_add(g_sbw_wide, &g_nsbw_wide, SBW_WIDE, lo, hi); }
+// DM_NVN_SBW_CAP=<pages>: a smaller page set than SBW_N (tests and frame replays reach the full set without a heavy scene); unset = SBW_N
+static int sbw_cap(void) { static int v; if (!v) { const char *e = getenv("DM_NVN_SBW_CAP"); int c = e ? atoi(e) : 0; v = c > 0 && c < SBW_N ? c : SBW_N; if (v != SBW_N) MLOG("DM_NVN_SBW_CAP: storage-write page set capped at %d pages", v); } return v; }
 static int sbw_slot(uint64_t pg, int add) {   // open addressing; −1 = not there (or no room to add)
     unsigned h = (unsigned)((pg * 0x9E3779B97F4A7C15ull) >> 50) & (SBW_N - 1);
     for (int i = 0; i < 64; i++, h = (h + 1) & (SBW_N - 1)) {
-        if (g_sbwp[h].gen != g_pend_gen) { if (!add || g_nsbw >= SBW_N) return -1; g_sbwp[h].page = pg; g_sbwp[h].gen = g_pend_gen; g_sbwp[h].src = 0; g_sbw_list[g_nsbw++] = (uint16_t)h; return (int)h; }
+        if (g_sbwp[h].gen != g_pend_gen) { if (!add || g_nsbw >= sbw_cap()) return -1; g_sbwp[h].page = pg; g_sbwp[h].gen = g_pend_gen; g_sbwp[h].src = 0; g_sbw_list[g_nsbw++] = (uint16_t)h; return (int)h; }
         if (g_sbwp[h].page == pg) return (int)h; }
     return -1;
 }
 enum { SBW_GPU = 1, SBW_REPORT = 2 };
 static uint32_t g_sbw_gen;   // bumped by every write noted that this submission's shadows must respect (a cached shadow made before it is checked again)
-static uint64_t g_sbw_pages;   // pages walked by sbw_note (submit cost line, hle_nvn.c)
+static uint64_t g_sbw_pages, g_sbw_wide_fb;   // pages walked by sbw_note (submit cost line, hle_nvn.c); writes the full page set sent to the wide list (log line)
 // Ranges already noted whole in this submission (same start, size and source): noting one again changes no page and no shadow verdict, so it returns at once
 //   and does not bump g_sbw_gen (10-31 Monster Hunter Rise: the same multi-MB writable storage buffer bound draw after draw walked ~280k pages a frame on the submit thread)
 enum { SBW_MEMO = 64 };
@@ -1847,17 +1880,23 @@ static void sbw_note(uint64_t lo, uint64_t n, int src) {
     if (n > (uint64_t)SBW_PAGES << 12 && src == SBW_GPU) {   // a range of its own (see g_sbw_wide)
         int covered = 0;
         for (int i = 0; i < g_nsbw_wide; i++) if (g_sbw_wide[i].lo <= lo && lo + n <= g_sbw_wide[i].hi) { covered = 1; break; }
-        if (!covered) {
-            if (g_nsbw_wide < SBW_WIDE) { g_sbw_gen++; g_sbw_wide[g_nsbw_wide].lo = lo; g_sbw_wide[g_nsbw_wide++].hi = lo + n; }
-            else { g_sbw_gen++; g_sbw_over = 1; return; }
-        }
+        if (!covered) { g_sbw_gen++; sbw_wide_add(lo, lo + n); }
         uint8_t had = g_sbw_memo[m].gen == g_pend_gen && g_sbw_memo[m].lo == lo && g_sbw_memo[m].n == n ? g_sbw_memo[m].src : 0;
         g_sbw_memo[m].lo = lo; g_sbw_memo[m].n = n; g_sbw_memo[m].gen = g_pend_gen; g_sbw_memo[m].src = (uint8_t)(had | src);
         return; }
     if (src == SBW_GPU) g_sbw_gen++;
     if (!n || n > (uint64_t)SBW_PAGES << 12) { if (src == SBW_GPU) g_sbw_over = 1; return; }   // a report too large to keep cannot happen (16 bytes)
     g_sbw_pages += ((lo + n - 1) >> 12) - (lo >> 12) + 1;
-    for (uint64_t pg = lo >> 12; pg <= (lo + n - 1) >> 12; pg++) { int k = sbw_slot(pg, 1); if (k < 0) { g_sbw_over = 1; return; } g_sbwp[k].src |= (uint8_t)src; }
+    for (uint64_t pg = lo >> 12; pg <= (lo + n - 1) >> 12; pg++) { int k = sbw_slot(pg, 1);
+        // The page set is full (a platform action game binds a fresh ~15 KB writable storage buffer to most of its 7,000–8,400 draws: ~30k pages a submission against
+        //   16,384 slots): the rest of this write goes to the wide list as a range (gw_commit and sbw_hits read it too) instead of marking the submission over, which made
+        //   every geometry draw after it wait for the GPU (~2,000 waits a frame, 300–700 ms frames in bursts). A report (16 bytes, the host writes it after completion) still goes over
+        if (k < 0) { if (src != SBW_GPU) { g_sbw_over = 1; return; }
+            sbw_wide_add(pg << 12, lo + n);
+            if (!(++g_sbw_wide_fb & (g_sbw_wide_fb - 1))) MLOG("storage writes: the page set (%d pages) was full, writes went to the range list instead (%llu so far, %llu ranges joined across a gap; %d ranges this submission)",
+                sbw_cap(), (unsigned long long)g_sbw_wide_fb, (unsigned long long)g_sbw_joins, g_nsbw_wide);
+            break; }
+        g_sbwp[k].src |= (uint8_t)src; }
     uint8_t had = g_sbw_memo[m].gen == g_pend_gen && g_sbw_memo[m].lo == lo && g_sbw_memo[m].n == n ? g_sbw_memo[m].src : 0;
     g_sbw_memo[m].lo = lo; g_sbw_memo[m].n = n; g_sbw_memo[m].gen = g_pend_gen; g_sbw_memo[m].src = (uint8_t)(had | src);   // only after every page went in
 }
@@ -2641,7 +2680,8 @@ static void gw_put(uint64_t lo, uint64_t hi, uint64_t fence, uint64_t done) {
     if (p1 - p0 >= GW_PAGES) { int f = -1;
         for (int i = 0; i < GW_WIDE; i++) { if (g_gw_wide[i].lo == lo && g_gw_wide[i].hi == hi) { f = i; break; } if (f < 0 && g_gw_wide[i].fence <= done) f = i; }
         if (f >= 0) { g_gw_wide[f].lo = lo; g_gw_wide[f].hi = hi; if (fence > g_gw_wide[f].fence) g_gw_wide[f].fence = fence; }
-        else if (fence > g_gw_all) g_gw_all = fence;
+        else { if (fence > g_gw_all) g_gw_all = fence;
+            static uint64_t full; if (!(++full & (full - 1))) MLOG("running writes: all %d wide slots held unfinished writes, a %llu-page write made every read wait for fence %llu (%llu so far)", GW_WIDE, (unsigned long long)(p1 - p0 + 1), (unsigned long long)fence, (unsigned long long)full); }
         return; }
     for (uint64_t pg = p0; pg <= p1; pg++) { unsigned s = gw_slot(pg);
         g_gw[s].page = g_gw[s].page == pg || g_gw[s].fence <= done ? pg : ~0ull;
@@ -2752,7 +2792,8 @@ static int ifw_hits(uint64_t lo, uint64_t hi) {   // any running submission's in
 }
 static void gw_commit(uint64_t fence) {
     uint64_t done = g_done;
-    if ((g_pend_over || g_sbw_over) && fence > g_gw_all) g_gw_all = fence;
+    if ((g_pend_over || g_sbw_over) && fence > g_gw_all) { g_gw_all = fence;
+        static uint64_t over; if (!(++over & (over - 1))) MLOG("running writes: submission %llu could not list its writes (%s), every read waits for it (%llu so far)", (unsigned long long)fence, g_sbw_over ? "storage writes over" : "pending writes over", (unsigned long long)over); }
     for (int e = 0; e < g_npend; e++) {
         if (g_pend_kind[e] == 1 && g_pend_upd[e] && ifw_on()) { const upd_ent *u = &g_upd[g_pend_upd[e] - 1];
             if (ifw_put(g_pend_lo[e], g_pend_hi[e], (const uint8_t *)u->buf.contents + u->off + (g_pend_lo[e] - u->lo), fence, done)) continue; }
