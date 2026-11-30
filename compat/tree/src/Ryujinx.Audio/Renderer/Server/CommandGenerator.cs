@@ -907,8 +907,13 @@ namespace Ryujinx.Audio.Renderer.Server
                 // BaseEffect is a class, we don't need to pass it by ref
                 BaseEffect effect = _effectContext.GetEffect(effectOrder);
 
-                Debug.Assert(effect.Type != EffectType.Invalid);
-                Debug.Assert(effect.MixId == mix.MixId);
+                // S2Arm (D-82F6 / D-NN9N / q2U): 处理顺序表只在本混音更新时重建（MixInfo.Update），同一帧里游戏把某个效果槽换型 / 撤掉（回到 Invalid、
+                //   或挂到别的混音）而本混音没更新时，表里还留着那个槽号：上游这里只有 Debug 断言，发行版走到下面 switch 的 default 抛 NotImplementedException，
+                //   服务层接不住 → abort（多款游戏起局 / 局内都有）。这样的槽不属于本混音，不出指令（同它被撤掉的语义），跳过
+                if (effect.Type == EffectType.Invalid || effect.MixId != mix.MixId)
+                {
+                    continue;
+                }
 
                 if (!effect.ShouldSkip())
                 {
