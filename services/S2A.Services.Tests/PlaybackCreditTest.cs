@@ -25,7 +25,7 @@ namespace S2A.Services.Tests
 
         private static (long ShortFrames, long LeadFrames, int Held, int Over, int MaxPerMs) Sim(long maxLeadBytes)
         {
-            var c = new PlaybackCredit(Bpf, (long)Bpf * Rate, maxLeadBytes, Tk(2000));
+            var c = new PlaybackCredit(Bpf, (long)Bpf * Rate, maxLeadBytes, Tk(2000), Tk(40000));   // 停回调阈值 40 ms：设备每 21.3 ms 一拉，从不触发（见 PlaybackCreditStallTest）
             var dev = new Queue<int>();   // 设备里每块剩余字节
             var releases = new List<long>();   // 第 20 个周期起每块放回的时刻（µs）
             long submitted = 0, credited = 0, appended = 0, shortBytes = 0, released = 0;

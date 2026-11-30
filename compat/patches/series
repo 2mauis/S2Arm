@@ -709,3 +709,4 @@
 20261129-1006-lib-vs-outputs-complete.patch
 20261129-2016-audio-effect-stale-order-skip.patch
 20261129-2339-apple-audio-platform-exempt-restored.patch
+20261130-0047-audio-handback-never-stalls.patch
