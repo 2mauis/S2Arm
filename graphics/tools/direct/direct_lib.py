@@ -200,7 +200,7 @@ def which(name):
 GAP_RED = re.compile(r'^\[RED\] ([0-9a-f]{16}: (vertex shader of shader type 0 without a VertexB part|compute code area)|vertex shader without a main0 main function)')
 
 
-XLATE_SUM = re.compile(r'^\s+\[([a-zA-Z][a-zA-Z ]*)\]\s+(\d+)\s{2}(.*)$')
+XLATE_SUM = re.compile(r'^\s+\[([a-zA-Z][a-zA-Z ]*)\]\s+(\d+)\s{2}(.*?)\s*$')   # 行尾空白不进原因（Windows 出包机上 C# 输出带 \r）
 
 
 def all_untranslatable(log):
