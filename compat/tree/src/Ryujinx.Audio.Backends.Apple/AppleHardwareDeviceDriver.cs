@@ -336,7 +336,7 @@ namespace Ryujinx.Audio.Backends.Apple
                     return new AppleHardwareDeviceSessionInput(this, memoryManager, sampleFormat, sampleRate, channelCount);   // 平台例外：Apple 后端平台实现（收音会话，#2151）
                 }
 
-                AppleHardwareDeviceSession session = new(this, memoryManager, sampleFormat, sampleRate, channelCount);
+                AppleHardwareDeviceSession session = new(this, memoryManager, sampleFormat, sampleRate, channelCount);   // 平台例外：苹果音频后端（只在苹果编），撤回 #2157 恢复的 0.6.10 原行
 
                 _sessions.TryAdd(session, 0);
 
@@ -405,7 +405,7 @@ namespace Ryujinx.Audio.Backends.Apple
                 {
                     if (_disposed) return;
                     bool paceAlive = false;
-                    foreach (AppleHardwareDeviceSession session in _sessions.Keys)
+                    foreach (AppleHardwareDeviceSession session in _sessions.Keys)   // 平台例外：苹果音频后端（只在苹果编），撤回 #2157 恢复的 0.6.10 原行
                     {
                         session.Dispose();
                         paceAlive |= session.S2APaceThreadAlive;
