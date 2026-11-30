@@ -33,6 +33,7 @@
 #include "nvn/nvn_vk_program_result.h"
 #include "nvn/nvn_vk_compute_request.h"
 #include "nvn/nvn_vk_warm_options.h"
+#include "nvn/nvn_vk_pipe_warm.h"   // 管线建累计（rp_shader_tally_window）
 #include "nvn/nvn_vk_cold_asset.h"
 #include "nvn/nvn_vk_cold_guard.h"
 #include "nvn/nvn_vk_prog_warm.h"   // 跨会话程序清单（note / stats；build 与 quiesce 在本文件实现）
@@ -1928,6 +1929,24 @@ static void prog_tally_log(void) {
     nvn_plat_log(NVN_PLAT_LOG_INFO, "shader", b);
     if (lp_ssbo_text(b, sizeof b)) nvn_plat_log(NVN_PLAT_LOG_INFO, "shader", b);
     if (lp_gate_probe_text(b, sizeof b)) nvn_plat_log(NVN_PLAT_LOG_INFO, "shader", b);
+}
+// 分时窗口（rp_present.c 每 5 秒）顺带打一次「程序累计」：原来只在发布第 1 / 每 50 份新程序时打，程序全由预热带建好的局一行都没有、读不出现编数。
+//   四项合计与上一窗口相同就不打（不刷屏）
+void rp_shader_tally_window(void);
+void rp_shader_tally_window(void) {
+    static uint64_t last = UINT64_MAX;
+    const uint64_t n = atomic_load(&g_n_libpack) + atomic_load(&g_n_offline) + atomic_load(&g_n_cache) + atomic_load(&g_n_compiled) + atomic_load(&g_n_alias_fg) + atomic_load(&g_n_failed);
+    struct nvk_pipe_creation_stats ps[NVK_PIPE_CREATION_BUCKETS]; (void)nvn_vk_pipe_creation_stats(ps);
+    uint64_t pn = 0; for (unsigned i = 0; i < NVK_PIPE_CREATION_BUCKETS; i++) pn += ps[i].created;
+    static uint64_t last_p = UINT64_MAX;
+    if (n != last) { last = n; char b[640]; prog_tally_text(b, sizeof b); nvn_plat_log(NVN_PLAT_LOG_INFO, "shader", b); }
+    if (pn != last_p) {   // 管线建（累计，只数真调 vkCreate 的）：预热带 / 绘制时首遇，图形与计算分开，次数与墙钟毫秒
+        last_p = pn; char b[320];
+        snprintf(b, sizeof b, "管线建累计：图形 预热 %llu 条 %.1f 毫秒、绘制时首遇 %llu 条 %.1f 毫秒；计算 预热 %llu 条 %.1f 毫秒、绘制时首遇 %llu 条 %.1f 毫秒",
+                 (unsigned long long)ps[NVK_PIPE_GFX_WARM].created, ps[NVK_PIPE_GFX_WARM].wall_ns / 1e6, (unsigned long long)ps[NVK_PIPE_GFX_DRAW].created, ps[NVK_PIPE_GFX_DRAW].wall_ns / 1e6,
+                 (unsigned long long)ps[NVK_PIPE_COMPUTE_WARM].created, ps[NVK_PIPE_COMPUTE_WARM].wall_ns / 1e6, (unsigned long long)ps[NVK_PIPE_COMPUTE_DRAW].created, ps[NVK_PIPE_COMPUTE_DRAW].wall_ns / 1e6);
+        nvn_plat_log(NVN_PLAT_LOG_INFO, "shader", b);
+    }
 }
 // 测试读数：当下的「程序累计」行（不受每 50 个打一次的节拍限制）；结果合并读头的三个计数（读头 / 没有缓存文件 / 缓存文件坏）
 void nvk_shader_test_tally_line(char *out, size_t n) { if (out && n) prog_tally_text(out, n); }

@@ -24,6 +24,8 @@ void nvn_gpu_seg_cost_take(uint64_t out[8]) __attribute__((weak));   // 后端�
 #pragma weak rp_shader_live_compile_take
 // 弱链接[replay]：s2a_direct_diag_frame
 __attribute__((weak)) void s2a_direct_diag_frame(void);
+// 弱链接[replay]：rp_shader_tally_window
+__attribute__((weak)) void rp_shader_tally_window(void);
 // 弱链接[replay]：nvn_gpu_stats
 
 enum { PT_RING = 256 };
@@ -87,7 +89,8 @@ static void frame_gap_note(void) {
     if (hl) {
         uint64_t fr[RP_FR_N]; rp_fr_perf_take(fr);   // 本帧分项：与回放账同一个帧边界，每帧只取一次
         fr[RP_FR_PLC] = plc_save_ns_frame();          // 管线缓存写盘：后端统计项的帧差分
-        if (d > 80000000ull) {
+        static int hms = -1; if (hms < 0) { hms = nvn_plat_flag("nvk_hitch_ms", 80); if (hms < 1) hms = 80; }   // 长帧日志的门槛（毫秒，缺省 80）：查 25–30 毫秒级的顿卡时调低
+        if (d > (uint64_t)hms * 1000000ull) {
             char lb[512];
             rp_hitch_line(lb, sizeof lb, d, ex, dr, sb, fr);
             nvn_plat_log(NVN_PLAT_LOG_INFO, "present", lb);
@@ -343,6 +346,7 @@ static uint64_t present_impl(const tex_t *t, double period_s, const int crop[4])
                         (double)sc[0] / f, (double)sc[1] / 1e6 / f, (double)sc[3] / f, (double)sc[2] / 1e6 / f, (double)sc[4] / f, (double)sc[5] / 1e6 / f, (double)sc[6] / f, (double)sc[7] / f);
                     nvn_plat_log(NVN_PLAT_LOG_INFO, "present", sb);
                 }
+                if (rp_shader_tally_window) rp_shader_tally_window();   // 「程序累计」随分时窗口打（有变化才打）：全靠预热建好的局里也读得到
                 {   // 上屏线程 CPU（见 rp_present_tc_note）：每样本 = 相邻两次上屏
                     uint64_t tc[4]; rp_present_tc_take(tc); const double tn = tc[2] ? (double)tc[2] : 1.0;
                     snprintf(b, sizeof b, "分时（上屏线程 CPU，每帧）：两次上屏之间墙钟 %.1f 毫秒、本线程 CPU %.1f 毫秒（占 %.0f%%）；同线程样本 %llu、跨线程样本 %llu（不计）",
