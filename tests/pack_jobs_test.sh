@@ -36,8 +36,8 @@ bad=0; for t in "${sel[@]}"; do
   if [ "$rc" = 0 ]; then echo "通 ${n}：$(grep -E '^Ran ' <<< "$o")"
   else echo "不通 ${n}（rc=${rc}）"; tail -15 <<< "$o" | sed 's/^/    | /'
     # 失败用例的完整报错进门禁日志（tools/gate.sh 收「  ┊」行最多 400 行，不受末尾 12 行截断；同 XCTest 点名 13d9383df）：
-    #   每个「ERROR: / FAIL: 用例名」起到 unittest 的分隔线为止（含调用栈），每份最多 80 行。11-09 test_saves 负载下红，日志只剩「FAILED (errors=1)」定不了因
-    awk '/^(ERROR|FAIL): /{on=1} on && /^-{20,}$/ && seen{on=0} on{print; seen=1} /^(ERROR|FAIL): /{seen=0}' <<< "$o" | head -80 | sed "s/^/  ┊ ${n} /"
+    #   每个「ERROR: / FAIL: 用例名」连同调用栈（tests/lib/unittest_stack.awk，单测 tests/pack_jobs_stack_test.sh），每份最多 80 行。11-09 test_saves 负载下红，日志只剩「FAILED (errors=1)」定不了因
+    awk -f tests/lib/unittest_stack.awk <<< "$o" | head -80 | sed "s/^/  ┊ ${n} /"
     bad=1; fi
 done
 new=$(LC_ALL=C comm -13 <(echo "$u0") <(untracked))
