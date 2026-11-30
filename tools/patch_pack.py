@@ -10,7 +10,9 @@
 输出（同输入同输出：gzip 不带时间、行按固定顺序，内容没变的包字节不变，发布脚本只传变了的）：
   g/<程序号>.json.gz   这款的全部条目（路径或包内路径写了程序号的）
   b/<构建号前16位>.json.gz   没写程序号、只能按主程序构建号认的条目（pchtxt 的 @nsobid / ips 文件名 / 金手指文件名）
-  index.json            {schema, generated, upstreams: {库: 提交号}, bundles: {"g/<程序号>" | "b/<构建号>": {sha256, size, items}}}
+  g/<程序号>.pso.tsv.gz  这款全部管线种子原文按包里先后拼接（各份「# source:」首行保留），单个 gzip 流；手机 / 电脑逐行流式读（11-29）
+  index.json            {schema, generated, upstreams: {库: 提交号}, bundles: {"g/<程序号>" | "b/<构建号>": {sha256, size, items},
+                          "g/<程序号>.pso": {sha256, size, items, file: "g/<程序号>.pso.tsv.gz"}}}（带 file 的项按 file 取，其余 <键>.json.gz）
   snapshot.tar          以上全部（随启动器安装的本地补丁库，stage_snapshot 放进启动器资源 CommunityPatches/patches-v2.tar）
 包：{schema: 2, key, items: [条目]}；条目：
   id（内容 sha256 前 16 位，同 pack/cpatch.py 编号口径）、kind（pchtxt | ips | fpsl | cheat | pso）、cat（fps | widescreen | gfx | cheat | pso）、
@@ -54,12 +56,31 @@ def item(row, data):
                 **({'adjusted': row['adjusted']} if row.get('adjusted') else {}))   # 发布前改过渲染分辨率（patch_index.res_fix）：原尺寸 / 新尺寸 / 上游原文 sha256，追溯用；客户端不读
 
 
-def gz(obj):
-    raw = json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()
+def gz_bytes(raw):
     buf = io.BytesIO()
     with gzip.GzipFile(fileobj=buf, mode='wb', mtime=0, compresslevel=9) as f:
         f.write(raw)
     return buf.getvalue()
+
+
+def gz(obj):
+    return gz_bytes(json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode())
+
+
+def bundle_file(k, v):
+    """在册包的文件名（相对输出目录 / 下载站 patches/v2/）：带 file 的按它（g/<号>.pso → g/<号>.pso.tsv.gz），其余 <键>.json.gz"""
+    return v.get('file') or k + '.json.gz'
+
+
+def pso_text(items):
+    """这款全部 pso 条目的原文按包里的先后直接拼接（11-29：手机逐行流式入表，不再整份解 JSON——0400486024DEC000 一款解开 119 MB、
+    峰值 432 MB）。每份原文前面保留它自己的「# source: …」首行（致谢与追溯；我方种子本来没有就不加）；不以换行结尾的补一个，免得两份粘成一行"""
+    out = bytearray()
+    for i in items:
+        if i['kind'] == 'pso':
+            d = base64.b64decode(i['data'])
+            out += d if not d or d.endswith(b'\n') else d + b'\n'
+    return bytes(out)
 
 
 def seed_source(data):
@@ -114,9 +135,20 @@ def build(mirror, out, seeds=None):
                 f.write(blob)
             os.replace(p + '.tmp', p)
         bundles[k] = dict(sha256=hashlib.sha256(blob).hexdigest(), size=len(blob), items=len(items))
+        # 管线种子单独一份 g/<号>.pso.tsv.gz（单个 gzip 流，内容 = pso_text）：index 登记成 "g/<号>.pso"，带 file；新客户端从这份逐行取，
+        #   不再读 JSON 里的 pso 条目。JSON 里的 pso 条目先照留（老客户端还在读），新客户端普及后再删
+        txt = pso_text(items) if k.startswith('g/') else b''
+        if txt:
+            pk = k + '.pso'; pv = dict(file=pk + '.tsv.gz', items=sum(i['kind'] == 'pso' for i in items)); pblob = gz_bytes(txt)
+            pp = os.path.join(out, pv['file'])
+            if not (os.path.isfile(pp) and open(pp, 'rb').read() == pblob):
+                with open(pp + '.tmp', 'wb') as f:
+                    f.write(pblob)
+                os.replace(pp + '.tmp', pp)
+            bundles[pk] = dict(pv, sha256=hashlib.sha256(pblob).hexdigest(), size=len(pblob))
     for sub in ('g', 'b'):   # 上游删掉的款：本地也删（发布脚本按 index.json 只认在册的）
         for f in os.listdir(os.path.join(out, sub)):
-            if f.endswith('.json.gz') and f'{sub}/{f[:-8]}' not in bundles:
+            if (f.endswith('.json.gz') and f'{sub}/{f[:-8]}' not in bundles) or (f.endswith('.pso.tsv.gz') and f'{sub}/{f[:-7]}' not in bundles):
                 os.remove(os.path.join(out, sub, f))
     index = dict(schema=2, generated=int(time.time()), upstreams=dict(sorted(upstreams.items())), bundles=bundles)
     try:   # 内容没变（包与上游提交都一样）沿用上次的生成时间：清单与快照字节不变，发布脚本不重传
@@ -140,7 +172,7 @@ def snapshot(out):
     """<输出目录>/snapshot.tar：在册的全部包 + index.json，成员按名字排序、时间 / 属主清零，同输入同字节（发布脚本据此判要不要重传）"""
     import tarfile
     index = json.load(open(os.path.join(out, 'index.json'), encoding='utf-8'))
-    names = ['index.json'] + [k + '.json.gz' for k in sorted(index['bundles'])]
+    names = ['index.json'] + [bundle_file(k, v) for k, v in sorted(index['bundles'].items())]
     tmp = os.path.join(out, SNAPSHOT + '.tmp')
     with tarfile.open(tmp, 'w', format=tarfile.USTAR_FORMAT) as t:
         for n in names:
@@ -158,7 +190,7 @@ def check_snapshot(path):
         with tarfile.open(path) as t:
             index = json.load(t.extractfile('index.json'))
             for k, v in index.get('bundles', {}).items():
-                if hashlib.sha256(t.extractfile(k + '.json.gz').read()).hexdigest() != v['sha256']:
+                if hashlib.sha256(t.extractfile(bundle_file(k, v)).read()).hexdigest() != v['sha256']:
                     return None, f'{k} 与清单不符'
         return index, None
     except (OSError, KeyError, ValueError, tarfile.TarError) as e:
@@ -175,7 +207,7 @@ def to_v3(v2_path, dest):
     import gzip, lzma, tarfile
     with tarfile.open(v2_path) as t:
         index = json.load(t.extractfile('index.json'))
-        raw = {k: gzip.decompress(t.extractfile(k + '.json.gz').read()) for k in sorted(index['bundles'])}
+        raw = {k: gzip.decompress(t.extractfile(bundle_file(k, index['bundles'][k])).read()) for k in sorted(index['bundles'])}
     blocks, cur, bundles = [], bytearray(), {}
     for k, data in raw.items():
         if cur and len(cur) + len(data) > V3_BLOCK:

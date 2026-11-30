@@ -607,6 +607,7 @@
       "tests/fixtures/iml_signed/*"
     ],
     "reviewed_text_globs": [
+      "tests/lib/*.awk",
       "graphics/nvn/games/*.tsv",
       "graphics/nvn/games/*.py",
       "graphics/widen/tables/*.tsv",
@@ -617,6 +618,7 @@
       "android/codecs/tests/vectors/*.json",
       "android/codecs/tests/vectors/*.hex",
       "android/tests/fixtures/storage-stages/*.hex",
+      "android/tests/fixtures/smaps-rollup/*.txt",
       "pack/jobs/tests/fixtures/progress_*.jsonl",
       "pack/jobs/tests/fixtures/extract_hash_mismatch_1411.log",
       "compat/tree/src/Ryujinx.HLE/HOS/Applets/SoftwareKeyboard/Resources/*.svg",
