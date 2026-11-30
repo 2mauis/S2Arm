@@ -66,7 +66,10 @@ def main():
         (out/(name+'.log')).write_text(p.stdout);ok=valid_output(p.returncode,p.stdout,code,contains)
         result['commands'].append({'argv':[str(x) for x in cmd],'exit':p.returncode,'expected_exit':code,'pass':ok,'log':name+'.log'})
         (out/'results.json').write_text(json.dumps(result,indent=2)+'\n')
-        if not ok:raise RuntimeError(name)
+        if not ok:   # 失败原因打到标准输出（门禁摘要只收【红】/ FAIL 行；只抛 RuntimeError 时摘要里只剩一行截断的 ✗，11-29 定因要现场复现）
+            fails=[l for l in p.stdout.splitlines() if re.search(r'\bFAIL\b',l)][:3] or p.stdout.splitlines()[-3:]
+            print(f'【红】线程联合单测 {name}：退出码 {p.returncode}（期望 {code}）；'+' / '.join(l.strip()[:160] for l in fails),flush=True)
+            raise RuntimeError(name)
     run([args.cc,'--version'],'compiler')
     def build(root,name):
         objects=[]
