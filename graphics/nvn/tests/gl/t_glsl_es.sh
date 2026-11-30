@@ -15,6 +15,7 @@
 #           ⑱ 片元 in 块的块级 flat 加到每个成员；成员自带精度保留
 #           ⑲ 匿名块（没有实例名）：成员保持原名
 #           ⑳ 实例是数组 / 成员是数组 / uniform 块：整份不动（照旧由翻译报错）
+#           ㊲ D-YYEQ：texture3D / texture3DLod / texture3DProj / texture3DProjLod 改名
 #           ㉑–㉔ D-9EPN：结果不是 3.20、没开多重采样插值扩展时整词 sample → s2a_sample（3.10 原文 / ES 1.00 升版）；3.20 或开了扩展不动
 set -u
 H=$(cd "$(dirname "$0")" && pwd); R=$(cd "$H/../../../.." && pwd)
@@ -128,4 +129,8 @@ printf '#version 310 es\nprecision highp float;\nprecision highp int;\nin vec4 a
 ck "㉟ ES 1.00 函数体后多余分号" rewrite vert
 printf '#version 310 es\n#extension GL_OES_texture_3D : enable\n;\nvoid main() {}\n' > "$T/in"; printf '#version 310 es\n#extension GL_OES_texture_3D : enable\n\nvoid main() {}\n' > "$T/want"
 ck "㊱ 指令行后面的「;」" rewrite frag
+# ㊲ D-YYEQ（#852）：桌面 120 降 100 后的 texture3D / texture3DLod / texture3DProj / texture3DProjLod → texture / textureLod / textureProj / textureProjLod；「texture3Dx(」不动
+printf '#version 100\nprecision mediump float;\nvarying vec3 v;\nuniform sampler3D lut;\nvoid main() { gl_FragColor = texture3D(lut, v) + texture3DLod (lut, v, 0.0) + texture3DProj(lut, vec4(v, 1.0)) + texture3DProjLod(lut, vec4(v, 1.0), 0.0) + texture3Dx(v); }\n' > "$T/in"
+printf '#version 310 es\nprecision highp sampler3D;\nprecision highp float;\nprecision highp int;\nlayout(location = 0) out vec4 s2a_FragColor;\nprecision mediump float;\nin vec3 v;\nuniform sampler3D lut;\nvoid main() { s2a_FragColor = texture(lut, v) + textureLod(lut, v, 0.0) + textureProj(lut, vec4(v, 1.0)) + textureProjLod(lut, vec4(v, 1.0), 0.0) + texture3Dx(v); }\n' > "$T/want"
+ck "㊲ texture3D 一族改名" rewrite frag
 [ $bad = 0 ] && echo "✓ t_glsl_es：$n 项全过" || { echo "✗ t_glsl_es：$n 项，失败 $bad"; exit 1; }
