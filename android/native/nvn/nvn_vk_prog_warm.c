@@ -701,12 +701,16 @@ void nvk_prog_warm_note(const struct nvk_prog_rec *rec_in) {
     if (limit < 1) limit = 1;
     if (g.n >= limit) {
         // 满了淘汰最冷的一条（uses 最低；同 uses 最久没用），不拒绝新条目：热点优先。
-        uint32_t cold = 0;
-        for (uint32_t i = 1; i < g.n; i++) {
-            if (g.v[i].rec.uses < g.v[cold].rec.uses ||
-                (g.v[i].rec.uses == g.v[cold].rec.uses && g.v[i].last_use_rank < g.v[cold].last_use_rank))
-                cold = i;
-        }
+        //   计算程序保底不淘汰（每局几十条，它的管线单条要建 7–8 秒；图形程序流转快，满表时别让它们把计算项挤掉），
+        //   全表都是计算程序时（实际碰不到）照旧挑最冷的。
+        uint32_t cold = UINT32_MAX;
+        for (int pass = 0; pass < 2 && cold == UINT32_MAX; pass++)
+            for (uint32_t i = 0; i < g.n; i++) {
+                if (!pass && g.v[i].rec.stage_mask == 32u) continue;
+                if (cold == UINT32_MAX || g.v[i].rec.uses < g.v[cold].rec.uses ||
+                    (g.v[i].rec.uses == g.v[cold].rec.uses && g.v[i].last_use_rank < g.v[cold].last_use_rank))
+                    cold = i;
+            }
         ix_del_locked(cold);
         g.v[cold] = (struct slot){ .rec = *rec, .last_use_rank = rank };
         ix_add_locked(cold);

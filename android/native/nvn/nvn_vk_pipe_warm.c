@@ -552,10 +552,14 @@ static uint32_t pw_victim_locked(void) {
     uint32_t cold = UINT32_MAX, hot = UINT32_MAX;   // 没碰过的最小条目 / 碰过的最小条目
     for (uint32_t i = 0; i < g.cap; i++) {
         if (!g.used[i]) return i;
+        // 计算配方保底不淘汰：每局几十条、单条驱动建 7–8 秒；图形配方流转快（一局首遇几千条），满表时它们先被挤掉的话，
+        //   关开关的局（计算配方没人碰）或者换场景后，计算项就全没了（11-29 真机：拉下来的清单计算配方 0 条）。
+        if (g.recs[i].desc[0] == 0x80) continue;
         uint32_t *best = g.fresh[i] ? &hot : &cold;
         if (*best == UINT32_MAX || g.uses[i] < g.uses[*best] || (g.uses[i] == g.uses[*best] && g.seen[i] < g.seen[*best])) *best = i;
     }
     if (cold != UINT32_MAX) return cold;
+    if (hot == UINT32_MAX) return 0;   // 全表都是计算配方（实际碰不到）：照旧淘汰，不拒绝新配方
     memset(g.fresh, 0, g.cap);   // 全表都碰过了：新一轮，下一次起重新分「碰过 / 没碰过」
     g.st.epochs++;
     return hot;

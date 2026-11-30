@@ -396,6 +396,24 @@ static int mode_compute(void) {
     return g_fail;
 }
 
+// 满表淘汰不挤计算配方：上限 4，先记一条冷计算配方（uses 1、最早），再灌 6 条更热的图形配方。
+//   原规则挑「没碰过的里 uses 最小、最久没用」= 正是计算那条；计算保底后它必须活到落盘、下一局还在预热集里。
+static int mode_compute_keep(void) {
+    setenv("S2A_PW_MAX", "4", 1);
+    setenv("S2A_COMPUTE_WARM", "1", 1);
+    prog_setup(0x51); g_prog.is_compute = 1; g_prog.sh[1] = NULL;
+    nvn_gpu_pipe_desc d; memset(&d, 0, sizeof d); d.st[0].sh = g_prog.sh[0];
+    CHECK(nvk_pipe_warm_note_prog(&d, &g_prog, NULL), "compute note");
+    uint8_t gid[32]; ident_fill(gid, 0x52);
+    for (int i = 0; i < 6; i++) { nvn_gpu_pipe_desc gd; base_desc(&gd); gd.prim = 6 + (uint32_t)i; for (int k = 0; k < 3 + i; k++) nvk_pipe_warm_note(&gd, gid); }
+    nvk_pipe_warm_save();
+    CHECK(nvk_pipe_warm_load() == 4, "cap 4 keeps 4 recipes");
+    int compute = 0; struct nvk_pipe_rec rec;
+    while (nvk_pipe_warm_take(&rec)) if (rec.desc[0] == 0x80) compute++;
+    CHECK(compute == 1, "the cold compute recipe survives a full table of hotter graphics recipes (got %d)", compute);
+    return g_fail;
+}
+
 static int mode_compute_off(void) {
     setenv("S2A_COMPUTE_WARM", "0", 1);
     CHECK(nvk_pipe_warm_load() == 1, "compute off keeps existing manifest");
@@ -1365,7 +1383,7 @@ static int mode_aging_epoch(void) {
     return g_fail;
 }
 
-static const char *k_modes[] = {"compute", "compute_off", "fields", "dedup", "collide", "cap", "defcap", "hardcap", "frozen", "lease", "save", "load", "save_race",
+static const char *k_modes[] = {"compute", "compute_off", "compute_keep", "fields", "dedup", "collide", "cap", "defcap", "hardcap", "frozen", "lease", "save", "load", "save_race",
                                 "tag_reload", "tag_prog", "tag_twin",
                                 "aging_thrash", "aging_touch", "aging_epoch",
                                 "diag_thrash", "diag_vary", "diag_calm", "diag_evict", "diag_clear", "diag_mt"};
@@ -1426,7 +1444,7 @@ int main(int argc, char **argv) {
     if (argc >= 3 && (!strcmp(argv[1], "tag_old") || !strcmp(argv[1], "tag_new"))) return mode_tag(!strcmp(argv[1], "tag_new"), atoi(argv[2])) ? 1 : 0;
     if (argc >= 2) {
         const char *m = argv[1];
-        int (*fn)(void) = !strcmp(m, "compute") ? mode_compute : !strcmp(m, "compute_off") ? mode_compute_off : !strcmp(m, "fields") ? mode_fields : !strcmp(m, "dedup") ? mode_dedup :
+        int (*fn)(void) = !strcmp(m, "compute") ? mode_compute : !strcmp(m, "compute_off") ? mode_compute_off : !strcmp(m, "compute_keep") ? mode_compute_keep : !strcmp(m, "fields") ? mode_fields : !strcmp(m, "dedup") ? mode_dedup :
                           !strcmp(m, "collide") ? mode_collide : !strcmp(m, "cap") ? mode_cap :
                           !strcmp(m, "defcap") ? mode_defcap : !strcmp(m, "hardcap") ? mode_hardcap :
                           !strcmp(m, "frozen") ? mode_frozen : !strcmp(m, "lease") ? mode_lease :
