@@ -159,6 +159,7 @@ if [ -z "$mode" ] && [ ! -f "$repo/build/696-real-compiler/compiled/program.json
     python3 "$repo/android/tests/gs_compiler_chain_test.py"
 fi
 prep_ssbo_window_stages
+prep_adv_blend   # Linux 宿主同样要出料（11-29 只在 Darwin 分支调，门禁 Linux 宿主上 adv-blend 夹具缺料红）；在容器里 prep_adv_blend 自己跳过
 
 find_icd() {
     if [ -n "${S2A_LAVAPIPE_ICD:-}" ]; then printf '%s\n' "$S2A_LAVAPIPE_ICD"; return; fi
