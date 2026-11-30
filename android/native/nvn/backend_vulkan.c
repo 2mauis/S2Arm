@@ -62,7 +62,7 @@
 #include "spirv_compliance.h"   // #1865 统一装载闸：能力 / 扩展 / 存储类字节声明扫描
 #include "../capprobe/capprobe.h"
 #include "direct/sha256.h"
-_Static_assert(NVN_GPU_CONTRACT_VERSION == 27, "核对 Vulkan 后端与新版 NVN GPU 契约");
+_Static_assert(NVN_GPU_CONTRACT_VERSION == 28, "核对 Vulkan 后端与新版 NVN GPU 契约");
 #include "nvn_vk_pass_dep.h"
 // 通道外部依赖只挡片元阶段（pass_deps）：下一个通道的顶点 / 分块可以和上一个通道的片元重叠，不再每开一个通道排空一次
 //   （0100F2C0115B6000 洞穴每帧 130 个通道，小通道每个 0.05–0.07 ms 固定开销；放松上限 GPU 忙 31.4 → 27.8 ms）。
@@ -532,7 +532,7 @@ struct pipe_creation_counters {
 struct nvn_gpu_vk {
     struct s2a_vk_device *dev;
     struct nvn_vk_bcdec *bc;
-    int bc1_astc_on, bc_time_on;
+    int bc_time_on;
     uint32_t bc_time_bits;
     VkDevice d;
     VkPhysicalDevice phys;
@@ -1838,6 +1838,11 @@ static void gpu_time_open(void) {
     nvn_plat_log(NVN_PLAT_LOG_INFO, "gpu", line);
 }
 
+// 原生 BC 优先。没有原生 BC 时，按设备已启用的 ASTC LDR 能力准入转码。
+static int bc1_astc_supported(const VkPhysicalDeviceFeatures *features) {
+    return !features->textureCompressionBC && features->textureCompressionASTC_LDR;
+}
+
 static void fill_caps(struct nvn_gpu_vk *vk, const nvn_gpu_open_desc *d) {
     const VkPhysicalDeviceProperties *p = &vk->dev->properties;
     const VkPhysicalDeviceLimits *l = &p->limits;
@@ -1907,7 +1912,7 @@ static void fill_caps(struct nvn_gpu_vk *vk, const nvn_gpu_open_desc *d) {
     // #1199：BC 不再按 textureCompressionBC 一刀切——原生全有或缺的格式能走 compute 解码就算支持。
     if (f.textureCompressionBC || vk->dev->bc_decode_mask) c->caps |= NVN_GPU_CAP_TEX_BC;
     if (f.textureCompressionASTC_LDR) c->caps |= NVN_GPU_CAP_TEX_ASTC;
-    if (vk->bc_time_on || (vk->bc1_astc_on && !f.textureCompressionBC && f.textureCompressionASTC_LDR))
+    if (vk->bc_time_on || bc1_astc_supported(&f))
         c->caps |= NVN_GPU_CAP_BC1_SNAPSHOT;
     if (g_deswizzle.pipe) c->caps |= NVN_GPU_CAP_GPU_DESWIZZLE;
     c->caps |= NVN_GPU_CAP_BLIT_SCALED;   // vkCmdBlitImage；具体格式对行不行在 nvn_gpu_blit 里逐次按格式特性判
@@ -2886,6 +2891,9 @@ uint32_t nvn_gpu_format_caps(uint32_t nvn_format) {
     // 通道映射补分量位置的退回格式：存储字节的分量顺序不是 NVN 的，回读也就不是 NVN 字节（下一行连 READBACK 一起去掉）
     // #975：16 位打包格式走退回格式时，分量位置靠采样视图的通道映射补回；渲染 / 存储 / 顶点取数不经通道映射，不报这些能力。
     { uint8_t map[4]; if (nvn_vk_format_chanmap(nvn_format, map)) out &= NVN_GPU_FMT_SAMPLE | NVN_GPU_FMT_FILTER; }
+    if (!(out & NVN_GPU_FMT_SUBST) && (out & NVN_GPU_FMT_RENDER) &&
+        (o & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) && (o & VK_FORMAT_FEATURE_TRANSFER_DST_BIT))
+        out |= NVN_GPU_FMT_CLEAR_FOLD;
     return out;
 }
 
@@ -8873,7 +8881,13 @@ void nvn_gpu_copy_tex(nvn_gpu_cmd ch, nvn_gpu_tex sh, uint32_t slevel, uint32_t 
     cmd_ref(c, d, REF_TEX);
 }
 
-void nvn_gpu_clear_view(nvn_gpu_cmd ch, nvn_gpu_view vh, const float rgba[4], const uint32_t u4[4], int is_int) {
+int nvn_gpu_cmd_keep_clear_view(nvn_gpu_cmd c, nvn_gpu_view v) {
+    if (!c || c->in_pass || !v || !v->tex || !rc_is(c->sticky, NVN_GPU_OK)) return 0;
+    cmd_ref(c, v, REF_VIEW);
+    return rc_is(c->sticky, NVN_GPU_OK);
+}
+
+static void clear_view(nvn_gpu_cmd ch, nvn_gpu_view vh, const float rgba[4], const uint32_t u4[4], int is_int, int kept) {
     { struct nvn_gpu_cmd_s *cc = ch; if (cc && cc->in_pass && rc_is(cc->sticky, NVN_GPU_OK)) { set_sticky(cc, NVN_GPU_E_ORDER, "传输操作在通道内"); return; } }
     struct nvn_gpu_cmd_s *c = ch;
     if (!c || !rc_is(c->sticky, NVN_GPU_OK)) return;
@@ -8916,7 +8930,14 @@ void nvn_gpu_clear_view(nvn_gpu_cmd ch, nvn_gpu_view vh, const float rgba[4], co
         vkCmdClearColorImage(c->cb, t->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &col, 1, &range);
     }
     image_barrier(c, t, VK_IMAGE_LAYOUT_GENERAL);
-    cmd_ref(c, t, REF_TEX);
+    if (!kept) cmd_ref(c, t, REF_TEX);
+}
+
+void nvn_gpu_clear_view(nvn_gpu_cmd c, nvn_gpu_view v, const float rgba[4], const uint32_t u4[4], int is_int) {
+    clear_view(c, v, rgba, u4, is_int, 0);
+}
+void nvn_gpu_clear_kept_view(nvn_gpu_cmd c, nvn_gpu_view v, const float rgba[4], const uint32_t u4[4], int is_int) {
+    clear_view(c, v, rgba, u4, is_int, 1);
 }
 
 // 现解贴图（bc_decoded）的压缩原数据影子：显存里存的是解码后的格式，游戏按压缩字节回读（贴图 → 缓冲拷贝）时要的是原字节。

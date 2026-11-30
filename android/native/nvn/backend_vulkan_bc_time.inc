@@ -75,7 +75,6 @@ static void bc_time_event(uint32_t path, uint32_t format, uint64_t blocks, int v
 }
 
 static void bc_time_open(void) {
-    g.bc1_astc_on = nvn_plat_flag("nvk_bc1_astc", 0) != 0;
     g.bc_time_on = nvn_plat_flag("nvk_bc_upload_time", 0) != 0;
     if (!g.bc_time_on) return;
     const VkPhysicalDeviceLimits *limits = &g.dev->properties.limits;

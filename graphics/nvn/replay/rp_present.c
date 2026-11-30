@@ -192,6 +192,42 @@ void s2a_adpf_frame_end(int64_t target_ns, uint64_t seq) __attribute__((weak));
 // 弱链接[replay]：s2a_adpf_invisible
 void s2a_adpf_invisible(void) __attribute__((weak));
 static _Atomic uint64_t g_adpf_seq;
+static void tex_fold_log_window(void) {
+    struct rp_tex_fold_stats stats;
+    rp_tex_fold_stats_take(&stats);
+    const uint64_t *counts = stats.counts;
+    uint64_t rejected = 0, fallback = 0;
+    for (int i = RP_TF_DISABLED; i < RP_TF_FALL_ALIAS; i++) rejected += counts[i];
+    for (int i = RP_TF_FALL_ALIAS; i < RP_TF_N; i++) fallback += counts[i];
+    const uint64_t hit = counts[RP_TF_HIT];
+    char line[1024];
+    // 原路径整图清除在通道外，固定录一个 full_barrier，不另开通道。
+    // 这里记回放计划实际替掉的命令，不估算 GPU 执行耗时或全帧净屏障数。
+    snprintf(line, sizeof line,
+             "window attempts=%llu parked=%llu whole_hit=%llu rejected=%llu fallback=%llu "
+             "saved_clear=%llu saved_full_barrier=%llu saved_pass=0 "
+             "disabled=%llu shape=%llu storage=%llu view_policy=%llu format_value=%llu "
+             "view_failed=%llu park_order=%llu park_ref=%llu "
+             "alias=%llu capacity=%llu clear_boundary=%llu read=%llu buffer=%llu transfer=%llu "
+             "boundary=%llu list_end=%llu subrect_RenderArea=%llu subrect_expanded=0 subrect_fallback=%llu pass_mode=%llu target=%llu "
+             "open_pass_cuts=%llu read_pass_cuts=%llu",
+             (unsigned long long)(hit + rejected + fallback), (unsigned long long)(hit + fallback),
+             (unsigned long long)hit, (unsigned long long)rejected, (unsigned long long)fallback,
+             (unsigned long long)hit, (unsigned long long)hit,
+             (unsigned long long)counts[RP_TF_DISABLED], (unsigned long long)counts[RP_TF_SHAPE],
+             (unsigned long long)counts[RP_TF_STORAGE], (unsigned long long)counts[RP_TF_VIEW_POLICY],
+             (unsigned long long)counts[RP_TF_FORMAT_VALUE], (unsigned long long)counts[RP_TF_VIEW_FAILED],
+             (unsigned long long)counts[RP_TF_PARK_ORDER], (unsigned long long)counts[RP_TF_PARK_REF],
+             (unsigned long long)counts[RP_TF_FALL_ALIAS], (unsigned long long)counts[RP_TF_FALL_FULL],
+             (unsigned long long)counts[RP_TF_FALL_CLEAR], (unsigned long long)counts[RP_TF_FALL_READ],
+             (unsigned long long)counts[RP_TF_FALL_BUFFER], (unsigned long long)counts[RP_TF_FALL_TRANSFER],
+             (unsigned long long)counts[RP_TF_FALL_BOUNDARY], (unsigned long long)counts[RP_TF_FALL_END],
+             (unsigned long long)counts[RP_TF_FALL_AREA], (unsigned long long)counts[RP_TF_FALL_AREA],
+             (unsigned long long)counts[RP_TF_FALL_PASS], (unsigned long long)counts[RP_TF_FALL_TARGET],
+             (unsigned long long)(stats.read_cuts + stats.other_cuts), (unsigned long long)stats.read_cuts);
+    nvn_plat_log(NVN_PLAT_LOG_INFO, "tex-clear-fold", line);
+}
+
 static uint64_t present_impl(const tex_t *t, double period_s, const int crop[4]);
 uint64_t nvn_be_present(const tex_t *t, double period_s, const int crop[4]) {
     pthread_mutex_lock(&g_pmu); const int surf = g_surf != NULL; pthread_mutex_unlock(&g_pmu);
@@ -364,6 +400,7 @@ static uint64_t present_impl(const tex_t *t, double period_s, const int crop[4])
                 snprintf(b, sizeof b, "分时（绑定，每帧）：整组没重建直接沿用 %.0f 个、整组重建后没发的阶段 %.0f 个、段内切片表命中 %.0f 块；可沿用却没用成：命令变 %.0f、段变 %.0f、全局写代号变 %.0f、贴图登记代号变 %.0f、程序变 %.0f、base_instance 变 %.0f、换过管线 %.0f、逐项校验不过 %.0f", (double)pf[RP_PERF_BIND_FAST] / f, (double)pf[RP_PERF_BIND_SKIP] / f, (double)pf[RP_PERF_BIND_SLICE_HIT] / f,
                          (double)pf[RP_PERF_KEEP_F_CMD] / f, (double)pf[RP_PERF_KEEP_F_SEG] / f, (double)pf[RP_PERF_KEEP_F_GEN] / f, (double)pf[RP_PERF_KEEP_F_REG] / f,
                          (double)pf[RP_PERF_KEEP_F_PG] / f, (double)pf[RP_PERF_KEEP_F_BI] / f, (double)pf[RP_PERF_KEEP_F_PIPESET] / f, (double)pf[RP_PERF_KEEP_F_ITEMS] / f);
+                tex_fold_log_window();
                 nvn_plat_log(NVN_PLAT_LOG_INFO, "present", b);
                 { uint64_t bt_tot = 0, bt_be = 0, bt_n = 0; rp_bind_tm_take(&bt_tot, &bt_be, &bt_n);
                   uint64_t bt_drv = 0, bt_buf = 0, bt_rest = 0; rp_bind_tm_take2(&bt_drv, &bt_buf, &bt_rest);

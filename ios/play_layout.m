@@ -302,6 +302,9 @@ void S2APlayFollowHold(UIWindow *w) {
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
+#if TARGET_OS_TV
+    self.controllerUserInteractionEnabled=NO;   // 手柄事件不交给 UIKit（B 键不再被当 Menu 退回桌面，见 play_layout.h）
+#endif
     NSNotificationCenter *nc=NSNotificationCenter.defaultCenter;
     [nc addObserver:self selector:@selector(updatePlayPreferences) name:NSUserDefaultsDidChangeNotification object:nil];
     [nc addObserver:self selector:@selector(updatePlayPreferences) name:UIApplicationDidBecomeActiveNotification object:nil];

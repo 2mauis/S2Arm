@@ -12,8 +12,7 @@ static nvn_gpu_rc bc1_new_storage(struct nvn_gpu_tex_s *old, int opaque, nvn_gpu
 static int bc1_snapshot_eligible(const struct nvn_gpu_tex_s *t) {
     if (!t->bc_decoded || (t->nvn_format != NVN_FORMAT_RGBA_DXT1 && t->nvn_format != NVN_FORMAT_RGBA_DXT1_SRGB) ||
         t->target == NVN_TEXTURE_TARGET_3D || t->samples != 1) return 0;
-    const VkPhysicalDeviceFeatures *f = &g.dev->core_features;
-    return g.bc_time_on || (g.bc1_astc_on && !f->textureCompressionBC && f->textureCompressionASTC_LDR);
+    return g.bc_time_on || bc1_astc_supported(&g.dev->core_features);
 }
 
 // 收齐各级各层的同一份 CPU 快照，再决定存储格式；透明块检测与后续上传使用完全相同的字节。
@@ -59,7 +58,7 @@ int nvn_gpu_tex_bc1_snapshot(nvn_gpu_cmd ch, nvn_gpu_tex tex, const void *src, u
                  (unsigned long long)(total / 8));
         nvn_plat_log(NVN_PLAT_LOG_INFO, "bc-upload", line);
     }
-    opaque &= g.bc1_astc_on;
+    opaque = opaque && bc1_astc_supported(&g.dev->core_features);
     if (!opaque && !bc1_astc_image(t)) {
         free(snapshot);
         return 0;   // 当前布局已经正确，沿用普通传输
