@@ -532,7 +532,7 @@ struct pipe_creation_counters {
 struct nvn_gpu_vk {
     struct s2a_vk_device *dev;
     struct nvn_vk_bcdec *bc;
-    int bc1_astc_on, bc_time_on;
+    int bc_time_on;
     uint32_t bc_time_bits;
     VkDevice d;
     VkPhysicalDevice phys;
@@ -1838,6 +1838,11 @@ static void gpu_time_open(void) {
     nvn_plat_log(NVN_PLAT_LOG_INFO, "gpu", line);
 }
 
+// 原生 BC 优先。没有原生 BC 时，按设备已启用的 ASTC LDR 能力准入转码。
+static int bc1_astc_supported(const VkPhysicalDeviceFeatures *features) {
+    return !features->textureCompressionBC && features->textureCompressionASTC_LDR;
+}
+
 static void fill_caps(struct nvn_gpu_vk *vk, const nvn_gpu_open_desc *d) {
     const VkPhysicalDeviceProperties *p = &vk->dev->properties;
     const VkPhysicalDeviceLimits *l = &p->limits;
@@ -1907,7 +1912,7 @@ static void fill_caps(struct nvn_gpu_vk *vk, const nvn_gpu_open_desc *d) {
     // #1199：BC 不再按 textureCompressionBC 一刀切——原生全有或缺的格式能走 compute 解码就算支持。
     if (f.textureCompressionBC || vk->dev->bc_decode_mask) c->caps |= NVN_GPU_CAP_TEX_BC;
     if (f.textureCompressionASTC_LDR) c->caps |= NVN_GPU_CAP_TEX_ASTC;
-    if (vk->bc_time_on || (vk->bc1_astc_on && !f.textureCompressionBC && f.textureCompressionASTC_LDR))
+    if (vk->bc_time_on || bc1_astc_supported(&f))
         c->caps |= NVN_GPU_CAP_BC1_SNAPSHOT;
     if (g_deswizzle.pipe) c->caps |= NVN_GPU_CAP_GPU_DESWIZZLE;
     c->caps |= NVN_GPU_CAP_BLIT_SCALED;   // vkCmdBlitImage；具体格式对行不行在 nvn_gpu_blit 里逐次按格式特性判
