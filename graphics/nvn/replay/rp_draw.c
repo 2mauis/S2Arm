@@ -967,6 +967,19 @@ static int tbuf_prepare(nvn_gpu_cmd c, const nvn_gpu_layout_ent *e, int st,
         return skip("tbuf_format_unsupported", rec);
     unsigned cls = view.kind == NVN_FMT_UINT ? 1u : view.kind == NVN_FMT_SINT ? 2u : 0u;
     if (dtt != NVN_TEXTURE_TARGET_BUFFER + 1 || dcls != cls) return skip("tbuf_format_mismatch", rec);
+    // SNORM 纹素缓冲按对应 SINT 建视图：翻译器按「宿主不支持 SNORM 纹素缓冲」翻（DirectProfileCompose supportsSnormBufferTextureFormat=false），
+    //   着色器把读到的位当有符号整数、自己乘 1/127（16 位 1/32767）规范化（Ryujinx TexturePass.InsertSnormNormalization，六种格式）；
+    //   Ryujinx 宿主同一处把视图换成 SINT（TextureCache.GetCreateInfo）。按 SNORM 建，读回 -1..1 的浮点再按整数位解释成十亿量级，
+    //   0100A3501946E000 海湾切线缓冲（R8G8B8A8Snorm）因此法线爆掉、风摆把顶点甩飞（几何爆炸）。数值类核对仍按原格式（着色器声明是浮点）
+    switch (fmt) {
+    case NVN_FORMAT_R8SN: fmt = NVN_FORMAT_R8I; break;
+    case NVN_FORMAT_RG8SN: fmt = NVN_FORMAT_RG8I; break;
+    case NVN_FORMAT_RGBA8SN: fmt = NVN_FORMAT_RGBA8I; break;
+    case NVN_FORMAT_R16SN: fmt = NVN_FORMAT_R16I; break;
+    case NVN_FORMAT_RG16SN: fmt = NVN_FORMAT_RG16I; break;
+    case NVN_FORMAT_RGBA16SN: fmt = NVN_FORMAT_RGBA16I; break;
+    default: break;
+    }
     uint64_t bytes = (uint64_t)t.d.width * base.bytes;
     nvn_gpu_buf buf = NULL; uint64_t off = 0;
     if (!rp_buf_resolve(c, (uint64_t)(uintptr_t)t.mem, bytes, &buf, &off)) return skip("tbuf_buffer_unresolved", rec);

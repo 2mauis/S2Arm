@@ -460,8 +460,9 @@ static int g_tbuf_created, g_tbuf_in_pass, g_tbuf_binds[6];
 static struct { nvn_gpu_buf buf; uint64_t off, bytes; uint32_t format; } g_tbuf_bound[6], g_itbuf_bound;   // g_itbuf_bound：最后一次绑的存储纹素缓冲（IMAGE_TBUF；视图编码后就释放，绑定时记下）
 nvn_gpu_rc nvn_gpu_view_create_buf(nvn_gpu_buf b, uint64_t off, uint64_t bytes, uint32_t fmt, nvn_gpu_view *out, nvn_gpu_err *err) {
     (void)err; *out = NULL;
-    // These two formats are the only ones exercised here, both four bytes.
-    if (!b || (fmt != NVN_FORMAT_R32UI && fmt != NVN_FORMAT_RGBA8UI) || !bytes || (off & 3) || (bytes & 3) || off > b->bytes || bytes > b->bytes - off)
+    // 本单测用到的四字节格式（SNORM 两种也收：负对照时看得到「绑的格式不对」，而不是建视图失败）
+    if (!b || (fmt != NVN_FORMAT_R32UI && fmt != NVN_FORMAT_RGBA8UI && fmt != NVN_FORMAT_RGBA8I && fmt != NVN_FORMAT_RG16I &&
+               fmt != NVN_FORMAT_RGBA8SN && fmt != NVN_FORMAT_RG16SN) || !bytes || (off & 3) || (bytes & 3) || off > b->bytes || bytes > b->bytes - off)
         return (nvn_gpu_rc){NVN_GPU_E_ARG};
     nvn_gpu_view v = calloc(1, sizeof *v); if (!v) return (nvn_gpu_rc){NVN_GPU_E_OOM};
     v->buf = b; v->off = off; v->bytes = bytes; v->format = fmt; v->rid = ++g_vid;
@@ -4287,6 +4288,16 @@ static void t_tbuf_replay(void) {
     CHECK(g_ndisp == n + 3 && nvn_unimpl_count("draw", "tbuf_format_unsupported") == 1);
     v.format = NVN_FORMAT_RGBA8; nvn_be_reg_tex(3, &t, &v); rp_dispatch(&g_fake_cmd, &dp, NULL);
     CHECK(g_ndisp == n + 3 && nvn_unimpl_count("draw", "tbuf_format_mismatch") == 1);
+    // SNORM 纹素缓冲（采样读）：翻译器按「宿主不支持 SNORM 纹素缓冲」翻（supportsSnormBufferTextureFormat=false），着色器把读到的位当 SINT
+    //   自己 ×1/127（或 1/32767）规范化（Ryujinx TexturePass.InsertSnormNormalization）；视图必须按对应 SINT 建（Ryujinx TextureCache.GetCreateInfo）。
+    //   按 SNORM 建，读回的是 -1..1 的浮点、再按整数位解释成十亿量级，顶点被甩飞（0100A3501946E000 海湾几何爆炸：切线缓冲 R8G8B8A8Snorm）
+    { static const uint32_t sn[2][2] = {{NVN_FORMAT_RGBA8SN, NVN_FORMAT_RGBA8I}, {NVN_FORMAT_RG16SN, NVN_FORMAT_RG16I}};
+      for (int k = 0; k < 2; k++) {
+          const unsigned long long mm = nvn_unimpl_count("draw", "tbuf_format_mismatch"); const int nd = g_ndisp;
+          g_cprog.dcls[0][0] = 0; v.format = sn[k][0]; nvn_be_reg_tex(3, &t, &v); rp_dispatch(&g_fake_cmd, &dp, NULL);
+          CHECK(g_ndisp == nd + 1 && nvn_unimpl_count("draw", "tbuf_format_mismatch") == mm && g_tbuf_bound[NVN_GPU_SH_CS].format == sn[k][1]);
+      }
+      g_cprog.dcls[0][0] = 1; n = g_ndisp - 3; }
     v.format = NVN_FORMAT_RGBA8UI; nvn_be_reg_tex(3, &t, &v); g_cprog.dtt[0][0] = 0;
     rp_dispatch(&g_fake_cmd, &dp, NULL);
     CHECK(g_ndisp == n + 3 && nvn_unimpl_count("draw", "tbuf_format_mismatch") == 2);
