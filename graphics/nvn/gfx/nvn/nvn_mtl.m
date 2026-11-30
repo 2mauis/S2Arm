@@ -14692,7 +14692,8 @@ static void pu_watch(int id_) {
 static void pu_settle(int id_, int lr) { if (lr == 2) pu_watch(id_); else pool_dset_del(&g_punwritten, id_); }
 // 每 300 次提交一次：名单里已注销 / 已退的 ID 拿掉（它们不会再有事件）；开发设施开着时另把名单整张判一遍，与事件的结果对照——还在名单、没进待判、却已经不是
 //   「没画过」的，就是事件漏了：打红、当场补判（玩家包不判，只拿掉注销的）
-__attribute__((weak)) int s2a_dev_on(void);
+// 弱链接[nvntest]：s2a_dev_on（runtime/src/os.c 提供；宿主 / iOS 照常链上，NVN 单测不链原生层，按这行放行未定义）
+int s2a_dev_on(void) __attribute__((weak_import));
 static void pool_unwritten_scan(void);
 static void pu_check(void) {
     static uint64_t last; uint64_t f = g_fence; if (f - last < 300) return; last = f;
