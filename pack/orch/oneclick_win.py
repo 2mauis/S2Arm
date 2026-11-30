@@ -371,12 +371,13 @@ def community_patches(run, x, tid, target):
     if dirs:
         os.environ['S2A_CPATCH_DIRS'] = os.pathsep.join(dirs)
     run.say(f'社区补丁：统一包 {len(dirs)} 类索引' + (f'（{"、".join(Path(d).name for d in dirs)}）交改写阶段' if dirs else '，这一款没有对得上本包构建号的条目'))
-    # 管线种子（统一包 kind=pso）：index_dirs 只把它落到 <缓存>/games/<程序号>/pso/，要交 S2A_PSO_SOURCES_EXTRA 种子阶段才读得到
+    # 管线种子（下载站 g/<程序号>.pso.tsv.gz，patches.pso_text）：index_dirs 只把它落到 <缓存>/games/<程序号>/pso/cloud.tsv，要交 S2A_PSO_SOURCES_EXTRA 种子阶段才读得到
     #   （同启动器 patches.prepare → seed_sources 的云端那份；11-28：本道原先没交，出包机道的包随包 pso_manifest.tsv 0 行，启动器出的玩家包约 4.7 万行）
     seed = patches.pso_dir(ns, {'id': tid})
     if seed:
         os.environ['S2A_PSO_SOURCES_EXTRA'] = os.pathsep.join([p for p in os.environ.get('S2A_PSO_SOURCES_EXTRA', '').split(os.pathsep) if p] + [seed])
-    run.say(f'管线种子：统一包 {len(list(Path(seed).glob("*.tsv")))} 份交种子阶段' if seed else '管线种子：统一包这一款没有')
+    rows = sum(sum(1 for l in f.read_bytes().split(b'\n') if l and not l.startswith(b'#')) for f in Path(seed).glob('*.tsv')) if seed else 0
+    run.say(f'管线种子：云端 {rows} 行交种子阶段' if seed else '管线种子：云端这一款没有')
 
 
 def from_extract(run, d):   # --from-extract：已解好的目录 → (x, 程序号, 原件目录)；原件目录指向不存在的路径（同 Mac：追加内容阶段按「本机没原件」跳过）
