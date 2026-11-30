@@ -7268,6 +7268,10 @@ void nvn_be_background_purge(int bg) {
                 os_unfair_lock_lock(&g_up_lost_lk); if (!g_up_lost) g_up_lost = [NSHashTable weakObjectsHashTable];
                 for (id t in emptied) [g_up_lost addObject:t];
                 atomic_store(&g_up_lost_n, (int)g_up_lost.allObjects.count); os_unfair_lock_unlock(&g_up_lost_lk);
+                // 贴图编号的视图缓存（tex_by_id / tex_fast_rid）在序号表代数没变、客体内存也没再写时直接用缓存的视图，不走 tex_mtl——被清的打包贴图只在那里
+                //   查 g_up_lost 重传，于是回前台后一直读被清空的全零，直到游戏写了某处内存才重传（#2292，01008CF01BAAC000 iPad：从主屏幕回来整个界面变红、
+                //   操作一下就恢复；那次 494 张被清、回来后重传 0 张）。代数前进一次，所有编号走一遍慢路，被清的下次取用就整张重传
+                pthread_mutex_lock(&g_smu); g_ser_gen++; pthread_mutex_unlock(&g_smu);
             }
             LOG("[nvn] 回前台：%lu 张贴图标回不可清除，其中 %llu 张 %llu MB 在后台被系统清掉（打包贴图下次取用整张重新上传、渲染目标下一帧重画），实占 %llu → %llu MB",
                 (unsigned long)g_bg_purged.count, (unsigned long long)lost, (unsigned long long)(lost_b >> 20), (unsigned long long)f0, (unsigned long long)bg_fp_mb());
