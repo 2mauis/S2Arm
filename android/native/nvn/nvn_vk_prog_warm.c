@@ -672,6 +672,20 @@ int nvk_prog_warm_contains(const uint8_t identity[32]) {
 }
 
 // ---------------- 记 ----------------
+int nvk_prog_warm_touch(const uint8_t identity[32]) {
+    uint32_t at = 0;
+    pthread_mutex_lock(&g.mu);
+    const int have = g.n && g.max_rank != UINT64_MAX && find_locked(identity, &at);
+    if (have) {
+        struct slot *s = &g.v[at];
+        if (s->rec.uses != 0xFFFFFFFFu) s->rec.uses++;
+        s->last_use_rank = ++g.max_rank;
+        g.st.recorded++;
+        g.dirty = 1;
+    }
+    pthread_mutex_unlock(&g.mu);
+    return have;
+}
 void nvk_prog_warm_note(const struct nvk_prog_rec *rec_in) {
     if (!rec_in || !rec_well_formed(rec_in)) return;
     struct nvk_prog_rec copy = *rec_in; const struct nvk_prog_rec *rec = &copy;
