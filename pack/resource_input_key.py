@@ -231,6 +231,26 @@ def read_digest(path, expected, full, image=None):
     return h.hexdigest()
 
 
+SIG_FIELDS = ('设备', 'inode', '大小', '修改时间', '变更时间', '类型')
+
+
+def sig_diff(a, b):
+    return '、'.join(f for f, x, y in zip(SIG_FIELDS, a, b) if x != y) or '签名前后一致、读到的长度不符'
+
+
+def read_current(path, full, image=None):
+    """照当前字节算摘要（与 read_digest 读同样的字节：exefs/main 整份、≤128 KiB 整份、其余首尾各 64 KiB），不核签名：签名一直在变时用"""
+    h = hashlib.sha256()
+    with (romfs_list.open_file(path) if image is not None else path.open('rb')) as stream:
+        size = romfs_list.file_size(path) if image is not None else os.fstat(stream.fileno()).st_size
+        if full or size <= 2 * BLOCK:
+            for data in iter(lambda: stream.read(1024 * 1024), b''):
+                h.update(data)
+        else:
+            h.update(stream.read(BLOCK)); stream.seek(-BLOCK, 2); h.update(stream.read(BLOCK))
+    return h.hexdigest()
+
+
 def resource_key(root):
     root = Path(root).resolve(strict=True)
     current = inventory(root)
@@ -241,11 +261,23 @@ def resource_key(root):
     changed = [(name, sig) for name, sig in current.items()
                if name not in old or old[name]['signature'] != sig]
     images = {top: romfs_list.image_of(root / top) for top in ('romfs', 'aoc')}
+    # 算键期间输入被改（11-29 010015100B514000：「resource changed while hashing」整单失败，那时同机还有 4 个作业）：按新签名重读，至多 3 次；
+    #   还在变就照当前字节算、这次不写缓存（下次重算），打一行黄写明哪个文件哪几项变了——不挡出包（11-17 维护者：校验不过不拒绝），也不把一时的读数记进缓存
+    notes = []
     def sample(row):
         name, sig = row
         image = images.get(name.split('/')[0])
-        args = (root / name, sig, name == 'exefs/main') + ((image,) if image else ())
-        return name, {'signature': sig, 'digest': read_digest(*args)}
+        full = name == 'exefs/main'
+        for _ in range(3):
+            args = (root / name, sig, full) + ((image,) if image else ())
+            try:
+                return name, {'signature': sig, 'digest': read_digest(*args)}
+            except OSError as e:
+                if 'resource changed' not in str(e):
+                    raise
+                new = image_signature(image, romfs_list.file_size(root / name)) if image else signature((root / name).lstat())
+                notes.append(f'{name}（{sig_diff(sig, new)}）'); sig = new
+        return name, {'signature': sig, 'digest': read_current(root / name, full, image)}
     entries = {name: old[name] for name, sig in current.items() if name in old and old[name]['signature'] == sig}
     # 本根 memo 里从没出现过的路径（新克隆的根、memo 按根目录 inode 取不到），再按同款摘要缓存：字节数 + mtime 都相同就复用
     #   （exefs/main 整份哈希、很小，始终重算）。本根 memo 里有、身份变了的（原地改字节再把 mtime 改回 / 替换）一律重采：
@@ -262,8 +294,10 @@ def resource_key(root):
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for name, entry in pool.map(sample, changed):
             entries[name] = entry; tk.step()
-    if inventory(root) != current:
+    after = inventory(root)
+    if set(after) != set(current):
         raise OSError('resource membership changed while hashing')
+    notes += [f'{n}（{sig_diff(entries[n]["signature"], after[n])}，算完之后）' for n in after if after[n] != entries[n]['signature']]
     h = hashlib.sha256(b's2arm-resource-inputs-v1\0')
     h.update(bytes.fromhex(entries['exefs/main']['digest']))
     for name in current:
@@ -271,8 +305,11 @@ def resource_key(root):
             continue
         relative = os.fsencode(name)
         h.update(len(relative).to_bytes(8, 'little') + relative +
-                 current[name][2].to_bytes(8, 'little') + bytes.fromhex(entries[name]['digest']))
+                 entries[name]['signature'][2].to_bytes(8, 'little') + bytes.fromhex(entries[name]['digest']))
     key = h.hexdigest()[:16]
+    if notes:   # 读数不稳：键照用，不写缓存（下次重算）
+        print(f'【黄】游戏输入在算键时被改动（{len(notes)} 处，如 {"；".join(sorted(set(notes))[:3])}）：本次键照算、不写缓存，下次重算', file=sys.stderr)
+        return key
     save_memo(root, entries, key)
     save_title_memo(root, entries)
     return key
