@@ -449,7 +449,42 @@ int main(void) { @autoreleasepool {
         CHECK(n0 == SBW_WIDE && g_nsbw_wide == SBW_WIDE && g_sbw_joins == j0 + 1 && joined4041 && sbw_hits(0x800000000ull, 0x800000010ull) && !sbw_hits(0x700000000ull + 0x2000, 0x700000000ull + 0x2010),
               "⑮ wide 表满：合并间隙最小的一对（段 40+41 合并=%d、表 %d→%d、新段命中、段 0 后的空隙不命中）", joined4041, n0, g_nsbw_wide);
         pend_reset();
-        printf("%s ⑮ 页集满后剩下的写进 wide 表、表满按最小间隙合并，不标 over、不触发 g_gw_all\n", bad > bad15 ? "✗" : "✓"); }
+        // 表满、新段只和右邻重叠（#2392 评审：原先走插入，满表整体右移一格写出数组 16 字节）：数组后放哨兵，核哨兵不变、仍 128 段、新段命中
+        struct { sbw_rg w[SBW_WIDE]; uint64_t guard[4]; } gd; int gn = 0;
+        for (int i = 0; i < 4; i++) gd.guard[i] = 0xC0DEC0DEC0DEC0DEull + (uint64_t)i;
+        for (int i = 0; i < SBW_WIDE; i++) wide_add(gd.w, &gn, SBW_WIDE, 0x900000000ull + (uint64_t)i * (1u << 20), 0x900000000ull + (uint64_t)i * (1u << 20) + 0x1000);
+        uint64_t s5 = gd.w[5].lo; wide_add(gd.w, &gn, SBW_WIDE, s5 - 0x800, s5 + 0x10);
+        int guard_ok = 1; for (int i = 0; i < 4; i++) if (gd.guard[i] != 0xC0DEC0DEC0DEC0DEull + (uint64_t)i) guard_ok = 0;
+        int right_hit = 0; for (int i = 0; i < gn; i++) if (gd.w[i].lo <= s5 - 0x800 && s5 + 0x10 <= gd.w[i].hi) right_hit = 1;
+        CHECK(guard_ok && gn == SBW_WIDE && right_hit, "⑮ 满表加只和右邻重叠的段：数组后哨兵不变(%d)、仍 %d 段（应 %d）、新段命中(%d)", guard_ok, gn, SBW_WIDE, right_hit);
+        // 随机压测（同评审的抽出压测）：每轮从空表起加 1,650 段随机区间（重叠 / 相接 / 远离都有），每次加完核：哨兵不变、≤ 128 段、有序不重叠、
+        //   到此为止加过的每段首 / 末 / 中间字节都在某段里（只多怀疑、不漏真实写）
+        uint64_t rs = 0x9E3779B97F4A7C15ull, viol_guard = 0, viol_order = 0, viol_cover = 0, adds = 0;
+        static uint64_t added[1650][2];
+        for (int round = 0; round < 200; round++) {
+            gn = 0; for (int i = 0; i < 4; i++) gd.guard[i] = 0xC0DEC0DEC0DEC0DEull + (uint64_t)i;
+            for (int a = 0; a < 1650; a++) {
+                rs ^= rs << 13; rs ^= rs >> 7; rs ^= rs << 17;
+                uint64_t lo = 0xA00000000ull + (rs % (256u << 20)), len = 16 + (rs >> 40) % (a & 1 ? 0x3000 : 0x40000);
+                wide_add(gd.w, &gn, SBW_WIDE, lo, lo + len); added[a][0] = lo; added[a][1] = lo + len; adds++;
+                for (int i = 0; i < 4; i++) if (gd.guard[i] != 0xC0DEC0DEC0DEC0DEull + (uint64_t)i) viol_guard++;
+                if (gn > SBW_WIDE) viol_order++;
+                for (int i = 0; i < gn; i++) if (!(gd.w[i].lo < gd.w[i].hi) || (i + 1 < gn && gd.w[i].hi > gd.w[i + 1].lo)) viol_order++;
+                if (a % 50 == 49 || a == 1649) for (int b = 0; b <= a; b++) {
+                    uint64_t pt[3] = {added[b][0], added[b][1] - 1, (added[b][0] + added[b][1]) / 2};
+                    for (int q = 0; q < 3; q++) { int in = 0; for (int i = 0; i < gn && !in; i++) in = gd.w[i].lo <= pt[q] && pt[q] < gd.w[i].hi; if (!in) viol_cover++; } }
+            }
+        }
+        CHECK(!viol_guard && !viol_order && !viol_cover, "⑮ 随机压测 %llu 次加段：越界 %llu、有序 / ≤128 违例 %llu、漏覆盖 %llu（都应 0）",
+              (unsigned long long)adds, (unsigned long long)viol_guard, (unsigned long long)viol_order, (unsigned long long)viol_cover);
+        // 满表时每次加段的开销（本机没有 iPhone 测试，给与平台无关的指令数）：满表、每次加一段离所有段都远的（走合并最小间隙 + memmove）
+        gn = 0; for (int i = 0; i < SBW_WIDE; i++) wide_add(gd.w, &gn, SBW_WIDE, 0xB00000000ull + (uint64_t)i * (4u << 20), 0xB00000000ull + (uint64_t)i * (4u << 20) + 0x4000);
+        uint64_t ov = ~0ull; for (int k = 0; k < 16; k++) { uint64_t x = instr(), y = instr(); if (y - x < ov) ov = y - x; }
+        uint64_t best_ins = ~0ull;
+        for (int k = 0; k < 64; k++) { uint64_t lo = 0xC00000000ull + (uint64_t)k * (64u << 20); uint64_t t0 = instr(); wide_add(gd.w, &gn, SBW_WIDE, lo, lo + 0x3a98); uint64_t d = instr() - t0 - ov; if (d < best_ins) best_ins = d; }
+        CHECK(best_ins < 3000, "⑮ 满表每次加段 %llu 条指令（判据 < 3000：两遍扫 128 段 + 一次 2 KB memmove）", (unsigned long long)best_ins);
+        printf("%s ⑮ 页集满后剩下的写进 wide 表、表满按最小间隙合并，不标 over、不触发 g_gw_all；满表只和右邻重叠不越界；随机 %llu 次加段 0 违例；满表每次加段 %llu 条指令\n",
+               bad > bad15 ? "✗" : "✓", (unsigned long long)adds, (unsigned long long)best_ins); }
     printf("%s t_nvn_ubd_index：%s\n", bad ? "✗" : "✓", bad ? "有不符" : "延后表查找同参照、512 条下单次查找低于 400 条指令");
     return bad != 0;
 } }
