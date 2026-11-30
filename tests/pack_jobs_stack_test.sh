@@ -1,6 +1,6 @@
 #!/bin/bash
 # 门禁覆盖：tests/lib/unittest_stack.awk tests/pack_jobs_test.sh
-# pack_jobs_test 收红用例调用栈（11-29 体验线报：门禁日志只有 ERROR 标题和说明、没有调用栈，make_dirs 那次只能本机复刻定因）。
+# pack_jobs_test 收红用例调用栈（11-29：门禁日志只有 ERROR 标题和说明、没有调用栈，make_dirs 那次只能本机复刻定因）。
 #   造两个真会红的用例（一个抛异常、一个断言不等，都带文档字符串——unittest 会把说明打在标题下，原写法就停在那里），
 #   跑 unittest、过 tests/lib/unittest_stack.awk。期望（手写）：两份都带「Traceback」与各自的异常行、两份的说明都在、不带「Ran N tests」
 set -u; cd "$(dirname "$0")/.." || exit 1
