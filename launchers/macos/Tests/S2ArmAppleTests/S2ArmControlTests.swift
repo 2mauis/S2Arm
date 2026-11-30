@@ -147,7 +147,7 @@ import AppKit
 
     // 11-30：游戏库离线验收按 GET /state 每款的 location.state 判「置灰」；/state 原先不带 location，判据读不到、永远是 0 款 offline
     func testGameStateCarriesLocationState() {
-        var g = GameSummary(id: "g", name: "G"); g.location.state = "offline"; g.location.path = "/tmp/lib-offline"
+        let g = GameSummary(id: "g", name: "G", location: GameLocation(catalog: ["state": "offline", "path": "/tmp/lib-offline"]))   // location 是 let：构造时给
         let loc = S2ArmControl.gameJSON(g)["location"] as? [String: Any]
         XCTAssertEqual(loc?["state"] as? String, "offline"); XCTAssertEqual(loc?["path"] as? String, "/tmp/lib-offline")
         XCTAssertEqual((S2ArmControl.gameJSON(GameSummary(id: "h", name: "H"))["location"] as? [String: Any])?["state"] as? String, "none")
