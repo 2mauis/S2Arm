@@ -10,7 +10,8 @@
 //        gl_FragDepthEXT（EXT_frag_depth）→ gl_FragDepth；
 //      · 旧纹理函数（各版本都改，NVIDIA 收）：texture2D / textureCube → texture，texture2DLod / textureCubeLod → textureLod，texture2DProj → textureProj，texture2DProjLod → textureProjLod，
 //        EXT_shader_texture_lod 的 texture2DLodEXT / textureCubeLodEXT → textureLod、texture2DProjLodEXT → textureProjLod、texture2DGradEXT / textureCubeGradEXT → textureGrad、texture2DProjGradEXT → textureProjGrad，
-//        EXT_shadow_samplers 的 shadow2DEXT → texture、shadow2DProjEXT → textureProj（-V 下 glslang 把 textureCube 读成 Vulkan 的类型名，宏改不了，只能在预处理后改）；
+//        EXT_shadow_samplers 的 shadow2DEXT → texture、shadow2DProjEXT → textureProj，OES_texture_3D / 桌面 1.10–1.30 的 texture3D → texture、texture3DLod → textureLod、
+//        texture3DProj → textureProj、texture3DProjLod → textureProjLod（D-YYEQ #852：桌面版降成 ES 1.00 再升 3.10，texture3D 留着被读成构造函数，报「'sampler/image' : cannot construct this type」）（-V 下 glslang 把 textureCube 读成 Vulkan 的类型名，宏改不了，只能在预处理后改）；
 //      · 把 gl_Position 重新声明成普通输出的一行删掉（数码宝贝 main 里内置精灵着色器 `out float4 vPosition;`，vPosition 宏成 gl_Position）；
 //      · textureOffset / textureLodOffset 的偏移不是常量（内置 FXAA、FINAL FANTASY VII 的 FXAA）：Metal 的采样偏移也必须是常量，改成在 P + 偏移 / 该级尺寸处采样。
 // 匹配口径照 Python re（gl_shaders.py 原来的正则）：\b 两侧按 [A-Za-z0-9_] 与非 ASCII 字节算单词字符（Python 按 Unicode 字母算；源码经预处理已去注释，GLSL 标识符只有 ASCII），\s = 空格 \t \n \r \f \v \x1c–\x1f。
@@ -196,6 +197,7 @@ static const char *const OLD_TEX[][2] = {
     {"texture2DLod", "textureLod"}, {"textureCubeLod", "textureLod"}, {"texture2DProj", "textureProj"}, {"texture2D", "texture"}, {"textureCube", "texture"},
     {"texture2DProjLod", "textureProjLod"}, {"texture2DLodEXT", "textureLod"}, {"textureCubeLodEXT", "textureLod"}, {"texture2DProjLodEXT", "textureProjLod"},
     {"texture2DGradEXT", "textureGrad"}, {"textureCubeGradEXT", "textureGrad"}, {"texture2DProjGradEXT", "textureProjGrad"}, {"shadow2DEXT", "texture"}, {"shadow2DProjEXT", "textureProj"},
+    {"texture3D", "texture"}, {"texture3DLod", "textureLod"}, {"texture3DProj", "textureProj"}, {"texture3DProjLod", "textureProjLod"},
 };
 static char *fixups(char *t, size_t n, size_t *on, char *err, size_t errn) {
     for (size_t k = 0; k < sizeof OLD_TEX / sizeof *OLD_TEX; k++) { size_t nn; char *x = sub_call(t, n, OLD_TEX[k][0], OLD_TEX[k][1], &nn); free(t); if (!x) return NULL; t = x; n = nn; }
