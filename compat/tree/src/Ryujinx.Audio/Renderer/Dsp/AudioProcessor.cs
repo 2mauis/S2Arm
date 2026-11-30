@@ -297,21 +297,6 @@ namespace Ryujinx.Audio.Renderer.Dsp
         private int _s2aCatchUp, _s2aCatchUpTick;
         public static long S2ACatchUps;   // 诊断：追设备的渲染次数（10 秒行读取清零）
 
-        // S2Arm (11-27 落地声比画面晚约半秒，M1 Pro 内置扬声器 IO 周期 4096 帧): the mirror case. Above the target the wall-clock bound
-        //   below ("4 periods past due", for a device that stopped draining) still renders one period per period, so whatever the device
-        //   did not play during a hitch (a late callback or a load stall: −1248 / −1008 frames in one 10 s window, ~3400 frames in a load)
-        //   stays queued for good, in the ring and then the AudioSampleQueue in front of it (4 rings ≈ 683 ms at IO 4096). While the output
-        //   holds more than the target plus S2ADrainMargin, one render per S2ACatchUpEvery waits one period longer (−3.1%): the surplus
-        //   drains at about 1500 frames a second, nothing is dropped, and a dead device still gets a render at most 5 periods past due
-        private int _s2aDrain;
-
-        // How far above the target the drain stops: a third of the target, at least two periods (1440-frame target: 480; IO 4096: 2048 ≈ 43 ms).
-        //   Held at the target on that device (11-27, same route, drain down to target + 2 periods): the ring kept ~1300 frames after each
-        //   callback and 5 of ~24 windows had a short real gap (60–629 frames), each with a render period 3–16 ms late. The surplus a hitch
-        //   leaves is kept up to this margin as a cushion for those
-        private static long S2ADrainMargin(long depthFrames) => Math.Max(2 * Constants.TargetSampleCount, depthFrames / 3);
-        public static long S2ADrains;   // 诊断：在途高于目标、多等一拍的次数（10 秒行读取清零）
-
         // S2Arm (11-22 门禁偶发红): 节拍读的钟与睡的钟。单测（S2A.Services.Tests AudioDepthPaceTest）换成可控的虚拟钟：
         //   原先单测用真墙钟，机器忙时测试线程分不到 CPU，假设备照墙钟吃帧、渲染跟不上，判据量到的是调度而不是节拍逻辑。
         //   S2ATestClock 为 null（宿主恒为 null）= 真墙钟；设了就由它给「现在」、由它「睡到」某一刻（虚拟钟直接把时间拨过去）
@@ -340,45 +325,6 @@ namespace Ryujinx.Audio.Renderer.Dsp
                 PerformanceCounter.ElapsedTicks + (untilNs - nowNs) * PerformanceCounter.TicksPerMillisecond / 1_000_000);
         }
 
-        // S2Arm (#2157 评审 #15,玩家 #1308 诊断 D-BEKN): 配速水位的地板 = 自己的 30 ms(S2A_AUDIO_DEPTH_MS),抬到输出设备
-        //   的 IO 周期所要求的水位——固定 30 ms 在 IO 周期 4096 帧(≈85 ms)的设备上,一次回调要 4096 帧、在途只有
-        //   30 ms,每拍欠载出爆音;会话侧(IS2AIOAwareDepth)按「IO 周期 + 1/4 周期 + 1024 帧、上限环容量」报水位,
-        //   这里取大。旧会话不实现 / 读不到 = ≤0,不抬高,行为不变
-        private long S2ADepthTargetFrames()
-        {
-            long target = S2ADepthFrames;
-            bool gcTolerant = false;
-
-            for (int i = 0; i < OutputDevices.Length; i++)
-            {
-                if (OutputDevices[i] is not HardwareDeviceImpl d)
-                {
-                    continue;
-                }
-
-                long io = d.S2AIODepthFrames;
-
-                if (io > target)
-                {
-                    target = io;
-                }
-
-                gcTolerant |= d.S2AGcTolerant;
-            }
-
-            // S2Arm (11-29 爆音根因): 设备取数不进托管时,水位再加上刚经历过的 GC 停顿(S2AGcDepth;GetTotalPauseDuration 不分配)。
-            //   叠加而不是取大:水位是设备平时就要的(IO 周期粒度),停顿期间设备照拉,停多久就得额外多存多久(第二轮:IO 水位 128 ms、
-            //   加深 150 ms 取大只多 22 ms,179 ms 的停顿照样断)
-            if (gcTolerant)
-            {
-                target += S2AGcDepth.Step(ref _s2aGc, S2ANowNs(), GC.GetTotalPauseDuration().Ticks) * Constants.TargetSampleRate / 1_000_000_000;
-            }
-
-            return target;
-        }
-
-        private S2AGcDepthState _s2aGc;
-
         // True: paced by depth (the next render may start now). False: no fed output can tell its depth: use the wall clock
         private bool S2ADepthWait(long increment, long timeNow)
         {
@@ -399,25 +345,22 @@ namespace Ryujinx.Audio.Renderer.Dsp
             }
 
             long period = Constants.TargetSampleCount;
-            long depthFrames = S2ADepthTargetFrames();
-            long depthNs = depthFrames * 1_000_000_000L / Constants.TargetSampleRate;
+            long depthNs = S2ADepthFrames * 1_000_000_000L / Constants.TargetSampleRate;
 
             // What a long stall left unrendered is a gap already heard: owe at most 8 periods, never more
             _s2aVirt = Math.Max(_s2aVirt, timeNow - 8 * increment);
 
             bool catchUp = false;
-            bool drained = false;   // at most one drain per render (see _s2aDrain): with 4 credits saved up, one hitch would otherwise hold a render ~8 periods
 
             if (++_s2aCatchUpTick >= S2ACatchUpEvery)
             {
                 _s2aCatchUpTick = 0;
                 _s2aCatchUp = Math.Min(_s2aCatchUp + 1, 4);
-                _s2aDrain = Math.Min(_s2aDrain + 1, 4);
             }
 
             while (true)
             {
-                bool below = buffered < depthFrames;
+                bool below = buffered < S2ADepthFrames;
                 long capAt = _s2aVirt - depthNs - increment;   // rendering earlier than this runs ahead of the wall clock by more than the depth
 
                 if (below && timeNow >= capAt)
@@ -425,26 +368,15 @@ namespace Ryujinx.Audio.Renderer.Dsp
                     break;
                 }
 
-                if (buffered < depthFrames / 2 && _s2aCatchUp > 0)
+                if (buffered < S2ADepthFrames / 2 && _s2aCatchUp > 0)
                 {
                     catchUp = true;
 
                     break;
                 }
 
-                // Well above the target at the bound: hold one more period instead of rendering (see _s2aDrain)
-                if (timeNow >= _s2aVirt + 4 * increment && buffered >= depthFrames + S2ADrainMargin(depthFrames) && _s2aDrain > 0 && !drained)
-                {
-                    _s2aDrain--;
-                    drained = true;
-                    _s2aVirt += increment;
-                    Interlocked.Increment(ref S2ADrains);
-
-                    continue;
-                }
-
                 // Wall clock: the output is near the target (a device a little slower than the clock), or it stopped draining (bounded wait)
-                if ((timeNow >= _s2aVirt && buffered < depthFrames + 2 * period) || timeNow >= _s2aVirt + 4 * increment)
+                if ((timeNow >= _s2aVirt && buffered < S2ADepthFrames + 2 * period) || timeNow >= _s2aVirt + 4 * increment)
                 {
                     break;
                 }
@@ -457,10 +389,10 @@ namespace Ryujinx.Audio.Renderer.Dsp
                 }
                 else
                 {
-                    wake = Math.Min(wake, timeNow + (buffered - depthFrames + 1) * 1_000_000_000L / Constants.TargetSampleRate);
+                    wake = Math.Min(wake, timeNow + (buffered - S2ADepthFrames + 1) * 1_000_000_000L / Constants.TargetSampleRate);
                 }
 
-                if (buffered < depthFrames + 2 * period)
+                if (buffered < S2ADepthFrames + 2 * period)
                 {
                     wake = Math.Min(wake, _s2aVirt);
                 }
