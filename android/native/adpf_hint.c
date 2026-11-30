@@ -4,8 +4,7 @@
 // session API is not thread safe. The recorded worker (async translation thread
 // or, in synchronous mode, the submit caller) may differ from the presenter.
 // 补齐（参照 nx2android perf_android.c、BananaNative vka_perf.c、BOTWRecompAndroid，均 MIT）：多线程入会（API 34 setThreads）、
-// 带 GPU 时长上报（API 35 reportActualWorkDuration2）、负载上升信号（API 36 notifyWorkloadIncrease）、图形管线会话
-// （API 36 ASessionCreationConfig_setGraphicsPipeline）。符号全部运行时查，缺哪个就用对应的旧接口。
+// 带 GPU 时长上报（API 35 reportActualWorkDuration2）和图形管线会话（API 36）。按同一帧的完成证据上报。
 #include "adpf_hint.h"
 #include "system_tuning.h"
 #include <errno.h>
@@ -20,6 +19,7 @@
 #include <dirent.h>
 #include <dlfcn.h>
 #include <stdlib.h>
+#include <android/api-level.h>
 #include <android/log.h>
 #include <sys/system_properties.h>
 #include <sys/syscall.h>
@@ -28,14 +28,14 @@
 
 enum { ADPF_MAX_THREADS = 5, ADPF_MAX_PINNED = 4, ADPF_SCAN_FRAMES = 300, ADPF_MAX_TASKS = 512 };
 // 运行时探到的可选能力（backend_caps）：缺哪一位就走那一步的旧行为
-enum { CAP_THREADS = 1, CAP_REPORT2 = 2, CAP_INCREASE = 4, CAP_PIPELINE = 8 };
+enum { CAP_THREADS = 1, CAP_REPORT2 = 2, CAP_PIPELINE = 8 };
 typedef int (*duration_fn)(void *, int64_t);
 typedef void (*close_fn)(void *);
 typedef int (*threads_fn)(void *, const int32_t *, size_t);
 typedef int (*report2_fn)(void *, int64_t, int64_t, int64_t, int64_t);
-typedef int (*increase_fn)(void *, int, int);
 #ifdef S2A_ADPF_TEST
 extern uint64_t s2a_adpf_test_now(void);
+extern uint64_t s2a_adpf_test_cpu_now(int32_t);
 extern int32_t s2a_adpf_test_tid(void);
 extern void *s2a_adpf_test_create(const int32_t *, size_t, int64_t);
 extern int s2a_adpf_test_create_pipeline(const int32_t *, size_t, int64_t, void **);
@@ -43,10 +43,11 @@ extern int s2a_adpf_test_update(void *, int64_t);
 extern int s2a_adpf_test_report(void *, int64_t);
 extern void s2a_adpf_test_close(void *);
 extern int s2a_adpf_test_enabled(void);
+extern int s2a_adpf_test_device_api(void);
 extern int s2a_adpf_test_caps(void);
+extern int s2a_adpf_test_pipeline_limit(void);
 extern int s2a_adpf_test_set_threads(void *, const int32_t *, size_t);
 extern int s2a_adpf_test_report2(void *, int64_t, int64_t, int64_t, int64_t);
-extern int s2a_adpf_test_increase(void *, int, int);
 extern int s2a_adpf_test_read_tasks(struct s2a_adpf_task *, int);
 extern void s2a_adpf_test_log(const char *, ...) __attribute__((format(printf, 1, 2)));
 #define ADPF_LOG(...) s2a_adpf_test_log(__VA_ARGS__)
@@ -54,15 +55,18 @@ static uint64_t monotonic_ns(void) { return s2a_adpf_test_now(); }
 static int32_t current_tid(void) { return s2a_adpf_test_tid(); }
 #define backend_create_plain s2a_adpf_test_create
 #define backend_create_pipeline s2a_adpf_test_create_pipeline
+#define backend_pipeline_limit s2a_adpf_test_pipeline_limit
 static duration_fn backend_update = s2a_adpf_test_update, backend_report = s2a_adpf_test_report;
 static close_fn backend_close = s2a_adpf_test_close;
 static threads_fn backend_set_threads = s2a_adpf_test_set_threads;
 static report2_fn backend_report2 = s2a_adpf_test_report2;
-static increase_fn backend_increase = s2a_adpf_test_increase;
 static int backend_init(void) { return 1; }
 static void backend_release(void) {}
-static int backend_caps(void) { return s2a_adpf_test_caps(); }
-static int platform_enabled(void) { return s2a_adpf_test_enabled(); }
+static int backend_caps(void) {
+    const int features = s2a_adpf_test_caps();
+    return s2a_adpf_test_device_api() >= 36 ? features : features & ~CAP_PIPELINE;
+}
+static int platform_enabled(void) { return s2a_adpf_test_enabled() != 0; }
 static int read_tasks(struct s2a_adpf_task *out, int max) { return s2a_adpf_test_read_tasks(out, max); }
 static long clk_tck(void) { return 100; }
 #else
@@ -81,17 +85,16 @@ static struct AWorkDuration *(*wd_create)(void);
 static void (*wd_release)(struct AWorkDuration *);
 static void (*wd_start)(struct AWorkDuration *, int64_t), (*wd_total)(struct AWorkDuration *, int64_t),
             (*wd_cpu)(struct AWorkDuration *, int64_t), (*wd_gpu)(struct AWorkDuration *, int64_t);
-static int (*increase_session)(struct APerformanceHintSession *, _Bool, _Bool, const char *);  // API 36
 static struct ASessionCreationConfig *(*cfg_create)(void);
 static void (*cfg_release)(struct ASessionCreationConfig *),
             (*cfg_tids)(struct ASessionCreationConfig *, const pid_t *, size_t),
             (*cfg_target)(struct ASessionCreationConfig *, int64_t),
             (*cfg_pipeline)(struct ASessionCreationConfig *, _Bool);
 static int (*create_with_cfg)(struct APerformanceHintManager *, struct ASessionCreationConfig *, struct APerformanceHintSession **);
+static int (*get_pipeline_limit)(struct APerformanceHintManager *);
 static int caps;
 static struct AWorkDuration *work_duration;   // 复用的 AWorkDuration（只在 mu 里用）
 #define ADPF_LOG(...) __android_log_print(ANDROID_LOG_INFO, "S2Arm", __VA_ARGS__)
-// Default on; debug.s2a.adpf=0 switches it off at runtime (polled ~1 Hz).
 static int platform_enabled(void) {
     char value[PROP_VALUE_MAX] = {0};
     return __system_property_get("debug.s2a.adpf", value) <= 0 || strcmp(value, "0") != 0;
@@ -114,6 +117,10 @@ static int32_t current_tid(void) {
 static void *backend_create_plain(const int32_t *tids, size_t n, int64_t target) {
     struct APerformanceHintManager *manager = get_manager();
     return manager ? create_session(manager, tids, n, target) : NULL;
+}
+static int backend_pipeline_limit(void) {
+    struct APerformanceHintManager *manager = get_manager();
+    return manager && get_pipeline_limit ? get_pipeline_limit(manager) : 0;
 }
 static int backend_create_pipeline(const int32_t *tids, size_t n, int64_t target, void **out) {
     struct APerformanceHintManager *manager = get_manager();
@@ -138,12 +145,10 @@ static int backend_report2_real(void *s, int64_t start, int64_t total, int64_t c
 }
 // 停局：释放复用的 AWorkDuration（mu 里调）
 static void backend_release(void) { if (work_duration && wd_release) wd_release(work_duration); work_duration = NULL; }
-static int backend_increase_real(void *s, int cpu, int gpu) { return increase_session(s, cpu != 0, gpu != 0, "s2a frame over period"); }
 static duration_fn backend_update = backend_update_real, backend_report = backend_report_real;
 static close_fn backend_close = backend_close_real;
 static threads_fn backend_set_threads = backend_set_threads_real;
 static report2_fn backend_report2 = backend_report2_real;
-static increase_fn backend_increase = backend_increase_real;
 static int backend_caps(void) { return caps; }
 static long clk_tck(void) { static long hz; if (!hz) { hz = sysconf(_SC_CLK_TCK); if (hz <= 0) hz = 100; } return hz; }
 // /proc/self/task/<tid>/stat 第 14、15 项 utime + stime（时钟滴答；参照 nx2android perf_android.c task_ticks）
@@ -203,7 +208,7 @@ static int backend_init(void) {
     ADPF_LOAD(report_session, APerformanceHint_reportActualWorkDuration);
     ADPF_LOAD(close_session, APerformanceHint_closeSession);
     api_supported = get_manager && create_session && update_session && report_session && close_session;
-    if (!api_supported) { ADPF_LOG("[s2a-adpf] APerformanceHint_* missing (API<33); hint disabled"); return 0; }
+    if (!api_supported) { ADPF_LOG("[s2a-adpf] APerformanceHint_* missing; hint disabled"); return 0; }
     ADPF_LOAD(set_threads_session, APerformanceHint_setThreads);
     ADPF_LOAD(report2_session, APerformanceHint_reportActualWorkDuration2);
     ADPF_LOAD(wd_create, AWorkDuration_create);
@@ -211,34 +216,50 @@ static int backend_init(void) {
     ADPF_LOAD(wd_total, AWorkDuration_setActualTotalDurationNanos);
     ADPF_LOAD(wd_cpu, AWorkDuration_setActualCpuDurationNanos);
     ADPF_LOAD(wd_gpu, AWorkDuration_setActualGpuDurationNanos);
-    ADPF_LOAD_36(increase_session, APerformanceHint_notifyWorkloadIncrease);
-    ADPF_LOAD_36(cfg_create, ASessionCreationConfig_create);
-    ADPF_LOAD_36(cfg_release, ASessionCreationConfig_release);
-    ADPF_LOAD_36(cfg_tids, ASessionCreationConfig_setTids);
-    ADPF_LOAD_36(cfg_target, ASessionCreationConfig_setTargetWorkDurationNanos);
-    ADPF_LOAD_36(cfg_pipeline, ASessionCreationConfig_setGraphicsPipeline);
-    ADPF_LOAD_36(create_with_cfg, APerformanceHint_createSessionUsingConfig);
+    if (android_get_device_api_level() >= 36) {
+        ADPF_LOAD_36(cfg_create, ASessionCreationConfig_create);
+        ADPF_LOAD_36(cfg_release, ASessionCreationConfig_release);
+        ADPF_LOAD_36(cfg_tids, ASessionCreationConfig_setTids);
+        ADPF_LOAD_36(cfg_target, ASessionCreationConfig_setTargetWorkDurationNanos);
+        ADPF_LOAD_36(cfg_pipeline, ASessionCreationConfig_setGraphicsPipeline);
+        ADPF_LOAD_36(create_with_cfg, APerformanceHint_createSessionUsingConfig);
+        ADPF_LOAD_36(get_pipeline_limit, APerformanceHint_getMaxGraphicsPipelineThreadsCount);
+    }
     ADPF_LOAD(wd_release, AWorkDuration_release);
     caps = (set_threads_session ? CAP_THREADS : 0)
          | (report2_session && wd_create && wd_start && wd_total && wd_cpu && wd_gpu ? CAP_REPORT2 : 0)
-         | (increase_session ? CAP_INCREASE : 0)
          | (cfg_create && cfg_release && cfg_tids && cfg_target && cfg_pipeline && create_with_cfg ? CAP_PIPELINE : 0);
     return api_supported;
 }
 #endif
-static void *backend_create(int cap, const int32_t *tids, size_t n, int64_t target, int *pipeline) {
-    *pipeline = 0;
-    if (!(cap & CAP_PIPELINE)) return backend_create_plain(tids, n, target);
+static void *backend_create(int cap, int max_cap, const int32_t *tids, int *n, int64_t target) {
+    if (!(cap & CAP_PIPELINE)) return backend_create_plain(tids, (size_t)*n, target);
 
-    void *s = NULL;
-    const int r = backend_create_pipeline(tids, n, target, &s);
-    if (!r && s) { *pipeline = 1; return s; }
-    if (s) backend_close(s);
-    // 图形会话建不成时跳过 ADPF：普通会话接管图形负载曾伴随 GPU 降频。
     static int logged;
-    if (logged < 2) {
+    const int log_probe = logged < 3;
+    int result = ENOTSUP;
+    if (max_cap > 0 && (cap & CAP_REPORT2)) {
+        for (int count = *n; count > 0; count--) {
+            void *s = NULL;
+            const int rc = backend_create_pipeline(tids, (size_t)count, target, &s);
+            if (!rc && s) {
+                if (log_probe && count < *n) logged++;
+                *n = count;
+                return s;
+            }
+            result = rc ? rc : EIO;
+            // Android 可能在 EBUSY 时返回占用累计额度的句柄，下探前先关闭。
+            const int has_failed_handle = s != NULL;
+            if (has_failed_handle) backend_close(s);
+            if (log_probe)
+                ADPF_LOG("[s2a-adpf] graphics pipeline probe max_cap=%d requested_threads=%d rc=%d failed_handle_closed=%d",
+                         max_cap, count, result, has_failed_handle);
+        }
+    }
+    // 全拒仍停用图形负载的提示：普通会话接管曾伴随 GPU 降频。
+    if (log_probe) {
         logged++;
-        ADPF_LOG("[s2a-adpf] graphics pipeline session refused (%d); ADPF skipped", r ? r : EIO);
+        ADPF_LOG("[s2a-adpf] graphics pipeline session refused (%d) max_cap=%d actual_threads=0; ADPF skipped", result, max_cap);
     }
     return NULL;
 }
@@ -276,20 +297,13 @@ int s2a_adpf_pick_threads(const struct s2a_adpf_task *cur, int ncur, const struc
     }
     return n;
 }
-// 参照 nx2android perf_android.c hint_report：连续 3 帧超周期 5%、两次至少隔 0.5 s
-int s2a_adpf_load_step(struct s2a_adpf_load *st, int64_t work_ns, int64_t gpu_ns, int64_t period_ns, uint64_t now_ns) {
-    if (period_ns <= 0) { st->over = 0; return 0; }
-    const int64_t worst = work_ns > gpu_ns ? work_ns : gpu_ns;
-    st->over = worst > 0 && (double)worst * 100.0 > (double)period_ns * 105.0 ? st->over + 1 : 0;
-    if (st->over >= 3 && (!st->last_ns || (now_ns >= st->last_ns && now_ns - st->last_ns >= 500000000ull))) { st->last_ns = now_ns; return 1; }
-    return 0;
-}
-
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static int foreground, surface, stopping;
 static void *session;
 static _Atomic int session_active;
 static int32_t session_tid;
+static int session_max_cap;   // 系统报告的图形线程上限，普通会话为 0
+static int session_thread_limit;   // 本轮发生降阶时，仅在本会话内沿用成功的额度
 static int64_t session_target;
 // One in-flight frame span: the sequence it belongs to, the CLOCK_MONOTONIC
 // instant its first job began, and the tid that ran that job.
@@ -306,13 +320,28 @@ static int enabled = 1;
 // 会话成员（全在 mu 里动）：pinned = 登记的常驻帧线程（录制线程），跨会话保留；extra = 最近一次扫描挑出的忙线程；
 //   members = 会话里现在的成员。threads_dirty：pinned 变了，下一帧补进会话。session_gen：扫描在锁外读 /proc，回来时会话换过就作废
 static int32_t pinned[ADPF_MAX_PINNED], extra[ADPF_MAX_THREADS], members[ADPF_MAX_THREADS];
+#ifndef S2A_ADPF_TEST
+static clockid_t pinned_clock[ADPF_MAX_PINNED];
+#endif
 static int npinned, nextra, nmembers, threads_dirty, scan_frames;
-static uint64_t session_gen;
-static struct s2a_adpf_load load;
-static int logged_report2, logged_increase, increase_fail_logs, thread_logs;
-// GPU 时长：后端段完成线程累加、上屏段完成时结一帧；上报时取走最近结好的一帧（每帧只用一次）
-static _Atomic uint64_t gpu_acc, gpu_last;
-static _Atomic int gpu_seen;
+static uint64_t session_gen, members_gen;
+static int thread_logs;
+static int logged_legacy_report2;
+// 普通会话沿用 nvk_gputime 已结算的诊断读数。
+static _Atomic uint64_t legacy_gpu_acc, legacy_gpu_last;
+static _Atomic int legacy_gpu_seen;
+static struct { unsigned report2, report2_fail; } stats;
+// 帧起点、呈现接纳和 GPU 完成可以乱序到达。会话代号防止旧设备回调污染新会话。
+// 完成线程只持 gpu_mu，绝不经过持 mu 的 NDK 会话调用。
+enum { ADPF_FRAME_SLOTS = 32 };
+struct adpf_frame {
+    uint64_t seq, begin, cpu_begin, cpu, gpu, complete, membership;
+    int64_t target;
+    int accepted, gpu_missing;
+};
+static pthread_mutex_t gpu_mu = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic uint64_t gpu_session, gpu_seq;
+static struct adpf_frame gpu_frames[ADPF_FRAME_SLOTS];
 // 忙线程扫描的上一份快照（scan_mu 里动，不占 mu）
 static pthread_mutex_t scan_mu = PTHREAD_MUTEX_INITIALIZER;
 static struct s2a_adpf_task scan_prev[ADPF_MAX_TASKS], scan_cur[ADPF_MAX_TASKS];
@@ -333,10 +362,25 @@ static void clear_work_locked(void) {
     work_seq = work_begin = 0; work_tid = 0;
     atomic_store_explicit(&pending_seq, 0, memory_order_release);
 }
+static void log_stats_locked(void) {
+    ADPF_LOG("[s2a-adpf] stats tid=%d max_cap=%d actual_threads=%d report2=%u report2_fail=%u workload_inc=0 workload_inc_fail=0 workload_inc_gpu=0",
+             session_tid, session_max_cap, nmembers, stats.report2, stats.report2_fail);
+}
 static void close_locked(void) {
+    if (s2a_adpf_gpu_session()) {
+        pthread_mutex_lock(&gpu_mu);
+        atomic_store_explicit(&gpu_session, 0, memory_order_release);
+        atomic_store_explicit(&gpu_seq, 0, memory_order_release);
+        memset(gpu_frames, 0, sizeof gpu_frames);
+        pthread_mutex_unlock(&gpu_mu);
+    }
     atomic_store_explicit(&session_active, 0, memory_order_relaxed);
-    if (session) { ADPF_LOG("[s2a-adpf] close tid=%d", session_tid); backend_close(session); }
-    session = NULL; session_tid = 0; session_target = 0;
+    if (session) {
+        if (session_max_cap) log_stats_locked();
+        ADPF_LOG("[s2a-adpf] close tid=%d", session_tid);
+        backend_close(session);
+    }
+    session = NULL; session_tid = 0; session_target = 0; session_max_cap = session_thread_limit = 0;
     nextra = nmembers = 0;
     clear_work_locked();
 }
@@ -344,46 +388,128 @@ static void fail_locked(uint64_t now) {
     close_locked();
     retry_at = now > UINT64_MAX - 1000000000ULL ? UINT64_MAX : now + 1000000000ULL;
 }
-// 呈现（测量）线程 + 常驻帧线程 + 扫出的忙线程，去重、合计最多 ADPF_MAX_THREADS 条
-static int build_members_locked(int32_t presenter, int32_t *out) {
+// 呈现（测量）线程优先，再按顺序加入去重后的常驻线程、忙线程。
+static int build_members_locked(int32_t presenter, int32_t *out, int max_cap) {
+    const int limit = max_cap > 0 && max_cap < ADPF_MAX_THREADS ? max_cap : ADPF_MAX_THREADS;
     int n = 0;
     if (presenter > 0) out[n++] = presenter;
-    for (int i = 0; i < npinned && n < ADPF_MAX_THREADS; i++) if (!tid_in(out, n, pinned[i])) out[n++] = pinned[i];
-    for (int i = 0; i < nextra && n < ADPF_MAX_THREADS; i++) if (!tid_in(out, n, extra[i])) out[n++] = extra[i];
+    for (int i = 0; i < npinned && n < limit; i++) if (!tid_in(out, n, pinned[i])) out[n++] = pinned[i];
+    for (int i = 0; i < nextra && n < limit; i++) if (!tid_in(out, n, extra[i])) out[n++] = extra[i];
     return n;
 }
 static void apply_members_locked(void) {
     int32_t list[ADPF_MAX_THREADS];
-    const int n = build_members_locked(session_tid, list);
+    const int n = build_members_locked(session_tid, list, session_thread_limit);
     threads_dirty = 0;
     int same = n == nmembers;
     for (int i = 0; same && i < n; i++) same = tid_in(members, nmembers, list[i]);
     if (same || !session) return;
-    if (backend_set_threads(session, list, (size_t)n)) {   // 被拒（线程刚退出等）：保留原成员，下一次扫描再换
-        if (thread_logs++ < 3) ADPF_LOG("[s2a-adpf] setThreads refused (threads=%d)", n);
+    const int result = backend_set_threads(session, list, (size_t)n);
+    if (result) {
+        if (thread_logs++ < 3) ADPF_LOG("[s2a-adpf] setThreads refused (threads=%d) max_cap=%d actual_threads=%d", n, session_max_cap, nmembers);
+        // 超额度时 Android 可能已改成员，继续用这个图形会话的结果未定义。
+        if (result == EBUSY && session_max_cap) fail_locked(monotonic_ns());
         return;
     }
     memcpy(members, list, sizeof list[0] * (size_t)n); nmembers = n;
+    members_gen++;
     if (thread_logs++ < 8) {
         char text[96]; int o = 0;
         for (int i = 0; i < n && o < (int)sizeof text; i++) o += snprintf(text + o, sizeof text - o, " %d", list[i]);
-        ADPF_LOG("[s2a-adpf] threads=%d:%s", n, text);
+        ADPF_LOG("[s2a-adpf] threads=%d:%s max_cap=%d actual_threads=%d", n, text, session_max_cap, nmembers);
     }
 }
 void s2a_adpf_pin_self(void) {
     const int32_t tid = current_tid();
     if (tid <= 0) return;
     pthread_mutex_lock(&mu);
-    if (!tid_in(pinned, npinned, tid) && npinned < ADPF_MAX_PINNED) { pinned[npinned++] = tid; threads_dirty = 1; }
+    if (!tid_in(pinned, npinned, tid) && npinned < ADPF_MAX_PINNED) {
+#ifndef S2A_ADPF_TEST
+        pinned_clock[npinned] = 0;
+        (void)pthread_getcpuclockid(pthread_self(), &pinned_clock[npinned]);
+#endif
+        pinned[npinned++] = tid;
+        threads_dirty = 1;
+    }
     pthread_mutex_unlock(&mu);
 }
-void s2a_adpf_gpu_segment(uint64_t gpu_ns) {
-    atomic_fetch_add_explicit(&gpu_acc, gpu_ns, memory_order_relaxed);
-    atomic_store_explicit(&gpu_seen, 1, memory_order_relaxed);
+// 图形会话的 CPU 分项是成员线程的实际运行时间，可以与 GPU 执行重叠。
+static uint64_t graphics_cpu_now_locked(void) {
+    uint64_t total = 0;
+    for (int i = 0; i < nmembers; i++) {
+#ifdef S2A_ADPF_TEST
+        uint64_t ns = s2a_adpf_test_cpu_now(members[i]);
+#else
+        clockid_t clock = CLOCK_THREAD_CPUTIME_ID;
+        if (members[i] != session_tid) {
+            int p = 0;
+            while (p < npinned && pinned[p] != members[i]) p++;
+            if (p == npinned || !pinned_clock[p]) return 0;
+            clock = pinned_clock[p];
+        }
+        struct timespec ts;
+        if (clock_gettime(clock, &ts)) return 0;
+        uint64_t ns = (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+#endif
+        if (!ns || ns > UINT64_MAX - total) return 0;
+        total += ns;
+    }
+    return total;
 }
-void s2a_adpf_gpu_frame_end(void) {
-    if (atomic_exchange_explicit(&gpu_seen, 0, memory_order_relaxed))
-        atomic_store_explicit(&gpu_last, atomic_exchange_explicit(&gpu_acc, 0, memory_order_relaxed), memory_order_relaxed);
+uint64_t s2a_adpf_gpu_session(void) {
+    return atomic_load_explicit(&gpu_session, memory_order_acquire);
+}
+uint64_t s2a_adpf_gpu_seq(void) {
+    return atomic_load_explicit(&gpu_seq, memory_order_acquire);
+}
+static struct adpf_frame *gpu_frame(uint64_t seq) { return &gpu_frames[seq % ADPF_FRAME_SLOTS]; }
+
+void s2a_adpf_legacy_gpu_segment(uint64_t gpu_ns) {
+    if (s2a_adpf_gpu_session()) return;
+    atomic_fetch_add_explicit(&legacy_gpu_acc, gpu_ns, memory_order_relaxed);
+    atomic_store_explicit(&legacy_gpu_seen, 1, memory_order_relaxed);
+}
+void s2a_adpf_legacy_gpu_frame_end(void) {
+    if (atomic_exchange_explicit(&legacy_gpu_seen, 0, memory_order_relaxed)) {
+        const uint64_t ns = atomic_exchange_explicit(&legacy_gpu_acc, 0, memory_order_relaxed);
+        atomic_store_explicit(&legacy_gpu_last, ns, memory_order_relaxed);
+    }
+}
+
+void s2a_adpf_gpu_segment(uint64_t epoch, uint64_t seq, uint64_t gpu_ns, int measured) {
+    if (!epoch || !seq) return;
+    pthread_mutex_lock(&gpu_mu);
+    struct adpf_frame *f = gpu_frame(seq);
+    if (epoch == s2a_adpf_gpu_session() && f->seq == seq && !f->complete) {
+        if (measured && gpu_ns <= UINT64_MAX - f->gpu) f->gpu += gpu_ns;
+        else f->gpu_missing = 1;
+    }
+    pthread_mutex_unlock(&gpu_mu);
+}
+void s2a_adpf_gpu_frame_end(uint64_t epoch, uint64_t seq, uint64_t completed_ns) {
+    if (!epoch || !seq) return;
+    pthread_mutex_lock(&gpu_mu);
+    struct adpf_frame *f = gpu_frame(seq);
+    if (epoch == s2a_adpf_gpu_session() && f->seq == seq) {
+        if (completed_ns > f->begin) f->complete = completed_ns;
+        else *f = (struct adpf_frame){0};
+    }
+    pthread_mutex_unlock(&gpu_mu);
+}
+void s2a_adpf_present_result(uint64_t seq, int accepted) {
+    if (!seq || !s2a_adpf_gpu_session()) return;
+    pthread_mutex_lock(&mu);
+    const uint64_t cpu = accepted && session_max_cap && current_tid() == session_tid ? graphics_cpu_now_locked() : 0;
+    pthread_mutex_lock(&gpu_mu);
+    struct adpf_frame *f = gpu_frame(seq);
+    if (f->seq == seq) {
+        if (accepted) {
+            f->accepted = 1;
+            if (f->membership == members_gen && f->cpu_begin && cpu > f->cpu_begin) f->cpu = cpu - f->cpu_begin;
+        } else *f = (struct adpf_frame){0};
+    }
+    pthread_mutex_unlock(&gpu_mu);
+    pthread_mutex_unlock(&mu);
 }
 // 每 ADPF_SCAN_FRAMES 帧一次，在呈现线程上、mu 外读 /proc；第一次只记基线
 static void threads_scan(uint64_t now, uint64_t gen, const int32_t *must, int nmust) {
@@ -402,6 +528,33 @@ static void threads_scan(uint64_t now, uint64_t gen, const int32_t *must, int nm
         apply_members_locked();
     }
     pthread_mutex_unlock(&mu);
+}
+static int report_graphics_frames_locked(void) {
+    for (;;) {
+        struct adpf_frame sample = {0};
+        pthread_mutex_lock(&gpu_mu);
+        struct adpf_frame *first = NULL;
+        for (unsigned i = 0; i < ADPF_FRAME_SLOTS; i++) {
+            struct adpf_frame *f = &gpu_frames[i];
+            if (f->seq && f->accepted && f->complete && (!first || f->seq < first->seq)) first = f;
+        }
+        if (first) { sample = *first; *first = (struct adpf_frame){0}; }
+        pthread_mutex_unlock(&gpu_mu);
+        if (!sample.seq) return 0;
+
+        const uint64_t total = sample.complete - sample.begin;
+        const uint64_t gpu = sample.gpu_missing ? 0 : sample.gpu;
+        if (sample.membership != members_gen || sample.target != session_target ||
+            sample.begin > INT64_MAX || total > INT64_MAX || sample.cpu > INT64_MAX ||
+            gpu > total || (!sample.cpu && !gpu)) continue;
+        const int result = backend_report2(session, (int64_t)sample.begin, (int64_t)total,
+                                           (int64_t)sample.cpu, (int64_t)gpu);
+        if (result) { stats.report2_fail++; return result; }
+        if (++stats.report2 == 1)
+            ADPF_LOG("[s2a-adpf] report2 ok seq=%llu total_ns=%llu cpu_ns=%llu gpu_ns=%llu",
+                     (unsigned long long)sample.seq, (unsigned long long)total,
+                     (unsigned long long)sample.cpu, (unsigned long long)gpu);
+    }
 }
 void s2a_adpf_set_foreground(int v) {
     pthread_mutex_lock(&mu); foreground = !!v;
@@ -423,16 +576,40 @@ void s2a_adpf_work_begin(uint64_t seq) {
 #endif
     const uint64_t now = monotonic_ns();
     pthread_mutex_lock(&mu);
-    if (now && !enabled_locked(now)) { close_locked(); pthread_mutex_unlock(&mu); return; }
     if (!stopping && foreground && surface && now && tid > 0 && now >= retry_at) {
-        if (work_seq != seq) { work_seq = seq; work_begin = now; work_tid = tid; }
+        if (work_seq != seq) {
+            work_seq = seq; work_begin = now; work_tid = tid;
+            if (session_max_cap && tid == session_tid) {
+                const uint64_t cpu = graphics_cpu_now_locked();
+                pthread_mutex_lock(&gpu_mu);
+                *gpu_frame(seq) = (struct adpf_frame){
+                    .seq = seq, .begin = now, .cpu_begin = cpu, .membership = members_gen,
+                };
+                atomic_store_explicit(&gpu_seq, seq, memory_order_release);
+                pthread_mutex_unlock(&gpu_mu);
+            } else if (session_max_cap) atomic_store_explicit(&gpu_seq, 0, memory_order_release);
+        }
         atomic_store_explicit(&pending_seq, work_seq, memory_order_release);
     }
     pthread_mutex_unlock(&mu);
 }
 static int api_level(int cap) {
-    return cap & (CAP_INCREASE | CAP_PIPELINE) ? 36 : cap & CAP_REPORT2 ? 35 : cap & CAP_THREADS ? 34 : 33;
+    return cap & CAP_PIPELINE ? 36 : cap & CAP_REPORT2 ? 35 : cap & CAP_THREADS ? 34 : 33;
 }
+static int report_plain_frame_locked(int cap, uint64_t began, uint64_t elapsed) {
+    const uint64_t measured = atomic_exchange_explicit(&legacy_gpu_last, 0, memory_order_relaxed);
+    const int64_t gpu = measured > (uint64_t)INT64_MAX ? INT64_MAX : (int64_t)measured;
+    if ((cap & CAP_REPORT2) && gpu > 0 &&
+        !backend_report2(session, (int64_t)began, (int64_t)elapsed, (int64_t)elapsed, gpu)) {
+        if (!logged_legacy_report2) {
+            logged_legacy_report2 = 1;
+            ADPF_LOG("[s2a-adpf] report2 ok work_ns=%lld gpu_ns=%lld", (long long)elapsed, (long long)gpu);
+        }
+        return 0;
+    }
+    return backend_report(session, (int64_t)elapsed);
+}
+
 void s2a_adpf_frame_end(int64_t target_ns, uint64_t seq) {
     const uint64_t now = monotonic_ns();
     pthread_mutex_lock(&mu);
@@ -452,61 +629,89 @@ void s2a_adpf_frame_end(int64_t target_ns, uint64_t seq) {
     const uint64_t elapsed = now - began;
     if (elapsed > (uint64_t)INT64_MAX || !backend_init()) { pthread_mutex_unlock(&mu); return; }
     const int cap = backend_caps();
-    // 周期 = 本帧周期；ADPF 目标 = 它的 3/4；负载信号对周期本身比，不对收紧后的目标比
-    const int64_t period = target_ns;
     const int64_t adpf_target = s2a_adpf_target_ns(target_ns);
-    // Preserve the sample before replacing a previous owner's session.
     if (session && session_tid != tid) close_locked();
     if (session && threads_dirty && !(cap & CAP_THREADS)) close_locked();   // API 33 没有 setThreads：换成员只能重建
     if (!session) {
         int32_t list[ADPF_MAX_THREADS];
-        const int n = build_members_locked(tid, list);
-        int pipeline = 0;
-        session = backend_create(cap, list, (size_t)n, adpf_target, &pipeline);
-        if (!session) { fail_locked(now); pthread_mutex_unlock(&mu); return; }
-        session_tid = tid; session_target = adpf_target;
+        const int max_cap = cap & CAP_PIPELINE ? backend_pipeline_limit() : 0;
+        const int requested = build_members_locked(tid, list, max_cap);
+        int n = requested;
+        session = backend_create(cap, max_cap, list, &n, adpf_target);
+        if (!session) {
+            const uint64_t failed_at = monotonic_ns();
+            fail_locked(failed_at > now ? failed_at : now);
+            pthread_mutex_unlock(&mu);
+            return;
+        }
+        session_tid = tid; session_target = adpf_target; session_max_cap = max_cap;
+        session_thread_limit = n < requested ? n : max_cap;
         memcpy(members, list, sizeof list[0] * (size_t)n); nmembers = n;
-        session_gen++; threads_dirty = 0; scan_frames = ADPF_SCAN_FRAMES - 1;   // 本帧就记扫描基线
-        memset(&load, 0, sizeof load);
-        ADPF_LOG("[s2a-adpf] session tid=%d threads=%d api=%d pipeline=%d target_ns=%lld", tid, n, api_level(cap), pipeline, (long long)adpf_target);
-    } else if (threads_dirty) apply_members_locked();
+        session_gen++; members_gen++; threads_dirty = 0; scan_frames = ADPF_SCAN_FRAMES - 1;
+        memset(&stats, 0, sizeof stats);
+        ADPF_LOG("[s2a-adpf] session tid=%d threads=%d api=%d pipeline=%d target_ns=%lld max_cap=%d actual_threads=%d",
+                 tid, n, api_level(cap), max_cap > 0, (long long)adpf_target, max_cap, n);
+        if (max_cap > 0) {
+            atomic_store_explicit(&gpu_session, session_gen, memory_order_release);
+            atomic_store_explicit(&session_active, 1, memory_order_relaxed);
+        }
+    }
+    if (session_max_cap && report_graphics_frames_locked()) {
+        fail_locked(now); pthread_mutex_unlock(&mu); return;
+    }
+    if (threads_dirty) {
+        apply_members_locked();
+        if (!session) { pthread_mutex_unlock(&mu); return; }
+    }
     if (session_target != adpf_target) {
         if (backend_update(session, adpf_target)) { fail_locked(now); pthread_mutex_unlock(&mu); return; }
         session_target = adpf_target;
         ADPF_LOG("[s2a-adpf] target_ns=%lld", (long long)adpf_target);
     }
-    const uint64_t g = atomic_exchange_explicit(&gpu_last, 0, memory_order_relaxed);
-    const int64_t gpu = g > (uint64_t)INT64_MAX ? INT64_MAX : (int64_t)g;
-    int rc = 1;
-    if ((cap & CAP_REPORT2) && gpu > 0) {   // API 35：同一帧的 CPU 跨度与 GPU 时长一起报
-        rc = backend_report2(session, (int64_t)began, (int64_t)elapsed, (int64_t)elapsed, gpu);
-        if (!rc && !logged_report2) { logged_report2 = 1; ADPF_LOG("[s2a-adpf] report2 ok work_ns=%lld gpu_ns=%lld", (long long)elapsed, (long long)gpu); }
+    if (session_max_cap) {
+        pthread_mutex_lock(&gpu_mu);
+        struct adpf_frame *f = gpu_frame(seq);
+        if (f->seq == seq) f->target = adpf_target;
+        pthread_mutex_unlock(&gpu_mu);
+    } else {
+        if (report_plain_frame_locked(cap, began, elapsed)) { fail_locked(now); pthread_mutex_unlock(&mu); return; }
+        atomic_store_explicit(&session_active, 1, memory_order_relaxed);
     }
-    if (rc && backend_report(session, (int64_t)elapsed)) { fail_locked(now); pthread_mutex_unlock(&mu); return; }
-    if (!s2a_adpf_session_active()) atomic_store_explicit(&session_active, 1, memory_order_relaxed);
-    if ((cap & CAP_INCREASE) && s2a_adpf_load_step(&load, (int64_t)elapsed, gpu, period, now)) {
-        const int r = backend_increase(session, 1, gpu > period / 10 * 7);
-        if (!r && !logged_increase) { logged_increase = 1; ADPF_LOG("[s2a-adpf] workload increase ok work_ns=%lld gpu_ns=%lld period_ns=%lld", (long long)elapsed, (long long)gpu, (long long)period); }
-        else if (r && increase_fail_logs++ < 3) ADPF_LOG("[s2a-adpf] workload increase refused (%d)", r);
-    }
+    // 过预算的稳态只走真实时长上报。这里没有可提前预告的负载变化。
     int scan = 0, nmust = 0; int32_t must[ADPF_MAX_THREADS]; const uint64_t gen = session_gen;
     if ((cap & CAP_THREADS) && ++scan_frames >= ADPF_SCAN_FRAMES) {
-        scan_frames = 0; scan = 1;
-        must[nmust++] = session_tid;
-        for (int i = 0; i < npinned && nmust < ADPF_MAX_THREADS; i++) if (!tid_in(must, nmust, pinned[i])) must[nmust++] = pinned[i];
+        scan_frames = 0;
+        if (session_max_cap) {
+            if (stats.report2 || stats.report2_fail) log_stats_locked();
+        } else {
+            scan = 1;
+            must[nmust++] = session_tid;
+            for (int i = 0; i < npinned && nmust < ADPF_MAX_THREADS; i++) if (!tid_in(must, nmust, pinned[i])) must[nmust++] = pinned[i];
+        }
     }
     pthread_mutex_unlock(&mu);
     if (scan) threads_scan(now, gen, must, nmust);
 }
-void s2a_adpf_discard(void) { pthread_mutex_lock(&mu); clear_work_locked(); pthread_mutex_unlock(&mu); }
+void s2a_adpf_discard(void) {
+    pthread_mutex_lock(&mu);
+    if (s2a_adpf_gpu_session()) {
+        pthread_mutex_lock(&gpu_mu);
+        const uint64_t seq = atomic_exchange_explicit(&gpu_seq, 0, memory_order_acq_rel);
+        if (seq && gpu_frame(seq)->seq == seq) *gpu_frame(seq) = (struct adpf_frame){0};
+        pthread_mutex_unlock(&gpu_mu);
+    }
+    clear_work_locked();
+    pthread_mutex_unlock(&mu);
+}
 void s2a_adpf_invisible(void) { pthread_mutex_lock(&mu); close_locked(); pthread_mutex_unlock(&mu); }
 void s2a_adpf_stop(void) { pthread_mutex_lock(&mu); stopping = 1; foreground = surface = 0; close_locked(); backend_release(); pthread_mutex_unlock(&mu); }
 #ifdef S2A_ADPF_TEST
 void s2a_adpf_test_reset(void) {
     pthread_mutex_lock(&mu); close_locked(); foreground = surface = stopping = 0; retry_at = property_checked = 0; enabled = 1;
-    npinned = threads_dirty = scan_frames = 0; logged_report2 = logged_increase = increase_fail_logs = thread_logs = 0;
-    memset(&load, 0, sizeof load);
-    atomic_store(&gpu_acc, 0); atomic_store(&gpu_last, 0); atomic_store(&gpu_seen, 0);
+    npinned = threads_dirty = scan_frames = thread_logs = logged_legacy_report2 = 0;
+    atomic_store(&legacy_gpu_acc, 0);
+    atomic_store(&legacy_gpu_last, 0);
+    atomic_store(&legacy_gpu_seen, 0);
     pthread_mutex_unlock(&mu);
     pthread_mutex_lock(&scan_mu); scan_nprev = 0; scan_prev_ns = 0; pthread_mutex_unlock(&scan_mu);
 }

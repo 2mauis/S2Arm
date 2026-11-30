@@ -182,13 +182,15 @@ void nvn_gpu_land_auto_present(uint64_t now, uint64_t acquire, uint64_t present,
 // 弱链接[replay]：s2a_frame_log_present_timed
 void s2a_frame_log_present_timed(uint64_t acquire_ns, uint64_t present_ns) __attribute__((weak));
 // ADPF 帧负载上报（android/native/adpf_hint.c；原先只接在旧层 mtl_vk_shim.c，缺省的新回放层构建不编它，CPU 调度器一直拿不到帧负载）：
-//   一帧的工作 = 上一次出图返回 → 这一次取图之前（游戏逻辑 + 录命令 + 回放），取图 / 呈现的阻塞是节拍不是工作。
-//   每次出图前对本帧报 frame_end（目标 = 游戏登记的上屏周期），出图后对下一帧开 work_begin；没有显示面时关会话（invisible），不报。
+//   上一次出图返回标记生产起点。这次出图前更新目标，接受呈现后按同一帧号登记 CPU 工作。
+//   图形会话等对应呈现段 GPU 完成才上报端到端工作。没有显示面时关会话。
 //   序号独立计（不借票号：票号在出图锁里发，ADPF 不该在出图锁里调）。弱引用：回放核心宿主单测与鸿蒙不链 ADPF，地址为空就不调。
 // 弱链接[replay]：s2a_adpf_work_begin
 void s2a_adpf_work_begin(uint64_t seq) __attribute__((weak));
 // 弱链接[replay]：s2a_adpf_frame_end
 void s2a_adpf_frame_end(int64_t target_ns, uint64_t seq) __attribute__((weak));
+// 弱链接[replay]：s2a_adpf_present_result
+void s2a_adpf_present_result(uint64_t seq, int accepted) __attribute__((weak));
 // 弱链接[replay]：s2a_adpf_invisible
 void s2a_adpf_invisible(void) __attribute__((weak));
 static _Atomic uint64_t g_adpf_seq;
@@ -228,7 +230,7 @@ static void tex_fold_log_window(void) {
     nvn_plat_log(NVN_PLAT_LOG_INFO, "tex-clear-fold", line);
 }
 
-static uint64_t present_impl(const tex_t *t, double period_s, const int crop[4]);
+static uint64_t present_impl(const tex_t *t, double period_s, const int crop[4], int *accepted);
 uint64_t nvn_be_present(const tex_t *t, double period_s, const int crop[4]) {
     pthread_mutex_lock(&g_pmu); const int surf = g_surf != NULL; pthread_mutex_unlock(&g_pmu);
     const uint64_t seq = atomic_load_explicit(&g_adpf_seq, memory_order_relaxed);
@@ -237,12 +239,14 @@ uint64_t nvn_be_present(const tex_t *t, double period_s, const int crop[4]) {
         const double ns = period_s * 1e9;
         s2a_adpf_frame_end(ns > 0 && ns < 9.0e18 ? (int64_t)ns : 0, seq);
     }
-    const uint64_t ticket = present_impl(t, period_s, crop);
+    int accepted = 0;
+    const uint64_t ticket = present_impl(t, period_s, crop, &accepted);
+    if (surf && seq && s2a_adpf_present_result) s2a_adpf_present_result(seq, accepted);
     const uint64_t next = atomic_fetch_add_explicit(&g_adpf_seq, 1, memory_order_relaxed) + 1;
     if (surf && s2a_adpf_work_begin) s2a_adpf_work_begin(next);
     return ticket;
 }
-static uint64_t present_impl(const tex_t *t, double period_s, const int crop[4]) {
+static uint64_t present_impl(const tex_t *t, double period_s, const int crop[4], int *accepted) {
     rp_pool_stats_frame();   // 池统计（开关 pool_stats；关着每帧只读一次开关，回放与池查找路径不动）
     rp_tm_frame_end();   // 一帧结束：刚结束的是采样帧就记一帧，再定下一帧要不要逐步计时（分时抽样，#1103）
     pthread_mutex_lock(&g_pmu);
@@ -295,6 +299,7 @@ static uint64_t present_impl(const tex_t *t, double period_s, const int crop[4])
       clock_gettime(CLOCK_MONOTONIC, &p1); present_ns = (uint64_t)(p1.tv_sec - p0.tv_sec) * 1000000000ull + (uint64_t)p1.tv_nsec - (uint64_t)p0.tv_nsec; rp_perf_add(RP_PERF_PRESENT_NS, present_ns); }
     nvn_gpu_view_release(v);   // 录完就放：后端段按引用保活到段完成
     if (nvn_gpu_ok(r)) {
+        *accepted = 1;
         if (s2a_direct_diag_frame) s2a_direct_diag_frame();
         if (s2a_frame_log_present_timed) s2a_frame_log_present_timed(acquire_ns, present_ns);
         if (rp_shader_live_compile_take) {

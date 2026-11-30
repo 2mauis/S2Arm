@@ -501,6 +501,13 @@ void s2a_frame_log_present_timed(uint64_t acquire_ns, uint64_t present_ns) { g_f
 static int g_adpf_begin_n, g_adpf_end_n, g_adpf_invis_n; static uint64_t g_adpf_begin_seq, g_adpf_end_seq; static int64_t g_adpf_end_target;
 void s2a_adpf_work_begin(uint64_t seq) { g_adpf_begin_n++; g_adpf_begin_seq = seq; }
 void s2a_adpf_frame_end(int64_t target_ns, uint64_t seq) { g_adpf_end_n++; g_adpf_end_seq = seq; g_adpf_end_target = target_ns; }
+static int g_adpf_result_n, g_adpf_accepted;
+static uint64_t g_adpf_result_seq;
+void s2a_adpf_present_result(uint64_t seq, int accepted) {
+    g_adpf_result_n++;
+    g_adpf_result_seq = seq;
+    g_adpf_accepted = accepted;
+}
 void s2a_adpf_invisible(void) { g_adpf_invis_n++; }
 void nvn_vk_frame_log_fence_wait(uint64_t wait_ns) { (void)wait_ns; g_fl_fences++; }
 static void t_framelog_fence(void) {   // 帧日志 fence 字段：同步等待 / Finish 等待每次记一次（口径同 RP_PERF_WAIT_N + WAIT_FIN_N），栅栏 0 不算等
@@ -7535,17 +7542,22 @@ void nvn_gpu_land_auto_present(uint64_t now, uint64_t acquire, uint64_t present,
 }
 static void t_present_adpf(void) {
     pass_fresh(); rp_present_reset(); memset(g_acq_script, 0, sizeof g_acq_script); g_acq_i = 0;
-    g_adpf_begin_n = g_adpf_end_n = g_adpf_invis_n = 0; g_adpf_begin_seq = g_adpf_end_seq = 0; g_adpf_end_target = 0;
+    g_adpf_begin_n = g_adpf_end_n = g_adpf_invis_n = 0; g_adpf_begin_seq = g_adpf_end_seq = 0; g_adpf_end_target = 0; g_adpf_result_n = 0;
     tex_t t = mk_tex(72, 0, NVN_FORMAT_RGBA8, 640, 360, 1, 0);
     rp_present_set_surface(NULL, 0);
     nvn_be_present(&t, 1.0 / 30, NULL);
     CHECK(g_adpf_invis_n == 1 && g_adpf_end_n == 0 && g_adpf_begin_n == 0);
     rp_present_set_surface(&g_fake_surf, 60);
     nvn_be_present(&t, 1.0 / 30, NULL);
+    CHECK(g_adpf_result_n == 1 && g_adpf_result_seq == 1 && g_adpf_accepted);
     CHECK(g_land_period == 1.0 / 30);   // 60 Hz 显示面上的实际 30 fps 呈现上限
     CHECK(g_adpf_end_n == 1 && g_adpf_end_seq == 1 && g_adpf_end_target == 33333333 && g_adpf_begin_n == 1 && g_adpf_begin_seq == 2);
     nvn_be_present(&t, 1.0 / 30, NULL);
     CHECK(g_adpf_end_n == 2 && g_adpf_end_seq == 2 && g_adpf_begin_n == 2 && g_adpf_begin_seq == 3 && g_adpf_invis_n == 1);
+    CHECK(g_adpf_result_n == 2 && g_adpf_result_seq == 2 && g_adpf_accepted);
+    g_acq_i = 0; g_acq_script[0] = NVN_GPU_E_TIMEOUT;
+    nvn_be_present(&t, 1.0 / 30, NULL);
+    CHECK(g_adpf_result_n == 3 && g_adpf_result_seq == 3 && !g_adpf_accepted);
     rp_present_set_surface(NULL, 0);
 }
 
