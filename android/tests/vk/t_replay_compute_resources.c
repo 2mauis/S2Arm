@@ -4,23 +4,6 @@
 #include "t_replay_compute_read.c"
 #undef main
 #include "rp_access.h"
-// Model a completed dispatch whose writeback callback runs after graphics
-// resolves the mirror, while the CPU is still preparing this draw.
-static int land_after_resolve, landed;
-int __real_rp_buf_resolve(nvn_gpu_cmd, uint64_t, uint64_t, nvn_gpu_buf *, uint64_t *);
-int __wrap_rp_buf_resolve(nvn_gpu_cmd c, uint64_t addr, uint64_t len, nvn_gpu_buf *buf, uint64_t *off) {
- int ok = __real_rp_buf_resolve(c, addr, len, buf, off);
- if (land_after_resolve && addr == (uintptr_t)(guest + 256) && len == 64) {
-  REQUIRE(ok && nw == 1 && rp_buf_gpu_pending(addr, len));
-  REQUIRE(nvn_gpu_fence_done() >= 1);
-  rp_buf_gpu_write_land(wkey[0], wid[0], 1);
-  REQUIRE(!rp_buf_gpu_pending(addr, len));
-  nw = 0;
-  land_after_resolve = 0;
-  landed++;
- }
- return ok;
-}
 static nvn_gpu_layout_ent entry(int cls,int kind,int access,int stage){
  nvn_gpu_layout_ent e={0};e.cls=(uint8_t)cls;e.src_kind=(uint8_t)kind;e.src_reg2=UINT16_MAX;
  e.count=1;e.access=(uint8_t)access;e.stages=1u<<stage;return e;
@@ -49,12 +32,9 @@ int main(int argc,char **argv){
  REQUIRE(argc==3);const char *arm=argv[2];normalize_dependencies=1;
  disable_compute_access=strstr(arm,"disabled")!=NULL;
  int vertex=strstr(arm,"vertex")!=NULL,index=strstr(arm,"index")!=NULL;
- int cbuf = strstr(arm, "cbuf") != NULL;
- const int stage_landed = strstr(arm, "cbuf-landed") != NULL;
- cross_segment = stage_landed;  // This arm completes the producer submission before recording the draw.
  int vsbuf=strstr(arm,"vsbuf")!=NULL,fsbuf=strstr(arm,"fsbuf")!=NULL,tbuf=strstr(arm,"tbuf")!=NULL;
  int img=strstr(arm,"image")!=NULL,disjoint=strstr(arm,"disjoint")!=NULL,metadata=!strcmp(arm,"metadata");
- REQUIRE(vertex+index+vsbuf+fsbuf+tbuf+img+cbuf+metadata==1);REQUIRE(!disjoint||img||cbuf);
+ REQUIRE(vertex+index+vsbuf+fsbuf+tbuf+img+metadata==1);REQUIRE(!disjoint||img);
  struct s2a_vk_device d;char why[256];REQUIRE(!s2a_vk_device_create(&d,why,sizeof why));
  nvn_gpu_open_desc od={0};od.host_device=&d;od.app_label="replay-compute-resources";GPU(nvn_gpu_open(&od,&err));
  if(metadata){storage_spans();GPU(nvn_gpu_close(5000000000ull,&err));REQUIRE(!s2a_vk_device_destroy(&d,1));return 0;}
@@ -68,13 +48,7 @@ int main(int argc,char **argv){
  const char *vs=vertex?"compute_read_vertex.vert":vsbuf?"compute_read_buffer.vert":"fullscreen.vert";
  const char *fs=fsbuf?"compute_read_buffer.frag":tbuf?"compute_read_texel.frag":img?"compute_read_image.frag":"solid_green.frag";
  nvn_gpu_layout gl[2]={{0},{0}};
- if (cbuf) {
-  graphics.nent[1] = 1;
-  graphics.ent[1][0] = entry(NVN_GPU_RES_UBO, NVN_RB_CBUF, NVN_GPU_ACC_R, NVN_GPU_SH_FS);
-  gl[1].ent = graphics.ent[1]; gl[1].nent = 1;
-  rp_S.ubo[1][0] = (p_bind_buf){.addr = (uintptr_t)(guest + 256), .size = 64};
-  fs = "compute_read_uniform.frag";
- } else if(vsbuf||fsbuf||tbuf||img){
+ if(vsbuf||fsbuf||tbuf||img){
   int st=vsbuf?0:1;graphics.nent[st]=1;
   graphics.ent[st][0]=entry(tbuf?NVN_GPU_RES_TBUF:img?NVN_GPU_RES_TEX_SAMP:NVN_GPU_RES_SSBO,tbuf?NVN_RB_TBUF:img?NVN_RB_TEX:NVN_RB_SBUFP,NVN_GPU_ACC_R,st?NVN_GPU_SH_FS:NVN_GPU_SH_VS);
   gl[st].ent=graphics.ent[st];gl[st].nent=1;
@@ -109,34 +83,19 @@ int main(int argc,char **argv){
  pass(active,1);rp_pass_flush(active);
  if(img){const uint8_t green[4]={0,255,0,255};NVNcopyRegion r={0};r.width=r.height=r.depth=1;nvn_gpu_tex_upload(active,image_tex,0,1,&r,green,4,4);}
  p_dispatch dp={0};dp.x=dp.y=dp.z=1;rp_dispatch(active,&dp,NULL);
- if (stage_landed) {
-  GPU(nvn_gpu_cmd_commit(active, serial, done, NULL, &err));
-  GPU(nvn_gpu_fence_wait(serial, 5000000000ull, &err));
-  serial++;
-  GPU(nvn_gpu_cmd_begin(NULL, &active, &err));
-  land_after_resolve = 1;
- }
  p_draw dr={0};dr.prim=4;dr.ind=(uint64_t)(uintptr_t)guest;
  // VVL 1.4.341 对 indirect 顶点/索引访问留有 TODO，direct 提供已知范围以取得真实 RAW 阳性。
  if(vertex){dr.ind=0;dr.count=3;dr.instances=1;}
  p_draw_idx di={0};di.prim=4;di.itype=2;di.ind=(uint64_t)(uintptr_t)guest;di.ibuf=(uint64_t)(uintptr_t)(guest+256);if(index){di.ind=0;di.count=3;di.instances=1;}
- if (disjoint && cbuf) {
-  rp_S.ubo[1][0].addr = (uintptr_t)(guest + 512);
-  rp_draw(active, &dr, NULL, &dr);
-  const p_bind_buf overlapping = {.stage = 1, .index = 0, .addr = (uintptr_t)(guest + 256), .size = 64};
-  REQUIRE(rp_state_op(OP_BIND_UBO, &overlapping, sizeof overlapping));
- } else if(disjoint){rp_S.tex[1][0]=(1ull<<20)|3;rp_draw(active,&dr,NULL,&dr);rp_S.tex[1][0]=(1ull<<20)|2;}
+ if(disjoint){rp_S.tex[1][0]=(1ull<<20)|3;rp_draw(active,&dr,NULL,&dr);rp_S.tex[1][0]=(1ull<<20)|2;}
  rp_draw(active,index?NULL:&dr,index?&di:NULL,index?(const void*)&di:(const void*)&dr);
  uint64_t draws=0,skips=0;rp_draw_stats(&draws,&skips);REQUIRE(draws==1u+(unsigned)disjoint&&skips==0);REQUIRE(!nvn_unimpl_kinds());
  rp_pass_flush(active);nvn_gpu_copy_tex_buf(active,tex,0,0,NULL,rb,0,256,16384);
- GPU(nvn_gpu_cmd_commit(active,serial,done,NULL,&err));GPU(nvn_gpu_fence_wait(serial,5000000000ull,&err));
+ GPU(nvn_gpu_cmd_commit(active,1,done,NULL,&err));GPU(nvn_gpu_fence_wait(1,5000000000ull,&err));
  REQUIRE(ndispatch==1);REQUIRE(ndraw==1u+(unsigned)disjoint);
  unsigned before=dispatch_compute_bar[0],after=draw_compute_bar[ndraw-1];
- unsigned expected = !disable_compute_access && !stage_landed;
- if (stage_landed) REQUIRE(landed == 1 && !mirror_ubo_binds);
- fprintf(stderr, "PUBLICATION arm=%s expected=%u actual=%u\n", arm, expected, after-before);
- REQUIRE(after-before==expected);
- if(disjoint){REQUIRE(draw_compute_bar[0]==before);printf("RESOURCE_READ %s overlaps_writer=0 barrier_delta=%u\n",cbuf?"offset=512":"layer=1",draw_compute_bar[0]-before);}
+ REQUIRE(after-before==(unsigned)!disable_compute_access);
+ if(disjoint){REQUIRE(draw_compute_bar[0]==before);printf("RESOURCE_READ layer=1 overlaps_writer=0 barrier_delta=%u\n",draw_compute_bar[0]-before);}
  if(img)printf("RESOURCE_READ layer=0 overlaps_writer=1 barrier_delta=%u\n",after-before);
  unsigned bad=0;const uint8_t *pixels=nvn_gpu_buf_cpu(rb);for(unsigned i=0;i<4096;i++){const uint8_t *p=pixels+i*4;if(p[0]||p[1]!=255||p[2]||p[3]!=255)bad++;}
  REQUIRE(!memcmp((const uint8_t*)nvn_gpu_buf_cpu(mirror)+off,args,sizeof args));

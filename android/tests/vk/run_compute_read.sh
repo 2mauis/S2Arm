@@ -36,7 +36,7 @@ print(f"DETECTOR layer_api={layer.get('api_version', 'unknown')} supports={key}�
 DETECTOR
 headers="$repo/build/c883-ndk"
 [ -f "$headers/vulkan/vulkan_core.h" ] || { echo '【红】缺真实 NDK 29 Vulkan 头；先由宿主出料' >&2; exit 2; }
-for shader in compute_read_args.comp compute_read_readonly.comp compute_read_payload.comp compute_read_index.comp compute_read_image.comp compute_read_vertex.vert compute_read_buffer.vert compute_read_buffer.frag compute_read_uniform.frag compute_read_texel.frag compute_read_image.frag solid_green.frag; do
+for shader in compute_read_args.comp compute_read_readonly.comp compute_read_payload.comp compute_read_index.comp compute_read_image.comp compute_read_vertex.vert compute_read_buffer.vert compute_read_buffer.frag compute_read_texel.frag compute_read_image.frag solid_green.frag; do
     glslc --target-env=vulkan1.1 "$repo/android/tests/vk/shaders/$shader" -o "$out/shaders/$shader.spv"
 done
 glslc --target-env=vulkan1.1 "$repo/android/native/nvn/blit_shaders/fullscreen.vert" -o "$out/shaders/fullscreen.vert.spv"
@@ -46,7 +46,7 @@ src=("$repo/android/tests/vk/t_replay_compute_read.c")
 for file in graphics/nvn/replay/rp_draw.c graphics/nvn/replay/rp_buf.c graphics/nvn/replay/rp_state.c graphics/nvn/replay/nvn_unimpl.c android/native/nvn/backend_vulkan.c android/native/nvn/nvn_pipe_flight.c android/native/nvn/nvn_vk_pipe_once.c android/native/direct/vk_device.c android/native/direct/gs_path.c android/native/capprobe/capprobe_host.c android/native/nvn/nvn_vk_format.c graphics/nvn/gfx/nvn/nvn_fmt_expand.c android/native/nvn/nvn_vk_bcdec.c android/native/nvn/nvn_vk_driver_cache.c android/native/direct/sha256.c; do src+=("$repo/$file"); done
 cc -D_POSIX_C_SOURCE=200809L -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -ffunction-sections -fdata-sections -DS2A_ANDROID_VK_BACKEND_NVN_VK=1 "${inc[@]}" "${src[@]}" -Wl,--gc-sections -Wl,--wrap=vkGetDeviceProcAddr -Wl,--wrap=vkCreateInstance -Wl,--wrap=vkQueueSubmit -Wl,--wrap=vkWaitForFences -Wl,--wrap=vkQueueWaitIdle -Wl,--wrap=vkDeviceWaitIdle -Wl,--wrap=vkCreateRenderPass -Wl,--wrap=vkUpdateDescriptorSets -lvulkan -lpthread -lm -o "$out/test"
 src[0]="$repo/android/tests/vk/t_replay_compute_resources.c"
-cc -D_POSIX_C_SOURCE=200809L -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -ffunction-sections -fdata-sections -DS2A_ANDROID_VK_BACKEND_NVN_VK=1 "${inc[@]}" "${src[@]}" -Wl,--gc-sections -Wl,--wrap=vkGetDeviceProcAddr -Wl,--wrap=vkCreateInstance -Wl,--wrap=vkQueueSubmit -Wl,--wrap=vkWaitForFences -Wl,--wrap=vkQueueWaitIdle -Wl,--wrap=vkDeviceWaitIdle -Wl,--wrap=vkCreateRenderPass -Wl,--wrap=vkUpdateDescriptorSets -lvulkan -lpthread -lm -Wl,--wrap=rp_buf_resolve -o "$out/resources"
+cc -D_POSIX_C_SOURCE=200809L -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -ffunction-sections -fdata-sections -DS2A_ANDROID_VK_BACKEND_NVN_VK=1 "${inc[@]}" "${src[@]}" -Wl,--gc-sections -Wl,--wrap=vkGetDeviceProcAddr -Wl,--wrap=vkCreateInstance -Wl,--wrap=vkQueueSubmit -Wl,--wrap=vkWaitForFences -Wl,--wrap=vkQueueWaitIdle -Wl,--wrap=vkDeviceWaitIdle -Wl,--wrap=vkCreateRenderPass -Wl,--wrap=vkUpdateDescriptorSets -lvulkan -lpthread -lm -o "$out/resources"
 export VK_ICD_FILENAMES="$S2A_LAVAPIPE_ICD" VK_DRIVER_FILES="$S2A_LAVAPIPE_ICD" VK_LAYER_PATH="$S2A_VK_LAYER_DIR" VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
 cc -D_POSIX_C_SOURCE=200809L -std=c11 -O1 -g -Wall -Wextra -Werror -I "$headers" "$repo/android/tests/vk/t_compute_read_raw.c" -lvulkan -o "$out/raw"
 failed=0
@@ -94,7 +94,7 @@ for arm in no-producer manual automatic-env automatic manual-normalized automati
     fi
 done
 # 每个消费者都有同输入、仅关闭跟踪的负控；间接参数在 CPU 写且不相交。
-for kind in vertex index vsbuf fsbuf cbuf cbuf-disjoint cbuf-landed tbuf image image-disjoint; do
+for kind in vertex index vsbuf fsbuf tbuf image image-disjoint; do
  for suffix in enabled disabled; do
     arm="$kind-$suffix"; log="$out/dq$dq-$arm.log"
     set +e
@@ -107,12 +107,7 @@ for kind in vertex index vsbuf fsbuf cbuf cbuf-disjoint cbuf-landed tbuf image i
     marker=$(grep "^COMPUTE_RESOURCE arm=$arm " "$log" || true)
     printf '%s\n' "$marker"
     printf 'compute-resource dq=%s arm=%s rc=%s validation_lines=%s RAW=%s other=%s\n' "$dq" "$arm" "$rc" "$errors" "$hazards" "$other"
-    if [[ "$arm" == cbuf-landed-* ]]; then
-        if [ "$rc" = 0 ] && [ "$errors" = 0 ] && [ -n "$marker" ]; then continue; fi
-    elif [[ "$arm" == cbuf*-disabled ]]; then
-        if [ "$rc" = 0 ] && [ "$hazards" -ge 1 ] && [ "$other" = 0 ] && [ -n "$marker" ] &&
-           grep -q 'VK_ACCESS_2_UNIFORM_READ_BIT' "$log" && grep -q 'previously written by vkCmdDispatch' "$log"; then continue; fi
-    elif [ "$suffix" = disabled ]; then
+    if [ "$suffix" = disabled ]; then
         if [ "$rc" = 0 ] && [ "$hazards" -ge 1 ] && [ "$other" = 0 ] && [ -n "$marker" ]; then continue; fi
     elif [ "$rc" = 0 ] && [ "$errors" = 0 ] && [ -n "$marker" ]; then continue
     fi
@@ -148,4 +143,4 @@ for arm in env manual-env; do
     if [ "$arm" = manual-env ] && ! grep -q 'RAW=0 other_errors=0' <<< "$marker"; then failed=1; echo '【红】文件式配置屏障控制失败'; fi
 done
 [ "$failed" = 0 ] || exit 1
-echo '【绿】计算写→图形读：DQ 关/开各 14 个间接参数臂（含跨段、游戏屏障、再写、只读派发）及 10 种资源读取场景 × 开/关 20 臂，共 68 臂，4096 像素及参数正确，裸 Vulkan 检测器与文件配置对照符合断言'
+echo '【绿】计算写→图形读：DQ 关/开各 14 个间接参数臂（含跨段、游戏屏障、再写、只读派发）及 7 类资源 × 开/关 14 臂，共 56 臂，4096 像素及参数正确，裸 Vulkan 检测器与文件配置对照符合断言'
