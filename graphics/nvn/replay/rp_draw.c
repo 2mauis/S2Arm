@@ -983,6 +983,32 @@ static uint8_t g_sb_ok[RP_PROG_STAGES][RP_PROG_ENT_MAX];
 // 常量缓冲的 GPU 待写回镜像：同存储缓冲，开通道之前解析好，发绑定只消费结果（见 rp_draw 的准备阶段）。
 static nvn_gpu_buf g_ub_buf[RP_PROG_STAGES][RP_PROG_ENT_MAX]; static uint64_t g_ub_off[RP_PROG_STAGES][RP_PROG_ENT_MAX];
 static uint8_t g_ub_ok[RP_PROG_STAGES][RP_PROG_ENT_MAX];
+enum cbuf_source { CBUF_STAGED, CBUF_MIRROR, CBUF_UNPREPARED, CBUF_UNBINDABLE };
+
+// A completion may land the write between draw preparation and binding. Both
+// descriptor binding and hazard tracking must choose the current source.
+static enum cbuf_source cbuf_mirror(nvn_gpu_cmd c, int st, unsigned entry,
+                                    const p_bind_buf *ub, nvn_gpu_binding *binding) {
+    const uint64_t len = cbuf_len(ub);
+    if (!rp_buf_gpu_pending(ub->addr, len)) return CBUF_STAGED;
+    nvn_gpu_buf buf;
+    uint64_t off;
+    if (st < RP_PROG_STAGES) {
+        // Resolving again inside a graphics pass could end it via rp_xfer_cmd.
+        if (entry >= RP_PROG_ENT_MAX || !g_ub_ok[st][entry]) return CBUF_UNPREPARED;
+        buf = g_ub_buf[st][entry];
+        off = g_ub_off[st][entry];
+    } else if (!rp_buf_resolve(c, ub->addr, len, &buf, &off)) {
+        return CBUF_UNBINDABLE;  // Preserve the compute binding diagnostic.
+    }
+    const nvn_gpu_caps *caps = caps_cached();
+    const uint64_t align = caps->min_ubo_align ? caps->min_ubo_align : 256;
+    if (off & (align - 1)) return CBUF_UNBINDABLE;
+    binding->u.b.buf = buf;
+    binding->u.b.off = off;
+    binding->u.b.len = len;
+    return CBUF_MIRROR;
+}
 // 存储缓冲槽「没有可绑的真实内存」：地址 0，或地址不在任何池里（sb_len 返回 0）。绑 64 KiB 空缓冲、这一笔照画（不是整笔跳过）。
 //   「地址有效、长度 0」不在此列：按硬件语义绑到真实内存（见 sb_len）。只管 NVN 存储缓冲槽（SBUFP）；
 //   计算阶段把统一缓冲当存储读（UBOP）的没绑仍具名跳过。
@@ -1434,27 +1460,14 @@ static int bind_stage_at(nvn_gpu_cmd c, const struct rp_prog *pg, int pi, int st
                 if (cp->max_ubo_range && len > cp->max_ubo_range) return skip("uniform_buffer_exceeds_device_range", rec);
                 if (!rp_pool_find(ub->addr, len, NULL, NULL)) return skip("uniform_buffer_outside_pools", rec);
                 rp_perf_add(RP_PERF_UBO_N, 1); rp_perf_add(RP_PERF_UBO_KB, len >> 10);
-                if (rp_buf_gpu_pending(ub->addr, len)) {   // 尚未落地的 GPU 写（#1022）：游戏内存是旧内容，直接绑镜像
-                    const uint64_t al = cp->min_ubo_align ? cp->min_ubo_align : 256;
-                    nvn_gpu_buf mb; uint64_t mo;
-                    const int have = st < RP_PROG_STAGES && i < RP_PROG_ENT_MAX && g_ub_ok[st][i];
-                    int mok = 0;
-                    if (have) { mb = g_ub_buf[st][i]; mo = g_ub_off[st][i]; mok = 1; }   // 图形：开通道前已解析，这里不再解析
-                    else if (st >= RP_PROG_STAGES) {                                   // 计算：本来就在通道外，现场解析安全
-                        mok = rp_buf_resolve(c, ub->addr, len, &mb, &mo);
-                    } else {
-                        // 图形阶段而准备阶段没给出镜像：**绝不在这里解析**——同一次提交里的第二次同步要录成传输
-                        // （rp_xfer_cmd），那个函数结束当前通道，绑定与绘制就落在通道外（真机：整屏黑、每帧 2 笔）。
-                        // 照旧走下面的暂存路径（内容是游戏内存里的旧值）并记账；不具名跳过是因为这一笔本身是合法绘制，
-                        // 缺一段常量比缺整笔轻，也与相邻的「镜像偏移不对齐」那条保持同一处置。
-                        nvn_unimpl("draw", "uniform_gpu_pending_unprepared", rec);
-                    }
-                    if (mok && !(mo & (al - 1))) {
-                        rp_perf_add(RP_PERF_UBO_MIRROR_N, 1);
-                        o->u.b.buf = mb; o->u.b.off = mo; o->u.b.len = len; if (btm) g_bt[4] += dt_now() - cbuf_t0; break;
-                    }
-                    nvn_unimpl("draw", "uniform_gpu_pending_unaligned", rec);   // 镜像无法绑定：保留原有暂存路径并记账
+                const enum cbuf_source source = cbuf_mirror(c, st, i, ub, o);
+                if (source == CBUF_MIRROR) {
+                    rp_perf_add(RP_PERF_UBO_MIRROR_N, 1);
+                    if (btm) g_bt[4] += dt_now() - cbuf_t0;
+                    break;
                 }
+                if (source == CBUF_UNPREPARED) nvn_unimpl("draw", "uniform_gpu_pending_unprepared", rec);
+                if (source != CBUF_STAGED) nvn_unimpl("draw", "uniform_gpu_pending_unaligned", rec);
                 // 暂存编码时看到的内容，按序的 OP_UPDATE_UB 之后会取新值。
                 if (!slc_get(c, ub->addr, len, (const void *)(uintptr_t)ub->addr, &sl)) return skip("arena_alloc_failed", rec);
                 o->u.b.buf = sl.buf; o->u.b.off = sl.off; o->u.b.len = len; if (btm) g_bt[4] += dt_now() - cbuf_t0; break; }
@@ -2293,6 +2306,12 @@ draw_rebind:   // 出库回退落地：g_prog 已换现编版（pso_dirty 已置
         for (int i = 0; i < 16 && !need; i++) if (streams >> i & 1) ACCESS_READ(compute_read_buf(vb_buf[i], vb_off[i], rp_S.vbuf[i].size));
         for (int st = 0; st < RP_PROG_STAGES && !need; st++) for (uint32_t i = 0; i < g_prog->nent[st] && !need; i++) {
             const nvn_gpu_layout_ent *e = &rp_prog_ent(g_prog, st)[i];
+            if (e->src_kind == NVN_RB_CBUF) {
+                nvn_gpu_binding mirror;
+                if (cbuf_mirror(c, st, i, &rp_S.ubo[st][e->src_reg], &mirror) == CBUF_MIRROR)
+                    ACCESS_READ(compute_read_buf(mirror.u.b.buf, mirror.u.b.off, mirror.u.b.len));
+                continue;
+            }
             if (!(e->access & NVN_GPU_ACC_R)) continue;
             if (e->src_kind == NVN_RB_SBUFP || e->src_kind == NVN_RB_UBOP) {
                 const p_bind_buf *sb = e->src_reg < 16 ? (e->src_kind == NVN_RB_UBOP ? &rp_S.ubo[st][e->src_reg] : &rp_S.ssbo[st][e->src_reg]) : NULL;
