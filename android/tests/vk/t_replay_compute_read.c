@@ -46,6 +46,11 @@ static alignas(4096) unsigned char guest[4096];
 static struct rp_prog prog,graphics;static uint32_t pending;
 int rp_shader_resolve_compute(const struct rp_prog **o){*o=&prog;return 0;}
 int rp_shader_resolve(const struct rp_shader_req *q,const struct rp_prog **o){(void)q;*o=&graphics;return 0;}
+// These compute-read fixtures never bind an advanced-blend graphics program.
+void rp_pass_force_feedback(void) {
+    fprintf(stderr, "unexpected advanced-blend feedback request in compute-read fixture\n");
+    exit(2);
+}
 void rp_pass_barrier(uint32_t bits){pending|=bits;}
 uint32_t rp_pass_take_barrier(void){uint32_t b=pending;pending=0;return b;}
 uint64_t nvn_ga2ca(uint64_t a){return a;}
@@ -54,7 +59,8 @@ const prog_t *nvn_prog_snap_get(uint64_t s,uint8_t k[6][8],uint8_t *o,uint8_t t[
 uint64_t rp_frame(void){return 1;}
 int rp_depth_zero(void){return 0;}int rp_origin_lower_left(void){return 1;}
 static uint64_t serial=1;
-void rp_perf_add(int i,uint64_t n){(void)i;(void)n;}uint64_t rp_seg_serial(void){return serial;}
+static uint64_t mirror_ubo_binds;
+void rp_perf_add(int i,uint64_t n){if(i==RP_PERF_UBO_MIRROR_N)mirror_ubo_binds+=n;}uint64_t rp_seg_serial(void){return serial;}
 uint64_t rp_sub_serial(void){return serial;}uint64_t rp_sub_fence(void){return serial;}
 int rp_fence_done(uint64_t f){return f<=nvn_gpu_fence_done();}
 static nvn_gpu_cmd active;
@@ -101,7 +107,6 @@ static p_set_rt target;static tex_t target_tex;static nvn_gpu_view target_view;s
 const p_set_rt *rp_pass_target(void){return &target;}int rp_pass_slot_attached(int i){return i==0;}
 void rp_pass_slot_size(int i,uint32_t *w,uint32_t *h){(void)i;*w=*h=64;}void rp_pass_noatt_size(uint32_t *w,uint32_t *h){(void)w;(void)h;}void rp_pass_note_draw(int d){(void)d;}
 int rp_pass_parked(void){return 0;}void rp_pass_prepare_draw(nvn_gpu_cmd c,uint32_t color_write_mask){(void)c;(void)color_write_mask;} void rp_pass_want_layered(nvn_gpu_cmd c, int layered) { (void)c; (void)layered; }void rp_pass_land_reads(nvn_gpu_cmd c,const rp_pass_read *ts,int n){(void)c;(void)ts;(void)n;}
-void rp_pass_force_feedback(void) {}   // 高级混合每笔强制重拍（rp_draw.c）：本夹具不链 rp_pass.c，同 rp_pass_prepare_draw 补桩
 static void pass(nvn_gpu_cmd c,int clear){
  nvn_gpu_pass_desc p={0};p.ncolor=1;p.color[0].view=target_view;
  p.color[0].load=clear?NVN_GPU_LOAD_CLEAR:NVN_GPU_LOAD_LOAD;p.color[0].store=NVN_GPU_STORE_STORE;
