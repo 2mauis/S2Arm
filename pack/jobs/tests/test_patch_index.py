@@ -180,7 +180,7 @@ class PatchPackTests(unittest.TestCase):
         so = Path(tempfile.mkdtemp())
         try:
             sidx = self.pp.build(str(self.m), str(so), str(sd))
-            self.assertEqual(sorted(sidx["bundles"]), ["b/AAAABBBBCCCCDDDD", "g/01006F8002326000"])
+            self.assertEqual(sorted(sidx["bundles"]), ["b/AAAABBBBCCCCDDDD", "g/01006F8002326000", "g/01006F8002326000.pso"])   # 有种子的款另出一份 .pso（见 test_pso_tsv_gz）
             self.assertEqual(sidx["upstreams"], idx["upstreams"])
             sg = js.loads(gzip.decompress((so / "g/01006F8002326000.json.gz").read_bytes()))["items"]
             ps = [i for i in sg if i["kind"] == "pso"]
@@ -213,6 +213,35 @@ class PatchPackTests(unittest.TestCase):
             self.assertFalse((res / "x/patches-v2.tar").exists()); self.assertFalse((res / "x/patches-v3.tar").exists())
         finally:
             os.environ.pop("S2A_PATCH_SNAPSHOT", None); shutil.rmtree(res, ignore_errors=True)
+
+    def test_pso_tsv_gz(self):
+        # 11-29 总指挥 / 开发甲定的格式：管线种子单独成 g/<号>.pso.tsv.gz，手机逐行流式解。期望按构造手写：
+        #   ① 内容 = 这款 pso 条目原文按包里先后拼接：外部清单那份「# source:」首行原样保留，我方那份没有就不加；不以换行结尾的补一个
+        #   ② 单个 gzip 流；index 登记 "g/<号>.pso"：file、items、sha256 / size 与文件字节一致；JSON 包里的 pso 条目照留（老客户端）
+        #   ③ 快照带上这份、自洽；v3 里这一项的原文 = ① 的文本   ④ 不带种子重出：这份删掉、index 不再有这一项
+        import base64, gzip, json as js, tarfile, zlib
+        sd = self.m / "seeds"; g = sd / "01006F8002326000"; g.mkdir(parents=True)
+        ext = b"# source: repo=https://e.x/nx commit=abc license=MIT author=nx path=dm/games/01006F8002326000/pso_manifest.tsv\nS\taaaaaaaaaaaaaaaa_b\t0\n"
+        own = b"C\tbbbbbbbbbbbbbbbb_b"   # 我方种子、结尾没有换行
+        (g / "ext_nx.tsv").write_bytes(ext); (g / "zc_crowd.tsv").write_bytes(own)
+        idx = self.pp.build(str(self.m), str(self.o), str(sd))
+        items = js.loads(gzip.decompress((self.o / "g/01006F8002326000.json.gz").read_bytes()))["items"]
+        order = [base64.b64decode(i["data"]) for i in items if i["kind"] == "pso"]
+        self.assertEqual(sorted(order), sorted([ext, own]))                                      # ② JSON 里照留
+        want = b"".join(d if d.endswith(b"\n") else d + b"\n" for d in order)                  # ① 按包里先后
+        self.assertIn(b"# source: repo=https://e.x/nx", want); self.assertTrue(want.endswith(b"\n"))
+        f = self.o / "g/01006F8002326000.pso.tsv.gz"; raw = f.read_bytes()
+        d = zlib.decompressobj(16 + zlib.MAX_WBITS); self.assertEqual(d.decompress(raw), want); self.assertEqual(d.unused_data, b"")   # 单个 gzip 流
+        e = idx["bundles"]["g/01006F8002326000.pso"]
+        self.assertEqual(e, dict(file="g/01006F8002326000.pso.tsv.gz", items=2, sha256=hashlib.sha256(raw).hexdigest(), size=len(raw)))
+        self.assertNotIn("b/AAAABBBBCCCCDDDD.pso", idx["bundles"])                               # 只有 g/ 包、有种子的才出
+        snap = self.pp.snapshot(str(self.o))
+        with tarfile.open(snap) as t: self.assertEqual(t.extractfile("g/01006F8002326000.pso.tsv.gz").read(), raw)
+        sidx, why = self.pp.check_snapshot(snap); self.assertIsNone(why)                         # ③
+        v3 = self.pp.to_v3(snap, str(self.o / "v3.tar")); idx3, why = self.pp.check_v3(v3); self.assertIsNone(why)
+        self.assertEqual(idx3["bundles"]["g/01006F8002326000.pso"]["raw_sha256"], hashlib.sha256(want).hexdigest())
+        idx2 = self.pp.build(str(self.m), str(self.o))                                           # ④
+        self.assertNotIn("g/01006F8002326000.pso", idx2["bundles"]); self.assertFalse(f.exists())
 
 
 if __name__ == "__main__":
