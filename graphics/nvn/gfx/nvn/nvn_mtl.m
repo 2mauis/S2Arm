@@ -5698,7 +5698,10 @@ static id<MTLTexture> pkg_upload_(const tex_t *t, uint64_t *stamp, id<MTLTexture
     }
     free(part);
     stl_add(STL_CPU, stl0);   // flush timed apart (STL_FLUSH)
-    up_flush();
+    // 同 GPU 解排布那条路：在一次回放提交里就留在本批，随提交一起交（回放命令提交前先交上传批，同一条队列按序执行，首次采样前已传完）；不在提交里才当场交。
+    //   原先这里无条件交：一次提交里每张 CPU 路径的贴图各成一批，3 个槽轮转，第 4 批起每批开头等前面的批在 GPU 上做完——#2393 iPad mini 8 一款大型开放世界游戏
+    //   第 196907 帧 23 张拆 23 批、等槽 47.9 ms、整帧 69.9 ms，长局 ≥25 ms 的帧里 61.9% 等槽 ≥3 ms。暂存照旧挂本批，批内超 UP_KEEP_CAP 由 up_begin 先交
+    if (!g_cb) up_flush();
     return mt;
 }
 // Zero newly created non-packaged textures: a new Metal texture's content is undefined, while a freshly mapped memory pool on the Switch reads as 0. Games depend on it: SMBW's fountain water surface uses a 512×1 RGBA16F wave texture
