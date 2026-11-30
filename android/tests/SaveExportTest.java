@@ -65,6 +65,7 @@ public final class SaveExportTest {
                 case "space" -> throw new SaveExport.Failure("save_space", "Not enough storage on the device.");
                 case "noFile" -> { result.put("outputPath", path); result.put("fileCount", 3L); }
                 case "wrongPath" -> { Files.writeString(Path.of(path), "x"); result.put("outputPath", path + ".other"); result.put("fileCount", 3L); }
+                case "real" -> { Files.writeString(Path.of(path), "x"); result.put("outputPath", Path.of(path).toRealPath().toString()); result.put("fileCount", 3L); }
                 case "badCount" -> { Files.writeString(Path.of(path), "x"); result.put("outputPath", path); result.put("fileCount", -1L); }
                 default -> { Files.write(Path.of(path), new byte[]{'S', '2', 'A', 0, 1, 2}); result.put("outputPath", path); result.put("fileCount", 3L); }
             }
@@ -118,6 +119,20 @@ public final class SaveExportTest {
         eq(code(() -> export.current(title, none)), "save_none", "no save → save_none");
         eq(none.calls, List.of("status"), "no save → only status, no export");
         eq(count(exports), 0L, "no save → nothing written");
+
+        // 真机：App 进程里 /data/user/0 是链接，真服务按解开链接后的路径回（SaveTransfer.Real）。缓存目录经链接给，照常导出；
+        //   链接目录下回别的文件仍是 save_bridge
+        {
+            Path link = Files.createSymbolicLink(tmp.resolve("cache-link"), cache);
+            SaveExport linked = new SaveExport(link, root);
+            FakeService real = new FakeService(); real.status.put("hasSave", true); real.exportMode = "real";
+            SaveExport.Result lr = linked.current(title, real);
+            demand(Files.isRegularFile(lr.archive), "linked cache dir: export accepted");
+            SaveExport.discard(lr);
+            FakeService wrong = new FakeService(); wrong.status.put("hasSave", true); wrong.exportMode = "wrongPath";
+            eq(code(() -> linked.current(title, wrong)), "save_bridge", "linked cache dir: another path still refused");
+            eq(count(exports), 0L, "linked cache dir: nothing left");
+        }
 
         // 当前存档：正常
         FakeService ok = new FakeService(); ok.status.put("hasSave", true);

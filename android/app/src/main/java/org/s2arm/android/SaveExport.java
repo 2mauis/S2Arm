@@ -92,8 +92,9 @@ final class SaveExport {
                     }
                 }
             }
-            if (!out.toString().equals(result.get("outputPath")) || !(result.get("fileCount") instanceof Long files) || files < 0
-                    || !Files.isRegularFile(out, LinkOption.NOFOLLOW_LINKS))
+            // 服务按真实路径回（App 进程里 /data/user/0 是指向 /data/data 的链接，服务逐级解开），所以比解开链接后的路径
+            if (!(result.get("outputPath") instanceof String written) || !(result.get("fileCount") instanceof Long files) || files < 0
+                    || !Files.isRegularFile(out, LinkOption.NOFOLLOW_LINKS) || !out.toRealPath().toString().equals(written) && !out.toString().equals(written))
                 throw new Failure("save_bridge", "The save service returned an invalid export.");
             return new Result(out, title + ".s2asave", files, true);
         } catch (IOException | RuntimeException error) {
