@@ -466,7 +466,9 @@ import S2ArmAppleAdapter
     static func gameJSON(_ g: GameSummary) -> [String: Any] {
         ["id": g.id, "name": g.name, "customName": g.customName, "customCover": g.customCover, "cover": g.cover ?? "", "display": g.display, "compatibility": g.compatibility, "ready": g.playable, "iphoneReady": g.iphoneReady, "iphoneRestorable": g.iphoneRestorable,
          "needsPreparation": g.needsPreparation, "needsKeys": g.needsKeys, "buildable": g.buildable, "missing": g.missing,
-         "baseBytes": g.packages.filter { $0.type == "base" }.reduce(Int64(0)) { $0 + $1.size }, "bytes": g.totalBytes]
+         "baseBytes": g.packages.filter { $0.type == "base" }.reduce(Int64(0)) { $0 + $1.size }, "bytes": g.totalBytes,
+         // 存放位置：state = ok / offline（置灰）/ none（11-30：游戏库离线验收按每款 location.state 判置灰，原先 /state 不带这个字段，判据永远读到 0 款 offline）
+         "location": ["state": g.location.state, "path": g.location.path] as [String: Any]]
     }
 
     static func phoneConsole(_ o: PhoneOverview, model m: S2ArmLauncherModel) -> [[String: Any]] {
