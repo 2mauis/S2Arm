@@ -604,6 +604,14 @@ int nvk_prog_warm_load(void) {
         if (cs || merged[at].rec.stage_mask != 32u) plan[plan_n++] = merged[at].rec;
         loaded++;
     }
+    // 计算程序排最前（稳定，其余保持热点顺序）：计算程序后记、uses 小，原样排在几千条图形之后；它的管线是最贵的那种
+    //   （单条 7–8 秒），管线预热要等程序发布才建得了，程序这一层也得先走到它（nvn_vk_pipe_warm.c 同理）。
+    uint32_t plan_cs = 0;
+    if (cs) for (uint32_t i = 0; i < plan_n; i++) if (plan[i].stage_mask == 32u) {
+        struct nvk_prog_rec r = plan[i];
+        memmove(plan + plan_cs + 1, plan + plan_cs, (size_t)(i - plan_cs) * sizeof *plan);
+        plan[plan_cs++] = r;
+    }
     // Loaded history and pre-load live notes are distinct domains. Normalize
     // each in order, placing live notes after disk without affecting the plan.
     uint64_t max_rank = n > g.n ? rebase_ranks(merged + g.n, n - g.n, refs, 0) : 0;
@@ -622,8 +630,8 @@ int nvk_prog_warm_load(void) {
     free(buf);
     {
         char m[224];
-        snprintf(m, sizeof m, "程序清单%s：可用 %u 条（上限 %u，过滤 %u 条），热点优先", from_seed ? "（随包种子，本机还没有清单）" : "",
-                 (unsigned)loaded, (unsigned)limit, (unsigned)filtered);
+        snprintf(m, sizeof m, "程序清单%s：可用 %u 条（上限 %u，过滤 %u 条），热点优先；计算程序 %u 条排最前", from_seed ? "（随包种子，本机还没有清单）" : "",
+                 (unsigned)loaded, (unsigned)limit, (unsigned)filtered, (unsigned)plan_cs);
         nvn_plat_log(NVN_PLAT_LOG_INFO, "warm", m);
     }
     return (int)loaded;
