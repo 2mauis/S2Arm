@@ -72,14 +72,6 @@ namespace Ryujinx.Audio.Renderer.Common
         //   解析段在影子邻接矩阵上改,落账搬回——live 邻接矩阵只有游戏段读,不搬会从旧基底漂移)
         public void S2ACopyTo(EdgeMatrix destination)
         {
-            // S2Arm (D-2BR5, 0.6.11 回归): 老修订的渲染器(REV1 等)不排混音,live 的 MixContext 拿到空的工作缓冲,邻接矩阵根本没
-            //   Initialize(_storage 为 null);影子那份是自己分了缓冲的。影子快照 / 落账原先无条件拷,live 一侧空引用(读 0x8)、
-            //   开局初始化音频就崩。任意一边没初始化 = 这个渲染器没有邻接矩阵,没东西可拷
-            if (_storage == null || destination._storage == null)
-            {
-                return;
-            }
-
             Debug.Assert(_nodeCount == destination._nodeCount);
 
             int bytes = (_nodeCount * _nodeCount + 7) / 8;
