@@ -25,9 +25,15 @@ case "$head" in *[!0-9a-f]*|"") echo "invalid source HEAD" >&2; exit 1 ;; esac
 # 持久缓存目录挂到 /cache（shader_cases 编好的翻译器按输入摘要缓存，tests/shader_cases/run.py build_key；11-05 不稳定项 #12/#13）
 cache=${S2A_VULKAN_CACHE:-$HOME/Library/Caches/s2a_vulkan}
 mkdir -p "$cache" || nr "缓存目录 $cache 建不了"
-"${S2A_VULKAN_ENGINE[@]}" run --platform linux/amd64 --rm --pull=never --network=none \
+# 容器内存封顶（--memory 与 --memory-swap 相同 = 不许换页）：不封顶时一个容器能吃满整个 colima 虚拟机，再拖宿主换页。
+# 缺省 4g（colima 虚拟机缺省 6 GiB，留给虚拟机内核与 dockerd）；S2A_VULKAN_MEM 可调
+mem=${S2A_VULKAN_MEM:-4g}
+case "$mem" in *[!0-9kmgKMG]*|"") nr "S2A_VULKAN_MEM=${mem} 不是 docker 内存写法（如 4g）" ;; esac
+"${S2A_VULKAN_ENGINE[@]}" run --platform linux/amd64 --rm --pull=never --network=none --memory "$mem" --memory-swap "$mem" \
   --env "S2A_TEST_SOURCE_HEAD=$head" --env "S2A_VULKAN_IMAGE_ID=$image" --env S2A_VULKAN_CACHE=/cache \
   --user "$(id -u):$(id -g)" --mount "type=bind,source=$repo,target=/src" --mount "type=bind,source=$cache,target=/cache" \
   --workdir /src "$image" "$@"
 rc=$?
-case "$rc" in 125|126|127) nr "容器启动失败 rc=$rc" ;; *) exit "$rc" ;; esac
+case "$rc" in 125|126|127) nr "容器启动失败 rc=$rc" ;;
+  137) echo "【红】容器 rc=137：被 SIGKILL，用量超过内存封顶 ${mem} 时内核就这样杀；确实需要更多就调大 S2A_VULKAN_MEM（并核 colima 虚拟机内存够不够）" >&2; exit 137 ;;
+  *) exit "$rc" ;; esac
