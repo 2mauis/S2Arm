@@ -47,6 +47,11 @@ static void say(NSString *title, NSString *message) {
     [a addAction:[UIAlertAction actionWithTitle:S2AL(@"common.gotIt") style:UIAlertActionStyleCancel handler:nil]];
     [vc presentViewController:a animated:YES completion:nil];
 }
+// 日志里只写证书文件的种类，不写文件名：证书文件名常带玩家真名 / 团队名，日志会随诊断包上传。认不出的扩展名写 other、不照抄（选文件不限扩展名，扩展名位置可能是名字的一部分）
+static const char *log_kind(NSString *name) {
+    NSString *e = name.pathExtension.lowercaseString;
+    return [e isEqualToString:@"p12"] ? ".p12" : [e isEqualToString:@"pfx"] ? ".pfx" : "other";
+}
 static void changed(void) { [NSNotificationCenter.defaultCenter postNotificationName:@"S2ASigningCertChanged" object:nil]; }
 
 // 导入一份 .p12（主线程调、主线程回）。password nil = 先试空密码，不行再问；source 写进 current.json；done(YES) = 导好了
@@ -64,7 +69,7 @@ static void import_p12(NSData *p12, NSString *name, NSString *password, const ch
         [vc presentViewController:a animated:YES completion:nil];
         return;
     }
-    if (rc) { LOG("【红】签名证书导入失败（%s）：%s", name.UTF8String, why); say(S2AL(@"cert.failed.title"), S2AL(@"cert.failed.message")); if (done) done(NO); return; }
+    if (rc) { LOG("【红】签名证书导入失败（%s，%s，%lu 字节）：%s", source, log_kind(name), (unsigned long)p12.length, why); say(S2AL(@"cert.failed.title"), S2AL(@"cert.failed.message")); if (done) done(NO); return; }
     s2a_cert_settle(getenv("HOME"));   // 导的是别的团队的：现用证书挑回原来能用的那张
     NSString *msg = [NSString stringWithFormat:S2AL(@"cert.done.message"), team[0] ? @(team) : @"?"];
     char pteam[64] = "", pappid[512] = "";
@@ -85,7 +90,7 @@ static void import_p12(NSData *p12, NSString *name, NSString *password, const ch
     NSURL *u = urls.firstObject; BOOL scoped = [u startAccessingSecurityScopedResource];
     NSData *d = u ? [NSData dataWithContentsOfURL:u] : nil; if (scoped) [u stopAccessingSecurityScopedResource];
     if (!d.length) { say(S2AL(@"cert.failed.title"), S2AL(@"cert.failed.message")); return; }
-    LOG("签名证书：玩家选了 %s（%lu 字节）", u.lastPathComponent.UTF8String, (unsigned long)d.length);
+    LOG("签名证书：玩家选了一份证书文件（%s，%lu 字节）", log_kind(u.lastPathComponent), (unsigned long)d.length);
     import_p12(d, u.lastPathComponent, nil, "p12", nil);
 }
 @end
@@ -179,11 +184,11 @@ void s2a_cert_scan_import_dirs(void) {   // 主线程，游戏库扫导入文件
     for (NSString *dir in dirs) for (NSString *f in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil] ?: @[]) {
         NSString *ext = f.pathExtension.lowercaseString; if (![ext isEqualToString:@"p12"] && ![ext isEqualToString:@"pfx"]) continue;
         NSString *path = [dir stringByAppendingPathComponent:f]; NSData *data = [NSData dataWithContentsOfFile:path]; if (!data.length) continue;
-        LOG("签名证书：「放这里导入」里有 %s（%lu 字节）", f.UTF8String, (unsigned long)data.length);
+        LOG("签名证书：「放这里导入」里有一份证书文件（%s，%lu 字节）", log_kind(f), (unsigned long)data.length);
         busy = YES;
         import_p12(data, f, nil, "p12", ^(BOOL ok) {
             busy = NO;
-            if (ok && [NSFileManager.defaultManager removeItemAtPath:path error:nil]) LOG("签名证书：已导入、删掉 %s", f.UTF8String);
+            if (ok && [NSFileManager.defaultManager removeItemAtPath:path error:nil]) LOG("签名证书：已导入、删掉原文件（%s，%lu 字节）", log_kind(f), (unsigned long)data.length);
         });
         return;   // 一次一份，问完再看下一份（下次扫）
     }
