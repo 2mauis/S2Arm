@@ -25,7 +25,7 @@ prog() { python3 - "$1" "${2:-0}" <<'EOF'
 import hashlib, os, struct, sys
 d, corrupt = sys.argv[1], int(sys.argv[2])
 cl = hashlib.sha256(b'closure-A').digest()[:8]
-b = struct.pack('<IIII', 0x31575053, 3, 112, 1) + hashlib.sha256(b'profile-A').digest() + struct.pack('<i', 7) + cl
+b = struct.pack('<IIII', 0x31575053, 4, 112, 1) + hashlib.sha256(b'profile-A').digest() + struct.pack('<i', 7) + cl
 b += bytes(range(1, 33)) + struct.pack('<I', 3) + bytes(40) + b'\x03\x02\x00\x00' + struct.pack('<IIIIIIQ', 0x100, 0x100, 0, 0, 0, 1, 1) + bytes(0x200)
 h = 1469598103934665603
 for x in b: h = ((h ^ x) * 1099511628211) & (2**64 - 1)

@@ -45,7 +45,7 @@
 #define NVK_PROG_WARM_PREFIX "programs-v1-"
 #define NVK_PROG_WARM_KEEP 2
 #define NVK_PROG_WARM_MAGIC 0x31575053u     // "SPW1" little-endian：S P W 1
-#define NVK_PROG_WARM_VERSION 3u            // 五个 NVN 图形槽（含空槽），c1 仍按整段记。旧版整份拒收。
+#define NVK_PROG_WARM_VERSION 4u            // 4：只记代表身份。五个 NVN 图形槽（含空槽），c1 仍按整段记。旧版整份拒收。
 #define NVK_PROG_WARM_HDR_FIELDS 60u        // magic4 版本4 条目头大小4 条数4 profile32 ABI4 闭包摘要8
 #define NVK_PROG_WARM_SUM 8u                // 末尾 FNV-1a 64
 enum {
@@ -483,10 +483,12 @@ int nvk_prog_warm_load(void) {
         return 0;
     }
     // 整份校验：magic / 版本 / 条目大小 / 条数 / 长度 / FNV，任一不符就不喂给运行时。
+    int mismatch = 0;   // 1 = 文件本身好、只是不属于本局（换版本 / 换设备是正常情形，打黄不打红）
     const char *bad = NULL;
     uint32_t count = 0;
     if (len < (size_t)NVK_PROG_WARM_HDR_FIELDS + NVK_PROG_WARM_SUM) bad = "文件太短";
     else if (get_u32(buf) != NVK_PROG_WARM_MAGIC) bad = "magic 不符";
+    else if (get_u32(buf + 4) < NVK_PROG_WARM_VERSION) { bad = "旧版清单，作废重采"; mismatch = 1; }   // 换版后的正常情形：打黄，不算坏
     else if (get_u32(buf + 4) != NVK_PROG_WARM_VERSION) bad = "版本不符";
     else if (get_u32(buf + 8) != NVK_PROG_WARM_ENTRY) bad = "条目大小不符";
     else {
@@ -510,7 +512,6 @@ int nvk_prog_warm_load(void) {
         }
     }
     const uint8_t *hdr_profile = buf + 16, *hdr_closure = buf + 52;
-    int mismatch = 0;   // 1 = 文件本身好、只是不属于本局（换版本 / 换设备是正常情形，打黄不打红）
     int32_t hdr_abi = (int32_t)get_u32(buf + 48);
     if (!bad) {
         // 本局有效性：另一台设备 / 另一版翻译器的清单整份不要（预热上去也只会编出对不上的东西）。
