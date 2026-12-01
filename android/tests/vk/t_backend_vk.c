@@ -10632,14 +10632,17 @@ static void c209_pipe_tag(const char *dir) {
             ent[1] = ent[0]; ent[1].src_reg = 7;
             nvn_gpu_layout l0 = {0}, l1 = {0}, l2 = {0}; l1.ent = &ent[0]; l1.nent = 1; l2.ent = &ent[1]; l2.nent = 1;
             nvn_gpu_shader_src src = {0}; src.stage = NVN_GPU_SH_VS; src.kind = NVN_GPU_BLOB_SPIRV; src.blob = blob; src.bytes = vsz; src.entry = "main"; src.layout = &l0;
-            nvn_gpu_shader h[5] = {0}; nvn_gpu_err le = {0};
+            nvn_gpu_shader h[7] = {0}; nvn_gpu_err le = {0};
             CHECK(OK(nvn_gpu_shader_load(&src, &h[0], &le)), "C209 负对照 0：%s", le.why);
             src.key[0] = 1; CHECK(OK(nvn_gpu_shader_load(&src, &h[1], &le)), "C209 负对照 键：%s", le.why); src.key[0] = 0;
             src.layout = &l1; CHECK(OK(nvn_gpu_shader_load(&src, &h[2], &le)), "C209 负对照 布局：%s", le.why);
             src.layout = &l2; CHECK(OK(nvn_gpu_shader_load(&src, &h[3], &le)), "C209 负对照 布局来源槽：%s", le.why);
-            src.layout = &l0; src.precompiled = 1; CHECK(OK(nvn_gpu_shader_load(&src, &h[4], &le)), "C209 负对照 出库件：%s", le.why);
-            for (int a = 0; a < 5; a++) for (int b = a + 1; b < 5; b++) CHECK(h[a] && h[a] != h[b], "C209 负对照：第 %d 份与第 %d 份内容不同，期望两个句柄", a, b);
-            for (int a = 0; a < 5; a++) if (h[a]) nvn_gpu_shader_release(h[a]);
+            src.layout = &l0; src.precompiled = 1; CHECK(OK(nvn_gpu_shader_load(&src, &h[4], &le)), "C209 负对照 出库件：%s", le.why); src.precompiled = 0;
+            src.entry = "other"; CHECK(OK(nvn_gpu_shader_load(&src, &h[5], &le)), "C209 负对照 入口：%s", le.why); src.entry = "main";
+            ((uint32_t *)blob)[2] ^= 1u;   // 生成器字：不改语义，只让 SPIR-V 字节不同
+            CHECK(OK(nvn_gpu_shader_load(&src, &h[6], &le)), "C209 负对照 SPIR-V 字节：%s", le.why);
+            for (int a = 0; a < 7; a++) for (int b = a + 1; b < 7; b++) CHECK(h[a] && h[a] != h[b], "C209 负对照：第 %d 份与第 %d 份内容不同，期望两个句柄", a, b);
+            for (int a = 0; a < 7; a++) if (h[a]) nvn_gpu_shader_release(h[a]);
             free(blob);
         }
     }
