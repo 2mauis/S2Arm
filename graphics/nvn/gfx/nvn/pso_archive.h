@@ -101,24 +101,31 @@ static NSString *par_file(NSString *key) { return [g_par_dir stringByAppendingFo
 // Metal's archive build folders: com.apple.gpuarchiver under confstr's user cache folder and the Caches folder, each with and without the bundle id (iPhone: Library/Caches/<bundle
 // id>/com.apple.gpuarchiver; confstr gives no path there). Folders under the bundle id are this app's own; the others are shared, and par_write removes only folders that appeared
 // while it wrote (one write at a time, g_par_wmu)
+// Mac，有包名的进程只看自己包名下的（11-30）：共用的 com.apple.gpuarchiver 是同一用户所有没有包名的进程在用（实测：同一程序不带 / 带 Info.plist，目录分别出现在共用处 / 包名下），
+//   别的程序正好在我们写的期间建的目录会被当成自己的删掉、它那份归档写失败。锁文件也在包名下，不同包名的宿主互不等，更不能碰同一个目录
+//   （一局换了包名的宿主写归档时，另一个没有包名的宿主序列化失败）。没有包名的宿主（开发用）照旧看共用目录，同类之间靠 par_ga_lock 串行。iPhone / Apple TV 都在自己容器里，照旧两处都看
 static pthread_mutex_t g_par_wmu = PTHREAD_MUTEX_INITIALIZER;
-static NSArray<NSDictionary *> *par_ga_dirs(void) {   // @{path, own}
-    static NSArray *dirs; static dispatch_once_t once;
+static NSArray<NSDictionary *> *g_par_ga_dirs;   // @{path, own}
+static NSArray<NSDictionary *> *par_ga_dirs_of(NSArray<NSString *> *bases, NSString *bundle, int container) {   // container: every folder under the bases is this app's (iPhone / iPad / Apple TV)
+    NSMutableArray *out = [NSMutableArray array]; NSMutableSet *seen = [NSMutableSet set];
+    for (NSString *base in bases) for (int own = bundle.length ? 1 : 0; own >= (bundle.length && !container); own--) {
+        NSString *dir = [(own ? [base stringByAppendingPathComponent:bundle] : base) stringByAppendingPathComponent:@"com.apple.gpuarchiver"];
+        dir = dir.stringByResolvingSymlinksInPath.stringByStandardizingPath;
+        if (![seen containsObject:dir]) { [seen addObject:dir]; [out addObject:@{@"path": dir, @"own": @(own)}]; }
+    }
+    return out;
+}
+static NSArray<NSDictionary *> *par_ga_dirs(void) {
+    static dispatch_once_t once;
     dispatch_once(&once, ^{
+        if (g_par_ga_dirs) return;   // 单测给的
         NSMutableArray *bases = [NSMutableArray array];
         char b[PATH_MAX]; if (confstr(_CS_DARWIN_USER_CACHE_DIR, b, sizeof b)) [bases addObject:@(b)];
         NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
         if (caches) [bases addObject:caches];
-        NSString *bundle = NSBundle.mainBundle.bundleIdentifier;
-        NSMutableArray *out = [NSMutableArray array]; NSMutableSet *seen = [NSMutableSet set];
-        for (NSString *base in bases) for (int own = bundle.length ? 1 : 0; own >= 0; own--) {
-            NSString *dir = [(own ? [base stringByAppendingPathComponent:bundle] : base) stringByAppendingPathComponent:@"com.apple.gpuarchiver"];
-            dir = dir.stringByResolvingSymlinksInPath.stringByStandardizingPath;
-            if (![seen containsObject:dir]) { [seen addObject:dir]; [out addObject:@{@"path": dir, @"own": @(own)}]; }
-        }
-        dirs = out;
+        g_par_ga_dirs = par_ga_dirs_of(bases, NSBundle.mainBundle.bundleIdentifier, TARGET_OS_IPHONE);
     });
-    return dirs;
+    return g_par_ga_dirs;
 }
 // readdir, not NSFileManager: a bare Mac binary shares one folder with every other program (10-26 this Mac: 20,929 entries, 13 GB), and listing it twice per write through
 //   NSFileManager made each write about a second (mhrise: 53 of 415 written in a minute)
