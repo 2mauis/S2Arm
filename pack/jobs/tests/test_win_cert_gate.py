@@ -204,6 +204,28 @@ class KeyCert(unittest.TestCase):
         self.assertNotIn("--team", self._sign_cmd(KEYCERT, "ABCDE12345"))
         self.assertNotIn("--team", self._sign_cmd("plumesign 2.7.3+s2a-keycert+s2a-team", None))
 
+    def test_team_reachable(self):
+        """能列证书 → 进得去；苹果给了明确错误码 → 进不去；没联网 / 会话过期 / 4550（在团队里、要同意协议）/ 认不出的 → 说不准"""
+        seen = []
+        def run(rc, out):
+            def f(cmd, **kw):
+                seen.append(cmd); return types.SimpleNamespace(returncode=rc, stdout="", stderr=out)
+            return f
+        for rc, out, want in ((0, "[]", True), (1, "Error: Developer API error 8222 (HTTP Some(200)): no such team", False),
+                              (1, "Error: Developer API error 4550 (HTTP Some(200)): … must agree to the latest Program License Agreement", None),
+                              (1, "Error: Developer API error 1100 (HTTP Some(200)): Your session has expired. Please log in.", None),
+                              (1, "error sending request for url (https://developerservices2.apple.com/x)", None), (2, "error: unexpected argument", None)):
+            self.assertIs(install_win.team_reachable("p", "ABCDE12345", run=run(rc, out)), want, out)
+        self.assertEqual(seen[0], ["p", "account", "certificates", "--team", "ABCDE12345"])
+
+    def test_selected_team_override(self):
+        """use_team：selected_team 改答它，指定数据目录的照旧读存档，None 复原"""
+        imp = install_win.impactor
+        self.addCleanup(imp.use_team, None)
+        imp.use_team("ABCDE12345"); self.assertEqual(imp.selected_team(), "ABCDE12345")
+        self.assertIsNone(imp.selected_team(str(self.appdata / "none")))
+        imp.use_team(None); self.assertNotEqual(imp.selected_team(str(self.appdata / "none")), "ABCDE12345")
+
     def test_pkcs8_round_trip(self):
         # PKCS#1 → PKCS#8 PEM：模数不变，再取回的 PKCS#1 逐字节相同（plumesign 读的是 PKCS#8）
         pkcs1 = install_win.pkcs1_der(key_pem(MOD_MINE))

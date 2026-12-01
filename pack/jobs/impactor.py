@@ -137,8 +137,25 @@ def select_only_account(exe, appdata=None):
     return left[0] if not unselected_accounts(appdata) else None
 
 
+_USE_TEAM = None   # 这次作业改用的团队（use_team）
+
+
+def use_team(team):
+    """这次作业里 selected_team 改答 team（None = 照账号存档）。手机上的 S2Arm 是另一个团队装的、账号又进得去那个团队时用（install.keep_installed_team）：
+    包名、证书、App ID、程序包签名、plumesign --team 都从 selected_team 来，只改这一处就全程一致。不写账号存档"""
+    global _USE_TEAM
+    _USE_TEAM = team
+
+
+def selected_account(appdata=None):
+    """账号存档里当前选中的账号（邮箱）；读不到 → None"""
+    got = _store(appdata).get('selected_account')
+    return got if isinstance(got, str) and got else None
+
+
 def selected_team(appdata=None):
-    """账号存档里当前选中账号的团队号（accounts.json 的 selected_account → accounts[账号].team_id）；读不到 → None"""
+    """账号存档里当前选中账号的团队号（accounts.json 的 selected_account → accounts[账号].team_id）；这次作业改用了别的团队（use_team）→ 那个；读不到 → None"""
+    if _USE_TEAM and appdata is None: return _USE_TEAM
     base = data_base(appdata)
     try:
         with open(os.path.join(base, 'PlumeImpactor', 'accounts.json'), encoding='utf-8') as f: store = json.load(f)
