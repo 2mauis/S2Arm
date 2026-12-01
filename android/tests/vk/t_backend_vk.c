@@ -2704,6 +2704,7 @@ static void t32_expand_bounds(void) {
 
 
 // ---- C33–C35 公共绘制助手：只在已开始的通道里画，不管理 pass ----
+static uint8_t g_load_key;   // 装载键首字节：同内容同键会共用同一份着色器（连带管线），要独立的一份就换键
 static int load_shader_pair(const char *dir, const char *vs_name, const char *fs_name,
                             const nvn_gpu_layout *vlay, const nvn_gpu_layout *flay,
                             nvn_gpu_shader *vs, nvn_gpu_shader *fs, void **vsmem, void **fsmem) {
@@ -2719,6 +2720,7 @@ static int load_shader_pair(const char *dir, const char *vs_name, const char *fs
     nvn_gpu_err e;
     nvn_gpu_shader_src src;
     memset(&src, 0, sizeof src);
+    src.key[0] = g_load_key;
     src.stage = NVN_GPU_SH_VS; src.kind = NVN_GPU_BLOB_SPIRV; src.entry = "main";
     src.blob = *vsmem; src.bytes = vsz; src.layout = vlay ? vlay : &empty;
     if (!OK(nvn_gpu_shader_load(&src, vs, &e))) return 0;
@@ -9025,6 +9027,7 @@ static void creation_feedback_arm(const char *sdir, struct s2a_vk_device *dev, e
         c88_make_pipes(sdir);
         nvn_gpu_pipe_warm_scope(0);
         CHECK(rp_sync_pipelines_created() == before, "warm pipelines excluded from long-frame counts");
+        g_load_key = 1;   // 预热那三条的图形管线按内容会被直接复用：前台要新建，换键
         c88_make_pipes(sdir);
         CHECK(rp_sync_pipelines_created() - before == 3, "long frame counts two foreground graphics pipelines and one compute");
         g_inspect_creation_feedback = 0;
@@ -9056,12 +9059,14 @@ static void creation_feedback_arm(const char *sdir, struct s2a_vk_device *dev, e
         }
         nvn_gpu_err e = {0};
         pthread_t worker;
+        g_load_key = 2;   // 后台按需线程也各建一份新的
         const int started = pthread_create(&worker, NULL, create_demand_pipelines, (void *)sdir) == 0;
         CHECK(started, "start demand build thread");
         if (started) pthread_join(worker, NULL);
         CHECK(rp_sync_pipelines_created() - before == 3, "background demand builds excluded from long-frame counts");
         CHECK(OK(nvn_gpu_close(5000000000ull, &e)), "PSO feedback close: %s", e.why);
     }
+    g_load_key = 0;
     g_creation_feedback_off = 0;
     g_desc.host_device = &g_dev;
 }
