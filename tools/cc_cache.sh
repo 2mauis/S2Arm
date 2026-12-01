@@ -12,7 +12,8 @@
 s2a_ccache_on() {
   local root=$1 b
   [ "${S2A_CCACHE:-1}" = 0 ] && return 0
-  [ "$(uname -s)" = Darwin ] || return 0   # 入口按 xcrun 解真编译器，只在 macOS 成立；Linux / WSL 的门禁不经这层
+  # Linux 要显式 S2A_CCACHE_LINUX=1（11-30 起 GitHub 安卓 Vulkan 契约用，编译占那套的近七成）：别的 Linux 门禁步照旧不经这层
+  [ "$(uname -s)" = Darwin ] || [ "${S2A_CCACHE_LINUX:-}" = 1 ] || return 0
   b=$(command -v ccache 2> /dev/null || true); [ -n "$b" ] || { [ -x /opt/homebrew/bin/ccache ] && b=/opt/homebrew/bin/ccache; }
   [ -n "$b" ] && [ -x "$root/tools/ccshim/shim" ] || return 0
   export S2A_CCACHE_BIN=$b CCACHE_DIR=${S2A_CCACHE_DIR:-${S2A_RUN_ROOT:-$HOME/.s2arm/run}/s2arm/cache/ccache} CCACHE_BASEDIR=$root
@@ -24,6 +25,7 @@ s2a_ccache_on() {
   # 已指对就不重建、要改也先建临时链接再 mv -fh 原子覆盖（11-14：同一棵树门禁并行几步都 source 本文件，ln -sfn 先删后建，
   #   那一瞬别的步正经 build/ccshim/clang 编译会「command not found」；同类坑见 remote.sh 共享链接）
   for n in cc c++ clang clang++ xcrun; do
+    [ "$n" = xcrun ] && [ "$(uname -s)" != Darwin ] && continue   # Linux 没有 xcrun：放了反而让「有没有 xcrun」这类判断走错
     [ "$(readlink "$d/$n" 2> /dev/null)" = "$root/tools/ccshim/shim" ] && continue
     ln -sfn "$root/tools/ccshim/shim" "$d/.$n.tmp.$$" && { mv -fh "$d/.$n.tmp.$$" "$d/$n" 2> /dev/null || mv -fT "$d/.$n.tmp.$$" "$d/$n"; }; done   # -h：macOS / BSD；-T：GNU
   case ":$PATH:" in *":$d:"*) ;; *) export PATH="$d:$PATH" ;; esac

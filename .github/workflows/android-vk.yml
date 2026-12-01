@@ -12,6 +12,8 @@ on:
       - 'graphics/**'
       - 'platform/**'
       - 'runtime/include/**'
+      - 'tools/ccshim/**'
+      - 'tools/cc_cache.sh'
       - '.github/workflows/android-vk.yml'
   push:
     branches: [main]
@@ -20,6 +22,8 @@ on:
       - 'graphics/**'
       - 'platform/**'
       - 'runtime/include/**'
+      - 'tools/ccshim/**'
+      - 'tools/cc_cache.sh'
       - '.github/workflows/android-vk.yml'
   schedule:
     - cron: '23 19 * * *'   # 每天一次全量（UTC 19:23）
@@ -28,17 +32,21 @@ permissions:
   contents: read
 concurrency:
   group: android-vk-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # 只有 PR 上新推送才取消旧的一次。main 上不取消在跑的：合入频繁时旧的总被新的取消，近 200 次 main 没有一次跑完（11-30 查）；
+  # 同组排队的 GitHub 只留最新一次，main 上就是「跑完一次再跑最新」。
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   contract-sim:
-    # 每档都要整套 run.sh（lavapipe 上几分钟），十几档串行在一个 job 里会超时限：按片并行，片数随档数调（sim_tiers.sh 的 S2A_SIM_SHARD）。
-    name: contract-sim (${{ matrix.shard }}/4)
+    # 每档都要整套 run.sh，十几档串行在一个 job 里会超时限：按片并行，片数随档数调（sim_tiers.sh 的 S2A_SIM_SHARD）。
+    # 11-30：契约用例一周里从一档 5–12 分钟涨到 18–30 分钟，4 片每片 3–4 档必超 45 分钟，近 200 次没有一次跑完。
+    # 实测一档约七成时间在编译（同一组源在几十个模式里各从头编），下面把 tools/cc_cache.sh 接上（Linux 档）、片数 4 → 8；时限不动。
+    name: contract-sim (${{ matrix.shard }}/8)
     runs-on: ubuntu-latest
-    timeout-minutes: 45   # 池表夹具 11-17 起每档真跑：分片 0（基线 + 4 档）实测 29 分 48 秒，30 分钟上限在全绿后 13 毫秒处取消
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -48,12 +56,28 @@ jobs:
           sudo apt-get update -q
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
             mesa-vulkan-drivers vulkan-validationlayers vulkan-tools glslc spirv-tools libvulkan-dev \
-            build-essential git cmake ninja-build libjsoncpp-dev python3-jsonschema python3-pyparsing
+            build-essential git cmake ninja-build libjsoncpp-dev python3-jsonschema python3-pyparsing ccache
+      - name: 取编译缓存（上一次成功跑的 ccache 与 profiles 层）
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            ~/.cache/s2a-ccache
+            ~/.cache/s2arm
+          key: android-vk-${{ matrix.shard }}-${{ github.sha }}
+          restore-keys: |
+            android-vk-${{ matrix.shard }}-
+            android-vk-
+      - name: 编译缓存入口单测（Linux 档）
+        run: bash tests/cc_cache_test.sh
       - name: 契约测试 + 模拟机型档
         run: |
           set +e
-          S2A_SIM_SHARD=${{ matrix.shard }}/4 bash android/tests/vk/sim_tiers.sh
+          # 编译走 ccache（tools/ccshim/shim 的 Linux 档：一步编链拆成逐源编 + 一次链接，按核并行）；统计打在最后
+          export S2A_CCACHE_LINUX=1 S2A_CCACHE_DIR="$HOME/.cache/s2a-ccache" S2A_CCACHE_MAX=400M S2A_CCACHE_LOG="$RUNNER_TEMP/ccache.log"
+          . tools/cc_cache.sh; s2a_ccache_on "$PWD"
+          S2A_SIM_SHARD=${{ matrix.shard }}/8 bash android/tests/vk/sim_tiers.sh
           rc=$?
+          s2a_ccache_sum "$S2A_CCACHE_LOG"
           set -e
           if [ "$rc" -eq 75 ]; then
             # 维护方约定：环境不齐退出码 75，不记成测试失败；结论写进摘要和告警，不静默。

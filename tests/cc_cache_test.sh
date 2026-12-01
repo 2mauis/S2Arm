@@ -9,10 +9,33 @@
 #      带 -g 照 clang 一步编链的样出 <输出>.dSYM；编译出错 / 链接出错退出码非 0、报错原样打出；-x 改语言、-E 只预处理的原样直通（不进命中记录）
 #   ⑧ 在树下的随机子目录里带 -g 编（Makefile 进 mktemp 目录编）：第二棵也 1/1 命中、.o 逐字节相同
 #   ⑤ S2A_CCACHE=0 → 不改 PATH、不设 S2A_CCACHE_BIN
+#   ⑨ Linux（S2A_CCACHE_LINUX=1，GitHub 安卓 Vulkan 契约用）：一步编链能跑、第一次 0/2、再编 2/2 命中；编译出错 / 链接出错退出码非 0、报错原样打出；
+#      不放 xcrun；不设开关 = PATH 不变、不开缓存。Linux 上只验 ⑨
 #   没装 ccache 的机器：只验 ④⑤（入口照样能编能链），①②③ 记「没装 ccache，跳过」
 set -u; H=$(cd "$(dirname "$0")/.." && pwd); T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; bad=0
 ck() { if eval "$2"; then echo "通 $1"; else echo "不通 $1"; bad=1; fi; }
 source "$H/tools/cc_cache.sh"
+if [ "$(uname -s)" != Darwin ]; then
+  mkdir -p "$T/r/src" "$T/r/tools"; ln -s "$H/tools/ccshim" "$T/r/tools/ccshim"
+  printf 'int g(void) { return 7; }\n' > "$T/r/src/b.c"; printf '#include <stdio.h>\nint g(void);\nint main(void) { printf("%%d\\n", g()); return 0; }\n' > "$T/r/src/a.c"
+  printf 'int u(void) { int z; return 1; }\n' > "$T/r/src/c.c"
+  ro=$( (P0=$PATH; unset S2A_CCACHE_LINUX S2A_CCACHE_BIN; S2A_CCACHE_DIR=$T/c0 s2a_ccache_on "$T/r"; [ "$PATH" = "$P0" ] && [ -z "${S2A_CCACHE_BIN:-}" ] && echo same) )
+  ck "⑨ 不设开关：不动 PATH、不开缓存" '[ "$ro" = same ]'
+  command -v ccache > /dev/null || { echo "通 ⑨ 没装 ccache，其余跳过"; exit $bad; }
+  lon() { export S2A_CCACHE_LINUX=1; S2A_CCACHE_DIR=$T/cache S2A_CCACHE_LOG=$T/l.log s2a_ccache_on "$T/r"; cd "$T/r"; }
+  : > "$T/l.log"; o=$( (lon; cc -g -O1 src/a.c src/b.c -o t && ./t) 2>&1)
+  ck "⑨ 一步编链：能跑（${o}）、第一次 $(s2a_ccache_sum "$T/l.log")" '[ "$o" = 7 ] && [ "$(s2a_ccache_sum "$T/l.log")" = "命中 0 / 共 2" ]'
+  : > "$T/l.log"; o=$( (lon; cc -g -O1 src/a.c src/b.c -o t2 && ./t2) 2>&1)
+  ck "⑨ 再编一次：$(s2a_ccache_sum "$T/l.log")、能跑（${o}）" '[ "$o" = 7 ] && [ "$(s2a_ccache_sum "$T/l.log")" = "命中 2 / 共 2" ]'
+  o=$( (lon; cc -Wall -Werror src/a.c src/b.c src/c.c -o t3) 2>&1); r=$?
+  ck "⑨ 编译出错：退出 ${r}（非 0）、报错带文件行列、没产出可执行文件" '[ $r != 0 ] && grep -q "c.c:1:[0-9]*:" <<< "$o" && [ ! -e "$T/r/t3" ]'
+  o=$( (lon; cc src/a.c -o t4) 2>&1); r=$?
+  ck "⑨ 链接出错：退出 ${r}（非 0）、报未定义" '[ $r != 0 ] && grep -q "undefined reference" <<< "$o"'
+  o=$( (lon; cc -c src/b.c -o b.o && cc src/a.c b.o -o t5 && ./t5) 2>&1)
+  ck "⑨ 源 + 现成 .o 编链（${o}）" '[ "$o" = 7 ]'
+  ck "⑨ 入口目录里没有 xcrun" '[ ! -e "$T/r/build/ccshim/xcrun" ] && [ -e "$T/r/build/ccshim/cc" ]'
+  [ $bad = 0 ] && echo "cc_cache 单测（Linux 档）全过"; exit $bad
+fi
 for d in a b; do mkdir -p "$T/$d/src" "$T/$d/tools"; ln -s "$H/tools/ccshim" "$T/$d/tools/ccshim"
   printf '#include "h.h"\nint f(void) { return K; }\n' > "$T/$d/src/x.c"; echo '#define K 3' > "$T/$d/src/h.h"
   printf '#include <stdio.h>\nint main(void) { puts("ok"); return 0; }\n' > "$T/$d/src/m.c"; done
