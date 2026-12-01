@@ -145,6 +145,10 @@ namespace S2A.Services.Tests
                 M(1, 1, 0, 7, 0); M(2, 7, 0, 8, 0); M(3, 7, 1, 7, 3);
                 lw.Write(0); lw.Flush();   // 已关的 0 个；旧快照到此为止
                 SnapLog.CloneInfer = infer; var t = SnapLog.Table; t.HasLiveHandles = _ => false; t.Unuse = _ => { }; t.Forget = _ => { };
+                string man = System.IO.Directory.CreateTempSubdirectory("s2a_snapfrom").FullName;
+                System.IO.File.WriteAllText(System.IO.Path.Combine(man, "manifest.tsv"), "版本\t1\n构建号\tzz\n宿主二进制\t0123456789abcdef\n");
+                rows.Add(("⑭ 快照说明：不带克隆关系的旧快照、清单里有宿主指纹", "快照宿主 0123456789ab，不带克隆关系", SnapLog.SnapFrom(man, log.ToArray())));
+                System.IO.Directory.Delete(man, true);
                 SnapLog.RebuildTable(log.ToArray());
                 bool had = t.Has(3); t.Add(9, new byte[Bytes], new ReqTable.Key(8, 3)); t.Close(new ReqTable.Key(8, 3), 9);
                 rows.Add(($"⑫ 旧快照恢复后从克隆会话关域对象（{(infer ? "推克隆关系" : "负对照：不推")}）：恢复时在 / 关后还在", infer ? "是 / 否" : "是 / 是", $"{(had ? "是" : "否")} / {(t.Has(3) ? "是" : "否")}"));
@@ -178,6 +182,7 @@ namespace S2A.Services.Tests
                 lw.Write(1); lw.Write(8ul); lw.Write(7ul);   // 克隆关系：8 → 7
                 lw.Write(1); lw.Write(7ul); lw.Write(stale ? 1 : 2); lw.Write(7ul); if (!stale) lw.Write(8ul);   // 组里还开着的会话
                 lw.Flush();
+                rows.Add(("⑭ 快照说明：带克隆关系的新快照、没有清单", "快照宿主 读不出，带克隆关系", SnapLog.SnapFrom("/nonexistent-s2a", log.ToArray())));
                 var t = SnapLog.Table; SnapLog.RebuildTable(log.ToArray());
                 t.CloseSession(8);
                 t.Add(5, new byte[Bytes], new ReqTable.Key(1, 0)); t.Created(5, new ReqTable.Key(8, 0));

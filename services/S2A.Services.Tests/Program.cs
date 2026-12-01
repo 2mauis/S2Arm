@@ -4067,9 +4067,20 @@ namespace S2A.Services.Tests
         }
 
         // 存档提交并发用例用：只记建文件次数的假存档文件系统（其余操作一律成功、什么也不做）
+        private sealed class FakeFile : LibHac.Fs.Fsa.IFile
+        {
+            protected override LibHac.Result DoRead(out long bytesRead, long offset, Span<byte> destination, in LibHac.Fs.ReadOption option) { bytesRead = 0; return LibHac.Result.Success; }
+            protected override LibHac.Result DoWrite(long offset, ReadOnlySpan<byte> source, in LibHac.Fs.WriteOption option) => LibHac.Result.Success;
+            protected override LibHac.Result DoFlush() => LibHac.Result.Success;
+            protected override LibHac.Result DoSetSize(long size) => LibHac.Result.Success;
+            protected override LibHac.Result DoGetSize(out long size) { size = 0; return LibHac.Result.Success; }
+            protected override LibHac.Result DoOperateRange(Span<byte> outBuffer, LibHac.Fs.OperationId operationId, long offset, long size, ReadOnlySpan<byte> inBuffer) => LibHac.Result.Success;
+        }
+
         private sealed class FakeSaveFs : LibHac.FsSystem.ISaveDataFileSystem
         {
             public int Creates;
+            public Func<LibHac.Fs.Fsa.IFile> File;   // 打开文件给什么；缺省给空文件
             protected override LibHac.Result DoCreateFile(ref readonly LibHac.Fs.Path path, long size, LibHac.Fs.Fsa.CreateFileOptions option) { System.Threading.Interlocked.Increment(ref Creates); return LibHac.Result.Success; }
             protected override LibHac.Result DoCleanDirectoryRecursively(ref readonly LibHac.Fs.Path path) => LibHac.Result.Success;
             protected override LibHac.Result DoCommit() => LibHac.Result.Success;
@@ -4079,7 +4090,7 @@ namespace S2A.Services.Tests
             protected override LibHac.Result DoDeleteFile(ref readonly LibHac.Fs.Path path) => LibHac.Result.Success;
             protected override LibHac.Result DoGetEntryType(out LibHac.Fs.DirectoryEntryType entryType, ref readonly LibHac.Fs.Path path) { entryType = default; return LibHac.Result.Success; }
             protected override LibHac.Result DoOpenDirectory(ref LibHac.Common.UniqueRef<LibHac.Fs.Fsa.IDirectory> outDirectory, ref readonly LibHac.Fs.Path path, LibHac.Fs.Fsa.OpenDirectoryMode mode) => LibHac.Result.Success;
-            protected override LibHac.Result DoOpenFile(ref LibHac.Common.UniqueRef<LibHac.Fs.Fsa.IFile> outFile, ref readonly LibHac.Fs.Path path, LibHac.Fs.OpenMode mode) => LibHac.Result.Success;
+            protected override LibHac.Result DoOpenFile(ref LibHac.Common.UniqueRef<LibHac.Fs.Fsa.IFile> outFile, ref readonly LibHac.Fs.Path path, LibHac.Fs.OpenMode mode) { if (File != null) outFile.Reset(File()); return LibHac.Result.Success; }
             protected override LibHac.Result DoRenameDirectory(ref readonly LibHac.Fs.Path currentPath, ref readonly LibHac.Fs.Path newPath) => LibHac.Result.Success;
             protected override LibHac.Result DoRenameFile(ref readonly LibHac.Fs.Path currentPath, ref readonly LibHac.Fs.Path newPath) => LibHac.Result.Success;
             public override LibHac.Result CommitExtraData(bool updateTimeStamp) => LibHac.Result.Success;
