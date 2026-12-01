@@ -35,6 +35,7 @@ source "$R/tools/nospace.sh"   # 交给 make 的是出壳镜像的无空格别�
 for v in S2A_CS_CACHE S2A_VPX_CACHE S2A_OPUS_CACHE S2A_DAV1D_CACHE; do [ -n "${!v:-}" ] || continue; mkdir -p "${!v}" && a=$(s2a_nospace "${!v}") && export "$v=$a" || { echo "【红】建不了 $v 的无空格别名"; exit 1; }; done
 # GNU Make ≥ 4（tools/gmake.sh；系统 /usr/bin/make 3.81 的 -j 令牌会卡死，11-06 docs/坑记录.md）：找不到就报红，不悄悄退回 3.81
 source "$R/tools/gmake.sh"; MK=$(s2a_gmake) || exit 1
+s2a_ascii_tmpdir   # xcodebuild 在 TMPDIR 带中文时自己崩（tools/nospace.sh）
 B=$(mktemp -d "${TMPDIR:-/tmp}/s2a-shell.XXXXXX") || exit 1
 trap 'rm -rf "${B:?}"' EXIT
 # 私有镜像（见文件头）：一棵工作树一份，持锁进程死了接管；只同步源码面（build/、.git、obj/、bin/、__pycache__/ 不同步：增量产物留在镜像里），
