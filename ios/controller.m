@@ -634,6 +634,7 @@ static void log_controllers(int why);   // 下面 systemChanged 旁：GameContro
     // 仅 inputQueue 访问：各槽的手柄身份与强引用。手柄蓝牙休眠 / 断开时系统会释放 GCController，只存裸指针会变悬空（同 front_mac.m pad_owner），
     //   所以强引用；每次分槽整表重建，不在线的置 nil 才真正释放
     const void *_slotId[S2A_IOS_MAX_PADS];
+    const void *_slotArrived[9]; int _slotArrivedN;   // 仅 inputQueue：玩家 1 那只消失、复查还没定的期间新接上的手柄（#2244）
     GCController *_slotOwner[S2A_IOS_MAX_PADS];
     NSString *_rememberedIdentifier;
     BOOL _adapterEnabled, _foreground, _bleStarted, _bleBusy, _bleWanted, _blePaused, _bleResuming;
@@ -875,8 +876,19 @@ static void pad_face_sync(void) {
         s2a_slot_rank_cap(rank, n, s2a_pad_cap());   // 游戏限人数：空位不占名额（D-VYNF，同 Mac）
         s2a_slot_pin(_slotId, ids, rank, n, S2A_IOS_MAX_PADS);
     }
+    // 玩家 1 那只消失、复查期里新接上的不算「还在原槽」（#2244：合并的 Joy-Con 拆开，系统先撤合并那只、隔一下才报两只；复查期合并那只还占槽 0，两只落玩家 2、3，
+    //   确认它走了之后原先也不再重排）。复查确认走了就忘掉它们的旧槽按新来的排；复查期之前就在线的原槽不动（单只断线的粘性照旧）
+    BOOL gone = current && ![GCController.controllers containsObject:current];
+    if (!gone) _slotArrivedN = 0;
+    else if (mayClear) { s2a_slot_forget(_slotId, _slotArrived, _slotArrivedN, S2A_IOS_MAX_PADS); _slotArrivedN = 0; }
     int slot_of[9];
     int live = s2a_slot_plan(_slotId, ids, n, S2A_IOS_MAX_PADS, slot_of);
+    if (gone && !mayClear)
+        for (int j = 0; j < n; j++) {
+            if (slot_of[j] < 0 || ctrls[j] == current || _slotId[slot_of[j]] == ids[j] || _slotArrivedN >= 9) continue;
+            int seen = 0; for (int k = 0; k < _slotArrivedN; k++) if (_slotArrived[k] == ids[j]) seen = 1;
+            if (!seen) _slotArrived[_slotArrivedN++] = ids[j];
+        }
     int ble_slot = -1;
     for (int j = 0; j < n; j++) if (ids[j] == &g_ble_slot_tag) ble_slot = slot_of[j];
     GCController *old[S2A_IOS_MAX_PADS];
@@ -894,8 +906,11 @@ static void pad_face_sync(void) {
     pthread_mutex_unlock(&g_feedback_mu);
     __weak S2AController *weakSelf = self;
     for (int i = 1; i < S2A_IOS_MAX_PADS; i++) {
+        if (old[i] == _slotOwner[i] || !old[i] || old[i] == _system) continue;
+        pad_set_handler(old[i], nil);   // 离开的手柄摘回调（强引用随 old 一起释放）；先全摘再装，手柄从后面的槽挪到前面时不会把刚装的摘掉
+    }
+    for (int i = 1; i < S2A_IOS_MAX_PADS; i++) {
         if (old[i] == _slotOwner[i]) continue;   // 原样在槽里：回调已装
-        if (old[i] && old[i] != _system) pad_set_handler(old[i], nil);   // 离开的手柄摘回调（强引用随 old 一起释放）
         GCController *next = _slotOwner[i];
         if (!next) continue;
         prepare_pad(next, _inputQueue);

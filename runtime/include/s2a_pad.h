@@ -54,6 +54,9 @@ void s2a_slot_pin(const void **prev, const void *const *live, const int *rank, i
 // 游戏限人数时压缩名次（D-VYNF / D-BS3T：顺序表「P1 空、P2 空、P3 手柄」，游戏只收 1 人 → 手柄被钉在第 3 格、一个都没配给游戏，
 //   手柄设置小程序无限重弹黑屏）：cap > 0 且有登记过的在线手柄名次 ≥ cap 时，登记过的按名次先后改写成 0、1、2…（玩家排的先后照旧，空位不占名额）；
 //   没限（cap = 0）或都在名额以内不动。在 s2a_slot_pin 之前调；cap 取 s2a_pad_cap()（服务层经 s2a_vpad_set_cap 设）
+// 玩家 1 那只消失、复查期（iOS 200 ms）里新接上的手柄（ids）不算「还在原槽」：复查确认它真走了之后、分槽之前清掉它们的旧槽，按新来的重排（#2244：
+//   合并的 Joy-Con 拆成两只，原先落玩家 2、3、玩家 1 空着）。复查期之前就在线的不在 ids 里，原槽不动
+void s2a_slot_forget(const void **prev, const void *const *ids, int n, int max);
 void s2a_slot_rank_cap(int *rank, int count, int cap);
 int s2a_pad_cap(void);
 void s2a_vpad_set_cap(int n);
