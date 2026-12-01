@@ -34,6 +34,13 @@ int main(void) {
     ck(r == -1, "③ 存盘长大于长：失败", (unsigned long long)(r == -1), 1); close(fd);
     fd = mk(p, 0); ftruncate(fd, 24 + (off_t)CH + 10); r = s2a_memfile_index(fd, &rv, &nr, &raw, &maxcl, err, sizeof err);
     ck(r == -1, "③ 第 2 条头只剩 10 字节：失败", (unsigned long long)(r == -1), 1); close(fd); unlink(p);
+    {   // ⑤ 10 万条小记录（64–1063 字节，存盘长 = 长 − 8）：头落在读窗口边界上也对，逐条核地址 / 长 / 偏移；期望按写入时逐条累加
+        fd = open(p, O_RDWR | O_CREAT | O_TRUNC, 0600); uint64_t off = 0, wsum = 0; static uint8_t small[1100]; const int N = 100000; int bo = 0;
+        for (int i = 0; i < N; i++) { uint64_t n = 64 + (uint64_t)(i * 37 % 1000), hd[3] = {0x100000ull + (uint64_t)i, n, n - 8}; pwrite(fd, hd, sizeof hd, (off_t)off); off += 24; pwrite(fd, small, n - 8, (off_t)off); off += n - 8; wsum += n; }
+        uint64_t z = 0; pwrite(fd, &z, 8, (off_t)off); r = s2a_memfile_index(fd, &rv, &nr, &raw, &maxcl, err, sizeof err);
+        ck(r == 0 && nr == N, "⑤ 10 万条小记录：条数", (unsigned long long)nr, N); ck(raw == wsum, "⑤ 原始总长", raw, wsum); uint64_t eo = 0;
+        for (int i = 0; i < nr; i++) { uint64_t n = 64 + (uint64_t)(i * 37 % 1000); if (rv[i].a != 0x100000ull + (uint64_t)i || rv[i].n != n || rv[i].cl != n - 8 || rv[i].o != eo + 24) bo++; eo += 24 + n - 8; }
+        ck(bo == 0, "⑤ 地址 / 长 / 存盘长 / 偏移逐条对上（不符条数）", (unsigned long long)bo, 0); free(rv); close(fd); unlink(p); }
     ck(s2a_memfile_workers(6, CH) == 6, "④ 6 核、每线程 8 MB", s2a_memfile_workers(6, CH), 6); ck(s2a_memfile_workers(16, CH) == 8, "④ 16 核、每线程 8 MB：合计 64 MB", s2a_memfile_workers(16, CH), 8);
     ck(s2a_memfile_workers(6, 200ull << 20) == 1, "④ 单条超上限：1 个线程", s2a_memfile_workers(6, 200ull << 20), 1);
     printf("%s t_snap_memfile：%d 处不符（占住 %llu GB）\n", bad ? "✗" : "✓", bad, (unsigned long long)(held >> 30)); return bad != 0;

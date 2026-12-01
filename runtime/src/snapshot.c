@@ -943,12 +943,14 @@ int s2a_snap_fits_inplace(const char *dir) {
 uint64_t s2a_snap_scratch_map(uint64_t n); void s2a_snap_scratch_unmap(uint64_t a, uint64_t n);
 static uint64_t scratch_pick(uint64_t n) { return s2a_snap_scratch_map(n); }
 static void scratch_done(uint64_t a, uint64_t n) { s2a_snap_scratch_unmap(a, n); }
+static struct { char dir[2048]; s2a_memrec *rv; int nr; uint64_t raw, maxcl; } g_mi;   // 预检扫出的记录表，load_mem 取走用
 static int load_mem(const char *dir, uint64_t *raw_out) {
     double t_lm0 = now_s(); char p[2048]; snprintf(p, sizeof p, "%s/mem2.bin", dir); int fd = open(p, O_RDONLY), v2 = fd >= 0;
     if (fd < 0) { snprintf(p, sizeof p, "%s/mem.bin", dir); fd = open(p, O_RDONLY); }   // 之前版本的快照：没有按内容去重
     if (fd < 0) { LOG("【红】即时存档恢复：打不开页内容文件（errno %d）", errno); return -1; }
     s2a_memrec *rv; int nr; uint64_t raw, maxcl; char me[512];   // 逐条读、不整份映射：见 snap_memfile.h
-    if (s2a_memfile_index(fd, &rv, &nr, &raw, &maxcl, me, sizeof me)) { LOG("【红】即时存档恢复：页内容文件%s", me); close(fd); return -1; }
+    if (g_mi.rv && !strcmp(g_mi.dir, dir)) { rv = g_mi.rv; nr = g_mi.nr; raw = g_mi.raw; maxcl = g_mi.maxcl; g_mi.rv = NULL; }   // 预检已扫过（memfile_check）
+    else if (s2a_memfile_index(fd, &rv, &nr, &raw, &maxcl, me, sizeof me)) { LOG("【红】即时存档恢复：页内容文件%s", me); close(fd); return -1; }
     // 不可写的页先放开写（模块只读段等；经文件写的记录也照放，之后回填宿主地址槽等仍经映射写），权限账最后收回。顺带认出整段落在文件后备窗口里的记录（vawin.c：窗口整段 MAP_SHARED 映射在后备文件偏移 0）：
     //   这些记录不经映射写，直接 pwrite 进后备文件——经映射写每个 16 KB 页都要走一次文件缺页（11-17 iPhone 大金刚强制文件后备：3115 MB 页内容 1.98 s，
     //   同机大乱斗匿名内存 1040 MB 0.26 s）。页缓存与映射是同一份（统一缓冲区），写进文件后经映射读到的就是新内容
@@ -1111,11 +1113,12 @@ static int memfile_check(const char *dir) {
     char p[2048], me[512]; snprintf(p, sizeof p, "%s/mem2.bin", dir); int fd = open(p, O_RDONLY);
     if (fd < 0) { snprintf(p, sizeof p, "%s/mem.bin", dir); fd = open(p, O_RDONLY); }
     if (fd < 0) { LOG("【红】即时存档恢复：打不开页内容文件（errno %d），什么都没动", errno); return -1; }
-    s2a_memrec *rv; int nr; uint64_t raw, maxcl; int r = s2a_memfile_index(fd, &rv, &nr, &raw, &maxcl, me, sizeof me); close(fd);
+    double ti = now_s(); s2a_memrec *rv; int nr; uint64_t raw, maxcl; int r = s2a_memfile_index(fd, &rv, &nr, &raw, &maxcl, me, sizeof me); close(fd);
     if (r) { LOG("【红】即时存档恢复：页内容文件%s，什么都没动", me); return -1; }
-    free(rv);
+    LOG("即时存档恢复：页内容文件 %d 条记录（原始 %.0f MB、单条最大存盘 %.1f MB），扫头 %.2f 秒", nr, raw / 1048576.0, maxcl / 1048576.0, now_s() - ti);
+    free(g_mi.rv); g_mi.rv = rv; g_mi.nr = nr; g_mi.raw = raw; g_mi.maxcl = maxcl; snprintf(g_mi.dir, sizeof g_mi.dir, "%s", dir);
     size_t nwk = s2a_memfile_workers(sysconf(_SC_NPROCESSORS_ONLN), maxcl); void *t = malloc(nwk * maxcl + 1);   // 读线程缓冲先试分配
-    if (!t) { LOG("【红】即时存档恢复：读页内容的缓冲分配不出（%zu 线程 × %llu 字节），什么都没动", nwk, (unsigned long long)maxcl); return -1; }
+    if (!t) { LOG("【红】即时存档恢复：读页内容的缓冲分配不出（%zu 线程 × %llu 字节），什么都没动", nwk, (unsigned long long)maxcl); free(g_mi.rv); g_mi.rv = NULL; return -1; }
     free(t); return 0;
 }
 static int restore_body(const char *dir) {
