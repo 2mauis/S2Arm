@@ -29,8 +29,8 @@ PRODUCT = 'plumeimpactor'
 BUNDLE_DIR = 'ThirdParty/Impactor'
 IMPACTOR_EXE = 'Impactor-windows-x86_64-portable.exe'
 PLUMESIGN_EXE = 'plumesign-windows-x86_64.exe'
-BUNDLED = {IMPACTOR_EXE: '50a2cdb3dc15c63242d700f538ff779e8680f29513b2135c8e5364be2ff974ce',   # 自编 v2.7.3-s2a8（Windows 实机，rustc 1.99.1；补丁 0001～0007；s2a8：0007 多个团队时不弹选单，D-QH77）
-           PLUMESIGN_EXE: 'c5312f3dff41756c42c68888dd81c031778a3fea286461754c57603811550ad9'}   # s2a8 重编（0007 挑团队 + sign --team + 版本标记 +s2a-team）
+BUNDLED = {IMPACTOR_EXE: '68a38f0f313bf51835cd685369f1285b86d744ddc4c9d237317385565ebbd2c4',   # 自编 v2.7.3-s2a8（Windows 实机，rustc 1.99.1；补丁 0001～0007；s2a8：0007 多个团队时不弹选单，D-QH77）
+           PLUMESIGN_EXE: '1e10acc7bd78473bf9db62488b9c96a9c49c0d426c495c4a0cd4cde58e950c8b'}   # s2a8 重编（0007 挑团队 + sign --team + 版本标记 +s2a-team）
 # Mac 启动器随包同版 plumesign（0.6.0 通用壳：Mac 的 Apple ID 改用它登录、签名，自管私钥，免费团队也能签程序库）。
 #   自编 v2.7.3-s2a8 通用版（补丁 0001～0007；0006 按公钥复用证书，导入的 SideStore 证书也认，#2015；0007 多个团队时不弹选单）（Mac 实机，rustc 1.94.0，固定目标目录）；Mac 发版要公证，随包时由 sign_release.sh 用我们的开发者身份重签外层签名，内容不改
 PLUMESIGN_MAC = 'plumesign-macos-universal'

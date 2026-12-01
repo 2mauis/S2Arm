@@ -164,8 +164,8 @@ s2a5 只在 Windows 实机重编：0004 不碰 plumesign，Windows plumesign 编
 
 | 平台 | 文件 | SHA-256 | Rust |
 |---|---|---|---|
-| Windows | plumesign-windows-x86_64.exe | c5312f3dff41756c42c68888dd81c031778a3fea286461754c57603811550ad9 | 1.99.1 |
-| Windows | Impactor-windows-x86_64-portable.exe | 50a2cdb3dc15c63242d700f538ff779e8680f29513b2135c8e5364be2ff974ce | 1.99.1 |
+| Windows | plumesign-windows-x86_64.exe | 1e10acc7bd78473bf9db62488b9c96a9c49c0d426c495c4a0cd4cde58e950c8b | 1.99.1 |
+| Windows | Impactor-windows-x86_64-portable.exe | 68a38f0f313bf51835cd685369f1285b86d744ddc4c9d237317385565ebbd2c4 | 1.99.1 |
 | macOS | plumesign-macos-universal | 31b7aec61a5fa51c95393a901952dca2e8f015c20fe94d19af34ecfac3014780 | 1.94.0 |
 
 两端编之前 6 支补丁检查程序均全过。macOS 换工作目录、清空固定编译目录各编一次，SHA-256 相同；Windows 只编了一次（源码与依赖用 `--src` / `--vendor` 离线给）。
