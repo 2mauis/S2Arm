@@ -204,6 +204,19 @@ int main(void) {
                 else if (t->tkey.length) with_task++; }
             VERIFY(unpadded == 0 && padded == 1 && with_task == 1 && ln == 2, "④f 同对有补齐行时预热丢掉不补齐那行（实得 不补齐 %d / 补齐 %d / 带任务 %d / 行数 %ld，期望 0 / 1 / 1 / 2）", unpadded, padded, with_task, ln);
             [NSFileManager.defaultManager removeItemAtPath:pp error:nil]; }
+          // ④g 1cacd6b1a 之前出的包：清单里没有 M 行，网格行全在本机 pso_user.tsv、排在几万条之后。预热把第 1000 条图形 / 计算行之后的 M 行挪到那一处（同 pso_seed.py M_AFTER）。
+          //   期望（按规则手写）：1001 条计算行 + 1 条 M → M 在下标 1000；10 条计算行 + 1 条 M → 不动（还在最后，下标 10）。反证：去掉 warm_parse 里 WARM_M_AFTER 那段 → 第一项红
+          { NSMutableString *big = [NSMutableString string], *small = [NSMutableString string];
+            for (int i = 0; i < 1001; i++) { NSString *k = [NSString stringWithFormat:@"%016x", 0x10000000u + i]; g_shmap[k] = @"x"; [big appendFormat:@"C\t%@_b\n", k]; if (i < 10) [small appendFormat:@"C\t%@_b\n", k]; }
+            [big appendFormat:@"%@\n", row4]; [small appendFormat:@"%@\n", row4];
+            NSString *pb = [NSTemporaryDirectory() stringByAppendingPathComponent:@"t_nvn_mesh_mafter_big.tsv"], *ps = [NSTemporaryDirectory() stringByAppendingPathComponent:@"t_nvn_mesh_mafter_small.tsv"];
+            [big writeToFile:pb atomically:YES encoding:NSUTF8StringEncoding error:nil]; [small writeToFile:ps atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            long l1 = 0, l2 = 0; NSArray<WarmTask *> *tb = warm_parse(@[pb], &l1), *ts = warm_parse(@[ps], &l2);
+            NSUInteger ib = [tb indexOfObjectPassingTest:^BOOL(WarmTask *t, NSUInteger i, BOOL *st) { (void)i; (void)st; return t->kind == 4; }];
+            NSUInteger is = [ts indexOfObjectPassingTest:^BOOL(WarmTask *t, NSUInteger i, BOOL *st) { (void)i; (void)st; return t->kind == 4; }];
+            VERIFY(ib == 1000 && tb.count == 1002, "④g 1001 条计算行之后的 M 行挪到第 1000 条计算行后面（下标 %lu / 共 %lu，期望 1000 / 1002）", (unsigned long)ib, (unsigned long)tb.count);
+            VERIFY(is == 10 && ts.count == 11, "④g 不足 1000 条时 M 行不动（下标 %lu / 共 %lu，期望 10 / 11）", (unsigned long)is, (unsigned long)ts.count);
+            [NSFileManager.defaultManager removeItemAtPath:pb error:nil]; [NSFileManager.defaultManager removeItemAtPath:ps error:nil]; }
           pso_skey sk; [t4->rs[0] getBytes:&sk length:sizeof sk]; mtk_key mk; mtk_warm_key(&sk, NULL, md, fs, 0, &mk);
           os_unfair_lock_lock(&g_pso_mtk_lock); id had = hm_get_id(&g_pso_mtk, &mk); os_unfair_lock_unlock(&g_pso_mtk_lock);
           VERIFY(had && had != NSNull.null && had != g_pso_mtk_building, "④c 按 M 行拼回的键在网格管线表里查得到 ④ 编好的那条（%p）", (__bridge void *)had);
