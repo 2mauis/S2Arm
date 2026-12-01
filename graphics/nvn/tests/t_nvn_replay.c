@@ -4439,10 +4439,15 @@ static void t_sbuf_past_pool_end(void) {
     sbuf_case(5, NVN_RB_SBUFP, base + tail, 1872, 0, 0);   // 计算阶段同一个窗口
     CHECK(g_ndisp == 1 && g_ncb == 1 && g_cb[0].u.b.off == tail && g_cb[0].u.b.len == rem);
     CHECK(nvn_unimpl_count("draw", "storage_buffer_past_pool_end_clamped") == pe0 + 3);
+    sbuf_case(5, NVN_RB_UBOP, base + tail, 1872, 0, 0);   // 统一缓冲当存储读：同样夹（起点不动）
+    CHECK(g_ndisp == 1 && g_ncb == 1 && g_cb[0].u.b.off == tail && g_cb[0].u.b.len == rem);
+    CHECK(nvn_unimpl_count("draw", "storage_buffer_past_pool_end_clamped") == pe0 + 4 && nvn_unimpl_count("draw", "storage_buffer_unresolved") == un0);
+    sbuf_case(5, NVN_RB_UBOP, base + tail, rem, 0, 0);   // 负对照：正好绑到池尾，原样、不记账
+    CHECK(g_ndisp == 1 && g_ncb == 1 && g_cb[0].u.b.len == rem && nvn_unimpl_count("draw", "storage_buffer_past_pool_end_clamped") == pe0 + 4);
     d0 = g_gdraws;
     sbuf_case(1, NVN_RB_SBUFP, 0x12340, 32, 0, 0);   // 负对照：起点不在任何池里，没有可夹的池尾，整笔拒绝
     CHECK(g_gdraws == d0 && nvn_unimpl_count("draw", "storage_buffer_unresolved") == un0 + 1);
-    CHECK(nvn_unimpl_count("draw", "storage_buffer_past_pool_end_clamped") == pe0 + 3 && nvn_unimpl_count("draw", "storage_buffer_window_clamped") == cl0);
+    CHECK(nvn_unimpl_count("draw", "storage_buffer_past_pool_end_clamped") == pe0 + 4 && nvn_unimpl_count("draw", "storage_buffer_window_clamped") == cl0);
     g_caps_min_ssbo = 0; g_caps_max_ssbo = 0; rp_draw_reset(); pass_fresh();
 }
 static void q_counter(stream *s, uint32_t op, uint64_t type, uint64_t *dst) { uint8_t *r = put(s, op, 16); uint64_t ad = (uint64_t)(uintptr_t)dst; memcpy(r, &type, 8); memcpy(r + 8, &ad, 8); }
@@ -6031,7 +6036,7 @@ static void t_dispatch_ubop_ro_skip(void) {
     fake_complete(NVN_GPU_DONE_OK);
     CHECK(pmem_all(3 * PG + 16, 3 * PG + 64, 0xEE) && pmem_diff(0x11) == 48);                                      // 只有可写的那一项回写；只读的统一缓冲段（镜像里同样是 0xEE）一字节没动
     CHECK(pmem_all(2 * PG + 32, 2 * PG + 128, 0x11));
-    // 跳过的三种：统一缓冲槽没绑 / 槽号越界 / 绑的地址越过池尾
+    // 跳过的三种：统一缓冲槽没绑 / 槽号越界 / 起点不在任何池里；伸出池尾的夹到池尾照做（④）
     int n0 = g_ndisp, b0 = g_cbinds;
     g_cprog.nent[0] = 1; g_cprog.ent[0][0].src_reg = 5;         // ① 统一缓冲槽 5 没绑：同号的存储缓冲槽 5 绑着，也不能拿来顶
     stream u = {0}; put_bind(&u, OP_BIND_SSBO, 5, 5, base + PG, 64);
@@ -6042,11 +6047,14 @@ static void t_dispatch_ubop_ro_skip(void) {
     g_cprog.ent[0][0].src_reg = 16;                             // ② 槽号越界：统一缓冲只有 0..15（槽 0 与 ssbo[0][0] 都绑着有效段：回绕或越界读都会派发出去）
     submit1(&u); fake_complete(NVN_GPU_DONE_OK);
     CHECK(nvn_unimpl_count("draw", "storage_buffer_unbound") == 2 && g_ndisp == n0 && g_cbinds == b0);
-    g_cprog.ent[0][0].src_reg = 2;                              // ③ 统一缓冲槽 2 换成一段越过池尾的地址
-    stream v = {0}; put_bind(&v, OP_BIND_UBO, 5, 2, base + sizeof g_pmem - 4, 8); put_dispatch1(&v); end(&v);
+    g_cprog.ent[0][0].src_reg = 2;                              // ③ 统一缓冲槽 2 换成起点不在任何池里的地址
+    stream v = {0}; put_bind(&v, OP_BIND_UBO, 5, 2, 0x12340, 8); put_dispatch1(&v); end(&v);
     submit1(&v); fake_complete(NVN_GPU_DONE_OK);
     CHECK(nvn_unimpl_count("draw", "storage_buffer_unresolved") == 1 && nvn_unimpl_count("buf", "address_outside_pools") == 1 && g_ndisp == n0 && g_cbinds == b0);
     CHECK(nvn_unimpl_count("draw", "binding_source_unknown") == 0 && nvn_unimpl_kinds() == 3);                      // UBOP 是认得的来源：不落到「来源不明」
+    stream w = {0}; put_bind(&w, OP_BIND_UBO, 5, 2, base + sizeof g_pmem - 4, 8); put_dispatch1(&w); end(&w);   // ④ 起点在池里、伸出池尾 4 字节：照做，绑到池尾为止
+    submit1(&w); fake_complete(NVN_GPU_DONE_OK);
+    CHECK(g_ndisp == n0 + 1 && g_ncb == 1 && g_cb[0].u.b.off == sizeof g_pmem - 4 && g_cb[0].u.b.len == 4 && nvn_unimpl_count("draw", "storage_buffer_past_pool_end_clamped") == 1 && nvn_unimpl_count("draw", "storage_buffer_unresolved") == 1);
     g_buf_cpu_fake = NULL; nvn_be_pool_del(g_pmem); pass_fresh();
 }
 
