@@ -1,5 +1,6 @@
 """Shared synthetic identity contract; never read local Switch key files."""
 from collections import defaultdict
+import json
 from pathlib import Path
 import sys
 import unittest
@@ -101,6 +102,72 @@ class ExactNameAllowTests(unittest.TestCase):
                 self.assertEqual(redact.redact_text(original, key_values=()), expected)
         # 放行的是名字、不是值：真密钥原值写在 key= 后面照样按值抹（启动器打包诊断时带本机 prod.keys 的值）
         self.assertEqual(redact.redact_text(f"key={hex32}", key_values=(hex32,)), "key=[REDACTED]")
+
+
+class PeopleTests(unittest.TestCase):
+    """人名 / 手机名 / 电脑名（#edc5f5 12-01：签名工具输出里的账户持有人、证书名、手机名、电脑名进了诊断包）。句式照真诊断、名字全部合成；
+    期望手写。people=False（本机给玩家看的句子）原样，玩家要看见会撤掉哪张证书"""
+    CASES = [
+        # 苹果 4550，整句与截断
+        ("Error: Developer API error 4550 (HTTP Some(200)): To resolve this issue, your team's Account Holder, Zoë O'Synth 合成, must agree to the latest Program License Agreement. [URL: https://x.invalid/a]",
+         "Error: Developer API error 4550 (HTTP Some(200)): To resolve this issue, your team's Account Holder, [NAME], must agree to the latest Program License Agreement. [URL: https://x.invalid/a]"),
+        ("your team's Account Holder, Zoë Syn", "your team's Account Holder, [NAME]"),
+        ("your team's Account Holder, Zoë Syn；全文 x", "your team's Account Holder, [NAME]；全文 x"),
+        ("your team's Account；全文 x", "your team's Account；全文 x"),
+        # 证书名：几种前缀，Rust 输出 / 中文句子 / 带团队号 / JSON 转义
+        ('            name: "Apple Development: 合成 Syn",', '            name: "Apple Development: [NAME]",'),
+        ('            name: "iOS Development: Syn Thetic",', '            name: "iOS Development: [NAME]",'),
+        ('with certificate iPhone Developer: Syn Thetic (ABCDE12345)', 'with certificate iPhone Developer: [NAME]'),
+        ('苹果会撤掉列表里的第一张「Apple Development: 合成」（在 合成的 Mac mini 上创建，? 生效）。在 AltStore / SideStore 上创建的那张', '苹果会撤掉列表里的第一张「Apple Development: [NAME]」（在 [MACHINE] 上创建，? 生效）。在 AltStore / SideStore 上创建的那张'),
+        ('第一张「Apple Development: 合成」（2026-01-02 生效）', '第一张「Apple Development: [NAME]」（2026-01-02 生效）'),
+        (r'{"m": "name: \"Apple Development: 合成 Syn\",\n machine_name: Some(\n  \"Syn’s Mac\",\n )"}', r'{"m": "name: \"Apple Development: [NAME]\",\n machine_name: Some(\n  \"[MACHINE]\",\n )"}'),
+        # 电脑名：跨行的 Rust 输出；工具写的通用名留着（定因要看）
+        ('            machine_id: Some(\n                "Syn’s Mac",\n            ),\n            machine_name: Some(\r\n                "合成的MacBook Pro",\r\n            ),',
+         '            machine_id: Some(\n                "[MACHINE]",\n            ),\n            machine_name: Some(\r\n                "[MACHINE]",\r\n            ),'),
+        ('machine_name: Some(\n  "AltStore",\n)', 'machine_name: Some(\n  "AltStore",\n)'),
+        ('machine_name: Some("AltStore 合成")', 'machine_name: Some("[MACHINE]")'),
+        ('（在 AltStore 上创建，x', '（在 AltStore 上创建，x'),
+        # 手机名：带空格、括号、表情；设备号另有规则
+        ("sign] Registering device: 合成 (工作) 💠 ([DEVICE_ID])\r\n[x] next", "sign] Registering device: [DEVICE_NAME] ([DEVICE_ID])\r\n[x] next"),
+        ("sign] Registering device: Syn Phone (0000abcd0123456789abcdef)", "sign] Registering device: [DEVICE_NAME] (0000abcd0123456789abcdef)"),
+        ("sign] Installing to device: Syn (work)\r\n[x] Installation progress: 10%", "sign] Installing to device: [DEVICE_NAME]\r\n[x] Installation progress: 10%"),
+        ('device] Installing app at "a.ipa" to device Syn Phone\nnext', 'device] Installing app at "a.ipa" to device [DEVICE_NAME]\nnext'),
+        # 补丁 0007 列出的团队
+        ("Error: S2A_TEAM_NOT_CHOSEN: this Apple ID is in 2 teams and none is chosen: Syn Thetic (ABCDE12345); 合成公司 (BCDEF23456)\nx", "Error: S2A_TEAM_NOT_CHOSEN: this Apple ID is in 2 teams and none is chosen: [TEAMS]\nx"),
+        # 不是名字的不动
+        ("Account Holder must agree", "Account Holder must agree"), ("Installation complete!", "Installation complete!"), ("（在 ", "（在 "),
+        ("Apple Development 证书", "Apple Development 证书"), ("Pineapple Development: x", "Pineapple Development: x"),
+    ]
+
+    def test_names_leaving_this_computer(self):
+        for original, expected in self.CASES:
+            with self.subTest(original=original):
+                expected = expected.replace("\r", "\ufffd")   # 回车照旧换成占位符（redact_text 末尾）
+                self.assertEqual(redact.redact_text(original, key_values=()), expected)
+                again = expected.replace("\ufffd", "")
+                self.assertEqual(redact.redact_text(again, key_values=()), again)   # 再过一遍不变（导出过一次、收件又过一次）
+
+    def test_structure_kept(self):
+        # 只换值、不动结构：行数不变；JSON 原文（缩进 / 紧凑 / \\uXXXX）换完还能解析、键和数组长度不变（分诊脚本照键读）
+        def shape(v):
+            return {k: shape(x) for k, x in v.items()} if isinstance(v, dict) else [shape(x) for x in v] if isinstance(v, list) else type(v)
+        for original, _ in self.CASES:
+            self.assertEqual(redact.redact_people(original).count("\n"), original.count("\n"), original)
+            value = {"code": "x", "message": original, "list": [original, 1, None], "n": {"failureSummary": original}}
+            for text in (json.dumps(value, ensure_ascii=False, indent=2), json.dumps(value)):
+                with self.subTest(text=text):
+                    self.assertEqual(shape(json.loads(redact.redact_people(text))), shape(value))
+                    self.assertEqual(json.loads(redact.redact_people(text))["code"], "x")
+
+    def test_local_sentences_keep_names(self):
+        text = "第一张「Apple Development: 合成」（在 合成的 Mac mini 上创建，x）"
+        self.assertEqual(redact.redact_text(text, key_values=(), people=False), text)
+
+    def test_linear(self):
+        import time
+        for piece in ("Account Holder, ", "Registering device: ", "（在 ", "machine_name: Some(", "Apple Development: "):
+            started = time.monotonic(); redact.redact_people(piece * 20000)
+            self.assertLess(time.monotonic() - started, 5, piece)
 
 
 class RedactCasesTests(unittest.TestCase):

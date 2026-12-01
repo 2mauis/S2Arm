@@ -104,6 +104,37 @@ def redact_identity(text):
     return DEVICE_NAME.sub(r'[DEVICE_NAME]的\1', text)
 
 
+# 人名 / 手机名 / 电脑名（#edc5f5 12-01：签名工具输出里的账户持有人、证书名、手机名、建证书的电脑名进了诊断包）。
+#   只在内容离开这台电脑时用（导出 / 上传诊断、复制错误摘要、我方收件）；本机给玩家看的句子不用：玩家要看见「会撤掉哪张证书」才能决定。
+#   证书名、电脑名是本机设置里的自由文字，认不出形状，只能按它前面的固定句式认。每条都从固定字样起、值不跨行
+_TOOL_NAMES = r'(?!(?:AltStore|SideStore)(?:\\?"|[ \t]+上创建))'   # 这两个是工具自己写的通用名，定因要看，不是人名
+def _value(stop):   # 一个值的字符：到引号 / 换行 / stop 为止；JSON 原文里的 \uXXXX 算值，别的反斜杠转义（\" \n）算结束
+    return r'(?:[^\r\n"\\' + stop + r']|\\u[0-9A-Fa-f]{4})'
+
+
+PEOPLE_RULES = tuple((re.compile(pattern), replacement) for pattern, replacement in (
+    # 苹果 4550：「your team's Account Holder, <名字>, must agree to …」；截断的没有后半句，抹到行尾 / 句末
+    (r'(?i)(Account Holder,[ \t]+)' + _value('；') + r'+?(?=,[ \t]+must[ \t]|(?!' + _value('；') + r'))', r'\1[NAME]'),
+    # 证书通用名：「Apple Development: <名字> (<10 位>)」，前缀不只一种
+    (r'(?i)((?<![A-Z0-9])(?:(?:Apple|iOS|Mac|iPhone)[ \t]+(?:Development|Distribution|Developer)|Developer ID[ \t]+(?:Application|Installer)):[ \t]+)'
+     + _value('」，。；') + '+', r'\1[NAME]'),
+    # plumesign 装机：手机名（可带空格、括号、表情）
+    (r'(Registering device:[ \t]+)' + _value('') + r'+?(?=[ \t]\((?:\[[A-Z_]+\]|[0-9A-Fa-f-]{16,})\)|(?!' + _value('') + r'))', r'\1[DEVICE_NAME]'),
+    (r'(Installing to device:[ \t]+|Installing (?:app at|pairing record from) [^\r\n]* to device[ \t]+)' + _value('') + '+', r'\1[DEVICE_NAME]'),
+    # plumesign 列证书（Rust 调试输出）与启动器照它写的句子：建这张证书的电脑名
+    (r'(machine_(?:name|id):[ \t]*Some\((?:[ \t\r\n]|\\[nrt])*\\?")' + _TOOL_NAMES + _value('') + '*', r'\1[MACHINE]'),
+    (r'(（在[ \t]+)' + _TOOL_NAMES + _value('（）') + r'+?(?=[ \t]+上创建)', r'\1[MACHINE]'),
+    # 随包 plumesign 补丁 0007：账号在多个团队里，列出每个团队（个人团队的名字就是本人姓名）；几个团队留着
+    (r'(S2A_TEAM_NOT_CHOSEN:' + _value('') + r'*? none is chosen:[ \t]+)' + _value('') + '+', r'\1[TEAMS]'),
+))
+
+
+def redact_people(text):
+    for pattern, replacement in PEOPLE_RULES:
+        text = pattern.sub(replacement, text)
+    return text
+
+
 def _private_path(match):
     """路径换成占位；Windows 路径保留长度和层数（不含内容），WinError 206 这类问题要靠它分清是不是路径太长"""
     path = match.group(0).replace('\\\\', '\\')
@@ -158,8 +189,9 @@ def _private_path_keep_reason(match):
     return _private_path(re.match(r'.*', text[:at], re.S)) + text[at:]
 
 
-def redact_text(text, *, key_values=None, preserve_identity=False) -> str:
-    """Redact known values before shape rules, including formal identity fields."""
+def redact_text(text, *, key_values=None, preserve_identity=False, people=True) -> str:
+    """Redact known values before shape rules, including formal identity fields.
+    people=False：本机给玩家看的句子，不抹人名 / 手机名 / 电脑名（见 PEOPLE_RULES）"""
     values = load_key_values() if key_values is None else key_values
     patterns = [f'(?i:{re.escape(value)})' if re.fullmatch(r'[0-9a-fA-F]+', value) else re.escape(value)
                 for value in sorted(set(values), key=len, reverse=True) if value]
@@ -172,6 +204,8 @@ def redact_text(text, *, key_values=None, preserve_identity=False) -> str:
     # [a-z0-9_]*_key 只从一串 [a-z0-9_] 的开头试（同上 ASSIGNMENT_KEY：串中间起能成的，从串头起也成、且更靠左，原本就轮不到它；原写法长串上平方级）
     s = re.sub(r'(?i)((?:password|passwd|secret|token|api[_-]?key|(?<![a-z0-9_])[a-z0-9_]*_key(?:_[a-z0-9]+)*|titlekek|masterkey|headerkey|cookie|serial(?:number)?|udid|(?<!(?-i:binary))uuid|imei|device[_-]?id|android[_-]?id|idfa|idfv|mac[_-]?address|uniqueidentifier|identifierforvendor)\s*["\x27]?\s*[:=]\s*["\x27]?)[^\s,"\x27;}]+', r'\1[REDACTED]', s)
     s = redact_identity(s)
+    if people:
+        s = redact_people(s)
     s = re.sub(r'(?:/Volumes/|/private/var/|/var/mobile/|/data/user/|/data/data/|\\\\)[^\r\n\"\x27<>]*', _private_path_keep_reason, s)
     s = re.sub(r'(?:/Users/|/home/|[A-Za-z]:[\\/](?:Users|Documents)[\\/])[^\r\n\"\x27<>]*', _private_path_keep_reason, s)
     s = re.sub(r'\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b',
