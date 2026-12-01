@@ -10,6 +10,7 @@
 //   ④ 0 → 0：读端 = 0x35；清写端成 191 后读端 = 191；改映射到物理块 7 后读端 = 0x75；再清写端成 64，读端 = 64（不是先前画的 191）
 //   ⑤ 画完 CPU 整块写 0x21：读端 = 0x21（页里更新的）
 //   ⑥ 同一提交里 先读、再画、再读：第一次 = 页里的旧值，第二次 = 画的
+//   ⑧ COMPRESSIBLE 写端画、CPU 写、再画、CPU 再写，中间没人读：读端 = CPU 最后写的（再画时不重新写保护就看不见第二次 CPU 写）
 //   ⑦ 同一存储两个写端（COMPRESSIBLE 与无用途位）轮着画 10 / 20 / 30：读端每次 = 最后画的
 #include "nvn_protos.h"
 #include "nvn_obj.h"
@@ -141,6 +142,10 @@ static void zero_flags(void) {
     API(nvnTextureFinalize)(&other); gone(&v,&wr,&rd);
     phase="⑦ 两个写端轮着画"; pair(&v,&wr,&rd,5); NVNtexture cw; tex_init(&cw,&v,0,NVN_TEXTURE_FLAGS_COMPRESSIBLE);
     clear(&cw,10); expect(&rd,10,"COMPRESSIBLE 写端画 10"); clear(&wr,20); expect(&rd,20,"无用途位写端画 20"); clear(&cw,30); expect(&rd,30,"COMPRESSIBLE 写端再画 30"); cases++;
+    API(nvnTextureFinalize)(&cw); gone(&v,&wr,&rd);
+    phase="⑧ 画、CPU 写、再画、CPU 再写，中间没人读"; pair(&v,&wr,&rd,6); tex_init(&cw,&v,0,NVN_TEXTURE_FLAGS_COMPRESSIBLE);
+    expect(&rd,block_byte(6),"画之前读端"); clear(&cw,10); expect(&rd,10,"画 10"); memset((uint8_t *)phys_storage+6*BLOCK,0x31,BLOCK); clear(&cw,20); memset((uint8_t *)phys_storage+6*BLOCK,0x41,BLOCK);
+    expect(&rd,0x41,"读端 = CPU 最后写的"); memset((uint8_t *)phys_storage+6*BLOCK,block_byte(6),BLOCK); cases++;
     API(nvnTextureFinalize)(&cw); gone(&v,&wr,&rd);
 }
 int main(void) { @autoreleasepool {

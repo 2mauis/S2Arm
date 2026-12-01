@@ -25,7 +25,8 @@ static void pool_init(NVNmemoryPool *p, void *memory, size_t n, int flags) {
     API(nvnMemoryPoolBuilderSetStorage)(&b,memory,n); API(nvnMemoryPoolBuilderSetFlags)(&b,flags); REQUIRE(API(nvnMemoryPoolInitialize)(p,&b));
 }
 static void finish(void) { uint64_t f=nvn_be_sub_commit(); REQUIRE(nvn_be_wait(f,10000000000ull)); REQUIRE(!mtl_last_commit_error()); }
-static NvPkg *packed(tex_t *t) { id p=tex_get(t->serial); REQUIRE([p isKindOfClass:NvPkg.class]); REQUIRE(((NvPkg *)p)->sparse); return p; }
+// The texture the serial resolves to: an NvPkg read through the page table, or, once the GPU drew into it, the shared texture of its storage (vpkg_gpu_written, #2382)
+static id<MTLTexture> current(tex_t *t) { id p=tex_get(t->serial); if([p isKindOfClass:NvPkg.class]) { REQUIRE(((NvPkg *)p)->sparse); return ((NvPkg *)p)->tex; } REQUIRE([p conformsToProtocol:@protocol(MTLTexture)]); return p; }
 static void draw_red(tex_t *t, int whole) {
     rp_flush(); S.prog=&graphics; memset(&R.rt,0,sizeof R.rt); R.rt.n=1; R.rt.color[0]=t; R.has_rt=1;
     R.has_sc=!whole; R.sc=(p_scissor){.x=W-1,.y=H-1,.w=1,.h=1}; g_pso_dirty=1; args_dirty_all();
@@ -33,7 +34,7 @@ static void draw_red(tex_t *t, int whole) {
 }
 // Read the current resource without resolving it again (which is under test).
 static void pixel(tex_t *t, unsigned x, unsigned y, uint8_t out[4]) {
-    id<MTLTexture> image=packed(t)->tex; REQUIRE(image && image.width==W && image.height==H);
+    id<MTLTexture> image=current(t); REQUIRE(image && image.width==W && image.height==H);
     id<MTLBuffer> b=[g_dev newBufferWithLength:256 options:MTLResourceStorageModeShared]; REQUIRE(b);
     id<MTLCommandQueue> q=[g_dev newCommandQueue]; REQUIRE(q); id<MTLCommandBuffer> c=[q commandBuffer];
     id<MTLBlitCommandEncoder> e=[c blitCommandEncoder]; REQUIRE(e);
@@ -101,6 +102,10 @@ int main(void) { @autoreleasepool {
     // public CPU writes made before the next submission has actually begun.
     write_pixel(&texture,0,255,0); REQUIRE(tex_mtl(t));
     nvn_be_sub_begin(); finish(); expect(t,0,0,0,255,0,"between submissions CPU resolution sees green");
+    write_pixel(&texture,0,0,255); nvn_be_sub_begin(); REQUIRE(tex_mtl(t)); finish();
+    // The submission that draws into it first: the CPU writes next to it on the same page between two draws
+    nvn_be_sub_begin(); state_reset(); draw_red(t,1); rp_flush(); physical_bytes[padding]^=2;
+    API(nvnMemoryPoolFlushMappedRange)(&physical,(ptrdiff_t)padding,1); draw_red(t,0); finish(); expect(t,0,0,255,0,0,"first drawing submission, padding write preserves GPU red");
     write_pixel(&texture,0,0,255); nvn_be_sub_begin(); REQUIRE(tex_mtl(t)); finish();
     nvn_be_sub_begin(); state_reset(); draw_red(t,1); finish(); expect(t,0,0,255,0,0,"production GPU writer");
     API(nvnQueueFenceSync)(&queue,&sync_object,NVN_SYNC_CONDITION_ALL_GPU_COMMANDS_COMPLETE,0); API(nvnQueueFinish)(&queue);
