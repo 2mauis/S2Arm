@@ -10,7 +10,7 @@ me=${0##*/}; x=()
 if [ "$(uname -s)" != Darwin ]; then
   here=$(cd "${0%/*}" 2> /dev/null && pwd -P); np=
   IFS=:; for q in $PATH; do [ "$(cd "$q" 2> /dev/null && pwd -P)" = "$here" ] || np=$np${np:+:}$q; done; unset IFS
-  real=$(PATH=$np command -v "$me") || { echo "$me：除了编译缓存入口，PATH 里没有真编译器" >&2; exit 127; }
+  real=$(PATH=$np command -v "$me") || { echo "${me}：除了编译缓存入口，PATH 里没有真编译器" >&2; exit 127; }
 fi
 sys() { if [ -n "${np:-}" ]; then PATH=$np "$real" "${@:2}"; else /usr/bin/xcrun ${x[@]+"${x[@]}"} "$@"; fi; }   # sys <编译器名> <参数…>
 if [ "$me" = xcrun ]; then
@@ -90,7 +90,7 @@ g=; for v in "$@"; do case $v in -g|-g[0-9]|-ggdb*|-gline-tables-only|-gfull|-gd
 if [ -n "$g" ] && [ -n "${CCACHE_BASEDIR:-}" ]; then
   set -- "$@" "-fdebug-prefix-map=$CCACHE_BASEDIR=."
   #   首尾各放一份：ccache 算键取第一条匹配编译目录的映射（Makefile 自带的 -ffile-prefix-map=<树根>= 排在前面会先匹配），clang 写调试信息取最后一条
-  #   逻辑路径（$PWD，ccache 算键用）与物理路径（clang 写调试信息用；macOS 的 /var → /private/var）都判、都映射
+  #   逻辑路径（${PWD}，ccache 算键用）与物理路径（clang 写调试信息用；macOS 的 /var → /private/var）都判、都映射
   for cw in "$PWD" "$(pwd -P)"; do case $cw/ in "$CCACHE_BASEDIR"/?*|"$(cd "$CCACHE_BASEDIR" 2> /dev/null && pwd -P)"/?*) set -- "-fdebug-prefix-map=$cw=." "$@" "-fdebug-prefix-map=$cw=." ;; esac; done
 fi
 exec "$S2A_CCACHE_BIN" "$real" "$@"
