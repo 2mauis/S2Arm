@@ -31,7 +31,7 @@ XS_INTERNAL uint64_t g_xs_off;  // 本线程槽相对 TSD 基址的字节偏移�
 static unsigned g_nxs; static pthread_mutex_t g_xs_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_once_t g_xs_plat_once = PTHREAD_ONCE_INIT;
 static int g_xs_plat_err;
-typedef struct { uint64_t cur, top, bottom, gtop; } xs_slot;   // gtop：客体栈顶（拷栈参数不越过它；0 = 不限，按 256 字节拷）
+typedef struct { uint64_t cur, top, bottom, gtop, snapf; } xs_slot;   // gtop：客体栈顶（拷栈参数不越过它；0 = 不限，按 256 字节拷）
 
 __attribute__((constructor)) static void xs_key_init(void) {   // 键须在任何桩被调到之前就绪（键 0 处是 pthread 自身指针，读到会被当成槽）
     pthread_key_t k; if (pthread_key_create(&k, NULL)) die("切栈：pthread_key_create 失败");
@@ -77,7 +77,7 @@ void sw_xstack_thread_init(uint64_t top, uint64_t gtop) {
     if (g_xs_plat_err) die("切栈：plat_tsd_init / offset 失败（%d）", g_xs_plat_err);
     uintptr_t low, high;
     if (plat_thread_stack_bounds(&low, &high)) die("切栈：取宿主栈范围失败");
-    xs_slot *s = malloc(sizeof *s); s->top = top & ~15ull; s->cur = s->top; s->bottom = low; s->gtop = gtop;
+    xs_slot *s = malloc(sizeof *s); s->top = top & ~15ull; s->cur = s->top; s->bottom = low; s->gtop = gtop; s->snapf = 0;
     if (!(s->top > s->bottom && s->top <= high)) die("切栈：宿主栈范围不对 top=%#llx 栈 %#llx..%#llx", (unsigned long long)s->top, (unsigned long long)s->bottom, (unsigned long long)high);
     int error = pthread_setspecific((pthread_key_t)g_xs_key, s);
     if (error) { free(s); die("切栈：登记线程槽失败（%d）", error); }
@@ -92,7 +92,7 @@ uint64_t sw_xstack_stop_sp(void) {
 }
 int sw_xstack_stop_boundary(void) {
     xs_slot *s = pthread_getspecific((pthread_key_t)g_xs_key);
-    return s && s->gtop && (s->cur == s->top || s->cur + 832 == s->top);
+    return s && s->gtop && (s->cur == s->top || s->cur + 832 == s->top || (s->snapf && s->cur == s->snapf));
 }
 // 地址是不是宿主自己的代码（主映像 __TEXT）：宿主借 SDK 建的客体线程入口是宿主函数，要跑宿主栈
 #if defined(__ANDROID__) || defined(__OHOS__)
@@ -113,5 +113,13 @@ int sw_is_host_code(uint64_t a) {
 }
 #endif
 
-// 即时存档续跑：本线程切栈槽 {cur, top, bottom, gtop} 的地址（没登记 = NULL）
-void *sw_xstack_slot(void) { return pthread_getspecific((pthread_key_t)g_xs_key); }
+// 即时存档恢复的线程进它在快照里的那层门帧 F（F 在 snap_thread_main 自己的宿主帧里，比 top 高）：按 sw_gate 的布局接好旧 cur / 槽，cur = F。
+//   还没回到游戏代码之前（重发的服务请求一直堵着、或等待被会话停止取消）线程就停在这一层，cur 既不是 top 也不是 top − 832：
+//   停线程的判据原先认不出，线程在 park_forever 里永远退不掉，同一进程第 2 次「回到快照」报「仍有游戏线程未安全退出」
+//   （程序号 0400486024DEC000：恢复时堵在一条服务请求里的线程）。记下 F，cur 等于它就是门上的安全边界，同 top − 832。回到游戏代码后 cur 恢复成 top，这一格不再匹配
+void sw_xstack_snap_enter(uint64_t *F) {
+    if (!F[816 / 8]) return;   // 快照里这一层没切栈（已在宿主栈上）：不改
+    xs_slot *s = pthread_getspecific((pthread_key_t)g_xs_key);
+    F[808 / 8] = s->cur; F[816 / 8] = (uint64_t)(uintptr_t)s;
+    s->cur = s->snapf = (uint64_t)(uintptr_t)F;
+}
