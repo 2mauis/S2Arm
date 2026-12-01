@@ -306,14 +306,32 @@ namespace Ryujinx.Audio.Backends.Common
         /// or destroyed with its buffers): only then is every buffer still in flight put back into the pool.
         /// </summary>
         /// <returns>Queued-sample bytes reclaimed without being played, excluding internal silence.</returns>
-        public int Restart(Func<int> stopDevice)
+        public int Restart(Func<int> stopDevice) => TryRestart(stopDevice, System.Threading.Timeout.InfiniteTimeSpan, out int reclaimed) ? reclaimed : 0;
+
+        /// <summary>
+        /// S2Arm: <see cref="Restart"/>, giving up when the pump lock does not come free within <paramref name="wait"/> (a Pump is stuck
+        /// inside, reading a stalled guest buffer): the device is left alone and false is returned. The watchdog must never wait on the
+        /// game: it holds the locks closing a session needs.
+        /// </summary>
+        public bool TryRestart(Func<int> stopDevice, TimeSpan wait, out int reclaimed)
         {
-            lock (_lock)
+            reclaimed = 0;
+
+            if (!_lock.TryEnter(wait))
+            {
+                return false;
+            }
+
+            try
             {
                 _suspended = true;
             }
+            finally
+            {
+                _lock.Exit();
+            }
 
-            int rc = -1, reclaimed = 0;
+            int rc = -1;
 
             try
             {
@@ -328,7 +346,7 @@ namespace Ryujinx.Audio.Backends.Common
                 }
             }
 
-            return reclaimed;
+            return true;
         }
 
         // Under _lock

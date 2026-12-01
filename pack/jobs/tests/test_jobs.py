@@ -2791,6 +2791,27 @@ class JobsTests(unittest.TestCase):
         c = run("phoneKeptPull", "completed", idle, diagnostic=True)
         self.assertTrue(c.jobpath.exists())
 
+    def test_idle_poll_counts_in_one_line(self):
+        """空转轮删了记录也要看得出轮询在跑（0.6.12 升级首启验收）。期望（手写）：两次空转 → logs/idle_polls.tsv 一行「phoneKeptPull 2 <时刻>」，时刻在跑的前后之间；
+        有事做的一轮、失败的一轮不加；文件里别的作业那行保留；文件坏了（不是三列）当没有、从 1 数"""
+        def run(state, result):
+            c = Context(dict(self.request, operation="phoneKeptPull", taskId=str(uuid.uuid4())))
+            c.finish(state, "done", result)
+            return c
+        idle = dict(device="", new=0, kept=[], shellUpdate=False, stale=[], running=False)
+        path = self.c.logs / "idle_polls.tsv"
+        path.unlink(missing_ok=True)
+        path.write_text("other\t7\t100\n", encoding="utf-8")
+        t0 = int(time.time())
+        run("completed", idle); run("completed", idle)
+        run("completed", dict(idle, new=1)); run("failed", idle)
+        rows = [l.split("\t") for l in path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([r[:2] for r in rows], [["other", "7"], ["phoneKeptPull", "2"]])
+        self.assertTrue(t0 <= int(rows[1][2]) <= int(time.time()))
+        path.write_text("phoneKeptPull\tx\n", encoding="utf-8")
+        run("completed", idle)
+        self.assertEqual(path.read_text(encoding="utf-8").split("\t")[:2], ["phoneKeptPull", "1"])
+
     def test_diagnostics_selected_game_only_its_own_sessions(self):
         """11-29 #2354 D-3W2B：选塞尔达无双导出，最近一局是逆转裁判 123，前面 45 个 phoneKeptPull 把塞尔达那几局挤出最近 50 个，包里只剩逆转裁判那局。
         造 120 个已结束任务（新的在前）：0 号 = B 的局；1–59 号 = phoneKeptPull；60、70、80、90、100、110 号 = A 的局（6 局）；其余 catalog。
@@ -3381,6 +3402,23 @@ class JobsTests(unittest.TestCase):
         library.sweep_residue(c)
         self.assertFalse((out / "roots").exists())
         self.assertEqual(sorted(p.name for p in layout.path(self.c, gid, "image").iterdir()), ["ios", "mac"])   # 半成品 mac.partial 清掉，交付件 image/ios 不动
+
+    def test_sweep_deletes_outside_execution_lock(self):
+        """D-E4ZS：启动清扫在慢盘上删残留时占着执行锁，开游戏等满 30 秒报忙。每次真删时执行锁必须拿得到，删完残留与回收站都空"""
+        import unittest.mock as um
+        gid, out, _ = self.stopped_game()
+        c, real, held = self.stop_context(gid), library._rmtree, []
+
+        def probe(p):
+            with self.stop_context(gid).idle("execution") as free:
+                held.append(not free)
+            return real(p)
+        with um.patch.object(library, "_rmtree", probe):
+            library.sweep_residue(c)
+        self.assertTrue(held)
+        self.assertEqual([h for h in held if h], [])
+        self.assertFalse((out / "roots").exists())
+        self.assertEqual([p for r in (c.library, c.work_root) if (r / library.TRASH).is_dir() for p in (r / library.TRASH).iterdir()], [])
 
     def test_catalog_sweeps_and_prunes_only_on_startup_refresh(self):
         # 剃刀 H14：残留清扫与任务目录清理只在启动器打开后那次刷新（startup: true）做；之后的刷新（装机页、导入完、切回窗口）都不做。

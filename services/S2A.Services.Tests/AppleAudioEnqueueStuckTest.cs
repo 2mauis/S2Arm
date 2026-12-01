@@ -16,7 +16,7 @@ namespace S2A.Services.Tests
     //   真声卡（本机 AudioQueue），测试钩子 S2A_AUDIO_TEST_ENQ_STALL_AT=1:600 让开播后第 1 秒的一次交设备在计时窗口里睡 600 ms。期望按语义手算：
     // ① 钩子到点生效（打一行「测试钩子…交设备卡 600 ms」）
     // ② 看门狗（每 250 ms 一拍）在钩子后 3 秒内按「交设备卡了 ≥ 250 ms」重启输出队列：打「兜底：一次交设备…卡了 6xx ms」，重新开播 rc=0
-    // ③ 重启后设备照常播：之后播完的帧数涨到 ≥ 24000（0.5 秒声音；排着 4 秒声音，不缺数据）
+    // ③ 重启后设备照常播：之后播完的帧数涨到 ≥ 24000（0.5 秒声音；全程供数，队列不跑空）
     //   等法（11-22 门禁偶发红：本机负载高时 1.5 秒里只播完 19165 帧，负载 40 时 33.6k、空闲时更多）：按条件等「播完涨到 24000」，
     //   10 秒为卡死上限——判的是「重启后在播」，不是「1.5 秒内播多快」。队列卡死不播时计数不涨，10 秒后照样红。
     //   ①② 的 3 秒同理放宽到 10 秒（看门狗线程被晚调度只会晚，不会让没发生的重启发生）
@@ -67,12 +67,22 @@ namespace S2A.Services.Tests
             session.Start();
 
             const ulong Bytes = 4800 * 4;   // 100 ms
-            for (int i = 0; i < 40; i++)
+            int queued = 0;
+            void Feed()
             {
-                var b = new AudioBuffer { DataPointer = 0x100000UL + (ulong)i * Bytes, DataSize = Bytes, BufferTag = (ulong)i, SampleReader = reader };
+                var b = new AudioBuffer { DataPointer = 0x100000UL + (ulong)queued * Bytes, DataSize = Bytes, BufferTag = (ulong)queued, SampleReader = reader };
+                queued++;
                 session.RegisterBuffer(b);
                 session.QueueBuffer(b);
             }
+
+            for (int i = 0; i < 40; i++) Feed();
+
+            // 全程供数：没播的不到 3 秒就补，队列不跑空。原先只有开头 4 秒，满载时读数前就播完了，读到的 0 帧是没东西可播（11-30 满载门禁；
+            //   人为在重启与读数之间睡 5 秒必现「0 帧（10003 ms）」）。也不能跑空后再补：空转过的队列续播时一交就算播完（22 ms 记 96000 帧），没在播也会过
+            bool feeding = true;
+            var feeder = new Thread(() => { while (Volatile.Read(ref feeding)) { while ((ulong)queued * 4800 < session.GetPlayedSampleCount() + 144000) Feed(); Thread.Sleep(50); } }) { IsBackground = true };
+            feeder.Start();
 
             bool hook = WaitLog("测试钩子", 10000);
             Row("① 钩子到点生效", "10 秒内一行「交设备卡 600 ms」", hook ? Line("测试钩子") : "没生效", hook && Line("测试钩子").Contains("卡 600 ms"));
@@ -86,6 +96,7 @@ namespace S2A.Services.Tests
             while ((played = session.GetPlayedSampleCount() - p0) < 24000 && sw3.ElapsedMilliseconds < 10000) Thread.Sleep(20);
             Row("③ 重启后设备照常播", "10 秒内播完涨到 ≥ 24000 帧", $"{played} 帧（{sw3.ElapsedMilliseconds} ms）", played >= 24000);
 
+            Volatile.Write(ref feeding, false); feeder.Join(2000);
             session.Dispose(); driver.Dispose();
             Console.SetError(err);
             return bad == 0 ? 0 : 1;

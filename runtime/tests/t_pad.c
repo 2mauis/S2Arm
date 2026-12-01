@@ -394,6 +394,31 @@ int main(void) {
                slot_of[3] == 3 && slot_of[4] == -1);   // 第 5 只丢弃
         assert(s2a_slot_plan(none, five, 0, 4, slot_of) == 1);   // 没有手柄：1 格（触屏 / 键盘）
     }
+    // 合并的 Joy-Con 拆开（#2244，iOS 复查期的分槽过程）：期望手算。M = 合并那只（玩家 1），R / L = 拆开的两只，P = 早就在线的另一只
+    {
+        static const char M, R, L, P; int slot_of[5];
+        const void *prev[4] = {&M};
+        const void *mrl[3] = {&M, &R, &L}, *rl[2] = {&R, &L}, *arr[2] = {&R, &L};
+        assert(s2a_slot_plan(prev, mrl, 3, 4, slot_of) == 3 && slot_of[0] == 0 && slot_of[1] == 1 && slot_of[2] == 2);   // 复查期：M 还占槽 0，两只先排 2、3
+        prev[1] = &R; prev[2] = &L;
+        assert(s2a_slot_plan(prev, rl, 2, 4, slot_of) == 3 && slot_of[0] == 1 && slot_of[1] == 2);   // 负对照：不忘旧槽 = 改前，玩家 1 空着
+        s2a_slot_forget(prev, arr, 2, 4);
+        assert(prev[0] == &M && !prev[1] && !prev[2]);   // 只忘新来的
+        assert(s2a_slot_plan(prev, rl, 2, 4, slot_of) == 2 && slot_of[0] == 0 && slot_of[1] == 1);   // 确认 M 走了：玩家 1、2
+        const void *back[4] = {&R, &L};
+        const void *m2[1] = {&M}, *rm[2] = {&R, &M}, *am[1] = {&M};
+        assert(s2a_slot_plan(back, rm, 2, 4, slot_of) == 2 && slot_of[0] == 0 && slot_of[1] == 1);   // 合并回去：复查期 R 还占槽 0，M 先排 2
+        back[0] = &R; back[1] = &M;
+        s2a_slot_forget(back, am, 1, 4);
+        assert(s2a_slot_plan(back, m2, 1, 4, slot_of) == 1 && slot_of[0] == 0);   // 确认 R 走了：M 玩家 1
+        const void *two[4] = {&M, &P};
+        const void *mp[2] = {&M, &P}, *p_only[1] = {&P}; (void)mp;
+        s2a_slot_forget(two, arr, 2, 4);   // 复查期没有新来的
+        assert(s2a_slot_plan(two, p_only, 1, 4, slot_of) == 2 && slot_of[0] == 1);   // 粘性：1 号断开，早就在线的 2 号仍是玩家 2
+        const void *pr[2] = {&P, &R}, *ar[1] = {&R}; const void *three[4] = {&M, &P, &R};
+        s2a_slot_forget(three, ar, 1, 4);
+        assert(s2a_slot_plan(three, pr, 2, 4, slot_of) == 2 && slot_of[0] == 1 && slot_of[1] == 0);   // 2 号不动，复查期里新来的补玩家 1
+    }
     // 游戏限人数时压缩名次（s2a_slot_rank_cap → s2a_slot_pin → s2a_slot_plan，Mac / iOS 同一串）。期望值手算：
     //   ① D-VYNF：顺序表「P1 空、P2 空、P3 手柄」，只连这一只（名次 2），游戏限 1 人 → 手柄落槽 0（改前钉在槽 2，游戏一个手柄都没有）
     //   ② 表「P1 X、P2 空、P3 Y、P4 Z」，三只都在，限 2 人 → X 槽 0、Y 槽 1（按表先后取前两个，空位不占名额），Z 排到槽 2（超名额不给游戏）

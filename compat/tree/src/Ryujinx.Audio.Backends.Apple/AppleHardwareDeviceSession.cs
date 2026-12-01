@@ -769,7 +769,7 @@ namespace Ryujinx.Audio.Backends.Apple
                 //   原先它们照交，收回又把队列仍持有的缓冲放回池里、这里再交一次 = 同一块缓冲入队两次。停失败（缓冲可能还在队列里）不收回
                 bool wasVirtual = Volatile.Read(ref _virtual);
                 long virtualFrames = _virtualFrames;
-                int reclaimed = _pump.Restart(() =>
+                bool got = _pump.TryRestart(() =>
                 {
                     // 退出无设备播放（见 _virtual）：真队列进入时已停空、此后没交过，无设备在途的槽随下面的收回一并放回
                     if (wasVirtual)
@@ -798,7 +798,14 @@ namespace Ryujinx.Audio.Backends.Apple
                     newRc = CreateQueue();
 
                     return 0;   // 旧队列连同它的缓冲已销毁：在途的槽全部收回
-                });
+                }, _guestWait, out int reclaimed);
+
+                if (!got)
+                {
+                    S2AGuestStuck(why);
+
+                    return;
+                }
 
                 // 收回的真实样本没播，但当作已播完：让游戏的缓冲照常放回去（丢掉不到 1.6 秒声音），内部补垫不计入完成额度
                 if (reclaimed > 0)
@@ -812,8 +819,8 @@ namespace Ryujinx.Audio.Backends.Apple
                 // 游戏自己停着播（Stop）就只恢复好队列，等它 Start
                 if (_started && newRc == 0)
                 {
-                    _pump.Pump();
-                    S2ACredit();
+                    // 开播前先补满设备（起播有深度、不掐边欠载），由送数线程读游戏内存，限时等；等不到照样开播，它读动了自然补上
+                    S2APumpOnPace();
                     startRc = AudioQueueStart(_audioQueue, nint.Zero);
                     _queueRunning = startRc == 0;
                 }
@@ -1214,6 +1221,34 @@ namespace Ryujinx.Audio.Backends.Apple
         }
 
         // 进入无设备播放（见 _virtual）：停真队列、收回在途（记作播完），之后泵往无设备交。停不下来（缓冲可能还在队列里）就不进
+        // 看门狗等送数线程（它读游戏内存时攥着泵锁）的上限：游戏卡死时不能跟着挂住（见 --apple-audio-heal-guest-stall）
+        private static readonly TimeSpan _guestWait = TimeSpan.FromMilliseconds(200);
+        private const int PumpOnPaceMs = 500;
+        private int _pumpRequested;
+        private readonly ManualResetEventSlim _pumpDone = new(false);
+
+        private void S2APumpOnPace()
+        {
+            _pumpDone.Reset();
+            Volatile.Write(ref _pumpRequested, 1);
+            _paceEvent.Set();
+            _pumpDone.Wait(PumpOnPaceMs);
+        }
+
+        // 送数线程卡在读游戏内存（游戏卡死）：设备不动，退避后下一拍再看
+        private void S2AGuestStuck(string why)
+        {
+            _lastHealTicks = Stopwatch.GetTimestamp();
+            Volatile.Write(ref _lastCallbackTicks, _lastHealTicks);
+
+            if (Interlocked.Increment(ref _guestStuckSaid) <= 3)
+            {
+                Console.Error.WriteLine($"[声] 【红】输出 #{_diag.Index}：{why}——送数线程卡在读游戏内存（等了 {_guestWait.TotalMilliseconds:F0} ms），这次不动设备");
+            }
+        }
+
+        private int _guestStuckSaid;
+
         private void S2AEnterVirtual(string why)
         {
             lock (_lock)
@@ -1225,7 +1260,7 @@ namespace Ryujinx.Audio.Backends.Apple
 
                 long inFlightFrames = _pump.InFlightBytes / _bytesPerFrame;
                 int stopRc = 0;
-                int reclaimed = _pump.Restart(() =>
+                bool got = _pump.TryRestart(() =>
                 {
                     stopRc = AudioQueueStop(_audioQueue, true);
 
@@ -1240,7 +1275,14 @@ namespace Ryujinx.Audio.Backends.Apple
                     }
 
                     return stopRc;
-                });
+                }, _guestWait, out int reclaimed);
+
+                if (!got)
+                {
+                    S2AGuestStuck(why);
+
+                    return;
+                }
 
                 if (stopRc != 0)
                 {
@@ -1258,12 +1300,8 @@ namespace Ryujinx.Audio.Backends.Apple
                 _queueRunning = false;
                 _lastHealTicks = Stopwatch.GetTimestamp();
 
-                if (_started)
-                {
-                    _pump.Pump();
-                    S2ACredit();
-                }
-
+                // 补交缓冲要读游戏内存，交给送数线程（S2APumpOnPace）：本方法在看门狗线程上、持着关会话要的锁，不能等游戏
+                Volatile.Write(ref _pumpRequested, 1);
                 _paceEvent.Set();
                 Console.Error.WriteLine($"[声] 输出 #{_diag.Index}：{why}（在途 {inFlightFrames} 帧）→ 停输出队列、收回 {reclaimed / _bytesPerFrame} 帧，改走无设备播放" +
                     "（游戏的声音按采样率当作播完交还，没声；设备能用了再回到设备）");
@@ -1294,7 +1332,9 @@ namespace Ryujinx.Audio.Backends.Apple
         {
             int mask = Interlocked.Exchange(ref _returnedMask, 0);
 
-            if (mask == 0)
+            bool asked = Interlocked.Exchange(ref _pumpRequested, 0) != 0;
+
+            if (mask == 0 && !asked)
             {
                 return;
             }
@@ -1313,6 +1353,11 @@ namespace Ryujinx.Audio.Backends.Apple
             if (_started)
             {
                 _pump.Pump();
+            }
+
+            if (asked)
+            {
+                _pumpDone.Set();
             }
         }
 
@@ -1560,7 +1605,7 @@ namespace Ryujinx.Audio.Backends.Apple
                 _started = true;
                 _diag.SetStarted(true);
                 _startTicks = Stopwatch.GetTimestamp();
-                _pump.Pump();
+                S2APumpOnPace();   // 预充由送数线程读游戏内存、限时等：这里持着会话锁，读不动时关会话会跟着挂住
                 S2ACredit();
 
                 Volatile.Write(ref _lastCallbackTicks, _startTicks); // S2Arm: 停播看门狗从开播时刻起算

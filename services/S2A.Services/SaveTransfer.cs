@@ -289,6 +289,9 @@ public static partial class SaveTransfer
                 CheckLinks(lockPath);
                 using var execution = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
                 string operation = Str(c.Request, "operation");
+                // 请求里的 hostRunning=true 也算游戏在跑（#528 第 12 项，维护方定）：安卓游戏库和游戏不在同一个进程，库页进程自己的宿主没在跑，
+                //   游戏在 :game 进程里跑时由库页在请求里说。只能打开只读档、不能关（不传或传 false 时照旧按调用方给的 hostRunning）
+                if (c.Request["hostRunning"] is JsonValue flag && flag.TryGetValue(out bool flagged) && flagged) hostRunning = true;
                 // 游戏在跑：存档目录归游戏写，只许只读的 status / export / inspect（export 前后核指纹）；不跑 Recover（它会换存档），留着没收尾的事务也拒
                 Require(!hostRunning || operation is "status" or "export" or "inspect" or "previous" && !File.Exists(c.Journal),
                     T("请在启动游戏前管理存档。", "Manage saves before starting the game."), "save_running");

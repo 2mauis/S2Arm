@@ -42,23 +42,28 @@ namespace S2A.Services
         internal static string StatePath(string suffix = null) => Path.Combine(DataRoot(), Path.GetFileNameWithoutExtension(StateFile) + (suffix ?? LocalPlayer.FileSuffix()) + ".txt");
         internal static string ProblemPath(string suffix = null) => Path.Combine(DataRoot(), Path.GetFileNameWithoutExtension(ProblemFile) + (suffix ?? LocalPlayer.FileSuffix()) + ".txt");
 
+        // 存档管理导出的备份包（#2216：玩家会把它放进存档位置）。它不是原生存档：不算进摘要和识别（不然摘要一变就读入——旁边有上次写回的 save/ 时
+        //   用那份旧档盖掉之后的进度，只有它时整棵存档换成它），写回换新目录时原样带过去（不然玩家的备份被删）。恢复走存档管理的「检查 → 确认」
+        internal static bool IsBackup(string name) => name.EndsWith(".s2asave", StringComparison.OrdinalIgnoreCase);
+
         // ---- 摘要 ----
-        internal static List<string> Files(string dir)
+        internal static List<string> Files(string dir, bool backups = false)
         {
             var list = new List<string>();
             if (!Directory.Exists(dir)) return list;
             foreach (string f in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
             {
                 string rel = Path.GetRelativePath(dir, f);
-                if (rel.Split(Path.DirectorySeparatorChar).Any(p => p.StartsWith('.') || Skip.Contains(p))) continue;
+                if (rel.Split(Path.DirectorySeparatorChar).Any(p => p.StartsWith('.') || Skip.Contains(p)) || (!backups && IsBackup(rel))) continue;
                 list.Add(rel);
             }
             list.Sort(StringComparer.Ordinal);
             return list;
         }
-        internal static string Digest(string dir)
+        internal static string Digest(string dir, bool backups = false, bool core = false)
         {
-            var files = Files(dir);
+            var files = Files(dir, backups);
+            if (core) files.RemoveAll(f => !Core(f));
             if (files.Count == 0) return "";
             var sb = new StringBuilder();
             foreach (string rel in files)
@@ -69,6 +74,16 @@ namespace S2A.Services
             }
             return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString())));
         }
+
+        // 「玩家放没放新存档」的记录：固定结构（写回出来的 save / save_device / user）只看这三样，旁边多出来的文件不算（#2216：多放一个文件
+        //   原先就算变了，用上次写回的旧档盖掉之后没写回的进度）；别的布局（裸文件 / JKSV / Checkpoint …）照旧看全部
+        static bool Fixed(string folder)
+        {
+            var names = Directory.Exists(folder) ? Subdirs(folder).Select(Path.GetFileName).ToList() : [];
+            return names.Any(n => n is "save" or "save_device") && names.All(n => n is "save" or "save_device" || n.EndsWith(".work") || n.EndsWith(".new"));
+        }
+        static bool Core(string rel) => rel == "user" || rel.StartsWith("save" + Path.DirectorySeparatorChar) || rel.StartsWith("save_device" + Path.DirectorySeparatorChar);
+        internal static string Mark(string folder) => Digest(folder, false, Fixed(folder));
 
         // 0.2.5 及更早写 savedata-state.txt 用的摘要（路径 + 大小 + 修改时间，P1-163 之前）：只用来认「旧版写回后没被动过」（#755），不再写这种摘要
         internal static string LegacyDigest(string dir)
@@ -87,7 +102,7 @@ namespace S2A.Services
         // ---- 识别：→ [(类型, 目录)]，类型 save / account / device；认不出 / 不是这款 → why 非空 ----
         static bool HasFiles(string d) => Files(d).Any(f => !RyuMeta.Contains(Path.GetFileName(f)));
         static List<string> Subdirs(string d) => Directory.EnumerateDirectories(d).Where(x => !Path.GetFileName(x).StartsWith('.')).OrderBy(x => x, StringComparer.Ordinal).ToList();
-        static List<string> TopNames(string d) => Directory.EnumerateFileSystemEntries(d).Select(Path.GetFileName).Where(n => !n.StartsWith('.') && !Skip.Contains(n) && !RyuMeta.Contains(n)).ToList();
+        static List<string> TopNames(string d) => Directory.EnumerateFileSystemEntries(d).Select(Path.GetFileName).Where(n => !n.StartsWith('.') && !Skip.Contains(n) && !RyuMeta.Contains(n) && !IsBackup(n)).ToList();
         static string Latest(string d) => Subdirs(d).OrderBy(x => Directory.GetLastWriteTimeUtc(x)).ThenBy(x => x, StringComparer.Ordinal).LastOrDefault() ?? d;
         static readonly Regex Hex16 = new("^[0-9a-fA-F]{16}$"), Hex32 = new("^[0-9a-fA-F]{32}$"), Checkpoint = new(@"^0x([0-9a-fA-F]{16})(?: .*)?$");
 
@@ -144,7 +159,7 @@ namespace S2A.Services
             for (int guard = 0; guard < 8; guard++)
             {
                 var top = TopNames(cur);
-                bool files = Directory.EnumerateFiles(cur).Any(f => { string n = Path.GetFileName(f); return !n.StartsWith('.') && !Skip.Contains(n); });
+                bool files = Directory.EnumerateFiles(cur).Any(f => { string n = Path.GetFileName(f); return !n.StartsWith('.') && !Skip.Contains(n) && !IsBackup(n); });
                 var dirs = Subdirs(cur);
                 if (files || dirs.Count == 0) break;
                 if (dirs.Count == 1)
@@ -165,6 +180,13 @@ namespace S2A.Services
             }
             if (TopNames(cur).Count == 1 && TopNames(cur)[0] == "cheats") { why = "放进来的是金手指（cheats），不是存档"; return null; }
             if (!HasFiles(cur)) { why = "存档位置里没有能用的存档文件"; return null; }
+            // save/ 没了只剩写回时带的 user（用户号）：不是存档（#2216 扫诊断：原先整棵存档换成这个 32 字节的文件）
+            if (cur == folder && subs.Count == 0 && Files(folder).All(f => f == "user")) { why = "存档位置里没有能用的存档文件"; return null; }
+            // 只有孤零零一个文件、游戏已有存档、这个名字不是它自己存档里的：不当存档（#2216，不然整棵存档换成它）
+            if (cur == folder && subs.Count == 0 && ownTop.Count > 0 && TopNames(cur) is [var only] && !ownTop.Contains(only))
+            {
+                why = "存档位置里只有一个认不出的文件，不像这款游戏的存档"; return null;
+            }
             return [("save", cur)];
         }
 
@@ -254,14 +276,20 @@ namespace S2A.Services
             {
                 Recover(folder);
                 Directory.CreateDirectory(folder);   // 玩家第一次就能在访达 / 「文件」App 里看到这个文件夹
-                string now = Digest(folder);
-                atLaunch = now;
+                string now = Mark(folder), all = Digest(folder);
+                atLaunch = all;
                 string last = File.Exists(state) ? File.ReadAllText(state).Trim() : null;
-                if (now == "" || now == last) return;   // 空的（还没写回过）/ 和上次一样：沿用当前存档
+                if (now == "" || now == last)   // 空的（还没写回过）/ 和上次一样：沿用当前存档
+                {
+                    if (all != now) Console.Error.WriteLine("【黄】S2A 存档位置：存档没变，旁边有不是存档的文件，不读入、写回时原样留着");
+                    return;
+                }
                 // 记录是 0.2.5 及更早按修改时间算的（#755：升级后第一次起局，新摘要与旧记录必然不等，原先当成「玩家放了新存档」读入，
                 //   把当前进度换成旧版最后一次正常退出时写回的那份——旧版崩溃退出不写回，那份可能更旧）：按旧算法对上 = 旧版写回后没被动过，
                 //   沿用当前存档，记录改写成新摘要
                 if (last != null && last == LegacyDigest(folder)) { File.WriteAllText(state, now); Console.Error.WriteLine("S2A 存档位置：旧版记录、写回后没被动过，沿用当前存档（记录改成新格式）"); return; }
+                // 记录是把旁边的文件 / 备份包也算进摘要的旧版写的（#2216）：都没动过 → 沿用当前存档，记录改写成新写法
+                if (last != null && (last == all || last == Digest(folder, true))) { File.WriteAllText(state, now); Console.Error.WriteLine("S2A 存档位置：记录是旧写法、存档没被动过，沿用当前存档（记录改成新格式）"); return; }
                 var top = new HashSet<string>(OwnTop(device, programId, targetUserId));
                 var src = Detect(folder, programId, top, out string why);
                 if (src == null)
@@ -324,10 +352,19 @@ namespace S2A.Services
                 if (!secondary && Directory.Exists(dev)) Directory.Move(dev, Path.Combine(next, Directory.Exists(acc) || Directory.Exists(Path.Combine(next, "save")) ? "save_device" : "save"));
                 string user = Path.Combine(snap, "user");   // 用户号跟着写回（P1-162），下次起局 / 拷到另一台先套用它
                 if (File.Exists(user)) File.Move(user, Path.Combine(next, "user"));
+                // 玩家放的备份包、固定结构旁边不认识的文件带过去；带不过去就抛（这次不写回，存档位置原样）。别的布局里的裸文件是刚读进去的存档，不带
+                bool fixedNow = Fixed(folder);
+                foreach (string rel in Files(folder, true).Where(f => IsBackup(f) || (fixedNow && !Core(f) && !f.Contains(Path.DirectorySeparatorChar))))
+                {
+                    string to = Path.Combine(next, rel);
+                    if (File.Exists(to)) continue;   // 当前存档里本来就有同名的：写回的那份为准
+                    Directory.CreateDirectory(Path.GetDirectoryName(to));
+                    File.Copy(Path.Combine(folder, rel), to);
+                }
                 if (Directory.Exists(folder)) Directory.Move(folder, old);
                 Directory.Move(next, folder);
                 if (Directory.Exists(old)) Directory.Delete(old, true);
-                File.WriteAllText(statePath, Digest(folder));
+                File.WriteAllText(statePath, Mark(folder));
                 Console.Error.WriteLine($"S2A 存档位置：当前存档写回 {folder}");
             }
             catch (Exception e)

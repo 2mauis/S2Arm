@@ -710,3 +710,5 @@
 20261129-2016-audio-effect-stale-order-skip.patch
 20261129-2339-apple-audio-platform-exempt-restored.patch
 20261130-0047-audio-handback-never-stalls.patch
+20261130-1617-audio-heal-never-reads-guest.patch
+20261130-1644-audio-start-never-reads-guest.patch

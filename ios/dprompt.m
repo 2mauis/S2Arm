@@ -19,11 +19,17 @@ static NSLayoutConstraint *g_width;
 static NSInteger g_gen;
 static void (^g_onAnswer)(BOOL);
 void s2a_dprompt_notice(NSString *title, NSString *body, double delay, double seconds);
+// 标题排成一行要多宽（#2394）：按钮自己的 intrinsicContentSize 会停在上一次分到的窄宽上——标题默认按词换行，先「知道了」后换长标题，读到的仍是旧宽。
+//   用同一份配置和当前标题现建一个没排过版的来量
+static CGFloat single_line_width(UIButton *b) {
+    UIButtonConfiguration *c = b.configuration; c.title = [b titleForState:UIControlStateNormal];
+    return [UIButton buttonWithConfiguration:c primaryAction:nil].intrinsicContentSize.width;
+}
 void s2a_dprompt_layout(void) {
     UIView *root = g_banner.superview; if (!root) return;
     UIEdgeInsets insets = root.safeAreaInsets;
     CGFloat safeWidth = MAX(0, root.bounds.size.width - insets.left - insets.right);
-    CGFloat widest = MAX(g_accept.intrinsicContentSize.width, g_decline.hidden ? 0 : g_decline.intrinsicContentSize.width);
+    CGFloat widest = MAX(single_line_width(g_accept), g_decline.hidden ? 0 : single_line_width(g_decline));
     NSInteger count = g_decline.hidden ? 1 : 2;
     S2APromptLayout layout = S2APromptLayoutMake(safeWidth, widest, count);
     g_width.constant = layout.width;

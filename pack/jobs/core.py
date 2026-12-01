@@ -1447,6 +1447,7 @@ class Context:
             idle = IDLE_POLLS.get(self.operation)
             if self.recorded and state == "completed" and idle and not self.job["diagnostics"] and idle(result or {}):
                 self.forget()
+                self.count_idle()
             elif self.recorded:
                 atomic(self.jobpath, self.job)
         except (Failure, OSError) as error:
@@ -1463,6 +1464,25 @@ class Context:
         for path in (list(self.logs.iterdir()) if self.logs.is_dir() else []):
             if task_of_log(path.name) == self.task.lower() and not path.is_symlink():
                 shutil.rmtree(path, ignore_errors=True) if path.is_dir() else path.unlink(missing_ok=True)
+
+
+    def count_idle(self):
+        """空转轮的固定计数：<私有目录>/logs/idle_polls.tsv 每种作业一行「作业名<TAB>累计次数<TAB>最近一次的时刻（epoch 秒）」。
+        记录删了之后仍看得出轮询在跑（11-30：0.6.12 升级首启验收靠任务记录判「拉回轮询起来了」，空转轮一删就判不出）。写不进不影响作业"""
+        path = self.logs / "idle_polls.tsv"
+        try:
+            rows = {}
+            if path.is_file():
+                for line in path.read_text(encoding="utf-8").splitlines():
+                    f = line.split("\t")
+                    if len(f) == 3 and f[1].isdigit():
+                        rows[f[0]] = (int(f[1]), f[2])
+            rows[self.operation] = (rows.get(self.operation, (0, ""))[0] + 1, str(int(time.time())))
+            tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+            tmp.write_text("".join(f"{k}\t{n}\t{t}\n" for k, (n, t) in sorted(rows.items())), encoding="utf-8")
+            os.replace(tmp, path)
+        except (OSError, ValueError):
+            pass
 
 
 # ---- Journal readers and the job control plane (J10 / #186) ---------------------------------------------------------------------------------

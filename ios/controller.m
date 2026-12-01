@@ -107,9 +107,17 @@ static BOOL g_phone_selected, g_phone_available, g_phone_pending, g_phone_stop;
 static uint64_t g_phone_epoch;
 static s2a_pad_vibration g_phone_pair[2];
 
+static BOOL system_channel_stop(int k) {   // 第 k 路停震；停不下来就丢掉引擎从头建（s2a_hp_stop）
+    g_haptic_playing[k] = NO;
+    NSError *error = nil;
+    if (s2a_hp_stop(g_haptic_player[k], g_haptic_engine[k], &error)) return YES;
+    static BOOL said; if (!said) { said = YES; LOG("【黄】系统手柄震动：停播放器失败（%s/%ld），停掉这一路引擎，下次震动从头建", error.domain.UTF8String ?: "-", error ? (long)error.code : 0L); }
+    g_haptic_player[k] = nil; g_haptic_engine[k] = nil;
+    return NO;
+}
 static void system_stop_on_queue(void) {
     s2a_ea_rumble_stop();
-    for (int k = 0; k < 2; k++) { if (g_haptic_player[k] && g_haptic_playing[k]) s2a_hp_stop(g_haptic_player[k]); g_haptic_playing[k] = NO; }
+    for (int k = 0; k < 2; k++) if (g_haptic_playing[k]) system_channel_stop(k);
     if (g_haptic_timer) dispatch_source_set_timer(g_haptic_timer, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
 }
 static void system_reset_on_queue(void) {
@@ -212,7 +220,7 @@ static BOOL system_channel_on_queue(int k, GCHapticsLocality locality, float amp
     }
     uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     if (g_haptic_playing[k] && !g_haptic_loops[k] && now - g_haptic_started_ns[k] > S2A_HAPTIC_RESTART_NS) {   // 普通播放器：事件 30 秒，连着震到 20 秒就重起一轮
-        s2a_hp_stop(g_haptic_player[k]); g_haptic_playing[k] = NO;
+        if (!system_channel_stop(k)) { *again = YES; return NO; }
     }
     if (!g_haptic_playing[k] && !s2a_hp_start(g_haptic_player[k], &error)) { system_fail_on_queue("播放失败", error); return NO; }
     if (!g_haptic_playing[k]) g_haptic_started_ns[k] = now;
@@ -626,6 +634,7 @@ static void log_controllers(int why);   // 下面 systemChanged 旁：GameContro
     // 仅 inputQueue 访问：各槽的手柄身份与强引用。手柄蓝牙休眠 / 断开时系统会释放 GCController，只存裸指针会变悬空（同 front_mac.m pad_owner），
     //   所以强引用；每次分槽整表重建，不在线的置 nil 才真正释放
     const void *_slotId[S2A_IOS_MAX_PADS];
+    const void *_slotArrived[9]; int _slotArrivedN;   // 仅 inputQueue：玩家 1 那只消失、复查还没定的期间新接上的手柄（#2244）
     GCController *_slotOwner[S2A_IOS_MAX_PADS];
     NSString *_rememberedIdentifier;
     BOOL _adapterEnabled, _foreground, _bleStarted, _bleBusy, _bleWanted, _blePaused, _bleResuming;
@@ -867,8 +876,19 @@ static void pad_face_sync(void) {
         s2a_slot_rank_cap(rank, n, s2a_pad_cap());   // 游戏限人数：空位不占名额（D-VYNF，同 Mac）
         s2a_slot_pin(_slotId, ids, rank, n, S2A_IOS_MAX_PADS);
     }
+    // 玩家 1 那只消失、复查期里新接上的不算「还在原槽」（#2244：合并的 Joy-Con 拆开，系统先撤合并那只、隔一下才报两只；复查期合并那只还占槽 0，两只落玩家 2、3，
+    //   确认它走了之后原先也不再重排）。复查确认走了就忘掉它们的旧槽按新来的排；复查期之前就在线的原槽不动（单只断线的粘性照旧）
+    BOOL gone = current && ![GCController.controllers containsObject:current];
+    if (!gone) _slotArrivedN = 0;
+    else if (mayClear) { s2a_slot_forget(_slotId, _slotArrived, _slotArrivedN, S2A_IOS_MAX_PADS); _slotArrivedN = 0; }
     int slot_of[9];
     int live = s2a_slot_plan(_slotId, ids, n, S2A_IOS_MAX_PADS, slot_of);
+    if (gone && !mayClear)
+        for (int j = 0; j < n; j++) {
+            if (slot_of[j] < 0 || ctrls[j] == current || _slotId[slot_of[j]] == ids[j] || _slotArrivedN >= 9) continue;
+            int seen = 0; for (int k = 0; k < _slotArrivedN; k++) if (_slotArrived[k] == ids[j]) seen = 1;
+            if (!seen) _slotArrived[_slotArrivedN++] = ids[j];
+        }
     int ble_slot = -1;
     for (int j = 0; j < n; j++) if (ids[j] == &g_ble_slot_tag) ble_slot = slot_of[j];
     GCController *old[S2A_IOS_MAX_PADS];
@@ -886,8 +906,11 @@ static void pad_face_sync(void) {
     pthread_mutex_unlock(&g_feedback_mu);
     __weak S2AController *weakSelf = self;
     for (int i = 1; i < S2A_IOS_MAX_PADS; i++) {
+        if (old[i] == _slotOwner[i] || !old[i] || old[i] == _system) continue;
+        pad_set_handler(old[i], nil);   // 离开的手柄摘回调（强引用随 old 一起释放）；先全摘再装，手柄从后面的槽挪到前面时不会把刚装的摘掉
+    }
+    for (int i = 1; i < S2A_IOS_MAX_PADS; i++) {
         if (old[i] == _slotOwner[i]) continue;   // 原样在槽里：回调已装
-        if (old[i] && old[i] != _system) pad_set_handler(old[i], nil);   // 离开的手柄摘回调（强引用随 old 一起释放）
         GCController *next = _slotOwner[i];
         if (!next) continue;
         prepare_pad(next, _inputQueue);
