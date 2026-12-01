@@ -263,15 +263,13 @@ static void gpu_err_kinds(NSError *e, int depth, int *name_oom, int *name_other,
     id m = e.userInfo[@"NSMultipleUnderlyingErrorsKey"]; if ([m isKindOfClass:NSArray.class]) for (id x in (NSArray *)m) if ([x isKindOfClass:NSError.class]) gpu_err_kinds(x, depth + 1, name_oom, name_other, code_oom, code_other);
 }
 static int gpu_err_only_oom(NSError *e) { int no = 0, nx = 0, co = 0, cx = 0; gpu_err_kinds(e, 0, &no, &nx, &co, &cx); return no || nx ? no && !nx : co && !cx; }
-// 系统不许后台提交：App 不在前台时交的命令缓冲没执行就被拒，跟里面的程序无关。按错误域 + 码判（不看描述文字），最里层的每一条都得是它：
+// 系统不许后台提交：App 不在前台时交的命令缓冲没执行就被拒，跟里面的程序无关。按错误域 + 码判（不看描述文字），只认最里层 IOGPU 那一条的码，每一条都得是它：
 //   和别的错误（挂死等）混在一起的不算。隔离（quar_fault）与出图补帧（fi_commit）共用这一个判断。域和码只收诊断原文里见过的（D-B2XY 等）：
 //   Metal 4（iOS 27，全库 429 单）：MTL4CommandQueueErrorDomain 1 → 2（NotPermitted）→ IOGPUCommandQueueErrorDomain 6；
 //   Metal 3（iOS 18 / 26，全库 94 单）：MTLCommandBufferErrorDomain 7（NotPermitted）→ IOGPUCommandQueueErrorDomain 6（kIOGPUCommandBufferCallbackErrorBackgroundExecutionNotPermitted）
+//   外层的 MTL4 码 2 / MTL 码 7 不认：MTL4 码 2 也用于 GPU 缺页（里层 IOGPU 11，补帧报错原文 12 单）
 static int gpu_err_bg_leaf(NSError *e) {
-    if ([e.domain isEqualToString:@"IOGPUCommandQueueErrorDomain"]) return e.code == 6;
-    if ([e.domain isEqualToString:@"MTL4CommandQueueErrorDomain"]) return e.code == 2;
-    if ([e.domain isEqualToString:MTLCommandBufferErrorDomain]) return e.code == MTLCommandBufferErrorNotPermitted;
-    return 0;
+    return [e.domain isEqualToString:@"IOGPUCommandQueueErrorDomain"] && e.code == 6;
 }
 static void gpu_err_bg_walk(NSError *e, int depth, unsigned *hit, unsigned *other) {
     if (depth > 6) { ++*other; return; }

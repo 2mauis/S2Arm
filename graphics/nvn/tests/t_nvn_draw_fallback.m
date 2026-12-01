@@ -90,8 +90,8 @@ int main(void) {
             NSString *qp = [@(dir) stringByAppendingPathComponent:@"gpu_quarantine.tsv"], *(^file)(void) = ^{ return [NSString stringWithContentsOfFile:qp encoding:NSUTF8StringEncoding error:nil]; };
             NSString *before = file();
             VERIFY(!case5("h1h1", 0, 0, 0, 0, 0, top(@[bg])), "⑦a 后台拒绝（三层，同原文）：不隔离");
-            VERIFY(!case5("h2h2", 0, 0, 0, 0, 0, top(@[in4(2, bgd, nil)])), "⑦b 后台拒绝（没有 IOGPU 那层）：不隔离");
             NSString *after = file();
+            VERIFY(case5("h2h2", 0, 0, 0, 0, 0, top(@[in4(2, bgd, nil)])), "⑦b 只有 MTL4 码 2、没有 IOGPU 那层（原文里没见过）：照旧隔离");
             VERIFY(before == after || [before isEqualToString:after], "⑦c 后台拒绝：隔离文件一个字没变");
             VERIFY(case5("h3h3", 0, 0, 0, 0, 0, top(@[hg])), "⑦d 真挂死（同样三层）：照旧隔离");
             VERIFY(case5("h4h4", 0, 0, 0, 0, 0, top(@[bg, hg])), "⑦e 后台拒绝和挂死混在一起：照旧隔离");
@@ -99,7 +99,9 @@ int main(void) {
             VERIFY(case5("h6h6", 0, 0, 0, 0, 0, in4(2, bgd, iog(3))), "⑦g 最里层是别的码：照旧隔离");
             NSError *(^in3)(long, NSError *) = ^(long c, NSError *u) { return [NSError errorWithDomain:MTLCommandBufferErrorDomain code:c userInfo:u ? @{NSLocalizedDescriptionKey: bgd, NSUnderlyingErrorKey: u} : @{NSLocalizedDescriptionKey: bgd}]; };
             VERIFY(!case5("h7h7", 0, 0, 0, 0, 0, in3(7, iog(6))), "⑦i Metal 3 后台拒绝（码 7 → IOGPU 6，同原文）：不隔离");
-            VERIFY(!case5("h8h8", 0, 0, 0, 0, 0, in3(7, nil)), "⑦j Metal 3 后台拒绝（没有 IOGPU 那层）：不隔离");
+            VERIFY(case5("h8h8", 0, 0, 0, 0, 0, in3(7, nil)), "⑦j Metal 3 只有码 7、没有 IOGPU 那层（原文里没见过）：照旧隔离");
+            VERIFY(case5("haha", 0, 0, 0, 0, 0, top(@[in4(2, @"Caused GPU Address Fault Error (0000000b:kIOGPUCommandBufferCallbackErrorPageFault)", iog(11))])), "⑦l GPU 缺页（MTL4 也是码 2、里层 IOGPU 11，同原文）：照旧隔离");
+            VERIFY(case5("hbhb", 0, 0, 0, 0, 0, in4(6, bgd, nil)), "⑦m 码是 6 但域不是 IOGPU：照旧隔离");
             VERIFY(case5("h9h9", 0, 0, 0, 0, 0, in3(1, nil)), "⑦k Metal 3 别的码、描述文字像：照旧隔离");
             VERIFY([file() containsString:@"h3h3"] && ![file() containsString:@"h1h1"], "⑦h 文件里有真挂死那一对、没有后台拒绝那一对");
         }
