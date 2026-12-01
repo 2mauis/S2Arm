@@ -97,6 +97,8 @@ python3 "$repo/android/tests/vk/sim_profile.py" "$out/host.json" "$tiers_json" "
 fails=0
 red() { echo "【红】$1：$2" >&2; fails=$((fails + 1)); }
 has() { grep -qF -- "$2" "$1"; }
+# 日志里各遍整套的检查数之和（t_backend_vk 汇总行「共 N 项检查」，一次 run.sh 跑好几遍整套）。绿要同时报射程：一项没判就是红
+checks() { sed -n 's/.*处不符，共 \([0-9][0-9]*\) 项检查.*/\1/p' "$1" | awk '{ s += $1 } END { print s + 0, NR }'; }
 
 # $1 档名（空 = 基线，不挂层）$2 日志；其余参数是额外环境变量
 # 失败时打什么：CI 日志只留这里打的。run.sh 一次跑好几遍整套（缺省 / 两级回放开 / 备忘关…），出错的用例行（FAIL 文件:行）
@@ -219,8 +221,11 @@ check_tier() {
             has "$log" "required feature missing: depthClamp" || red no_depth_clamp "没看到拒绝原因 required feature missing: depthClamp" ;;
         *) echo "未知档：${tier}（可用：${all[*]}）" >&2; exit 64 ;;
     esac
-    local t=$((SECONDS - start))
-    if [ "$fails" -eq "$before" ]; then echo "【绿】${tier}（${t}s）"; else show_fail "$log"; fi
+    local t=$((SECONDS - start)) n p
+    read -r n p < <(checks "$log")
+    # no_depth_clamp 是负对照（设备就建不出来），按规矩 0 项
+    [ "$tier" = no_depth_clamp ] || [ "$n" -gt 0 ] || red "$tier" "一项检查都没判（日志里没有「共 N 项检查」）"
+    if [ "$fails" -eq "$before" ]; then echo "【绿】${tier}（${t}s，检查 ${n} 项 / 整套 ${p} 遍）"; else show_fail "$log"; fi
 }
 
 
@@ -230,7 +235,10 @@ if [ "$run_baseline" -eq 1 ]; then
     if [ "$rc" -eq 2 ] && grep -q "找不到" "$out/baseline.log"; then
         cat "$out/baseline.log" >&2; env_missing "run.sh 找不到依赖（见上）"
     fi
-    if [ "$rc" -ne 0 ]; then red 基线 "run.sh rc=$rc"; show_fail "$out/baseline.log"; else echo "【绿】基线（不挂层，$((SECONDS - start))s）"; fi
+    read -r n p < <(checks "$out/baseline.log")
+    [ "$rc" -eq 0 ] || red 基线 "run.sh rc=$rc"
+    [ "$rc" -ne 0 ] || [ "$n" -gt 0 ] || red 基线 "一项检查都没判（日志里没有「共 N 项检查」）"
+    if [ "$fails" -ne "$before" ]; then show_fail "$out/baseline.log"; else echo "【绿】基线（不挂层，$((SECONDS - start))s，检查 ${n} 项 / 整套 ${p} 遍）"; fi
 fi
 
 for tier in ${want[@]+"${want[@]}"}; do
