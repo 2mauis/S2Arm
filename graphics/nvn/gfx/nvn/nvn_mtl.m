@@ -263,6 +263,22 @@ static void gpu_err_kinds(NSError *e, int depth, int *name_oom, int *name_other,
     id m = e.userInfo[@"NSMultipleUnderlyingErrorsKey"]; if ([m isKindOfClass:NSArray.class]) for (id x in (NSArray *)m) if ([x isKindOfClass:NSError.class]) gpu_err_kinds(x, depth + 1, name_oom, name_other, code_oom, code_other);
 }
 static int gpu_err_only_oom(NSError *e) { int no = 0, nx = 0, co = 0, cx = 0; gpu_err_kinds(e, 0, &no, &nx, &co, &cx); return no || nx ? no && !nx : co && !cx; }
+// 系统不许后台提交：App 不在前台时交的命令缓冲没执行就被拒，跟里面的程序无关。按错误域 + 码判（不看描述文字），只认最里层 IOGPU 那一条的码，每一条都得是它：
+//   和别的错误（挂死等）混在一起的不算。隔离（quar_fault）与出图补帧（fi_commit）共用这一个判断。域和码只收诊断原文里见过的（D-B2XY 等）：
+//   Metal 4（iOS 27，全库 429 单）：MTL4CommandQueueErrorDomain 1 → 2（NotPermitted）→ IOGPUCommandQueueErrorDomain 6；
+//   Metal 3（iOS 18 / 26，全库 94 单）：MTLCommandBufferErrorDomain 7（NotPermitted）→ IOGPUCommandQueueErrorDomain 6（kIOGPUCommandBufferCallbackErrorBackgroundExecutionNotPermitted）
+//   外层的 MTL4 码 2 / MTL 码 7 不认：MTL4 码 2 也用于 GPU 缺页（里层 IOGPU 11，补帧报错原文 12 单）
+static int gpu_err_bg_leaf(NSError *e) {
+    return [e.domain isEqualToString:@"IOGPUCommandQueueErrorDomain"] && e.code == 6;
+}
+static void gpu_err_bg_walk(NSError *e, int depth, unsigned *hit, unsigned *other) {
+    if (depth > 6) { ++*other; return; }
+    unsigned kids = 0; id u = e.userInfo[NSUnderlyingErrorKey], m = e.userInfo[@"NSMultipleUnderlyingErrorsKey"];
+    if ([u isKindOfClass:NSError.class]) { kids++; gpu_err_bg_walk(u, depth + 1, hit, other); }
+    if ([m isKindOfClass:NSArray.class]) for (id x in (NSArray *)m) if ([x isKindOfClass:NSError.class]) { kids++; gpu_err_bg_walk(x, depth + 1, hit, other); }
+    if (!kids) { if (gpu_err_bg_leaf(e)) ++*hit; else ++*other; }
+}
+static int gpu_err_background(NSError *err) { unsigned hit = 0, other = 0; gpu_err_bg_walk(err, 0, &hit, &other); return hit && !other; }
 static void res_drop_all(void);
 // 安全停：唯一置位处。why = 第一条错误原文
 void mtl_gpu_halt(const char *why) {
@@ -9024,7 +9040,9 @@ static NSString *quar_path(void) { NSString *u = pso_user_path(); return u ? [u.
 //   a pair that really faults is pinned again the first time it does
 // v3（11-23，D-9R4S #2077）：GPU 挂死 / 超时前约 10 秒本进程在大量写盘或缺页读入（客体内存文件后备写回、分页）时也不怪程序对——
 //   v2 把这种挂死时那次提交新建的程序对记进文件，一局 3 GB / 10 s 写回下挂死 5 次、5 对无辜绘制以后每局开局就跳过。v2 文件分不清哪些是这样记进去的，同样整份作废重学
-#define QUAR_HEAD "# gpu_quarantine v3: program pairs whose first commit faulted (not GPU memory exhaustion, not a hang under heavy write-back / paging)"
+// v4（12-01，D-B2XY）：App 在后台时系统拒绝的提交也不怪程序对——v3 把那次提交新建的程序对记进文件（D-B2XY 一局 15 对），
+//   以后每局开局就跳过。v3 文件分不清哪些是这样记进去的，同样整份作废重学
+#define QUAR_HEAD "# gpu_quarantine v4: program pairs whose first commit faulted (not GPU memory exhaustion, not a hang under heavy write-back / paging, not refused in the background)"
 static void quar_load(void) {   // caller holds g_quar_mu
     if (g_quar) return;
     g_quar = [NSMutableSet set]; g_quar_new = [NSMutableArray array];
@@ -9059,6 +9077,7 @@ static NSArray<NSString *> *quar_take(void) {   // submit thread, at commit: thi
 //   Metal 3 MTLCommandBufferErrorOutOfMemory; Metal 4 nests the reason in its underlying errors, which the description carries)
 static int quar_blameless(NSError *err) {
     if (!err) return 0;
+    if (gpu_err_background(err)) return 1;
     if ([err.domain isEqualToString:MTLCommandBufferErrorDomain] && err.code == MTLCommandBufferErrorOutOfMemory) return 1;
     return [err.description containsString:@"OutOfMemory"] || [err.description containsString:@"Insufficient Memory"];
 }
@@ -9094,7 +9113,7 @@ static int quar_io_heavy(uint64_t now, uint64_t w, uint64_t p, uint64_t *dw, uin
 }
 static void quar_fault(NSArray<NSString *> *sus, NSError *err) {   // completion: a commit faulted
     if (!quar_on()) return;
-    if (quar_blameless(err)) { static int n; if (n++ < 4) MLOG("GPU error quarantine: the commit ran out of GPU memory, no program pair blamed (%lu new in it)", (unsigned long)sus.count); return; }
+    if (quar_blameless(err)) { static int n; if (n++ < 4) MLOG("GPU error quarantine: %s, no program pair blamed (%lu new in it)", gpu_err_background(err) ? "the system refused the commit in the background" : "the commit ran out of GPU memory", (unsigned long)sus.count); return; }
     { uint64_t r, w, p, dw = 0, dp = 0; double secs = 0; int heavy = 0;
       if (quar_hang(err) && !quar_disk_io(&r, &w, &p)) { pthread_mutex_lock(&g_quar_mu); heavy = quar_io_heavy(now_ns(), w, p, &dw, &dp, &secs); pthread_mutex_unlock(&g_quar_mu); }
       if (heavy) { static int n; if (n++ < 8) MLOG("GPU error quarantine: GPU hang while this process wrote %llu MB and paged in %llu times in the last %.1f s (memory write-back / paging): no program pair blamed (%lu new in it)",

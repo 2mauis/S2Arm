@@ -356,7 +356,7 @@ static int fi_commit(NvPresentFI *f, int s, id<CAMetalDrawable> dr, int (^enc)(i
     dispatch_semaphore_t fr = f->slot_free[s];
     id o = fb_new(); fb_add(o, ^(id fbk) { NSError *fe = [fbk error]; int good = !fe;
                                 // 切后台那一刻已交出、还没跑的补帧命令，系统一律拒跑（诊断 D-NDSB：每次切后台两对）：这一帧本来就看不见，回前台照常补，不算错
-                                int bg = fe && [fe.description containsString:@"BackgroundExecutionNotPermitted"];
+                                int bg = gpu_err_background(fe);
                                 if (bg) MLOG("frame interpolation command buffer not run (slot %d): the system refuses GPU work in the background; that frame is not displayed", s);
                                 else if (!good) MLOG("【红】 frame interpolation command buffer error (slot %d): %s", s, fe.description.UTF8String);
                                 double gs = [fbk GPUStartTime], ge = [fbk GPUEndTime];
