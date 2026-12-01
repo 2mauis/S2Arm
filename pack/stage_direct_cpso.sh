@@ -37,7 +37,7 @@ ARCHS=$(awk -F'\t' -v v="$OSV" '$2 == v { print $1 }' <<< "$PAIRS" | sort -u | t
 OTHER=$(cut -f2 <<< "$PAIRS" | sort -nu | grep -vx "$OSV" | tr '\n' ' '); OTHER=${OTHER% }
 [ -n "$OSV" ] && [ -n "$ARCHS" ] || soft "目标对是空的"
 KT=$(stage_files_key direct_cpso "$R") || exit 1
-K=$(printf '%s\n%s\n%s\n%s\n%s\n' "$(cat "$CUR/.stage_direct" 2> /dev/null)" "$PLAT $OSV $ARCHS" "$TTV" "$KT" "$(cat "$D/pso_manifest.tsv" "$D/shader_pairs.tsv" 2> /dev/null | shasum -a 256 | cut -c1-16)" | shasum -a 256 | cut -c1-16)   # 种子表与配对表进键：基础管线的对取自两者之并（base_pipelines.py read_pairs），换了这一段要重出；原件大小进键：预算随它变
+K=$(printf '%s\n%s\n%s\n%s\n%s\n' "$(cat "$CUR/.stage_direct" 2> /dev/null)" "$PLAT $OSV $ARCHS" "$TTV" "$KT" "$( { LC_ALL=C grep $'^R\t' "$D/pso_manifest.tsv"; cat "$D/shader_pairs.tsv"; } 2> /dev/null | shasum -a 256 | cut -c1-16)" | shasum -a 256 | cut -c1-16)   # 种子表的 R 行与配对表进键：基础管线的对取自两者之并（base_pipelines.py read_pairs），换了这一段要重出；种子表别的行（S / C / 网格 M、注释）这一段不读，不进键（只多网格行就整段重跑是白跑）；原件大小进键：预算随它变
 KB=$K; K=$(stage_deps_key "$CUR" direct_cpso "$KB" "$SELF") || exit 1
 root_stage_done "$CUR" direct_cpso "$K" && { echo "🟢 $G 现行已是计算管线归档 ${K}，跳过"; exit 0; }
 TID=$(prog_id "$CUR")

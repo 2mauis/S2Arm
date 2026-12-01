@@ -18,6 +18,7 @@
 #   ⑤ metal-tt 失败（S2A_METAL_TT 换成退 1 的假工具、空缓存）：退出 3、0 个文件、读数「失败 4 对」「首查预热对 没编成」
 #   ⑥ 阶段 pack/stage_direct_cpso.sh（假产物根、S2A_PACK_PLAT=macos、S2A_PSO_ARCHS=本机架构）：现行根 pipelines/ 里恰是这 4 个 .mtl4archive + 预热对两份（夹具没有计算键）、记键，
 #      出的 A×P 按设备描述命中；缓存 5 条（4 对 + 预热对）落在直连缓存 store/cpso/
+#   ⑥b 种子表只多网格行 / S / C 行 / 注释：阶段跳过、键不变；多一条 R 行：重做、键变
 #   ⑦ --plat ios 26、架构 applegpu_g16p（出包目标表 pack/pso_targets.tsv 里的 iPhone 行；iOS 的 metal-tt 不收本机 Mac 架构）（metal-tt 换成转调真 metal-tt、把它写出的原样另存一份的包装）：出 4 个对文件 + 预热对，全是 .mtl4archive.lzfse、没有原样 .mtl4archive；
 #      每份 compression_tool -decode 解开后与 metal-tt 写出的原样逐字节相同，且比原样小；读数「逐对 lzfse 压缩」；再跑缓存命中 4、文件逐字节相同。
 #      iPhone 归档在本机打不开（11-19 实测：newArchiveWithURL 报「deployment target … is not compatible with current OS」），设备上解压后命中由 t_nvn_hybrid ⑦ 在本机用 Mac 归档的 .lzfse 测
@@ -136,6 +137,11 @@ ck "⑥ 阶段：退出 ${r}、现行根 pipelines/ 恰是这 4 个 + 预热对�
    '[ $r = 0 ] && [ "$(ls "$(cur)/shaders/direct/pipelines" 2> /dev/null | sort)" = "$(want)" ] && [ -s "$(cur)/.stage_direct_cpso" ]'
 ck "⑥ 阶段出的 A×P 按设备描述命中（$(probe "$(cur)/shaders/direct/pipelines/$FAP" A main0 $P)）、缓存 5 条（4 对 + 预热对）落在直连缓存 store/cpso/" \
    '[ "$(probe "$(cur)/shaders/direct/pipelines/$FAP" A main0 $P)" = "hit=1 spec=1" ] && [ "$(find "$T/run/s2arm/cache/direct/0100AAAA00000000/store/cpso" -name "*.e" | wc -l | tr -d " ")" = 5 ]'
+# ⑥b 键只认种子表的 R 行与配对表：种子表多出网格行 / S / C 行与注释 → 这一段跳过、键不变；多出一条 R 行 → 重做、键变（期望按规则：产物只取自 R 行与配对表的着色器对）
+k1=$(cat "$(cur)/.stage_direct_cpso"); printf 'M\t00\nS\t%s_b\t1\nC\t%s_b\n# 又一行注释\n' "$A" "$A" >> "$(cur)/shaders/direct/pso_manifest.tsv"; o=$(stage); r=$?
+ck "⑥b 种子表只多网格 / 库 / 计算行与注释：跳过、键不变（$(tail -1 <<< "$o" | cut -c1-80)）" '[ $r = 0 ] && [[ "$(tail -1 <<< "$o")" == *跳过* ]] && [ "$(cat "$(cur)/.stage_direct_cpso")" = "$k1" ]'
+rrow $N $Q >> "$(cur)/shaders/direct/pso_manifest.tsv"; o=$(stage); r=$?
+ck "⑥b 种子表多一条 R 行：重做、键变（$(tail -1 <<< "$o" | cut -c1-80)）" '[ $r = 0 ] && [[ "$(tail -1 <<< "$o")" != *跳过* ]] && [ "$(cat "$(cur)/.stage_direct_cpso")" != "$k1" ]'
 # ⑦ iPhone 包：逐对 lzfse。metal-tt 换成包装：转调真 metal-tt，把它写出的原样（-o 那份）另存到 $T/raw/ 作对照
 mkdir -p "$T/raw"
 printf '#!/bin/bash\nxcrun -sdk iphoneos metal-tt "$@"; rc=$?\nwhile [ $# -gt 1 ]; do [ "$1" = -o ] && { [ -f "$2" ] && cp "$2" "%s/raw/$(basename "$2")"; break; }; shift; done\nexit $rc\n' "$T" > "$T/teett"; chmod +x "$T/teett"
