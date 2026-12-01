@@ -110,6 +110,45 @@ namespace S2A.Services.Tests
                 }
                 finally { Ryujinx.HLE.S2AHooks.SnapForceDomainIds = null; }
             }
+            // ⑪ 会话号关了会分给别的会话：克隆 8 先关、号 8 给了无关会话 → 它的域对象 3 与会话 7 的域对象 3 是两个，7 的建立（3）和 8 的建立（6）都留着；
+            //   会话 7（域的最早会话）先关、克隆 8 还在、号 7 给了无关会话 → 8 的域对象 3 的建立（3）与 7 的（6）都留着，从 8 关掉只收它自己
+            foreach (bool rootFirst in new[] { false, true })
+            {
+                var t = new ReqTable(); var root = new ReqTable.Key(1, 0); t.Add(0, new byte[Bytes], root);
+                t.Add(1, new byte[Bytes], root); t.Created(1, new ReqTable.Key(7, 0));
+                t.Add(2, new byte[Bytes], new ReqTable.Key(7, 0)); t.Created(2, new ReqTable.Key(8, 0)); t.Cloned(8, 7);
+                t.Add(3, new byte[Bytes], new ReqTable.Key(7, 1)); t.Created(3, new ReqTable.Key(7, 3));
+                ulong gone = rootFirst ? 7ul : 8ul, left = rootFirst ? 8ul : 7ul;
+                t.CloseSession(gone);
+                t.Add(5, new byte[Bytes], root); t.Created(5, new ReqTable.Key(gone, 0));
+                t.Add(6, new byte[Bytes], new ReqTable.Key(gone, 1)); t.Created(6, new ReqTable.Key(gone, 3));
+                string w = rootFirst ? "最早会话" : "克隆会话";
+                rows.Add(($"⑪ {w}先关、号给了无关会话：两个域的对象 3 都在", "是 / 是", $"{(t.Has(3) ? "是" : "否")} / {(t.Has(6) ? "是" : "否")}"));
+                t.Add(7, new byte[Bytes], new ReqTable.Key(left, 3)); t.Close(new ReqTable.Key(left, 3), 7);
+                rows.Add(($"⑪ {w}先关：从剩下的会话关对象 3，只收它自己的", "否 / 是", $"{(t.Has(3) ? "是" : "否")} / {(t.Has(6) ? "是" : "否")}"));
+            }
+            // ⑫ 恢复自旧快照（元数据没有克隆关系）：日志里会话 7 的克隆请求（序号 2，CMIF 控制命令 2）建出会话 8 → 恢复后会话 7 上建的域对象 3 从 8 关掉，建它的那条收掉。
+            //   期望 收掉；负对照（不推克隆关系）留着
+            foreach (bool infer in new[] { true, false })
+            {
+                byte[] Req(int seq, ulong cookie, ushort type, uint cmd)
+                {
+                    var m = new System.IO.MemoryStream(); var w = new System.IO.BinaryWriter(m);
+                    w.Write(1u); w.Write(seq); w.Write(0u); w.Write(cookie); w.Write((long)cmd); w.Write("svc"); w.Write(0x20);
+                    var msg = new byte[0x20]; BitConverter.TryWriteBytes(msg, (uint)type); w.Write(msg); w.Write(0); w.Flush(); return m.ToArray();
+                }
+                var log = new System.IO.MemoryStream(); var lw = new System.IO.BinaryWriter(log);
+                lw.Write(Req(1, 1, 4, 0)); lw.Write(Req(2, 7, 5, 2)); lw.Write(Req(3, 7, 4, 8));
+                lw.Write(7u); lw.Write(0); lw.Write(3);   // EntMeta 与条数；每条：序号、目标（会话、对象）、建出的、句柄依赖 0 / 0
+                void M(int seq, ulong tc, int to, ulong cc, int co) { lw.Write(seq); lw.Write(tc); lw.Write(to); lw.Write(1); lw.Write(cc); lw.Write(co); lw.Write(0); lw.Write(0); }
+                M(1, 1, 0, 7, 0); M(2, 7, 0, 8, 0); M(3, 7, 1, 7, 3);
+                lw.Write(0); lw.Flush();   // 已关的 0 个；旧快照到此为止
+                SnapLog.CloneInfer = infer; var t = SnapLog.Table; t.HasLiveHandles = _ => false; t.Unuse = _ => { }; t.Forget = _ => { };
+                SnapLog.RebuildTable(log.ToArray());
+                bool had = t.Has(3); t.Add(9, new byte[Bytes], new ReqTable.Key(8, 3)); t.Close(new ReqTable.Key(8, 3), 9);
+                rows.Add(($"⑫ 旧快照恢复后从克隆会话关域对象（{(infer ? "推克隆关系" : "负对照：不推")}）：恢复时在 / 关后还在", infer ? "是 / 否" : "是 / 是", $"{(had ? "是" : "否")} / {(t.Has(3) ? "是" : "否")}"));
+            }
+            SnapLog.CloneInfer = true;
             int failures = 0;
             foreach ((string n, string e, string ac) in rows) { bool ok = e == ac; if (!ok) failures++; Console.WriteLine($"{(ok ? "✓" : "✗")} {n}：{e} → {ac}"); }
             return failures == 0 ? 0 : 1;
