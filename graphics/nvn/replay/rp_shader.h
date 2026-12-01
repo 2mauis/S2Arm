@@ -56,6 +56,9 @@ struct rp_prog {
     // 内容身份：S2AI1 v3 规范输入的 SHA-256，也就是来源缓存（g_progs）的键。管线配方与跨会话预热清单
     // 用它跨会话定位「同一份程序」；全 0 = 没有身份（失败项 / 还没算出来），这种程序不进任何清单。
     uint8_t identity[32];
+    // 预热清单里代表这组着色器句柄的身份：后端按内容共用句柄，许多身份（只差绑定事实）共用同一组句柄、建出来是同一条管线，
+    // 清单只记第一个发布的那个；全 0 = 就用 identity（没有可代表的：还没发布 / 失败项 / 单测替身）。
+    uint8_t warm_identity[32];
     const struct rp_cold_proof *cold;
 };
 static inline const nvn_gpu_layout_ent *rp_prog_ent(const struct rp_prog *p, unsigned st) {
