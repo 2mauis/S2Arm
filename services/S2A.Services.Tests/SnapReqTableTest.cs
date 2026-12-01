@@ -5,6 +5,7 @@ namespace S2A.Services.Tests
 {
     public static partial class Program
     {
+        private sealed class DomainProbe : Ryujinx.HLE.HOS.Services.IpcService, IDisposable { internal bool Closed; public void Dispose() => Closed = true; }
         // 即时存档请求日志按活对象有界（ReqTable，维护者 11-19 判据）：固定一批活对象 + 大量「开对象 → 发几条请求 → 关对象」，
         //   条目数 / 字节只随活对象数变，不随循环次数变。期望值按活对象数手算（每个活对象：建它 1 条 + 发给它 R 条），不跑被测实现推。
         //   负对照：关掉收集（Collecting = false），同样的序列条目数随循环次数涨 → 判据确实分得开
@@ -94,6 +95,20 @@ namespace S2A.Services.Tests
                 t.Add(2, new byte[Bytes], r); t.Add(4, new byte[Bytes], r); t.Created(2, dom, true); t.Created(4, dom, true);
                 rows.Add(("⑨ 旧快照同号两条建立：先建 / 后建 还在不在", "否 / 是", $"{(t.Has(2) ? "是" : "否")} / {(t.Has(4) ? "是" : "否")}"));
                 t.Add(5, new byte[Bytes], dom); t.Close(dom, 5); rows.Add(("⑨ 关掉后全收", "0", $"{t.Count}"));
+            }
+            // ⑩ 恢复重放时域里原号被占（IpcService.Add）：关掉占着的、号给该得的；占着的是会话根就不动，改分别的号
+            {
+                var add = typeof(Ryujinx.HLE.HOS.Services.IpcService).GetMethod("Add", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                var root = new DomainProbe(); int rootId = root.ConvertToDomain(); var old = new DomainProbe(); var next = new DomainProbe(); var last = new DomainProbe();
+                int id = (int)add.Invoke(root, new object[] { old });
+                try
+                {
+                    Ryujinx.HLE.S2AHooks.SnapForceDomainIds = new Queue<int>(new[] { id, rootId });
+                    int got = (int)add.Invoke(root, new object[] { next }), got2 = (int)add.Invoke(root, new object[] { last });
+                    rows.Add(("⑩ 原号被占：后一个用回原号 / 占着的关了 / 后一个没关", "是 / 是 / 否", $"{(got == id ? "是" : "否")} / {(old.Closed ? "是" : "否")} / {(next.Closed ? "是" : "否")}"));
+                    rows.Add(("⑩ 占着的是会话根：根没关 / 没抢到根的号", "是 / 是", $"{(root.Closed ? "否" : "是")} / {(got2 != rootId ? "是" : "否")}"));
+                }
+                finally { Ryujinx.HLE.S2AHooks.SnapForceDomainIds = null; }
             }
             int failures = 0;
             foreach ((string n, string e, string ac) in rows) { bool ok = e == ac; if (!ok) failures++; Console.WriteLine($"{(ok ? "✓" : "✗")} {n}：{e} → {ac}"); }
