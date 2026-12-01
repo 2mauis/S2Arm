@@ -2805,10 +2805,16 @@ int s2a_snap_shared_ranges(uint64_t *b, uint64_t *n, int max) {
 //   做法：整表换成 A 的账，再把宿主侧的保护 / 别名按账做出来；页内容由 snapshot.c 随后写回。共享内存（服务层的 buffer）在服务重放后另调 s2a_snap_svcmem_shared。
 //   失败回 -1（调用方当场退出，不起游戏线程）
 static int snap_r(FILE *f, void *p, size_t n) { return fread(p, 1, n, f) == n ? 0 : -1; }
-static int snap_rw(uint64_t lo, uint64_t hi) {   // [lo, hi) 按宿主页外扩成读写
+// [lo, hi) 按宿主页外扩成读写。放开前先定后备（GUEST_COMMIT，同游戏自己放开的各处）：溢出模式下超出匿名预算的块换成文件，
+//   后面的页内容写回（snapshot.c load_mem 的 viaf）才走得到后备文件；不调的话恢复写回整片都是匿名，实占多出快照超预算的那一大截
+static int snap_rw(uint64_t lo, uint64_t hi) {
     lo &= ~(HPG - 1); hi = (hi + HPG - 1) & ~(HPG - 1);
+    if (hi > lo) GUEST_COMMIT(lo, hi - lo);
     return hi > lo && mprotect((void *)(uintptr_t)lo, (size_t)(hi - lo), PROT_READ | PROT_WRITE) ? -1 : 0;
 }
+#ifdef S2A_UNIT_TEST
+int s2a_test_snap_rw(uint64_t lo, uint64_t hi) { return snap_rw(lo, hi); }
+#endif
 int s2a_snap_svcmem_load(FILE *f) {
     uint32_t mg = 0; uint64_t heap, hc, phys, mstack, nz = 0, tf, tn, uec, dat;
     if (snap_r(f, &mg, 4) || mg != SNAP_SVCMEM_MAGIC) { LOG("【红】即时存档恢复：内存账文件头不对（旧的整块格式本版不读）"); return -1; }
