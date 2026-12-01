@@ -754,6 +754,16 @@ int main(void) {
         snprintf(c, sizeof c, "cp '%s/full.img' '%s/放这里导入/半截.img'", D9, D9); sh(c);
         CHECK(s2a_img_scan(D9) == 1, "⑭h 补写完：认领 1 个"); }
 
+      { // ⑭i 换资源包会丢的追加内容只记日志（D-V5BM）：旧资源包有 aoc/2/、aoc/3.std、aoc/4/，新 IMG 带 aoc/4/ → 丢 2 个；新 IMG 三个都带 → 0 个；没有旧资源包 → 0 个。期望手写
+        extern int s2a_img_aoc_lost; char Di[1300], g4[1500];
+        for (int v = 0; v < 3; v++) {
+            snprintf(Di, sizeof Di, "%s/scan_docs_aoc%d", T, v); snprintf(g4, sizeof g4, "%s/games/0100ABCD00000004/资源包", Di);
+            snprintf(c, sizeof c, "mkdir -p '%s/放这里导入' '%s' && printf 'x' > '%s/src/dlc.bin' && cp '%s/src/others.tsv' '%s/src/others_aoc.tsv' && printf 'aoc/4/a\t%s/src/dlc.bin\n' >> '%s/src/others_aoc.tsv'", Di, g4, D, D, D, D, D); CHECK(sh(c) == 0, "⑭i 造夹具 %d", v);
+            if (v == 1) { snprintf(c, sizeof c, "printf 'aoc/2/a\t%s/src/dlc.bin\naoc/3.std\t%s/src/dlc.bin\n' >> '%s/src/others_aoc.tsv'", D, D, D); sh(c); }
+            if (v < 2) { snprintf(c, sizeof c, "mkdir -p '%s/aoc/2' '%s/aoc/4' && printf d > '%s/aoc/2/f' && printf d > '%s/aoc/4/f' && printf s > '%s/aoc/3.std'", g4, g4, g4, g4, g4); CHECK(sh(c) == 0, "⑭i 造旧资源包 %d", v); }
+            snprintf(c, sizeof c, "python3 '%s/pack/img.py' build - '%s/src/others_aoc.tsv' '%s/放这里导入/新.img' --gid 0100abcd00000004 --pack-id img%d > /dev/null", R, D, Di, 810 + v); CHECK(sh(c) == 0, "⑭i 造新 IMG %d", v);
+            s2a_img_aoc_lost = -1; int k = s2a_img_scan(Di);
+            CHECK(k == 1 && s2a_img_aoc_lost == (v == 0 ? 2 : 0), "⑭i 第 %d 例：认领 1 个、丢 %d 个（实际 %d 个、%d）", v, v == 0 ? 2 : 0, k, s2a_img_aoc_lost); } }
       CHECK(!*s2a_img_scan_code(), "⑭ 认领没失败：码为空（实际 %s）", s2a_img_scan_code());
       // ⑭b 认领时有没有着色器库（诊断 D-9864 / D-F6W7 / D-9ZF9：自签玩家把电脑资源包文件夹里的 game.img 直接放进来）。物理上做得下去（现编），
       //   一律认领、不拦（不许堵门）；不带着色器库的只记一行【黄】（换完整包的提示由游戏库那边弹）。期望手写：三个都认领；
