@@ -1057,6 +1057,23 @@ static int romfs_claim(const char *proc_docs, const char *path, const struct sta
 }
 // pass 0 只认完整包、pass 1 只认着色器更新包（诊断#0787f1 D-YY32：完整 .img 与更新包一起放，同一次扫描里更新包排在前面，
 //   先报「手机上还没有本体」，紧接着本体才挪好——玩家看到假红；本体都先挪好再看更新包，与文件名 / 目录顺序无关）
+// 换资源包会丢的追加内容（只记日志）：旧资源包 aoc/ 下有、新 IMG 目录表没带的序号。换上后解包的「清掉不在 index.tsv / IMG 目录表里的旧文件」会把它们删掉，
+//   游戏再挂载就 2002-1002（D-V5BM：换包前有数据、换包后变仅授权）。→ 个数，ex 列序号（aoc/<序号>/ 目录和 aoc/<序号>.std 镜像算同一个）
+int s2a_img_aoc_lost;   // 最近一次换包数出来的个数（单测读）
+static int aoc_lost(const char *root, const char *img, char *ex, size_t exn) {
+    img_ent *te; size_t tn; int n = 0; char d[1500]; snprintf(d, sizeof d, "%s/aoc", root); ex[0] = 0;
+    DIR *dp = opendir(d); if (!dp) return 0;
+    if (img_toc_file(img, &te, &tn)) { closedir(dp); return 0; }
+    struct dirent *e; while ((e = readdir(dp))) {
+        if (e->d_name[0] == '.') continue;
+        char id[64]; snprintf(id, sizeof id, "%s", e->d_name); char *dot = strstr(id, ".std"); if (dot && !dot[4]) *dot = 0;
+        char pre[80], std[80]; snprintf(pre, sizeof pre, "aoc/%s/", id); snprintf(std, sizeof std, "aoc/%s.std", id);
+        int in = 0; for (size_t i = 0; i < tn && !in; i++) in = !strncmp(te[i].rel, pre, strlen(pre)) || !strcmp(te[i].rel, std);
+        if (in) continue;
+        size_t l = strlen(ex); if (l + strlen(id) + 2 < exn) snprintf(ex + l, exn - l, "%s%s", l ? "、" : "", id);
+        n++; }
+    closedir(dp); img_free(te, tn); return n;
+}
 static int img_place(const char *proc_docs, const char *path, int pass) {   // 0 = 挪好了；1 = 不是 IMG / 还在拷 / 不归这一遍（不动）；负数 = 失败（原样留着）
     int fd = open(path, O_RDONLY); if (fd < 0) return 1;
     uint8_t h[136]; struct stat st; int hd = pread(fd, h, sizeof h, 0) == (ssize_t)sizeof h && !fstat(fd, &st), ok = hd && !memcmp(h, "S2AIMG01", 8); close(fd);
@@ -1081,6 +1098,8 @@ static int img_place(const char *proc_docs, const char *path, int pass) {   // 0
     char root[1400], p[2400], old[2400], gdocs[1200]; snprintf(gdocs, sizeof gdocs, "%s/games/%s", proc_docs, gid); s2a_pack_root(root, sizeof root, gdocs);
     if (pack_in_bundle(root, "认领 IMG")) { snprintf(g_img_err, sizeof g_img_err, "%s：这款的资源包在 App 包内，不能换", path); return -4; }
     snprintf(p, sizeof p, "%s/game.img", root); if (mkdirs(p)) { snprintf(g_img_err, sizeof g_img_err, "建 %s 失败：%s", root, g_untar_err); return -4; }
+    { char ex[256]; s2a_img_aoc_lost = aoc_lost(root, path, ex, sizeof ex);
+      if (s2a_img_aoc_lost) LOG("【黄】资源导入：这款原先装的资源包带着 %d 份追加内容的数据（序号 %s），新资源包没带，解开时会删掉；游戏要用这些追加内容就得在电脑上连同追加内容一起重新出包", s2a_img_aoc_lost, ex); }
     (void)old; tx_t *tx = calloc(1, sizeof *tx); if (!tx) { snprintf(g_img_err, sizeof g_img_err, "内存不够"); return -4; }
     mf_aside(root, 0);   // 先作废（留退路）：挪到一半断了不会判成就绪
     // 旧 game.img 改名留作退路（审计 P1-169 兄弟站点）：后面 index.tsv / 清单写失败时新包挪回导入处、旧包与旧目录表换回，这款照旧能玩
