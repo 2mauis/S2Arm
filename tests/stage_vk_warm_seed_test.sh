@@ -7,6 +7,7 @@
 #   ③ 不变再跑 → 跳过、键不变；同内容换个来源子目录名 → 仍跳过（产出只由内容定）
 #   ④ 来源只剩一份坏文件（校验和坏）→ 键变、现行 warm-vk 删掉（包里不带种子）
 #   ⑤ 工具失败 → 退 0、打【黄】、现行不动、键不变
+#   ⑥ 直连库阶段重出（shaders/direct 整个重建、.stage_direct 变）→ 键变、种子放回
 set -u; H=$(cd "$(dirname "$0")/.." && pwd); T=$(mktemp -d); bad=0; trap 'rm -rf "$T"' EXIT
 ck() { if eval "$2"; then echo "通 $1"; else echo "不通 $1"; bad=1; fi; }
 mkdir -p $T/repo/pack/orch $T/repo/tools $T/repo/android/tools $T/repo/graphics/tools/direct $T/roots $T/home
@@ -40,6 +41,9 @@ prog $SD/dev1; S; K2=$K
 ck "② 放一份真机清单：键变（${K1} → ${K2}）、现行 warm-vk/${DN}/programs-v1-${C16}.bin 与来源逐字节相同" '[ $RC = 0 ] && [ "$K2" != "$K1" ] && cmp -s "$(cur)/shaders/direct/warm-vk/$DN/programs-v1-$C16.bin" $SD/dev1/programs-v1-$C16.bin'
 S; ck "③ 不变再跑：跳过、键不变" '[ $RC = 0 ] && [ "$K" = "$K2" ] && [[ "$O" == *跳过* ]]'
 mv $SD/dev1 $SD/phone-b; S; ck "③ 同内容换子目录名：仍跳过" '[ $RC = 0 ] && [ "$K" = "$K2" ] && [[ "$O" == *跳过* ]]'
+rm -rf "$(cur)/shaders/direct"; mkdir -p "$(cur)/shaders/direct"; echo dl-new > "$(cur)/.stage_direct"; S; K6=$K   # 直连库阶段重出：整个重建 shaders/direct、写新阶段键
+ck "⑥ 直连库重出后（warm-vk 被一起删掉）：键变（${K2} → ${K6}）、种子放回且与来源逐字节相同" '[ $RC = 0 ] && [ "$K6" != "$K2" ] && cmp -s "$(cur)/shaders/direct/warm-vk/${DN}/programs-v1-${C16}.bin" $SD/phone-b/programs-v1-${C16}.bin'
+K2=$K6
 rm -rf $SD/phone-b; prog $SD/dev2 1; S
 ck "④ 只剩一份坏文件：键变（${K2} → ${K}）、现行 warm-vk 删掉" '[ $RC = 0 ] && [ "$K" != "$K2" ] && [ ! -e "$(cur)/shaders/direct/warm-vk" ]'
 K4=$K; prog $SD/dev3; printf 'import sys\nsys.exit("模拟工具坏了")\n' > $T/repo/android/tools/vk_warm_seed.py; S
