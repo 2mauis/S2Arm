@@ -18,6 +18,8 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
 SOURCE = ROOT / "pack/jobs/winenv.py"
+# 起真 CLI 的用例只证退出码和报告内容；这个时限只防卡死，不是性能判据（Windows 上成批起子进程时一条 CLI 要 20–36 秒，平时 6 秒）
+CLI_HANG_S = 600
 sys.path.insert(0, str(ROOT / "pack/jobs"))   # 用到真 library / toolchain 的几条（Mac 预检同一份规则）：从仓库根跑时也找得到
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # tests/winenv_test.sh 用 python3 -I 跑，-I 不把脚本目录放进 sys.path：jobcase 要显式找
 import jobcase  # noqa: E402（作业上下文替身统一工厂 jobcase.fake_context）
@@ -437,7 +439,7 @@ class EnvironmentTests(unittest.TestCase):
             before = path.read_bytes()
             env = dict(__import__("os").environ, PYTHONUTF8="0", PYTHONDONTWRITEBYTECODE="1")
             p = subprocess.run([sys.executable, "-B", str(SOURCE), "--request", str(path), "--json"],
-                               capture_output=True, env=env, timeout=30)
+                               capture_output=True, env=env, timeout=CLI_HANG_S)
             self.assertEqual(p.returncode, 1, p.stderr)
             data = json.loads(p.stdout.decode("utf-8"))
             self.assertFalse(data["ready"])
@@ -449,7 +451,7 @@ class EnvironmentTests(unittest.TestCase):
             path = Path(tmp) / "bad.json"
             path.write_text('{"password":"SECRET"}', encoding="utf-8")
             p = subprocess.run([sys.executable, "-B", str(SOURCE), "--request", str(path), "--json"],
-                               capture_output=True, timeout=10)
+                               capture_output=True, timeout=CLI_HANG_S)
             self.assertEqual(p.returncode, 2)
             self.assertNotIn(b"SECRET", p.stdout + p.stderr)
             self.assertFalse(json.loads(p.stdout)["ready"])
@@ -459,7 +461,7 @@ class EnvironmentTests(unittest.TestCase):
             path = Path(tmp) / "ambiguous.json"
             path.write_text('{"schema":1,"schema":1}', encoding="utf-8")
             p = subprocess.run([sys.executable, "-B", str(SOURCE), "--request", str(path), "--json"],
-                               capture_output=True, timeout=10)
+                               capture_output=True, timeout=CLI_HANG_S)
             self.assertEqual(p.returncode, 2)
 
     def capabilities(self):
@@ -937,7 +939,7 @@ class EnvironmentTests(unittest.TestCase):
         request.write_text(json.dumps(dict(schema=1, **fields)), encoding="utf-8")
         env = dict(os.environ, PYTHONUTF8="0", PYTHONDONTWRITEBYTECODE="1")
         p = subprocess.run([sys.executable, "-B", str(SOURCE), "--request", str(request), "--json"],
-                           capture_output=True, env=env, timeout=30)
+                           capture_output=True, env=env, timeout=CLI_HANG_S)
         self.assertEqual(p.returncode, 1, p.stderr)
         report = json.loads(p.stdout.decode("utf-8"))
         self.assertEqual(self.item(report, "disk")["detected"]["requiredFreeBytes"], 38_540_000_000)
