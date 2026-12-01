@@ -4215,30 +4215,31 @@ static void sh_ht_del_locked(struct nvn_gpu_shader_s *sh) {
     for (struct nvn_gpu_shader_s **pp = &g_sh_ht[sh_ht_at(sh->content)]; *pp; pp = &(*pp)->hnext)
         if (*pp == sh) { *pp = sh->hnext; return; }
 }
-// 决定这份着色器对象的全部输入 = 装载参数结构体整体：指针项换成所指的内容，其余字节原样进摘要。以后给 nvn_gpu_shader_src / nvn_gpu_layout /
-//   nvn_gpu_layout_ent 加字段，不用改这里也会进键：加的是标量就直接在字节里；加的是指针，键里是指针值——各不相同，只会少合并、不会合错
-//   （要合并时把它换成内容）。填充字节若不是 0 同理只会少合并。用例 C209 逐字节翻转核（除下面换成内容的四个指针）。
+// 决定这份着色器对象的全部输入 = 装载参数的每个字段：逐字段取值进摘要（不拿整块字节，结构填充里的残留不会让同内容认不出），指针取所指的内容。
+//   nvn_gpu_shader_src / nvn_gpu_layout / nvn_gpu_layout_ent 加了字段而这里没跟着加，android/tests/shader_key_fields_test.py 会红；
+//   C209b 核「每个字段的每个字节都算数、填充不算数」。
 // 特化常量不在装载参数里，在管线描述 nvn_gpu_stage_desc.spec，管线判等（same_spec）与散列按值比。会话内不变的开关与设备能力不进键（表随会话清）。
+static void key_str(s2a_sha256 *h, const char *t) { s2a_sha256_update(h, t, strlen(t) + 1); }
 static void shader_content_key(const nvn_gpu_shader_src *s, const uint8_t blob_sha[32], uint8_t out[32]) {
     s2a_sha256 h;
     s2a_sha256_init(&h);
-    s2a_sha256_update(&h, blob_sha, 32);   // blob 的内容
-    nvn_gpu_shader_src v;
-    memcpy(&v, s, sizeof v);
-    v.blob = NULL; v.entry = NULL; v.layout = NULL;
-    s2a_sha256_update(&h, &v, sizeof v);
-    const char *entry = s->entry && s->entry[0] ? s->entry : "main";
-    s2a_sha256_update(&h, entry, strlen(entry) + 1);
-    nvn_gpu_layout l;
-    memset(&l, 0, sizeof l);
-    if (s->layout) memcpy(&l, s->layout, sizeof l);
-    const char *id = l.id_src ? l.id_src : "";
-    l.ent = NULL; l.id_src = NULL;
-    const uint8_t have = s->layout != NULL;
-    s2a_sha256_update(&h, &have, 1);
-    s2a_sha256_update(&h, &l, sizeof l);
-    s2a_sha256_update(&h, id, strlen(id) + 1);
-    if (s->layout && s->layout->nent) s2a_sha256_update(&h, s->layout->ent, (size_t)s->layout->nent * sizeof *s->layout->ent);
+    s2a_sha256_update(&h, blob_sha, 32);   // s->blob 的 s->bytes 字节
+    const uint64_t head[5] = {(uint64_t)s->stage, (uint64_t)s->kind, (uint64_t)s->bytes, s->precompiled, s->layout != NULL};
+    s2a_sha256_update(&h, head, sizeof head);
+    s2a_sha256_update(&h, s->key, sizeof s->key);
+    key_str(&h, s->entry && s->entry[0] ? s->entry : "main");
+    const nvn_gpu_layout *l = s->layout;
+    if (l) {
+        const uint32_t v[4] = {l->nent, l->push_off, l->push_bytes, l->support_bytes};
+        s2a_sha256_update(&h, v, sizeof v);
+        s2a_sha256_update(&h, l->id, sizeof l->id);
+        key_str(&h, l->id_src ? l->id_src : "");
+        for (uint32_t i = 0; i < l->nent; i++) {
+            const nvn_gpu_layout_ent *e = &l->ent[i];
+            const uint32_t w[11] = {e->set, e->cls, e->access, e->src_kind, e->binding, e->src_reg, e->src_off, e->count, e->aid, e->stages, e->src_reg2};
+            s2a_sha256_update(&h, w, sizeof w);
+        }
+    }
     s2a_sha256_final(&h, out);
 }
 void nvn_vk_dbg_shader_content_key(const nvn_gpu_shader_src *s, uint8_t out[32]) {
