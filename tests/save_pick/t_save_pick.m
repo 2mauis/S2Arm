@@ -37,6 +37,14 @@ int main(void) { @autoreleasepool {
     CHECK("选到文档目录的上级：不拷（上级里有别处的备份就列备份）", @"几份[a.s2asave,old.s2asave]", ({ put(@"f/a.s2asave", 50); plan(@"", own); }));
     CHECK("选到文档目录里的 SaveData（不包住自己的目录）：照旧整夹", @"整夹[]", plan(@"Documents/SaveData", own));
     put(@"Documents/SaveData/d.s2asave", 0); CHECK("选到文档目录、SaveData 里有一份：直接检查它", @"一份[d.s2asave]", plan(@"Documents", own));
+    // 多款容器：各款存档位置在 games/<游戏号>/SaveData（第三层），按已知结构找，不靠层数
+    [fm removeItemAtPath:P(@"Documents/SaveData/d.s2asave") error:nil];
+    put(@"Documents/games/G/SaveData/save/in.s2asave", 30); CHECK("多款容器总文档目录：一款的存档位置里有一份", @"一份[in.s2asave]", plan(@"Documents", own));
+    put(@"Documents/games/H/SaveData/h.s2asave", 5); CHECK("多款容器总文档目录：两款各一份，新的在前", @"几份[h.s2asave,in.s2asave]", plan(@"Documents", own));
+    CHECK("选到 games 那层（包住事务目录）：同样找得到", @"几份[h.s2asave,in.s2asave]", plan(@"Documents/games", own));
+    put(@"Documents/games/G/SaveData/top.s2asave", 1); CHECK("选到一款的目录：只有这一款的，不重复列", @"几份[top.s2asave,in.s2asave]", plan(@"Documents/games/G", own));
+    put(@"Documents/games/G/image/res/x.s2asave", 0); CHECK("存档位置以外的深层不找", @"几份[top.s2asave,h.s2asave,in.s2asave]", plan(@"Documents", own));
+    put(@"third/games/G/SaveData/z.s2asave", 0); CHECK("普通第三方文件夹仍两层", @"整夹[]", plan(@"third", own));
     CHECK("名字像前缀不算包住", @"整夹[]", ({ put(@"Doc/x", 0); plan(@"Doc", own); }));
     // 负对照：临时副本目标在选中的目录里（改前的写法）拷不成；改后的目标在外面拷得成。在真文件系统上拷
     [fm createDirectoryAtPath:P(@"Documents/games/G/S2A/save-transfer/imports") withIntermediateDirectories:YES attributes:nil error:nil];
