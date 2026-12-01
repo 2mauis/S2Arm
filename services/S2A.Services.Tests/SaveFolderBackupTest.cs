@@ -78,7 +78,7 @@ namespace S2A.Services.Tests
             Dir("SaveData", ("save/game.sav", [5]), ("备份.s2asave", bak));
             File.WriteAllText(state, OldDigest(folder));
             Launch();
-            Check("旧记录算了备份包：沿用当前存档、记录改成新格式", "9、新格式", $"{Read("game.sav")}、{(File.ReadAllText(state).Trim() == SaveFolder.Digest(folder) ? "新格式" : "旧格式")}");
+            Check("旧记录算了备份包：沿用当前存档、记录改成新格式", "9、新格式", $"{Read("game.sav")}、{(File.ReadAllText(state).Trim() == SaveFolder.Mark(folder) ? "新格式" : "旧格式")}");
 
             // ④ 裸存档旁边放着备份包：存档照常读入，备份包不进游戏存档；⑤ 对照：真放了新存档照常读入
             Dir("SaveData", ("game.sav", [4]), ("备份.s2asave", bak));
@@ -87,6 +87,41 @@ namespace S2A.Services.Tests
             Dir("SaveData", ("save/game.sav", [7]));
             Launch();
             Check("对照：真放了新存档照常读入", "7", Read("game.sav"));
+
+            // ⑥ 崩溃没写回 + 固定结构旁边放了不认识的文件（不是 .s2asave）：不换存档、写回带着它；拿走它也不算放了新存档
+            Dir("SaveData", ("save/game.sav", [5])); File.Delete(state);
+            Launch(); SaveFolder.WriteBack(Host.Device);
+            Launch(); Played(9);
+            File.WriteAllBytes(Path.Combine(folder, "说明.txt"), [1, 2]);
+            Launch(); string r6 = Read("game.sav"); SaveFolder.WriteBack(Host.Device); string t6 = Out("说明.txt");
+            Launch(); Played(8); File.Delete(Path.Combine(folder, "说明.txt"));
+            Launch(); string r6b = Read("game.sav");
+            Check("崩溃没写回 + 旁边放了不认识的文件：不换存档、写回带着；拿走它也不换", "9、文件 1,2、拿走后 8", $"{r6}、文件 {t6}、拿走后 {r6b}");
+
+            // ⑦ 备份包放进 save/ 子目录、原来的存档文件被玩家删了（D-PGH3）：当前存档不动、备份包还在
+            Dir("SaveData", ("save/备份.s2asave", bak)); 
+            Launch(); string r7 = Read("game.sav"); SaveFolder.WriteBack(Host.Device);
+            Check("备份包放进 save/ 顶掉了存档文件：当前存档不动、备份包还在", "8、备份包在", $"{r7}、备份包{(Out("save/备份.s2asave") == string.Join(",", bak) ? "在" : "没了")}");
+
+            // ⑧ 只有一个认不出的文件：不当存档，原样留着
+            Dir("SaveData", ("笔记.txt", [3])); File.Delete(state); long red8 = Red.Total;
+            Launch(); string r8 = Read("game.sav"); SaveFolder.WriteBack(Host.Device);
+            Check("只有一个认不出的文件：不当存档、原样留着", "8、文件 3、报红 +1", $"{r8}、文件 {Out("笔记.txt")}、报红 +{Red.Total - red8}");
+            Dir("SaveData", ("game.sav", [6])); File.Delete(state);
+            Launch();
+            Check("对照：只有一个文件、名字是这款存档里的，照常读入", "6", Read("game.sav"));
+
+            // ⑨ 读入换存档后「上一份」留的是换之前的；游戏再存一次就被顶掉（现状，钉住：要不要多留一代另议）
+            Played(1); Dir("SaveData", ("save/game.sav", [7])); File.Delete(state); Launch();
+            string Prev()
+            {
+                string save = Directory.EnumerateDirectories(Path.Combine(Ryujinx.Common.Configuration.AppDataManager.BaseDirPath, "bis", "user", "save")).OrderBy(d => d, StringComparer.Ordinal)
+                    .Where(d => File.Exists(Path.Combine(d, "0", "game.sav"))).LastOrDefault();
+                string f = save == null ? null : Path.Combine(save, Ryujinx.HLE.FileSystem.S2ASaveTransaction.PreviousDir, "game.sav");
+                return f != null && File.Exists(f) ? string.Join(",", File.ReadAllBytes(f)) : "缺";
+            }
+            string p1 = Prev(); Played(2); string p2 = Prev();
+            Check("读入换存档后上一份 = 换之前的；游戏再存一次上一份就变了", "1 → 7", $"{p1} → {p2}");
 
             Environment.SetEnvironmentVariable("S2A_SAVE_FOLDER", null);
             File.Delete(state);
