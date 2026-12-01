@@ -4,7 +4,7 @@
 #   宿主首局（本机还没有清单）读它在后台预建程序与管线（android/native/nvn/nvn_vk_{prog,pipe}_warm.h「随包种子」）。
 #   来源 = <运行根>/s2arm/vk_warm/<程序号>/（或 S2A_VK_WARM_SOURCES），由 android/tools/vk_warm_seed.py 校验、配对、按程序身份滤管线后写出。
 # 苹果的种子表（pack/stage_direct_seed.sh，跑局知识 seen.tsv）换不出安卓清单：安卓的程序身份含设备 profile 与现场事实，见 vk_warm_seed.py 头注释。
-# 键 = 本脚本 + vk_warm_seed.py 的内容 + 产出目录逐文件内容（产出只由来源内容定）；与现行 .stage_vk_warm_seed 相同就跳过。
+# 键 = 直连库阶段键（它重出时整个重建 shaders/direct，种子要跟着重放）+ 本脚本 + vk_warm_seed.py 的内容 + 产出目录逐文件内容（产出只由来源内容定）；与现行 .stage_vk_warm_seed 相同就跳过。
 # 种子是锦上添花：工具失败只打一行【黄】、现行不动、退 0；没有来源时产出为空，现行里的 warm-vk 随之删掉（包里不带种子）。
 set -u
 G=${1:?款}; H=$(cd "$(dirname "$0")" && pwd); R=$(cd "$H/.." && pwd); source "$H/roots.sh"
@@ -15,7 +15,7 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/s2a_vkwarm.XXXXXX") || { echo "【红】$G 建不
 trap 'rm -rf "$T"' EXIT
 "$PY" "$R/android/tools/vk_warm_seed.py" "$T/out" "$CUR" > "$T/log" 2>&1 \
   || { echo "【黄】$G 安卓首局预热种子这次没收（android/tools/vk_warm_seed.py：$(tail -1 "$T/log" | cut -c1-200)）；包照常出，现行不动，下次刷新重试"; exit 0; }
-K=$( { shasum -a 256 < "$H/stage_vk_warm_seed.sh"; shasum -a 256 < "$R/android/tools/vk_warm_seed.py"
+K=$( { cat "$CUR/.stage_direct" 2> /dev/null; shasum -a 256 < "$H/stage_vk_warm_seed.sh"; shasum -a 256 < "$R/android/tools/vk_warm_seed.py"
        (cd "$T/out" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do printf '%s ' "$f"; shasum -a 256 < "$f"; done); } | shasum -a 256 | cut -c1-16)
 KB=$K; K=$(stage_deps_key "$CUR" vk_warm_seed "$KB" "$SELF" "$R/android/tools/vk_warm_seed.py") || exit 1
 root_stage_done "$CUR" vk_warm_seed "$K" && { echo "🟢 $G 现行已是安卓首局预热种子 ${K}，跳过"; exit 0; }

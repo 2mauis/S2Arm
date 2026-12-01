@@ -113,6 +113,7 @@ ATE true
 o=$(rm -f $T/android-prog; S2A_PACK_PLAT=android S2A_PROGRESS=$T/android-prog R); r=$?; ran=$(grep ' 起 ' $T/log | cut -d' ' -f1 | LC_ALL=C sort | tr '\n' ' '); pg=$(cut -f3,4 $T/android-prog 2> /dev/null | tr '\t\n' '/ ')
 ck "⑪ Android enabled=true：系统数据、追加内容、能力清单、索引、首局预热种子、抽取、直连库，rc=${r}，阶段 ${ran}，进度 ${pg}" '[ $r = 0 ] && [ "$ran" = "aoc caps direct extract romfsidx sysdata vk_warm_seed " ] && [ "$pg" = "2/6 3/6 4/6 5/6 6/6 " ]'
 ck "⑪ Android 抽取在 RomFS 索引之后、直连库在抽取之后，各跑一次" 'python3 -c "import sys; e,i,d,x=map(float,sys.argv[1:]); sys.exit(0 if e >= i and d >= x else 1)" $(t extract 起) $(t romfsidx 止) $(t direct 起) $(t extract 止) && [ "$(grep -c "^extract 起" $T/log)" = 1 ] && [ "$(grep -c "^direct 起" $T/log)" = 1 ]'
+ck "⑪ Android 首局预热种子在直连库之后才跑（直连库重建 shaders/direct，先出的种子会被删掉）、只跑一次" 'python3 -c "import sys; w,d=map(float,sys.argv[1:]); sys.exit(0 if w >= d else 1)" $(t vk_warm_seed 起) $(t direct 止) && [ "$(grep -c "^vk_warm_seed 起" $T/log)" = 1 ]'
 for stage in sysdata aoc caps romfsidx vk_warm_seed; do
   o=$(S2A_PACK_PLAT=android FAKE_FAIL=$stage R); r=$?
   ck "⑪ Android ${stage} 失败即红" '[ $r = 1 ] && [[ "$o" == *"刷新停在 $stage 阶段"* ]]'
