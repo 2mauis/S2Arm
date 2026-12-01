@@ -88,7 +88,7 @@ void s2a_selfcheck_page(const char **title, const char **body) { *title = g_scr_
 #include <unistd.h>
 #include <stdlib.h>
 int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
-static const char k_key_iml[] = "com.apple.developer.kernel.increased-memory-limit", k_key_eva[] = "com.apple.developer.kernel.extended-virtual-addressing";
+static const char k_key_iml[] = "com.apple.developer.kernel.increased-memory-limit";
 // 读本进程签名里的权限：1 已签 true、0 没有、-1 读不到（CS_OPS_ENTITLEMENTS_BLOB = 7：8 字节头 = 魔数 0xfade7171 + 总长，大端，之后是 XML）
 static int ent_state(const char *key) {
     uint8_t h[8] = {0};
@@ -109,7 +109,7 @@ int s2a_selfcheck(void) {
     const char *es = ent == 1 ? "已签" : ent == 0 ? "未签" : "读不到";
 #if TARGET_OS_IPHONE
     // 扩展寻址权限只记进日志（不拦、不改窗口）：地址上限低的设备要分清是权限没签还是机型给不出
-    int eva = ent_state(k_key_eva); const char *xs = eva == 1 ? "已签" : eva == 0 ? "未签" : "读不出";
+    int eva = ent_state("com.apple.developer.kernel.extended-virtual-addressing"); const char *xs = eva == 1 ? "已签" : eva == 0 ? "未签" : "读不出";
     uint64_t avail = os_proc_available_memory() >> 20;
     // 系统给本 App 的内存上限 = 本进程物理占用（phys_footprint，iOS 判杀同口径）+ os_proc_available_memory（同 hud.c）。11-05 时之笛：带「提高内存上限」权限的测试设备2
     //   上限约 7.5 GB，进游戏场景加载时顶到上限被系统终止；把上限写进自检行，开局就看得到
