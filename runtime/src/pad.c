@@ -329,6 +329,9 @@ void s2a_slot_pin(const void **prev, const void *const *live, const int *rank, i
         prev[r] = live[j];
     }
 }
+void s2a_slot_forget(const void **prev, const void *const *ids, int n, int max) {
+    for (int i = 0; i < max; i++) for (int j = 0; j < n; j++) if (prev[i] && prev[i] == ids[j]) { prev[i] = NULL; break; }
+}
 int s2a_slot_plan(const void *const *prev, const void *const *live, int count, int max, int *slot_of) {
     for (int j = 0; j < count; j++) {
         slot_of[j] = -1;
