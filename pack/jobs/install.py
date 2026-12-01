@@ -2194,6 +2194,74 @@ CERT_REVOKE_ASK = "这台电脑上没有这个 Apple ID 能用的开发证书，
 CERT_REVOKE_ASK_NO_MACHINE = "这台电脑上没有这个 Apple ID 能用的开发证书，要新建一张。账号证书满了的话，苹果会撤掉列表里的第一张「{0}」（{1} 生效）。在 AltStore / SideStore 上创建的那张就是它们在用的证书，撤掉后 AltStore / SideStore 和它们装的 App 会打不开。"   # 苹果列表里这张没记机器名
 
 
+TEAM_LEFT = ("手机上的 S2Arm 是用另一个签名团队（{0}）装的，这个 Apple ID 现在进不去那个团队，所以会用团队 {1} 装：手机上会多出一个 S2Arm，"
+             "旧存档留在原来那个 S2Arm 里，没有删，新的里看不见。")
+
+
+def installed_team(rec):
+    """设备记录里这台电脑装在这台手机上的 S2Arm（通用壳，没有就看独立 App）的团队号；包名不是 io.s2arm.games.<团队> 这一套（证书、别的工具）→ None"""
+    for b in [rec.get("bundleId")] + [(v or {}).get("bundleId") for v in (rec.get("apps") or {}).values() if isinstance(v, dict)]:
+        m = re.fullmatch(r"io\.s2arm\.games\.([a-z0-9]{10})(?:\..+)?", str(b or "").lower())
+        if m:
+            return m[1].upper()
+    return None
+
+
+def keep_installed_team(c, W, key, apps=None):
+    """apps = 手机上现查到的 S2Arm（installed_s2arm；这台电脑没有装过它的记录时给，换了电脑 / 重装了启动器）。
+    手机上已装的 S2Arm 是哪个团队的，就接着用哪个团队 → 要用的团队（和账号存档不同才有）| None。
+    包名按团队分：换了团队 = 换包名 = 手机上多出一个 S2Arm，原来的存档留在原来那个里看不见。账号在多个团队里时（补丁 0007 起能签），存档里记的是登录那刻
+    列表的第一个，重新登录就可能变（D-QH77 的形状：先单团队装过，后来多了团队）。当前账号还进得去原来那个团队就用它（说不准也用它：真进不去时手机会拒装、报错，
+    不会悄悄多一个）；苹果明确不给（换了 Apple ID、退出了团队）→ 照存档，装 App 前先问玩家（team_left → team_change_gate）。进得去的结论记在私有目录，不每次联网问"""
+    imp = W.impactor
+    if not hasattr(imp, "use_team") or devcert.active(c):
+        return None
+    imp.use_team(None)
+    c.__dict__.pop("team_left", None)   # 同一个作业里换了手机：不沿用上一台的
+    stored, rec = imp.selected_team(), layout.load_device(c, key)
+    found = [t for t in [installed_team(rec)] if t] or [t for t in (installed_team(a) for a in apps or []) if t]
+    if not stored or not found or stored.upper() in found:
+        return None
+    exe = W.plumesign_path((imp.bundled(c.r.get("resources")) or {}).get("plumesign"))
+    if not exe or not W.team_arg(exe):
+        return None   # 旧 plumesign 不认 --team：它自己按存档挑，这里改了包名反而对不上
+    memo = c.private / "plume_team.json"
+    for was in dict.fromkeys(found):
+        who = f"{imp.selected_account() or ''}/{was}"
+        ok = True if who in (read(memo, {}) or {}) else W.team_reachable(exe, was, log=c.logs / (c.task + "-team.log"))
+        if ok is False:
+            continue
+        if ok:
+            atomic(memo, dict(read(memo, {}) or {}, **{who: int(time.time())}))
+        imp.use_team(was)
+        note(c, f"手机上的 S2Arm 是团队 {was} 的，账号存档记的是 {stored}：这次接着用 {was}" + ("" if ok else "（没能核实进不进得去）"))  # 非玩家句
+        return was
+    c.__dict__["team_left"] = (found[0], stored)
+    return None
+
+
+def phone_s2arm(c, ph):
+    """installed_s2arm，读不到（断连 / 没信任）→ None，不抛"""
+    if not getattr(ph, "udid", None):
+        return None
+    try:
+        return installed_s2arm(c, ph)
+    except (Failure, OSError):
+        return None
+
+
+def team_change_gate(c, ph):
+    """这次会用另一个团队装、手机上会多出一个 S2Arm（keep_installed_team 判出 team_left）→ 装之前问玩家（team_changed，同 cert_revoke_confirm 的走法），
+    点继续（请求带 acceptTeamChange）才放行。手机上查得到、原来那份已经不在 → 没有旧存档看不见的事，不问"""
+    left = c.__dict__.get("team_left")
+    if not left or c.r.get("acceptTeamChange") is True:
+        return
+    apps = phone_s2arm(c, ph)
+    if apps is not None and not any(installed_team(a) == left[0] for a in apps):
+        return
+    raise Failure(TEAM_LEFT.format(*left), code="team_changed")
+
+
 def win_cert_gate(c, W, exe):
     """Windows Apple ID 签名前（11-17 维护者定）：plumesign 这次要新建开发证书、而账号里有别人的开发证书时，先问玩家——满了它会不问就撤列表第一张
     （install_win.cert_check）。玩家点继续（请求带 acceptCertRevoke）才放行；本机私钥的证书还在 / 列表里没有别人的 / 列不出来都不问"""
@@ -2240,6 +2308,7 @@ class WinPhone:
         self.udid = win_udid(c, self.W)
         self.key = self.udid
         devcert.bind(c, self.udid)   # 几张证书时按这台挑（#487）
+        keep_installed_team(c, self.W, self.key)
         self.bid = devcert.state(c)["bundleId"] if devcert.active(c) else layout.load_device(c, self.key).get("bundleId") or None
         self.devpush = c.engine / "Binaries/Prepare/devpush/s2a-devpush.exe"
         # Windows 设备服务给不出设备名，类型按 USB 产品号认（同装机前清单 deviceKind）；认不出写空，前端写「iPhone / iPad」
@@ -2489,6 +2558,12 @@ class PlumeMacPhone(MacPhone):
             raise Failure(APPLE_SIGN_IN, code="apple_not_signed_in")
         # free：plumesign 登录时判不了付费 / 免费，先按免费记；装好后按签好的包里的真实期限改（WinPhone.install，#1772）
         super().__init__(c, team=dict(id=acct["team"], name=acct["teamName"] or acct["account"], free=True), dev=dev, udid=udid)
+        kept = keep_installed_team(c, self.W, self.key)
+        if kept:
+            self.use_team(kept)
+
+    def use_team(self, team):
+        self.team["id"], self.bid = team, container_bundle_id(team, self.c)
 
     install = WinPhone.install                       # plumesign 签名装机（含 9401 旧写法、设备已登记、小组件去掉重来）
 
@@ -3981,14 +4056,17 @@ def push_selected(c):
     return dict(games=rows, done=len(state["done"]), failed=len(state["failed"]), remaining=len(games) - len(state["done"]))
 
 
-def forget_other_app(c, ph):
+def forget_other_app(c, ph, back=False):
     """刚装上的 S2Arm 和设备记录里的不是同一个 App（换了团队 / 签名方式 = 换包名 = 新沙盒）：记录里各款的程序包、资源包、交过的证书、
-    量过的占用都在原来那个 App 里，这个 App 里没有 → 清掉，之后「推到 iPhone」按没推过整款推（同 0.5.x _put 的 moved）。
-    原来那个 App 和它的游戏留在手机上不动；包名没变什么都不做"""
+    量过的占用都在原来那个 App 里，这个 App 里没有 → 移到 otherApps（按包名），之后「推到 iPhone」按没推过整款推（同 0.5.x _put 的 moved）。
+    原来那个 App 和它的游戏留在手机上不动；包名没变什么都不做。back：装之前这个包名的 App 就在手机上（换回原来那个团队）→ 它那份记录拿回来，不用重推"""
     rec = layout.load_device(c, ph.key)
     if rec.get("bundleId") and ph.bid and rec["bundleId"] != ph.bid:
         note(c, f"手机上装的是另一个 App（{rec['bundleId']} → {ph.bid}）：各款按没推过算")  # 非玩家句
-        layout.save_device(c, ph.key, {k: v for k, v in rec.items() if k not in ("games", "identity", "usage")})
+        mine = ("games", "identity", "usage")
+        others = {**(rec.get("otherApps") or {}), rec["bundleId"]: {k: rec[k] for k in mine if rec.get(k)}}
+        got = others.pop(ph.bid, None) or {}
+        layout.save_device(c, ph.key, {**{k: v for k, v in rec.items() if k not in mine}, "otherApps": others, **(got if back else {})})
 
 
 def install_shell(c, ph, steps=True):
@@ -3997,6 +4075,15 @@ def install_shell(c, ph, steps=True):
     import ipa as packer
     rec = layout.load_device(c, ph.key)
     before = last_signer(rec)   # 装之前取（换包名时 forget_other_app 会清记录）
+    # 这台电脑没有装过它的记录（换了电脑、重装了启动器）：看手机上已装的 S2Arm 是哪个团队的，接着用那个团队
+    if isinstance(ph, (WinPhone, PlumeMacPhone)) and hasattr(ph.W.impactor, "use_team") and not devcert.active(c) and not installed_team(rec):
+        apps = phone_s2arm(c, ph)
+        kept = keep_installed_team(c, ph.W, ph.key, apps)
+        if kept and isinstance(ph, PlumeMacPhone):
+            ph.use_team(kept)
+    team_change_gate(c, ph)
+    bid = (ph.bundle_for_signing() if hasattr(ph, "bundle_for_signing") else None) or ph.bid
+    back = bool(bid and bid in (rec.get("otherApps") or {}) and any(a["bundleId"] == bid for a in phone_s2arm(c, ph) or []))   # 装之前它就在手机上
     # Check the signing decision before doing any backup. Keep the check at sign time too.
     if isinstance(ph, (WinPhone, PlumeMacPhone)) and not devcert.active(c):
         tools = ph.W.impactor.bundled(c.r.get("resources")) or {}
@@ -4011,7 +4098,7 @@ def install_shell(c, ph, steps=True):
     ipa, _, sid = packer.assemble_shell(c)
     if steps: c.begin("签名并装到 iPhone", stages, stages)
     ph.install(ipa, [], steps=False)
-    forget_other_app(c, ph)
+    forget_other_app(c, ph, back)
     rec = layout.load_device(c, ph.key)
     if ph.bid and rec.get("apps"):   # 显式描述文件只有一个包名：装壳顶掉了装成同包名的独立 App
         rec = dict(rec, apps={k: v for k, v in rec["apps"].items() if str((v or {}).get("bundleId") or "").lower() != ph.bid.lower()})

@@ -363,6 +363,165 @@ class FakeW:
         return sum(1 for f in Path(pack).rglob("*") if f.is_file()), sum(f.stat().st_size for f in Path(pack).rglob("*") if f.is_file())
 
 
+class KeepInstalledTeam(unittest.TestCase):
+    """手机上已装的 S2Arm 是哪个团队的就接着用哪个（A11 之后的数据风险：多团队账号的存档团队 = 登录那刻列表第一个，重新登录会变 → 换包名 → 手机上多出一个
+    S2Arm、旧存档看不见）。期望手写自上面那条规则，不跑被测实现能得出"""
+    T, S = "ABCDE12345", "FGHIJ67890"
+
+    def setUp(self):
+        import impactor
+        self.m, self.layout, self.imp = __import__("install"), layout, impactor
+        t = Path(tempfile.mkdtemp()); self.addCleanup(lambda: __import__("shutil").rmtree(t, ignore_errors=True))
+        self.c = jobcase.fake_context(t); self.c.private.mkdir(parents=True, exist_ok=True); self.c.logs.mkdir(parents=True, exist_ok=True)
+        p = patch.object(self.m.devcert, "active", lambda c: False); p.start(); self.addCleanup(p.stop)
+        p = patch.object(self.m.devcert, "bind", lambda *a, **k: None); p.start(); self.addCleanup(p.stop)
+        self.addCleanup(impactor.use_team, None)
+        self.asked, self.answer, self.team_arg, self.account = [], True, True, "a@x"
+        fake = types.SimpleNamespace(selected_team=lambda: impactor._USE_TEAM or self.S, use_team=impactor.use_team, selected_account=lambda: self.account, bundled=lambda r=None: None)
+        def ask(exe, team, log=None):
+            self.asked.append(team); return self.answer
+        self.W = types.SimpleNamespace(impactor=fake, plumesign_path=lambda g=None: "plumesign", team_arg=lambda exe: self.team_arg, team_reachable=ask)
+
+    def rec(self, bid, **more):
+        self.layout.save_device(self.c, "U1", dict(bundleId=bid, **more))
+
+    def go(self):
+        return self.m.keep_installed_team(self.c, self.W, "U1"), self.W.impactor.selected_team()
+
+    def test_installed_team_wins_over_stored(self):
+        self.rec("io.s2arm.games." + self.T.lower())
+        self.assertEqual(self.go(), (self.T, self.T))
+        self.assertEqual(self.asked, [self.T])
+        self.assertEqual(self.go(), (self.T, self.T)); self.assertEqual(self.asked, [self.T], "进得去的结论记住了，不每次联网问")
+        self.account = "b@x"
+        self.go(); self.assertEqual(self.asked, [self.T, self.T], "换了 Apple ID 要重新问")
+
+    def test_account_cannot_use_installed_team(self):
+        self.rec("io.s2arm.games." + self.T.lower()); self.answer = False
+        self.assertEqual(self.go(), (None, self.S))
+        self.assertEqual(self.c.team_left, (self.T, self.S))   # 装 App 时的黄字
+
+    def test_unsure_keeps_installed_team(self):
+        self.rec("io.s2arm.games." + self.T.lower() + ".s2"); self.answer = None
+        self.assertEqual(self.go(), (self.T, self.T))   # 说不准也用它：真进不去时手机拒装，不会悄悄多一个
+        self.go(); self.assertEqual(len(self.asked), 2, "说不准的不记")
+
+    def test_nothing_to_keep(self):
+        for bid in ("io.s2arm.games." + self.S.lower(), "", "com.x.s2arm", "s2arm.t.0100.ABCDE12345"):
+            self.rec(bid)
+            self.assertEqual(self.go(), (None, self.S), bid)
+        self.team_arg = False; self.rec("io.s2arm.games." + self.T.lower())
+        self.assertEqual(self.go(), (None, self.S), "旧 plumesign 不认 --team")
+        self.assertEqual(self.asked, [])
+
+    def test_new_computer_reads_the_phone(self):
+        """这台电脑没有记录：看手机上已装的；装着存档那个团队的就不动，别的里挑第一个进得去的"""
+        T2 = "KLMNOPQRST"; row = lambda t: dict(bundleId="io.s2arm.games." + t.lower(), team=t)
+        k = lambda apps: (self.m.keep_installed_team(self.c, self.W, "U1", apps), self.W.impactor.selected_team())
+        self.assertEqual(k([row(self.T)]), (self.T, self.T))
+        self.assertEqual(k([row(self.T), row(self.S)]), (None, self.S))
+        self.assertEqual(k([dict(bundleId="com.other", team="X")]), (None, self.S)); self.assertEqual(k(None), (None, self.S))
+        self.W.team_reachable = lambda exe, t, log=None: t == T2
+        self.account = "c@x"
+        self.assertEqual(k([row(self.T), row(T2)]), (T2, T2))
+
+    def shell(self, apps, **r):
+        """装一次壳（PlumeMacPhone）→ 装上的包名；apps = 手机上现查到的（None = 查不到，抛 Failure）"""
+        import ipa as packer
+        seen, test = [], self
+        class Ph(self.m.PlumeMacPhone):
+            def __init__(ph):
+                ph.c, ph.W, ph.key, ph.udid, ph.info = test.c, test.W, "U1", "U1", {"device": "x"}
+                ph.team, ph.bid = dict(id=test.S), test.m.container_bundle_id(test.S, test.c)
+                kept = test.m.keep_installed_team(ph.c, ph.W, ph.key)   # 同 PlumeMacPhone.__init__
+                if kept: ph.use_team(kept)
+            def install(ph, ipa, games, steps=True): seen.append(ph.bid)
+        def look(c, ph):
+            if apps is None: raise self.m.Failure("断了", code="device_not_connected")
+            return apps
+        self.c.r = dict(r)
+        with patch.object(self.m, "installed_s2arm", look), patch.object(self.m, "win_cert_gate", lambda *a: None), patch.object(self.m, "snapshot_phone_saves", lambda *a: seen.append("备份")), \
+             patch.object(packer, "assemble_shell", lambda c: ("x.ipa", None, "sid")), patch.object(packer, "commit_phone_ipa", lambda *a: None), patch.object(self.m, "deliver_identity", lambda *a: None), \
+             patch.object(self.m, "legacy_result", lambda *a: {}), patch.object(self.m.layout, "phone_ipa", lambda c: "x.ipa"):
+            try:
+                self.m.install_shell(self.c, Ph(), steps=False)
+            except self.m.Failure as e:
+                return e.code, seen
+        return [x for x in seen if x != "备份"], seen
+
+    def test_install_shell_uses_team_found_on_phone(self):
+        t, s = ("io.s2arm.games." + x.lower() for x in (self.T, self.S))
+        self.assertEqual(self.shell([dict(bundleId=t, team=self.T)])[0], [t])
+
+    def test_second_app_needs_the_players_yes(self):
+        """进不去手机上那个团队：装之前停下问（什么都没动，连备份都没开始），玩家点继续才装；原来那份已经不在手机上就不问"""
+        t, s = ("io.s2arm.games." + x.lower() for x in (self.T, self.S)); on = [dict(bundleId=t, team=self.T)]
+        self.answer = False
+        self.assertEqual(self.shell(on), ("team_changed", []))
+        self.assertEqual(self.shell(on, acceptTeamChange=True)[0], [s])
+        self.rec(t, shellId="S1")
+        self.assertEqual(self.shell(on), ("team_changed", []))
+        self.assertEqual(self.shell(None), ("team_changed", []), "有记录、手机查不到：照问")
+        self.assertEqual(self.shell([])[0], [s], "原来那份已经不在手机上")
+        said = self.m.TEAM_LEFT.format(self.T, self.S)
+        for w in (self.T, self.S, "旧存档留在原来那个 S2Arm 里", "没有删"): self.assertIn(w, said)
+
+    def test_no_record_and_phone_unreadable_is_as_before(self):
+        s = "io.s2arm.games." + self.S.lower(); self.answer = False
+        self.assertEqual(self.shell(None)[0], [s]); self.assertEqual(self.asked, [])
+
+    def test_three_common_paths_unchanged(self):
+        """没装过 / 装过同一团队（有记录、只在手机上查到各一）：不联网问、不改团队、不问玩家，包名和 plumesign 参数与改前相同（参数照 A11 那版手写）"""
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "orch")); import install_win
+        s = "io.s2arm.games." + self.S.lower(); row = [dict(bundleId=s, team=self.S)]
+        for name, rec, apps in (("没装过", {}, []), ("有记录", dict(bundleId=s, shellId="S1"), row), ("换了电脑", {}, row)):
+            with self.subTest(name):
+                self.layout.save_device(self.c, "U1", rec)
+                self.answer, seen = False, []
+                self.assertEqual(self.shell(apps)[0], [s]); self.assertEqual(self.asked, []); self.assertIsNone(self.imp._USE_TEAM)
+                def run(cmd, **kw):
+                    if cmd[1:] == ["--version"]: return types.SimpleNamespace(returncode=0, stdout="plumesign 2.7.3+s2a-keycert+s2a-team", stderr="")
+                    seen.append(list(cmd)); Path(cmd[cmd.index("-o") + 1]).write_bytes(b"x")
+                    return types.SimpleNamespace(returncode=0, stdout="Installation complete", stderr="")
+                out = self.c.private / "o.ipa"
+                with patch.object(install_win.subprocess, "run", run), patch.object(install_win.impactor, "selected_team", self.W.impactor.selected_team):
+                    install_win.sign_install("plumesign", "in.ipa", 7, None, self.c.private / "s.log", out, bundle=s)
+                self.assertEqual(seen, [["plumesign", "sign", "--package", "in.ipa", "--apple-id", "--register-and-install", "--udid", "7", "-o", str(out), "--team", self.S, "--custom-identifier", s]])
+
+    def test_other_apps_record_kept_and_comes_back(self):
+        """换团队装成另一个 App：旧 App 的记录移到 otherApps，不丢；换回来、装之前它就在手机上 → 拿回来；装之前不在（删过）→ 不拿"""
+        t, s = ("io.s2arm.games." + x.lower() for x in (self.T, self.S)); g = {"0100000000010000": dict(pack="P")}
+        self.rec(t, shellId="S1", games=g, identity=dict(cert_sha1="x")); self.answer = False
+        self.shell([dict(bundleId=t, team=self.T)], acceptTeamChange=True)
+        rec = self.layout.load_device(self.c, "U1")
+        self.assertEqual((rec["bundleId"], rec.get("games") or {}, rec["otherApps"][t]), (s, {}, dict(games=g, identity=dict(cert_sha1="x"))))
+        keep, (self.S, self.T) = dict(rec), (self.T, self.S)   # 存档里的团队换回原来那个
+        for there, want in ((True, g), (False, {})):
+            self.layout.save_device(self.c, "U1", keep)
+            self.shell([dict(bundleId=s, team="x")] + ([dict(bundleId=t, team="x")] if there else []), acceptTeamChange=True)
+            rec = self.layout.load_device(self.c, "U1")
+            self.assertEqual((rec["bundleId"], rec.get("games") or {}), (t, want), there)
+
+    def test_standalone_record_counts_and_next_phone_resets(self):
+        self.rec("", apps={"0100000000010000": {"bundleId": f"io.s2arm.games.{self.T.lower()}.0100000000010000"}})
+        self.assertEqual(self.go(), (self.T, self.T))
+        self.layout.save_device(self.c, "U1", {})   # 同一个作业里换到没装过的手机：不沿用上一台的
+        self.assertEqual(self.go(), (None, self.S))
+
+    def test_phones_use_it_for_bundle_and_signing(self):
+        self.rec("io.s2arm.games." + self.T.lower())
+        with patch.object(self.m, "win_install_mod", return_value=self.W), patch.object(self.m, "win_udid", return_value="U1"), patch.object(self.W.impactor, "bundled", lambda r=None: None, create=True):
+            ph = self.m.WinPhone(self.c)
+        self.assertEqual(ph.bundle_for_signing(), "io.s2arm.games." + self.T.lower())
+        self.imp.use_team(None)
+        def mac_init(ph, c, team=None, dev=None, udid=None, bid=None):
+            ph.c, ph.team, ph.key, ph.bid = c, team, "U1", self.m.container_bundle_id(team["id"], c)
+        with patch.object(self.m, "win_install_mod", return_value=self.W), patch.object(self.m, "plume_account", return_value=dict(account="a@x", team=self.S, teamName="n")), \
+             patch.object(self.m.MacPhone, "__init__", mac_init):
+            ph = self.m.PlumeMacPhone(self.c)
+        self.assertEqual((ph.team["id"], ph.bid, ph.bundle_for_signing()), (self.T, "io.s2arm.games." + self.T.lower(), "io.s2arm.games." + self.T.lower()))
+
+
 class WinInstall(unittest.TestCase):
     # 期望手写：同一台 USB + Wi-Fi 两条算一台；请求点名的 UDID 不在列 → device_not_connected；两台不点名 → device_not_connected；
     #   install_win 的共用错误码原样带出（login_identity_rejected）；成功回装机后实际包名

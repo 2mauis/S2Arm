@@ -373,6 +373,22 @@ def _list_certs(exe, team, log=None, run=subprocess.run):
     return None if p.returncode else parse_certs(text)
 
 
+# 列证书失败但说不准「账号在不在这个团队里」的：网络 / 会话 / 登录辅助服务器，和苹果 4550（在这个团队里、要账户持有人同意新协议才给用）
+TEAM_UNSURE = ('signing_server_unreachable', 'apple_server_unreachable', 'apple_login_refused', 'apple_session_expired', 'apple_not_signed_in', 'login_identity_rejected')
+
+
+def team_reachable(exe, team, log=None, run=subprocess.run):
+    """当前账号进不进得去 team：能列它的证书 → True；苹果明确不给 → False；说不准（没联网、会话过期、要同意协议、工具跑不起来）→ None"""
+    try:
+        p = run([exe, 'account', 'certificates', '--team', team], capture_output=True, text=True, encoding='utf-8', errors='replace', env=plumesign_env(), timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    text = (p.stdout or '') + (p.stderr or '')
+    if log: Path(log).write_text(re.sub(r'\[(?:\s*\d+,){20,}[\s\d,]*\]', '[…]', text), encoding='utf-8')
+    if not p.returncode: return True
+    return None if impactor.explain(text) in TEAM_UNSURE or re.search(r'developer api error 4550\b', text, re.I) else (False if re.search(r'developer api error \d+', text, re.I) else None)
+
+
 def cert_check(exe, team, appdata=None, log=None, run=subprocess.run):
     """签名前核：要不要问玩家（见上）→ None（不用问）| {name, machine, created}（plumesign 这次会新建证书、列表里有别人的；满了会撤的那张 = 第一张）。
     列不出来（没联网 / 会话过期 / 工具旧）→ None：照原来签（判不了就不加阻碍，记日志）"""

@@ -149,6 +149,7 @@ s2armctl state | errors [游戏号] | logs <任务号|游戏号> [--lines N]
 | `free_app_limit` | human | 这台 iPhone 上免费签名的自签 App 已满 3 个：请玩家删掉一个不玩的自签 App 再装 |
 | `app_other_signer` | human | 手机上已有用别的签名装的 S2Arm（包名相同，系统不让覆盖）：请玩家继续用原签名工具更新它，或在 iPhone 上删掉它（先导出存档）再装 |
 | `bundle_id_switched`（警告） | auto | 原包名被别的签名占用，已自动换新包名装好；告诉玩家手机上可能有两个 S2Arm，旧的不需要可删（先导出存档） |
+| `team_changed` | human | 这个 Apple ID 进不去手机上原来那个 S2Arm 的团队，继续会多装一个 S2Arm、旧存档留在原来那个里；问玩家要不要继续（带 acceptTeamChange 重发），或换回当初的 Apple ID |
 | `signing_server_unreachable` | human | 连不上 Impactor 签名要用的服务器 mac-ani.jkcoxson.com（已自动重试一次）：请玩家检查网络、换 DNS 或开关代理，然后重装 |
 | `apple_session_expired` | human | Apple ID 登录过期（Apple 1100）：请玩家在 Impactor「设置」里移除账号、再添加账号重新登录，然后重装 |
 | `apple_team_not_chosen` | human | Apple ID 在多个团队里、没定下用哪个：和登录过期无关，重新登录没用；请玩家更新到最新版 S2Arm，Windows 上在 Impactor「设置」里给账号选一次团队，然后重装 |
