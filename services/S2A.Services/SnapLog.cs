@@ -116,6 +116,7 @@ namespace S2A.Services
             t.HasLiveHandles = s => s2a_snap_seq_live(s) != 0;
             t.Unuse = u => s2a_snap_handle_unuse(u);
             t.Forget = s => s2a_snap_hlog_forget(s);
+            t.Moved = (a, b) => { if (_lastNifm.Remove(a, out var v)) _lastNifm[b] = v; };
             t.Gone = k => { _lastNifm.Remove(k); if (k.Obj != 0) return; foreach (var key in new List<ReqTable.Key>(_lastNifm.Keys)) if (key.Cookie == k.Cookie) _lastNifm.Remove(key); _lastUpdate.Remove(k.Cookie); foreach (var key in new List<(ulong, uint, uint)>(_lastMm.Keys)) if (key.Item1 == k.Cookie) _lastMm.Remove(key);
                 foreach (var key in new List<(ulong, uint, uint)>(_lastNvWait.Keys)) if (key.Item1 == k.Cookie) _lastNvWait.Remove(key);
                 if (_nvCookies.Remove(k.Cookie)) _nvMapped.Clear(); };
@@ -899,11 +900,22 @@ namespace S2A.Services
 
         // 恢复局接着记：快照里的条目按序号放回条目表，元数据（目标、建出的对象、已关但还收不掉的）照原样接上，之后照同一口径收；
         //   没有元数据的是存档时接在末尾的「只留最后一条」（渲染器 RequestUpdate、时钟 SetAndWait）：放回各自的表，下次存照样只留一条
-        private static void RebuildTable(byte[] all)
+        internal static bool CloneInfer = true;   // 单测负对照用
+        internal static ReqTable Table => _tab;   // 单测用
+        // 序列化好的一条（EntReq）是不是会话克隆：CMIF 控制消息（类型 5 / 7）的命令 2 / 4
+        internal static bool IsCloneEntry(byte[] e)
+        {
+            var r = new BinaryReader(new MemoryStream(e)); if (r.ReadUInt32() != EntReq) return false;
+            r.ReadInt32(); r.ReadUInt32(); r.ReadUInt64(); uint cmd = (uint)r.ReadInt64(); r.ReadString();
+            if (r.ReadInt32() < 4) return false;
+            uint type = r.ReadUInt32() & 0xFFFF;
+            return (type == 5 || type == 7) && (cmd == 2 || cmd == 4);
+        }
+        internal static void RebuildTable(byte[] all)
         {
             _tab.Clear(); _lastNvWait.Clear(); _nvMapped.Clear(); _nvCookies.Clear(); _lastNifm.Clear();
             var r = new BinaryReader(new MemoryStream(all)); var parts = new SortedDictionary<int, (int Start, int End, long Cmd, ulong Cookie, string Name)>();
-            int metaAt = -1;
+            int metaAt = -1; bool inferClones = false;
             while (r.BaseStream.Position < r.BaseStream.Length)
             {
                 int start = (int)r.BaseStream.Position; uint kind = r.ReadUInt32(); int seq = r.ReadInt32();
@@ -934,8 +946,12 @@ namespace S2A.Services
                     if (us.Count > 0 || ds.Count > 0) deps[seq] = (us, ds);
                 }
                 int ncl = r.ReadInt32(); for (int i = 0; i < ncl; i++) closed.Add(new ReqTable.Key(r.ReadUInt64(), r.ReadInt32()));
-                if (r.BaseStream.Position < r.BaseStream.Length) _tab.ReadClones(r);
+                if (r.BaseStream.Position < r.BaseStream.Length) _tab.ReadClones(r); else inferClones = CloneInfer;
             }
+            // 旧快照没存克隆关系：从还在日志里的克隆请求推出来（谁发的、建出了哪个会话）。要在放条目之前，域对象才归到同一个会话名下
+            if (inferClones) foreach (var kv in parts)
+                if (targets.TryGetValue(kv.Key, out var tc0) && IsCloneEntry(all[kv.Value.Start..kv.Value.End]))
+                    foreach (ReqTable.Key ck in tc0.C) if (ck.Obj == 0) _tab.Cloned(ck.Cookie, kv.Value.Cookie);
             foreach (var kv in parts)
             {
                 byte[] bytes = all[kv.Value.Start..kv.Value.End];
@@ -955,7 +971,7 @@ namespace S2A.Services
             }
             foreach (var kv in targets) foreach (ReqTable.Key ck in kv.Value.C) _tab.Created(kv.Key, ck, true);
             foreach (var kv in deps) _tab.Restore(kv.Key, kv.Value.U, kv.Value.D);
-            foreach (ReqTable.Key k in closed) _tab.Close(k);
+            foreach (ReqTable.Key k in closed) { if (inferClones && k.Obj == 0) _tab.LeaveGroup(k.Cookie, out _); _tab.Close(k); }   // 推出来的组里去掉存档时已关的会话
         }
         // 序列化好的一条（EntReq）的目标（会话 + 域对象，同记录时 TargetKey）
         private static ReqTable.Key NifmKeyOf(byte[] e, ulong cookie)

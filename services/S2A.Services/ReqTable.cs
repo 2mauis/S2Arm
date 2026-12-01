@@ -96,11 +96,44 @@ namespace S2A.Services
         }
         public bool Has(int seq) => _ents.ContainsKey(seq);
 
+        public Action<Key, Key> Moved = (_, _) => { };   // 一个对象换了名下的会话（按键覆盖的那几张表跟着换键）
+
+        // 会话离开它的克隆组 → 这个域还有没有别的会话开着。会话号（cookie）关掉后会分给别的会话，所以走的会话不许再留在克隆关系里：
+        //   走的是克隆，删它那条；走的是域的最早会话，域对象改记到还开着的另一个会话名下（不然新会话拿到这个号，它的域对象会和旧域的撞在一起）
+        public bool LeaveGroup(ulong cookie, out ulong root)
+        {
+            root = RootOf(cookie);
+            if (!_group.TryGetValue(root, out HashSet<ulong> g) || !g.Contains(cookie)) return true;
+            g.Remove(cookie); _root.Remove(cookie);
+            if (g.Count == 0) { _group.Remove(root); return true; }
+            if (cookie != root) return false;
+            ulong to = ulong.MaxValue; foreach (ulong c in g) to = Math.Min(to, c);
+            _group.Remove(root); _group[to] = g; _root.Remove(to);
+            foreach (ulong c in g) if (c != to) _root[c] = to;
+            Rehome(root, to); root = to;
+            return false;
+        }
+
+        private void Rehome(ulong from, ulong to)
+        {
+            Key M(Key k) => k.Obj != 0 && k.Cookie == from ? new Key(to, k.Obj) : k;
+            foreach (Key k in new List<Key>(_objs.Keys))
+            {
+                Obj o = _objs[k]; o.Parent = M(o.Parent);
+                foreach (Key c in new List<Key>(o.Children)) if (M(c) != c) { o.Children.Remove(c); o.Children.Add(M(c)); }
+                if (M(k) != k) { _objs.Remove(k); _objs[M(k)] = o; Moved(k, M(k)); }
+            }
+            foreach (Ent e in _ents.Values)
+            {
+                e.Target = M(e.Target);
+                for (int i = 0; i < e.Created.Count; i++) e.Created[i] = M(e.Created[i]);
+            }
+        }
+
         // 会话句柄关了：这个会话算关；共用这个域的会话（克隆）全关了，域对象才都算关
         public void CloseSession(ulong cookie)
         {
-            var keys = new List<Key>(); ulong root = RootOf(cookie); bool last = true;
-            if (_group.TryGetValue(root, out HashSet<ulong> g)) { g.Remove(cookie); last = g.Count == 0; if (last) { _group.Remove(root); foreach (ulong c in new List<ulong>(_root.Keys)) if (_root[c] == root) _root.Remove(c); } }
+            var keys = new List<Key>(); bool last = LeaveGroup(cookie, out ulong root);
             foreach (Key k in _objs.Keys) if (k.Obj == 0 ? k.Cookie == cookie : last && k.Cookie == root) keys.Add(k);
             foreach (Key k in keys) if (_objs.TryGetValue(k, out Obj o)) o.Closed = true;
             if (Collecting) foreach (Key k in keys) Collect(k);
@@ -162,6 +195,7 @@ namespace S2A.Services
         {
             int n = r.ReadInt32(); for (int i = 0; i < n; i++) { ulong c = r.ReadUInt64(); _root[c] = r.ReadUInt64(); }
             n = r.ReadInt32(); for (int i = 0; i < n; i++) { ulong k = r.ReadUInt64(); int m = r.ReadInt32(); var g = new HashSet<ulong>(); for (int j = 0; j < m; j++) g.Add(r.ReadUInt64()); _group[k] = g; }
+            foreach (ulong c in new List<ulong>(_root.Keys)) if (!_group.TryGetValue(_root[c], out HashSet<ulong> g) || !g.Contains(c)) _root.Remove(c);   // 早先存的：克隆已关、关系没删的
         }
 
         public void Clear() { _ents.Clear(); _objs.Clear(); _pins.Clear(); _root.Clear(); _group.Clear(); Bytes = 0; }
