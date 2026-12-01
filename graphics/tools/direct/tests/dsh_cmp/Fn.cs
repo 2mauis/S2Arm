@@ -50,6 +50,7 @@ static class Fn
                     "max_threads" => DshCompiler.MaxThreads(S(0), a[1] as JsonArray),
                     "first_store" => DshCompiler.FirstStore(S(0), a[1] as JsonArray) is var (fs, st) ? new List<object> { fs, st.Select(x => (object)new List<object> { x.Name, x.Word, x.Value }).ToList() } : null,
                     "color_round" => NxgalSpvCross.ColorRound(S(0)),
+                    "atlas_mask_gradients" => DshCompiler.AtlasMaskGradients(S(0), (int)a[1]),
                     "fs_uint" => DshCompiler.FsUint(S(0), a.Count > 1 ? S(1) : null) is (string fs, uint um) && fs != null ? new List<object> { fs, (long)um } : null,
                     "fs_typed" => DshCompiler.FsTyped(S(0), (uint)a[1], (uint)a[2]),
                     "topology_pointer" => DshCompiler.TopologyPointer(S(0)),
