@@ -1,16 +1,15 @@
 #!/usr/bin/env python3
-"""宿主上屏满屏判据 graphics/metal/fit_judge.h 单测：编 tests/fit_judge_test.c，喂合成图与（本机有就喂）真截图，期望按构造 / 人工看图写死，不跑被测实现推期望。
+"""宿主上屏满屏判据 graphics/metal/fit_judge.h 单测：编 tests/fit_judge_test.c，喂合成图，期望按构造写死，不跑被测实现推期望。
 
 合成图同 tests/widen_accept_test.py：世界 = 平滑随机纹理，好图 = 同一缩放下取更宽的一段。反例按 10-29 马车8 选轮胎页构造：
   旧帧（两侧换成另一张世界图）、界面层只铺中间（中间 16:9 压一层蓝色底纹，两侧是没压的场景）；对照：16:9 居中两侧纯黑 + 标原比例页（g=1）不报，
   不标（g=0）报黑带；游戏自己出宽图的纯 2D 帧（g=4）、两侧是放宽内容画的（g=2）不判接缝。
 两侧是放宽内容画的（g=2，11-02 植物大战僵尸协议页：压暗层已推满整幅，游戏在压暗之后又在画布外画侧饰）：接缝前提「旧帧 / 铺满层没铺满」被否，
-  同一张接缝图 g=2 不报、g=0 照报（负对照：信号决定免判，不是放宽了阈值）；真截图 evidence/fit_seam/pvz_protocol_bands.png 同样一对。
+  同一张接缝图 g=2 不报、g=0 照报（负对照：信号决定免判，不是放宽了阈值）。
 放大上屏的原比例页（10-30 普查 c1029c：RCG / Let's Get Fit / Mario Tennis 等 6 款判成「16:9 边界第 212 列接缝贯穿 100% 行」）：
   游戏画 1564×720（放宽后），16:9 内容 [142, 1422)、两侧纯黑，上屏双线性放大 1.5 倍到 2346×1080——边界那一列混进约 17% 的内容、不再整列纯黑，
   黑边与内容的交界被当成接缝。标原比例页（g=1）/ 两侧是游戏画的（g=2）不许报；同一张图 tools/widen_accept.py measure_side_seam 该侧也不量（None）。
-真截图（人工看过，10-29）：马车8 轮胎页 Mac 两张 / 真机一张两侧是旧帧 → 必须报；马车8 赛道 / MARK、八方2 读档 / MARK 正常 → 不许报。
-本机没有真截图时跳过并在输出里写明跳过几张（射程）。"""
+真截图对照 11-30 移除（马车8 / 八方2 / 植物大战僵尸 / 旷野之息 Duo / 哆啦A梦 / 哈迪斯等）：原图都不在了，一直绿着没跑——这份单测只有合成图的射程，真机画面没有覆盖。"""
 
 import os
 import subprocess
@@ -26,18 +25,6 @@ ROOT = Path(__file__).resolve().parents[1]
 H = 720
 W_WIDE = round(H * 19.5 / 9)   # 1560
 W_169 = H * 16 // 9             # 1280
-RUN = Path.home() / ".s2arm/run/s2arm"
-# (相对 RUN 的路径, 该不该报未满屏)
-REAL = [
-    ("wire-c/mk8tires/r2/shots/tires.png", True),
-    ("lists_jobs/ab_pair/mk8d_1028b/19_5_9/on/shots/tires.png", True),
-    ("sched/jobs/mk8d_1029061459_1/out_1029061459/shots/tires.png", True),
-    ("wire-c/mk8tires/r2/shots/scene_race.png", False),
-    ("sched/jobs/mk8d_1029061459_1/out_1029061459/shots/scene_race.png", False),
-    ("lists_jobs/ab_pair/mk8d_1028b/19_5_9/on/ap_mark.png", False),
-    ("lists_jobs/ab_pair/o2_1028b/19_5_9/on/shots/loaded.png", False),
-    ("lists_jobs/ab_pair/o2_1028b/19_5_9/on/ap_mark.png", False),
-]
 
 
 def world(width, height, seed=7):
@@ -152,37 +139,16 @@ class FitJudge(unittest.TestCase):
         for g in (1, 2, 4, 5):
             n, line = self.judge(q, g)
             self.assertNotIn("中间第", line, f"g={g}: {line}")
-        # 真截图（本机有才跑；哈迪斯那局自动玩家截图把 2.17:1 画面上下加黑边缩进 1280×720，先裁掉上下全黑行再喂）：人工看过——哈迪斯强制整套放宽两张必须报；丝之歌暗角、动森黑底对话页不许报
-        real = [("hades2_wide_mid.png", 1, 1), ("hades2_wide_mark.png", 1, 1), ("silk_vignette_a.png", 0, 0), ("silk_vignette_b.png", 0, 0),
-                ("acnh_black_page.png", 0, 0)]   # (RUN/evidence/fit_mid 下的文件, 该不该报, 要不要裁掉截图缩放加的上下黑边：只有哈迪斯那局窗口 16:9、画面 2.17:1)
-        ran = 0
-        for name, want, crop in real:
-            p = RUN / "evidence/fit_mid" / name
-            if not p.is_file(): continue
-            im = Image.open(p).convert("RGB")
-            if crop: a = np.asarray(im, dtype=np.int32).sum(axis=2); rows = np.where(a.max(axis=1) > 0)[0]; im = im.crop((0, int(rows.min()), im.width, int(rows.max()) + 1))
-            q = self.d / "mid_real.raw"; raw(im, q)
-            _, line = self.judge(q, 0); ran += 1
-            self.assertEqual("中间第" in line, bool(want), f"{p}: {line}")
-        print(f"  中间整列纯黑真截图：跑了 {ran} / {len(real)} 张")
 
     def test_game_wide_2d_exempt(self):
         n, line = self.judge(self.raw["stale"], 4)
         self.assertEqual(n, 0, line)
 
-    def test_bands_seam_exempt(self):   # g=2 只免接缝：合成接缝两张、真截图一张，g=2 不报、g=0 照报；黑带照判（g=2 两侧黑由 bars_up 那条管，这里看纯黑整带）
+    def test_bands_seam_exempt(self):   # g=2 只免接缝：合成接缝两张，g=2 不报、g=0 照报；黑带照判（g=2 两侧黑由 bars_up 那条管，这里看纯黑整带）
         for name in ("stale", "tint"):
             for g, want in ((2, 0), (0, 1)):
                 n, line = self.judge(self.raw[name], g)
                 self.assertEqual(n, want, line)
-        p = RUN / "evidence/fit_seam/pvz_protocol_bands.png"
-        if not p.is_file():
-            self.skipTest(f"本机没有 {p}，真截图 g=2 对照 0/1 未跑")
-        q = self.d / "pvz_bands.raw"; raw(Image.open(p), q)
-        for g, want in ((2, 0), (0, 1)):
-            n, line = self.judge(q, g)
-            self.assertEqual(n, want, line)
-            if want: self.assertIn("接缝", line)
 
     def test_pure2d_fallback(self):   # 原比例回退（5，11-01 根因族 1）：整帧退回 16:9 居中，两侧黑带不报、记原比例回退；没标（0）照旧报
         for g, want in ((5, 0), (0, 1)):
@@ -213,19 +179,6 @@ class FitJudge(unittest.TestCase):
                 self.assertEqual(n, want, line)
                 if word: self.assertIn(word, line)
 
-    def test_tall_real_botw_duo(self):   # 真截图（人工看过，11-05）：旷野之息 Duo 局内，场景只占 [200,1409) 行、底部 268 行纯黑——不论标没标原比例页都必须报
-        ps = [RUN / "evidence/hzline_1105/botw_duo/shots_ap" / n for n in ("ap_mark.png", "ap_mid.png")]
-        have = [p for p in ps if p.is_file()]
-        print(f"  旷野之息 Duo 真截图 {len(have)}/{len(ps)} 张在本机")
-        if not have:
-            self.skipTest("本机没有旷野之息 Duo 真截图，0/2 未跑")
-        for p in have:
-            q = self.d / (p.stem + "_duo.raw"); raw(Image.open(p), q)
-            for g in (0, 1):
-                with self.subTest(f"{p.name} g={g}"):
-                    n, line = self.judge(q, g)
-                    self.assertEqual(n, 1, line)
-
     def test_tall_seam(self):   # 11-05 竖向接缝：合成——上下带是同一张场景、中间一层压暗只盖 16:9 行（反例，必须报接缝）；同一张不压暗（正例，不报）
         W, Hh, top = 1280, 900, 90
         full = world(W, Hh, seed=21)
@@ -237,32 +190,6 @@ class FitJudge(unittest.TestCase):
                     n, line = self.judge(q, g)
                     self.assertEqual(n, want, line)
                     if want: self.assertIn("接缝", line)
-
-    def test_tall_seam_real(self):   # 真截图（人工看过，11-05 Duo 内屏 1280×900）：哆啦A梦剧情对话框 / 同意页、旷野之息标题页（层只盖中间 16:9 行）→ 报接缝；同局标题 / 加载页、我的世界自己画的高屏、条款页页签上沿（游戏排版）→ 不报
-        E = RUN / "evidence/hzline_1105/verify"
-        cases = [(E / "v_dora_duo/v24.png", 1), (E / "v_dora_duo/v02.png", 1), (E / "v_botw_duo/v01.png", 1), (E / "v_dora_duo/v18.png", 0), (E / "v_dora_duo/v25.png", 0), (E / "v_mc_duo/v18.png", 0), (E / "v_dora_duo/v04.png", 0)]   # v04：条款页页签上沿 42%，游戏自己的排版，不许报
-        have = [(p, w) for p, w in cases if p.is_file()]
-        print(f"  竖向接缝真截图 {len(have)}/{len(cases)} 张在本机")
-        if not have:
-            self.skipTest("本机没有 11-05 Duo 真截图，0/7 未跑")
-        for p, want in have:
-            q = self.d / (p.parent.name + "_" + p.stem + ".raw"); raw(Image.open(p), q)
-            for g in (0, 1):
-                with self.subTest(f"{p.parent.name}/{p.name} g={g}"):
-                    n, line = self.judge(q, g)
-                    self.assertEqual(n > 0, bool(want), line)
-                    if want: self.assertIn("接缝", line)
-
-    def test_real_screens(self):
-        have = [(p, bad) for p, bad in REAL if (RUN / p).is_file()]
-        print(f"  真截图 {len(have)}/{len(REAL)} 张在本机（缺的跳过）")
-        if not have:
-            self.skipTest(f"本机没有真截图（{RUN}），真图正反对照 0/{len(REAL)} 未跑")
-        for p, bad in have:
-            with self.subTest(p):
-                q = self.d / (p.replace("/", "_") + ".raw"); raw(Image.open(RUN / p), q)
-                n, line = self.judge(q)
-                self.assertEqual(n > 0, bad, line)
 
 
 if __name__ == "__main__":
