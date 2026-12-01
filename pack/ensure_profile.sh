@@ -18,7 +18,8 @@ if [ -n "${S2A_PROFILE_NEED_UDIDS:-}" ]; then
     for u in $S2A_PROFILE_NEED_UDIDS; do grep -qF "<string>$u</string>" <<< "$x" || { if mkdir -p "$SD" && mv "$f" "$SD/"; then echo "移走缺测试设备 $u 的旧描述文件 ${f##*/} → $SD"; else echo "【黄】移不走缺测试设备 $u 的旧描述文件 ${f}：Xcode 会认旧的不重申"; fi; break; }; done
   done; done
 fi
-H=$(cd "$(dirname "$0")" && pwd); D=$(mktemp -d); trap 'rm -rf "$D"' EXIT; cp -R "$H/prov/" "$D/" && cp "$ENT" "$D/app.entitlements" || { echo "【红】拷不了描述文件申请工程模板（$H/prov）"; exit 1; }
+H=$(cd "$(dirname "$0")" && pwd); . "$H/../tools/nospace.sh"; s2a_ascii_tmpdir   # xcodebuild 在 TMPDIR 带中文时自己崩
+D=$(mktemp -d); trap 'rm -rf "$D"' EXIT; cp -R "$H/prov/" "$D/" && cp "$ENT" "$D/app.entitlements" || { echo "【红】拷不了描述文件申请工程模板（$H/prov）"; exit 1; }
 /usr/bin/sed -i '' -e "s/\"S2ABID\"/\"${BID}\"/g" -e "s/\"S2ATEAM\"/\"${TEAM}\"/g" "$D/Prov.xcodeproj/project.pbxproj" || { echo "【红】填不了描述文件申请工程的包名 / 团队号"; exit 1; }
 xb() { (cd "$D" && timeout 600 xcodebuild -project Prov.xcodeproj -scheme Prov -configuration Debug -destination "$DEST" -derivedDataPath dd -allowProvisioningUpdates ${REG[@]+"${REG[@]}"} build > build.log 2>&1); }
 # 0.5.0 D-44DP（11-16 维护者定严重阻断）：带设备号时 xcodebuild 要自己「看到」这台真机才肯申请；看不到（只报「Unable to find a destination」）就整步失败，
