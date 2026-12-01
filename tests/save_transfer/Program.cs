@@ -58,9 +58,18 @@ if (args.Length == 1 && args[0] == "--running-gate")
     File.WriteAllText(Path.Combine(work, "save-transactions", id + ".json"), "{}");
     Expect(Code(Req("status"), true) == "save_running", "running: pending transaction journal refuses even status (no Recover while the game writes)");
     Expect(Code(Req("status"), false) != "save_running", "not running: status goes through (Recover handles the journal)");
+    // #528 第 12 项：安卓游戏库在另一个进程，游戏在跑时由请求带 hostRunning=true；只能打开只读档、不能关
+    JsonObject Flag(JsonObject r, bool on) { r["hostRunning"] = on; return r; }
+    Expect(Code(Flag(Req("status"), true), false) == "save_running", "request hostRunning=true: pending journal refuses status like a running host (no Recover)");
+    Expect(Code(Flag(Req("status"), false), true) == "save_running", "request hostRunning=false cannot switch a running host off");
+    File.Delete(Path.Combine(work, "save-transactions", id + ".json"));
+    Expect(Code(Flag(Req("status"), true), false) == "ok", "request hostRunning=true: status allowed without a journal");
+    Expect(Code(Flag(Req("restore"), true), false) == "save_running", "request hostRunning=true: restore refused");
+    Expect(Code(Flag(Req("recover"), true), false) == "save_running", "request hostRunning=true: recover refused");
+    Expect(Code(Req("recover"), false) != "save_running", "no flag, not running: recover still allowed");
     Directory.Delete(tmp, true);
     if (fails.Count > 0) { Console.WriteLine($"✗ running gate: {fails.Count} failed"); Environment.Exit(1); }
-    Console.WriteLine("✓ running gate: 6 checks");
+    Console.WriteLine("✓ running gate: 12 checks");
     return;
 }
 if (args.Length == 1 && args[0] == "--export-unstarted")

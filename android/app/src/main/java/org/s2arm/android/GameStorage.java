@@ -14,7 +14,13 @@ import java.nio.file.StandardOpenOption;
  *  一款游戏一把锁（games/<程序号>.lock，不堵门）：装 / 清某一款只会动这一款的版本目录，原先整库一把锁让任何一款在跑时别的游戏都导不进来。 */
 final class GameStorage implements AutoCloseable {
     static final class Busy extends IOException {
-        Busy() { super("this game is busy (running or being installed); try again after it exits"); }
+        /** true：锁在别的进程手里。本 App 只有 :game 进程会在库页进程之外拿锁（GameSession 拿着到进程退出），也就是这一款的游戏在跑。 */
+        final boolean otherProcess;
+        Busy() { this(false); }
+        Busy(boolean otherProcess) {
+            super("this game is busy (running or being installed); try again after it exits");
+            this.otherProcess = otherProcess;
+        }
     }
 
     private static final java.util.Set<Path> HELD = new java.util.HashSet<>();
@@ -30,6 +36,19 @@ final class GameStorage implements AutoCloseable {
         return acquireIn(new File(privateRoot.getCanonicalFile(), "games"), titleId);
     }
 
+    /**
+     * 存档导出用（#528 第 12 项）：拿到锁照常返回；锁在别的进程手里（这一款的游戏在 :game 进程里跑）返回 null，
+     * 调用方不拿锁、只做只读的事；本进程自己拿着（在装 / 在清这一款）照抛 Busy。
+     */
+    static GameStorage acquireUnlessRunning(File privateRoot, String titleId) throws IOException {
+        try {
+            return acquire(privateRoot, titleId);
+        } catch (Busy busy) {
+            if (busy.otherProcess) return null;
+            throw busy;
+        }
+    }
+
     static synchronized GameStorage acquireIn(File gamesDir, String titleId) throws IOException {
         if (titleId == null || !titleId.matches("[0-9A-F]{16}")) throw new IOException("invalid game identity for the storage lock");
         Path games = gamesDir.getCanonicalFile().toPath();
@@ -43,7 +62,7 @@ final class GameStorage implements AutoCloseable {
             StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
         try {
             FileLock lock = channel.tryLock();
-            if (lock == null) throw new Busy();
+            if (lock == null) throw new Busy(true);   // 同一 JVM 里重叠是 OverlappingFileLockException，null 只会是别的进程拿着
             HELD.add(key);
             return new GameStorage(channel, lock, key);
         } catch (IOException | RuntimeException error) {

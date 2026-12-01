@@ -30,7 +30,7 @@ public final class LibraryActivity extends Activity {
     private final java.util.Map<String, String> names = new java.util.HashMap<>();
     private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
     private static final int PICK_PACKAGE = 1, PICK_IN_PLACE = 2, SAVE_DIAGNOSTICS = 4,
-        PICK_MOD_ZIP = 5, PICK_MOD_DIR = 6, PICK_SAVE = 7;
+        PICK_MOD_ZIP = 5, PICK_MOD_DIR = 6, PICK_SAVE = 7, EXPORT_SAVE = 8;
     // 资源替换类 mod（GameMods）：面板打开时正中那张卡片的那一款；一次只做一件（导入 / 开关 / 删除）
     private String modsTitle;
     private boolean modsBusy;
@@ -45,6 +45,12 @@ public final class LibraryActivity extends Activity {
     private static final String STATE_PENDING_SAVE = "pendingDiagnosticSave";
     private static final String STATE_SAVE_TITLE = "pendingSaveTitle";
     private String pendingSaveTitle;
+    // #528 第 12 项：导出存档（SaveExport）。交给系统「保存到文件」的那份路径、是不是缓存里的临时副本（拷完要删）
+    private static final String STATE_EXPORT_PATH = "pendingSaveExport", STATE_EXPORT_TEMP = "pendingSaveExportTemporary",
+        STATE_EXPORT_RUNNING = "pendingSaveExportWhileRunning";
+    private String pendingExportPath;
+    private boolean pendingExportTemporary, pendingExportWhileRunning;
+    private Button exportSaveButton, exportBackupButton;
     private Button importSaveButton;
     // A caller opts in to consuming one direct child of files/import/.
     public static final String EXTRA_IMPORT_STAGING = "org.s2arm.android.IMPORT_STAGING";
@@ -58,6 +64,9 @@ public final class LibraryActivity extends Activity {
         if (state != null) {
             pendingSave = state.getString(STATE_PENDING_SAVE);
             pendingSaveTitle = state.getString(STATE_SAVE_TITLE);
+            pendingExportPath = state.getString(STATE_EXPORT_PATH);
+            pendingExportTemporary = state.getBoolean(STATE_EXPORT_TEMP);
+            pendingExportWhileRunning = state.getBoolean(STATE_EXPORT_RUNNING);
         }
         // 与 iOS 同一个样子（shell/Sources/ShellUI/CoverFlowView.swift）：横屏封面流，点正中的卡片开始玩。
         //   导入 / 帧率显示 / 诊断包不在主页面：右上「游戏设置」「设置」两个圆钮打开右侧面板（iOS 的设置页还没整套搬过来，先放这三项）。
@@ -141,6 +150,15 @@ public final class LibraryActivity extends Activity {
         importSaveButton.setText(R.string.import_save);
         importSaveButton.setOnClickListener(v -> pickSave());
         more.addView(importSaveButton);
+        // #528 第 12 项：导出当前存档 / 恢复前备份（文案同 iOS 存档页 save.export / save.exportBackup）
+        exportSaveButton = new Button(this);
+        exportSaveButton.setText(R.string.export_save);
+        exportSaveButton.setOnClickListener(v -> exportSave(false));
+        more.addView(exportSaveButton);
+        exportBackupButton = new Button(this);
+        exportBackupButton.setText(R.string.export_save_backup);
+        exportBackupButton.setOnClickListener(v -> exportSave(true));
+        more.addView(exportBackupButton);
         // 资源替换类 mod（口径同 pack/jobs/mods.py）：按游戏放，落到这款起局用的 state 目录 mods/（GameMods.modsDir），下次起局叠上
         TextView modsHeader = new TextView(this); modsHeader.setText(R.string.mods_title); modsHeader.setTextColor(0xFFFFFFFF);
         more.addView(modsHeader);
@@ -531,6 +549,11 @@ public final class LibraryActivity extends Activity {
         super.onSaveInstanceState(state);
         if (pendingSave != null) state.putString(STATE_PENDING_SAVE, pendingSave);
         if (pendingSaveTitle != null) state.putString(STATE_SAVE_TITLE, pendingSaveTitle);
+        if (pendingExportPath != null) {
+            state.putString(STATE_EXPORT_PATH, pendingExportPath);
+            state.putBoolean(STATE_EXPORT_TEMP, pendingExportTemporary);
+            state.putBoolean(STATE_EXPORT_RUNNING, pendingExportWhileRunning);
+        }
     }
 
     /** Copies the exported bundle into the document the player created in the system file picker. */
@@ -566,6 +589,106 @@ public final class LibraryActivity extends Activity {
     }
 
     private java.io.File saveStaging() { return new java.io.File(getCacheDir(), "save-import"); }
+
+    // #528 第 12 项：导出当前存档 / 恢复前备份（SaveExport，口径同 iOS 存档页）。平时在本款的存储锁里调共用存档服务；
+    //   这一款的游戏在跑时也能导（维护方定）：不拿锁、请求带 hostRunning=true（SaveImport.withService），导当前存档时如实说明
+    //   「导出的是最近一次存盘的存档」，赶上存盘由 SaveExport 重试；本款在装 / 在清时拿不到锁（GameStorage.Busy），提示稍后再导。
+    //   生成好了交系统「保存到文件」，拷完删临时副本
+    private void exportSave(boolean backup) {
+        String title = shelf.selectedId();
+        if (title == null) {
+            show(getString(R.string.export_save_select_game));
+            return;
+        }
+        setExportEnabled(false);
+        show(getString(R.string.export_save_running));
+        java.nio.file.Path cache = getCacheDir().toPath(), root = getFilesDir().toPath();
+        new Thread(() -> {
+            SaveExport.Result done = null;
+            Throwable failure = null;
+            boolean[] running = {false};
+            try {
+                SaveExport export = new SaveExport(cache, root);
+                done = saveImport().withService(title, (service, gameRunning) -> {
+                    running[0] = gameRunning;
+                    return backup ? export.backup(title, service) : export.current(title, service);
+                });
+            } catch (java.io.IOException | BootContract.BadGame | RuntimeLibrary.Rejected | RuntimeException | LinkageError error) {
+                failure = error;
+            }
+            SaveExport.Result result = done;
+            Throwable error = failure;
+            boolean whileRunning = running[0] && !backup;   // 恢复前备份是恢复时留下的那份，跟游戏在不在跑无关
+            runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing()) { SaveExport.discard(result); return; }
+                setExportEnabled(true);
+                if (result == null) { showExportError(error); return; }
+                pendingExportPath = result.archive.toString();
+                pendingExportTemporary = result.temporary;
+                pendingExportWhileRunning = whileRunning;
+                show(exportNote(whileRunning, getString(R.string.export_save_ready)));
+                startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, result.suggestedName), EXPORT_SAVE);
+            });
+        }, "s2a-save-export").start();
+    }
+
+    private void setExportEnabled(boolean enabled) {
+        exportSaveButton.setEnabled(enabled);
+        exportBackupButton.setEnabled(enabled);
+    }
+
+    /** 游戏在跑时导的当前存档：每句提示前都说明导出的是最近一次存盘的存档（系统文件选择器会盖住「备份已生成」，拷完那句也带上）。 */
+    private String exportNote(boolean whileRunning, String message) {
+        return whileRunning ? getString(R.string.export_save_running_game, message) : message;
+    }
+
+    /** 拷进玩家在系统文件选择器里建的文件；拷失败删掉那个文件，不留半截（删不掉照实报）；临时副本拷完 / 失败都删。 */
+    private void writeExport(SaveExport.Result export, android.net.Uri target, boolean whileRunning) {
+        android.content.Context app = getApplicationContext();
+        new Thread(() -> {
+            String error = null;
+            try (java.io.OutputStream out = app.getContentResolver().openOutputStream(target, "wt")) {
+                if (out == null) throw new java.io.IOException("save_open");
+                SaveExport.copyTo(export.archive, out);
+            } catch (java.io.IOException | RuntimeException e) {
+                error = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                try { android.provider.DocumentsContract.deleteDocument(app.getContentResolver(), target); }
+                catch (java.io.IOException | RuntimeException cleanup) { android.util.Log.w("S2Arm", "Save export partial file left", cleanup); }
+            } finally {
+                SaveExport.discard(export);
+            }
+            String failure = error;
+            runOnUiThread(() -> {
+                if (isDestroyed()) return;
+                show(failure == null ? exportNote(whileRunning, getString(R.string.export_save_done))
+                    : getString(R.string.export_save_failed, "save_write", failure));
+            });
+        }, "s2a-save-export-write").start();
+    }
+
+    private void showExportError(Throwable error) {
+        // 服务的错经 SaveImport.withService 包成 SaveExport.Failure（SaveExport 靠错码认 save_changed），原错在 cause 里、带服务的中英原因
+        if (error instanceof SaveExport.Failure wrapped && wrapped.getCause() instanceof SaveImport.Failure original) error = original;
+        String code = error instanceof SaveExport.Failure failure ? failure.code
+            : error instanceof SaveImport.Failure failure && failure.code.matches("save_[a-z_]+") ? failure.code
+            : error instanceof GameStorage.Busy ? "save_busy"
+            : error instanceof BootContract.BadGame ? "save_target"
+            : error instanceof UnsupportedOperationException || error instanceof LinkageError || error instanceof RuntimeLibrary.Rejected
+                ? "save_unsupported_runtime" : "save_export_failed";
+        android.util.Log.e("S2Arm", "Save export refused " + code);
+        String detail = switch (code) {
+            case "save_none" -> getString(R.string.export_save_none);
+            case "save_no_backup" -> getString(R.string.export_save_no_backup);
+            case "save_export_dir" -> getString(R.string.export_save_dir_failed);
+            case "save_busy" -> getString(R.string.export_save_busy);
+            case "save_changed" -> getString(R.string.export_save_changed);
+            default -> error instanceof SaveImport.Failure && error.getMessage() != null ? error.getMessage() : "";
+        };
+        // 没有存档 / 没有恢复前备份 / 在装 / 重试几次仍赶上游戏存盘：是提示不是故障，只说那一句；其余照「存档导出失败（码）。原因」报
+        boolean notice = code.equals("save_none") || code.equals("save_no_backup") || code.equals("save_busy") || code.equals("save_changed");
+        show(notice ? detail : getString(R.string.export_save_failed, code, detail));
+    }
 
     private SaveImport saveImport() throws RuntimeLibrary.Rejected {
         android.content.pm.ApplicationInfo app = getApplicationInfo();
@@ -751,6 +874,17 @@ public final class LibraryActivity extends Activity {
             String name = pendingSave;
             pendingSave = null;
             if (result == RESULT_OK && data != null && data.getData() != null && name != null) saveDiagnostics(data.getData(), name);
+        }
+        if (request == EXPORT_SAVE) {
+            String path = pendingExportPath;
+            boolean temporary = pendingExportTemporary, whileRunning = pendingExportWhileRunning;
+            pendingExportPath = null;
+            pendingExportWhileRunning = false;
+            if (path != null) {
+                SaveExport.Result export = new SaveExport.Result(java.nio.file.Paths.get(path), "", -1, temporary);
+                if (result == RESULT_OK && data != null && data.getData() != null) writeExport(export, data.getData(), whileRunning);
+                else { SaveExport.discard(export); show(getString(R.string.export_save_cancelled)); }
+            }
         }
         if (request == PICK_SAVE) {
             String title = pendingSaveTitle;

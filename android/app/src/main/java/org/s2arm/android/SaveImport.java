@@ -91,6 +91,33 @@ final class SaveImport {
         }
     }
 
+    interface ServiceUse<T> { T apply(SaveExport.Service service, boolean gameRunning) throws IOException; }
+
+    /**
+     * SaveExport (#528 item 12): runs {@code use} with the shared save service bound to this game, using the same request
+     * identity as inspect / restore. Normally under this game's storage lease. When the game's own process holds the lease
+     * (the game is running; GameSession keeps it until that process exits), runs without it and every request carries
+     * hostRunning=true, so the service allows only its read-only operations and skips Recover (maintainer decision on #528);
+     * {@code gameRunning} tells the caller. A lease held by this process (install / sweep of this game) still refuses with
+     * GameStorage.Busy. Service errors come back as SaveExport.Failure with the service's code, so SaveExport can retry
+     * save_changed; the original SaveImport.Failure is the cause.
+     */
+    <T> T withService(String title, ServiceUse<T> use) throws IOException, BootContract.BadGame {
+        GameStorage lease = GameStorage.acquireUnlessRunning(privateRoot, title);
+        try (lease) {
+            BootContract.Game game = open(title);
+            SaveExport.Service service = (operation, fields) -> {
+                try {
+                    return request(game, operation, fields);
+                } catch (Failure failure) {
+                    throw new SaveExport.Failure(failure.code, failure.getMessage(), failure);
+                }
+            };
+            boolean running = lease == null;
+            return use.apply(running ? SaveExport.whileGameRuns(service) : service, running);
+        }
+    }
+
     /** Caller holds the game storage lease, before prepareState can create a missing data root. */
     void recoverIfNeeded(BootContract.Game game) throws IOException {
         File work = workRoot(privateRoot, game.titleId);

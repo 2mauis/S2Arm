@@ -16,6 +16,21 @@
     <string name="import_save_access_failed">Close the game if it is running and check that the backup is readable.</string>
     <string name="import_save_failed">Save import failed (%1$s). %2$s</string>
     <string name="import_save_done">Save restored (%1$d files). Open the game to continue.</string>
+    <!-- Save export (#528 item 12): the first eight are verbatim iOS save.* strings (ios/l10n/en.lproj), checked by SaveExportTest -->
+    <string name="export_save">Export current save…</string>
+    <string name="export_save_backup">Export pre-restore backup…</string>
+    <string name="export_save_running">Processing saves, please wait…</string>
+    <string name="export_save_ready">Backup created. Choose where to save it.</string>
+    <string name="export_save_done">Backup exported.</string>
+    <string name="export_save_cancelled">Export cancelled.</string>
+    <string name="export_save_none">There’s no save to export yet. You can import a backup, or start the game to create a save.</string>
+    <string name="export_save_dir_failed">Couldn’t create the export folder. Check the free space on your device.</string>
+    <string name="export_save_select_game">Select the game whose save you want to export first.</string>
+    <string name="export_save_no_backup">This game has no pre-restore backup yet. One is kept when you restore a backup over an existing save.</string>
+    <string name="export_save_busy">This game is being installed or its saves are being processed. Try exporting again in a moment.</string>
+    <string name="export_save_running_game">The game is running: this exports the last saved progress. %1$s</string>
+    <string name="export_save_changed">The game is saving. Try exporting again in a moment.</string>
+    <string name="export_save_failed">Save export failed (%1$s). %2$s</string>
     <string name="in_place_game">Use a game folder in place…</string>
     <string name="in_place_access_title">All files access needed</string>
     <string name="in_place_access_text">Using a game in place reads its files straight from your phone\'s storage instead of copying them into the app, which saves as much space as the game takes. In the system settings that open next, turn on \"Allow access to manage all files\" for this app, then come back and tap \"Use a game folder in place…\" again to pick the game folder.</string>
