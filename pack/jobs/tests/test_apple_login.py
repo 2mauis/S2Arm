@@ -316,9 +316,22 @@ class BundlePlumesign(unittest.TestCase):
         self.assertTrue((d / "0001-anisette-v3-server.patch").is_file())
         self.assertIn("修改版", (d / "README-来源与许可.txt").read_text(encoding="utf-8"))
 
+    def test_build_scan_stops_machine_paths(self):
+        """自编产物要进公开 Release：带编译机的家目录 / 编译目录 / 机器名就停（s2a7 的 Windows 件带着 83 处 C 源文件路径）。
+        期望手写：改写过的前缀、上游的系统路径不算；反斜杠 / 大小写 / 宽字符串都认"""
+        sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+        import plumesign_build as b
+        own = [r"D:\synthbuild\w", "synth-machine"]
+        win = "C:" + "\\Users\\" + "synthuser\\vend\\a.c"   # 拆开写：公开仓扫描不许整段家目录路径
+        for text in (win, r"d:\SynthBuild/w\x.rs", "built on SYNTH-MACHINE ok", "/Us" + "ers/synthuser/.cargo/a.rs"):
+            self.assertEqual(b.leaks(b"\x00\x01" + text.encode() + b"\x00", own), [text])
+            self.assertEqual(b.leaks(text.encode("utf-16-le"), own), [text])
+        for text in ("/s2a/vendor\\aws-lc-rs\\src\\ec.rs", "aws-lc\\crypto/bn/add.c", "/usr/lib/libSystem.B.dylib", "/Library/Frameworks/X.framework", "/rustc/abc/library/core/src/x.rs"):
+            self.assertEqual(b.leaks(text.encode(), own), [])
+
     def test_pinned_mac_hash_is_own_build(self):
         import impactor
-        self.assertEqual(impactor.BUNDLED_MAC, {"plumesign-macos-universal": "cf8aef77a9289d59565d808fd46291029f7c9d4c35cf60ee4992b55cfbe93578"})
+        self.assertEqual(impactor.BUNDLED_MAC, {"plumesign-macos-universal": "31b7aec61a5fa51c95393a901952dca2e8f015c20fe94d19af34ecfac3014780"})
 
 
 if __name__ == "__main__":

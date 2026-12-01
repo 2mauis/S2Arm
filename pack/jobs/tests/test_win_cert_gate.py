@@ -14,6 +14,7 @@ import sys
 import tempfile
 import types
 import unittest
+import unittest.mock
 from pathlib import Path
 
 JOBS = Path(__file__).resolve().parents[1]
@@ -178,6 +179,30 @@ class KeyCert(unittest.TestCase):
         self.assertFalse(install_win.keycert("p", run=Run("", version=UPSTREAM)))
         def gone(cmd, **kw): raise OSError("no such file")
         self.assertFalse(install_win.keycert("p", run=gone))
+
+    def test_team_arg_mark(self):
+        """补丁 0007 的标记（--version 带 +s2a-team）才传 --team：旧工具不认这个参数，传了整条命令报参数错"""
+        self.assertTrue(install_win.team_arg("p", run=Run("", version="plumesign 2.7.3+s2a-keycert+s2a-team")))
+        self.assertFalse(install_win.team_arg("p", run=Run("", version=KEYCERT)))
+        self.assertTrue(install_win.keycert("p", run=Run("", version="plumesign 2.7.3+s2a-keycert+s2a-team")))   # 新标记不顶掉旧标记
+
+    def _sign_cmd(self, version, team):
+        seen = []
+        def run(cmd, **kw):
+            if cmd[1:] == ["--version"]: return types.SimpleNamespace(returncode=0, stdout=version, stderr="")
+            seen.append(list(cmd)); Path(cmd[cmd.index("-o") + 1]).write_bytes(b"x")
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+        out = self.appdata / "o.ipa"
+        with unittest.mock.patch.object(install_win.subprocess, "run", run), unittest.mock.patch.object(install_win.impactor, "selected_team", lambda *a: team):
+            install_win.sign_install("plumesign", "in.ipa", None, None, self.appdata / "s.log", out, register=False)
+        return seen[0]
+
+    def test_sign_passes_team(self):
+        """账号在多个团队时：新工具 + 存着团队 → --team <那个>；旧工具 / 没存 → 不传（新工具自己按存档挑）"""
+        new = self._sign_cmd("plumesign 2.7.3+s2a-keycert+s2a-team", "ABCDE12345")
+        self.assertEqual(new[new.index("--team") + 1], "ABCDE12345")
+        self.assertNotIn("--team", self._sign_cmd(KEYCERT, "ABCDE12345"))
+        self.assertNotIn("--team", self._sign_cmd("plumesign 2.7.3+s2a-keycert+s2a-team", None))
 
     def test_pkcs8_round_trip(self):
         # PKCS#1 → PKCS#8 PEM：模数不变，再取回的 PKCS#1 逐字节相同（plumesign 读的是 PKCS#8）

@@ -140,3 +140,32 @@ s2a5 只在 Windows 实机重编：0004 不碰 plumesign，Windows plumesign 编
 - 检查：`check/keycert_check.rs`（`tools/plumesign_build.py` 编之前跑）。现场造 RSA 私钥和证书，核：机器名 SideStore / AltStore 公钥对上都认、公钥对不上不认、
   几张里认出的是公钥对上的那张（不是第一张）、版本号带标记。没打本补丁时检查程序编不过（没有 `find_by_key`）。
 - 没有在真账号上实测（要账号本人登录）。
+
+## 0007-team-without-terminal.patch
+
+- 现象（诊断 D-QH77、D-R96X、D-SVP3，Mac 与 Windows 都有）：登录成功，签名时 plumesign 打出 `Restoring session for …` 后立刻
+  `Error: IO error: not a terminal` 退出；启动器当成登录过期，玩家重新登录多少次都一样。
+- 原因：`apps/plumesign/src/commands/account.rs` 的 `teams()` 列出账号所在的团队，恰好一个就用它，否则（多个，或一个都没有）用 `dialoguer::Select` 弹选单；
+  启动器起的 plumesign 没有终端，选单直接报错（dialoguer 先判没终端、再判列表空，所以没有团队的账号也是这一句）。登录时账号存档已经存了一个 `team_id`，`sign` 却不看它。
+- 改法：
+  1. `crates/plume_core/src/developer/team_pick.rs`（新增）`pick_team`：一个团队直接用；多个时依次取 点名的（`--team`）→ 账号存档里的 `team_id` →
+     列表里唯一一个本机有私钥（`keys/<团队>/key.pem`）的；前两样不在列表里就跳过；都没有 → `S2A_TEAM_NOT_CHOSEN`，错误里列出每个团队的名字与编号，不弹选单、不猜；一个团队都没有 → `S2A_NO_TEAM`。
+  2. `account.rs`：标准错误是终端、又没点名时照旧弹选单（命令行自己用）；没有终端走上面的规则，选中的打一行 `S2A_TEAM_PICKED`。
+  3. `sign.rs` 加 `--team <团队>`；`--version` 带 `+s2a-team`，启动器（`pack/orch/install_win.py team_arg`）据此才传 `--team`，旧工具不传。不传也能签（按存档里的团队）。
+  4. `device.rs` 的两处选单（没给 `--udid` 时选手机、装配对记录没给 App 时选 App）没有终端时报 `S2A_PROMPT_NO_TERMINAL`。
+- `sign` 与 `account` 恢复会话之后会要人回答的地方读源码列全：`teams()`、`select_device`（启动器都给 `--udid`，走不到）。`apps()` 只在 `device --pairing`；
+  登录（`account login`）另有邮箱 / 密码 / 验证码 / 多手机号选号四处，不经过恢复会话。证书额度满时撤证书的确认回调 plumesign 传 `None`、不问；
+  内嵌 apple-codesign 的 PIN / p12 口令提示只在它自己的命令行（`cli`）里，我们不调用。开发者协议没同意是苹果回错误码，不弹交互。
+- 检查：`check/team_check.rs`（`tools/plumesign_build.py` 编之前跑，15 项）：一个团队、点名 / 存档 / 私钥的先后、不在列表里的跳过、两个都有私钥不猜、都没有时列出团队、
+  版本号带标记、`sign` 把 `--team` 传下去、团队与 `device` 的选单只在有终端时。没打本补丁时检查程序编不过（没有 `pick_team`）。
+- 没有在多团队的真账号上实测（手上没有这样的账号）。
+
+## 自编产物（v2.7.3-s2a8，补丁 0001～0007；s2a8 加 0007，plumesign 与 Impactor 两端都重编）
+
+| 平台 | 文件 | SHA-256 | Rust |
+|---|---|---|---|
+| Windows | plumesign-windows-x86_64.exe | 1e10acc7bd78473bf9db62488b9c96a9c49c0d426c495c4a0cd4cde58e950c8b | 1.99.1 |
+| Windows | Impactor-windows-x86_64-portable.exe | 68a38f0f313bf51835cd685369f1285b86d744ddc4c9d237317385565ebbd2c4 | 1.99.1 |
+| macOS | plumesign-macos-universal | 31b7aec61a5fa51c95393a901952dca2e8f015c20fe94d19af34ecfac3014780 | 1.94.0 |
+
+两端编之前 6 支补丁检查程序均全过。macOS 换工作目录、清空固定编译目录各编一次，SHA-256 相同；Windows 只编了一次（源码与依赖用 `--src` / `--vendor` 离线给）。

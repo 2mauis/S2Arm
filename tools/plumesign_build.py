@@ -12,6 +12,7 @@
 在能联网的机器上先跑 `--make-vendor <目录>` 打依赖包（cargo vendor --locked，配置一并存下），拷过去按 Cargo.lock 的校验值离线编。取到的源码先核树哈希 = UPSTREAM_TREE（与上游标签逐字节一致）再打补丁。
 产物与文件名同上游发布页（Windows：plumesign-windows-x86_64.exe、Impactor-windows-x86_64-portable.exe；
 Mac：plumesign-macos-universal），写到 <工作目录>/dist/，旁边 manifest.json 记来源、补丁、工具链与 SHA-256。
+编完扫产物：带编译机的家目录 / 编译目录 / 机器名就停（产物要进公开 Release）。
 可重复：Rust 版本按平台钉（RUSTC 不符就停）、--locked 按 Cargo.lock、源码路径前缀统一改写、时间戳固定。"""
 import argparse
 import hashlib
@@ -110,6 +111,20 @@ def check(src, work, offline=False):
         (src / "Cargo.toml").write_text(ws, encoding="utf-8"); (src / "Cargo.lock").write_text(lock, encoding="utf-8")
 
 
+def leaks(data, own):
+    """产物里不该公开的路径：家目录（与公开仓扫描 tools/public_repo_scan.py 的 home_path 同一条规则）+ own 里的编译目录 / 机器名。
+    → [命中的那段字符串]。Windows 程序的宽字符串也看；own 不分大小写、正反斜杠当一样"""
+    import public_repo_scan as scan
+    rules = scan.load_rules()
+    rules["content_rules"] = [r for r in rules["content_rules"] if r["category"] == "home_path"]
+    rules["added_only_rules"] = []
+    norm = lambda t: t.replace("\\", "/").lower()   # noqa: E731
+    own = [norm(str(o)) for o in own if o]
+    texts = [m.group().decode() for m in re.finditer(rb"[\x20-\x7e]{6,}", data)]
+    texts += [m.group().decode("utf-16-le") for m in re.finditer(rb"(?:[\x20-\x7e]\x00){6,}", data)]
+    return [t for t in texts if any(o in norm(t) for o in own) or any(True for _ in scan.content_hits(t, "", rules))]
+
+
 def target_dir(work):
     fixed = FIXED_TARGET.get(sys.platform)
     return Path(fixed) if fixed else work / "target"
@@ -122,7 +137,11 @@ def build(src, work, targets, packages, offline=False, vendor=None):
              f"--remap-path-prefix={Path.home()}=/s2a/home"] + ([f"--remap-path-prefix={Path(vendor).resolve()}=/s2a/vendor"] if vendor else [])
     if os.name == "nt":
         flags += ["-C", "link-arg=/Brepro", "-C", "link-arg=/PDBALTPATH:%_PDB%"]
-    env = dict(os.environ, CARGO_TARGET_DIR=str(target_dir(work)), SOURCE_DATE_EPOCH=EPOCH, CARGO_INCREMENTAL="0",
+    cl = {}
+    if os.name == "nt":   # C 依赖（aws-lc 的断言带 __FILE__）不归 --remap-path-prefix 管：s2a7 公开件里带着编译机的家目录路径 83 处。cl 读环境变量 CL，去掉依赖目录前缀
+        deps = Path(vendor).resolve() if vendor else Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo") / "registry" / "src"
+        cl = dict(CL=f"/d1trimfile:{deps}\\ " + os.environ.get("CL", ""))
+    env = dict(os.environ, **cl, CARGO_TARGET_DIR=str(target_dir(work)), SOURCE_DATE_EPOCH=EPOCH, CARGO_INCREMENTAL="0",
                RUSTFLAGS=" ".join(flags + ([os.environ["RUSTFLAGS"]] if os.environ.get("RUSTFLAGS") else [])))
     for t in targets:
         run(["cargo", "build", "--release", "--locked"] + (["--offline"] if offline else []) + ["--target", t] + [a for p in packages for a in ("-p", p)], cwd=src, env=env)
@@ -162,6 +181,14 @@ def main():
         run(["lipo", "-create", "-output", dist / "plumesign-macos-universal"] + [tgt / t / "release/plumesign" for t in ts])
     else:
         sys.exit(f"【红】不支持的平台 {plat}")
+    host = platform.node().split(".")[0]
+    own = [work, src, a.vendor and Path(a.vendor).resolve(), Path.home(), target_dir(work), host if len(host) > 5 else None]
+    bad = {p.name: hit for p in sorted(dist.iterdir()) if p.name != "manifest.json" and (hit := leaks(p.read_bytes(), own))}
+    for name, hit in bad.items():
+        print(f"【红】{name} 带着编译机的路径 / 机器名 {len(hit)} 处，例：{hit[0][:120]}")
+    if bad:
+        sys.exit(1)   # 产物要进公开 Release，发出去收不回
+    print(f"产物路径扫描：{len(list(dist.iterdir()))} 个文件，编译机路径 / 机器名 0 处")
     files = {p.name: dict(sha256=sha256(p), bytes=p.stat().st_size) for p in sorted(dist.iterdir()) if p.name != "manifest.json"}
     man = dict(upstream=UPSTREAM, tag=TAG, tree=UPSTREAM_TREE, patches=[p.name for p in sorted(PATCHES.glob("*.patch"))],
                rustc=have, host=platform.platform(), files=files)

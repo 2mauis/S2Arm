@@ -426,6 +426,21 @@ class FreeAccountLimits(unittest.TestCase):
         self.assertIn("移除账号", RECOVERY["apple_session_expired"]); self.assertIn("添加账号", RECOVERY["apple_session_expired"])
         self.assertTrue(loc.get(RECOVERY["apple_session_expired"]) and spec["apple_session_expired"]["title"]["en"] and "apple_session_expired" in guide)
         self.assertEqual(ctl.AI_NEXT["apple_session_expired"][0], "human")
+        # apple_team_not_chosen（D-QH77）：恢复会话之后的 not a terminal 是旧 plumesign 在多个团队时弹选单，不是登录过期；各处都登记，办法里不叫玩家重新登录
+        raw = "[2026-12-01T11:11:40Z INFO  plumesign::commands::account] Restoring session for [EMAIL]...\n[x INFO omnisette::remote_anisette_v3] S2A_ANISETTE_IDENTITY\nError: IO error: not a terminal"
+        for text in (raw, "Error: S2A_TEAM_NOT_CHOSEN: this Apple ID is in 2 teams and none is chosen: A (AAAAAAAAAA); B (BBBBBBBBBB)"):
+            self.assertEqual(impactor.explain(text), "apple_team_not_chosen")
+        for table in (RECOVERY, WINDOWS_RECOVERY):
+            self.assertIn("重新登录没有用", table["apple_team_not_chosen"]); self.assertTrue(loc.get(table["apple_team_not_chosen"]))
+        # 没有团队的账号、plumesign 在别处要终端：各一个码，不落进多团队那句、登录过期、检查连接
+        for text, code in (("Restoring session for [EMAIL]...\nError: S2A_NO_TEAM: this Apple ID is in no team", "apple_no_team"),
+                           ("Restoring session for [EMAIL]...\nError: S2A_PROMPT_NO_TERMINAL: which device to use (--udid)", "signing_tool_prompted"),
+                           ("Error: IO error: not a terminal", "signing_tool_prompted")):
+            self.assertEqual(impactor.explain(text), code)
+            for table in (RECOVERY, WINDOWS_RECOVERY):
+                self.assertTrue(loc.get(table[code]))
+            self.assertTrue(spec[code]["title"]["en"] and code in guide); self.assertEqual(ctl.AI_NEXT[code][0], "human")
+        self.assertTrue(spec["apple_team_not_chosen"]["title"]["en"] and "apple_team_not_chosen" in guide); self.assertEqual(ctl.AI_NEXT["apple_team_not_chosen"][0], "human")
         # signing_server_unreachable（#3fc02b 玩家原文，Windows 0.3.7）：认成连不上签名服务器、给查网络的办法，各处都登记；
         #   同是 anisette 但不是网络的报错（-80046）仍归原码
         raw = ("Error: Anisette error: Request Error error sending request for url (https://mac-ani.jkcoxson.com/v3/client_info)\n\nCaused by:\n"

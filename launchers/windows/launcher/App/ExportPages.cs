@@ -1835,7 +1835,7 @@ public sealed partial class EnvironmentWindow
             var phone = new PhoneOverview.Phone(choice.Device, "", true, false, null, false, null, null, null, [], NeedsChoice: true, Candidates: choice.Candidates);
             state.Children.Add(ConsoleChooser(phone, false, bid => _ = ChooseAppAsync(choice.Device, bid)));
         }
-        if (installState is "failed" && installCode is "apple_session_expired" or "apple_not_signed_in")
+        if (installState is "failed" && installCode is "apple_session_expired" or "apple_not_signed_in" or "apple_team_not_chosen")
         {
             // Apple ID 登录过期（Apple 1100）/ 还没登录：打开 Impactor 让玩家自己重新登录（密码不经手），登录好再点一次「推到 iPhone」
             var relogin = Action("install.relogin", OpenBundledImpactor, File.Exists(BundledImpactor) && !installBusy);
