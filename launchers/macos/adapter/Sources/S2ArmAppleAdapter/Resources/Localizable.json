@@ -11180,11 +11180,11 @@
   "en": "The signing tool stopped at a question that needs a person's answer; S2Arm cannot answer it for you, so nothing was signed. It has nothing to do with the sign-in or the phone connection. Update S2Arm to the latest version and try again; if the latest version still shows this, click \"Copy error summary\" and send it to us. Your phone, installed apps and saves are untouched."
  },
  {
-  "source": "手机上的 S2Arm 是用另一个签名团队（{0}）装的，这个 Apple ID 现在进不去那个团队，所以会用团队 {1} 装：手机上会多出一个 S2Arm，旧存档留在原来那个 S2Arm 里，没有删，新的里看不见。",
-  "en": "The S2Arm on your phone was installed with another signing team ({0}). This Apple ID can no longer use that team, so team {1} would be used: the phone will have a second S2Arm. Your old saves stay in the original S2Arm; they are not deleted, but the new one will not show them."
+  "source": "手机上的 S2Arm 是用另一个签名团队（{0}）装的，这个 Apple ID 现在用不了那个团队。继续的话，会用团队 {1} 另装一个：手机上会有两个 S2Arm，旧存档留在原来那个里，不会删，但新的里看不见。",
+  "en": "The S2Arm on your phone was installed with another signing team ({0}). This Apple ID can no longer use that team. If you continue, another S2Arm is installed with team {1}: the phone will have two S2Arm apps. Your old saves stay in the original one; they are not deleted, but the new one will not show them."
  },
  {
-  "source": "点「仍然继续」照装，手机上会有两个 S2Arm，旧存档留在原来那个里。想接着用原来那个，先别继续，用当初装它的 Apple ID 登录再装；要换到新的，先在原来那个里导出存档，装好后再导入。",
-  "en": "Click \"Continue anyway\" to install: the phone will have two S2Arm apps and your old saves stay in the original one. To keep using the original, do not continue; sign in with the Apple ID that installed it and install again. To move to the new one, export the saves from the original first and import them after installing."
+  "source": "想接着用原来那个：先不继续，用当初装它的 Apple ID 登录再装。要换到新的：趁原来那个还能打开，先在它的存档管理里导出存档，再点「仍然继续」，装好后在新的里导入。",
+  "en": "To keep using the original: do not continue; sign in with the Apple ID that installed it and install again. To move to the new one: while the original still opens, export the saves from its save manager, click \"Continue anyway\", then import them in the new one after installing."
  }
 ]

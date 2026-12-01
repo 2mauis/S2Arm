@@ -464,7 +464,7 @@ class KeepInstalledTeam(unittest.TestCase):
         self.assertEqual(self.shell(None), ("team_changed", []), "有记录、手机查不到：照问")
         self.assertEqual(self.shell([])[0], [s], "原来那份已经不在手机上")
         said = self.m.TEAM_LEFT.format(self.T, self.S)
-        for w in (self.T, self.S, "旧存档留在原来那个 S2Arm 里", "没有删"): self.assertIn(w, said)
+        for w in (self.T, self.S, "旧存档留在原来那个里", "不会删", "新的里看不见"): self.assertIn(w, said)
 
     def test_no_record_and_phone_unreadable_is_as_before(self):
         s = "io.s2arm.games." + self.S.lower(); self.answer = False
@@ -474,6 +474,7 @@ class KeepInstalledTeam(unittest.TestCase):
         """没装过 / 装过同一团队（有记录、只在手机上查到各一）：不联网问、不改团队、不问玩家，包名和 plumesign 参数与改前相同（参数照 A11 那版手写）"""
         sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "orch")); import install_win
         s = "io.s2arm.games." + self.S.lower(); row = [dict(bundleId=s, team=self.S)]
+        # 启动器不知道账号有几个团队：单团队账号 = 存档里的就是那唯一一个，手机上装过的也是它 → 就是「有记录 / 换了电脑」两条（asked 为空 = 不多联网问一次）
         for name, rec, apps in (("没装过", {}, []), ("有记录", dict(bundleId=s, shellId="S1"), row), ("换了电脑", {}, row)):
             with self.subTest(name):
                 self.layout.save_device(self.c, "U1", rec)
