@@ -8,6 +8,7 @@
 #include "imgpack.h"
 #include "s2a_docs.h"
 #include "snapfmt.h"
+#include "snap_memfile.h"
 #include <limits.h>
 #include <compression.h>
 #include <CommonCrypto/CommonDigest.h>
@@ -946,18 +947,8 @@ static int load_mem(const char *dir, uint64_t *raw_out) {
     double t_lm0 = now_s(); char p[2048]; snprintf(p, sizeof p, "%s/mem2.bin", dir); int fd = open(p, O_RDONLY), v2 = fd >= 0;
     if (fd < 0) { snprintf(p, sizeof p, "%s/mem.bin", dir); fd = open(p, O_RDONLY); }   // 之前版本的快照：没有按内容去重
     if (fd < 0) { LOG("【红】即时存档恢复：打不开页内容文件（errno %d）", errno); return -1; }
-    struct stat st; if (fstat(fd, &st)) { LOG("【红】即时存档恢复：页内容文件读不了（errno %d）", errno); close(fd); return -1; }
-    uint8_t *m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
-    if (m == MAP_FAILED) { int e = errno; uint64_t lt = 0, ll = 0; void s2a_low_holes(uint64_t *, uint64_t *); s2a_low_holes(&lt, &ll); close(fd);
-        LOG("【红】即时存档恢复：页内容文件映射失败（文件 %llu MB，errno %d；低区空洞合计 %llu MB、最大一块 %llu MB）", (unsigned long long)(st.st_size >> 20), e, (unsigned long long)(lt >> 20), (unsigned long long)(ll >> 20)); return -1; }
-    close(fd);
-    typedef struct { uint64_t a, n, cl; const uint8_t *d; } rec_t; rec_t *rv = NULL; int nr = 0, cap = 0; uint64_t off = 0, raw = 0;
-    while (off + 8 <= (uint64_t)st.st_size) {
-        uint64_t a = *(uint64_t *)(m + off); if (!a) break;
-        uint64_t n = *(uint64_t *)(m + off + 8), cl = *(uint64_t *)(m + off + 16);
-        if (nr == cap) { cap = cap ? cap * 2 : 4096; rv = realloc(rv, sizeof *rv * (size_t)cap); }
-        rv[nr++] = (rec_t){a, n, cl, m + off + 24}; off += 24 + cl; raw += n;
-    }
+    s2a_memrec *rv; int nr; uint64_t raw, maxcl; char me[512];   // 逐条读、不整份映射：见 snap_memfile.h
+    if (s2a_memfile_index(fd, &rv, &nr, &raw, &maxcl, me, sizeof me)) { LOG("【红】即时存档恢复：页内容文件%s", me); close(fd); return -1; }
     // 不可写的页先放开写（模块只读段等；经文件写的记录也照放，之后回填宿主地址槽等仍经映射写），权限账最后收回。顺带认出整段落在文件后备窗口里的记录（vawin.c：窗口整段 MAP_SHARED 映射在后备文件偏移 0）：
     //   这些记录不经映射写，直接 pwrite 进后备文件——经映射写每个 16 KB 页都要走一次文件缺页（11-17 iPhone 大金刚强制文件后备：3115 MB 页内容 1.98 s，
     //   同机大乱斗匿名内存 1040 MB 0.26 s）。页缓存与映射是同一份（统一缓冲区），写进文件后经映射读到的就是新内容
@@ -973,12 +964,12 @@ static int load_mem(const char *dir, uint64_t *raw_out) {
             munmap(v, 0x4000); } }
     for (int i = 0; i < nr; i++) {
         vm_address_t r = rv[i].a; vm_size_t sz = 0; vm_region_basic_info_data_64_t bi; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t o;
-        if (vm_region_64(mach_task_self(), &r, &sz, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&bi, &cnt, &o) != KERN_SUCCESS || r > rv[i].a) { LOG("【红】即时存档恢复：页 %#llx 在 B 里没有映射", (unsigned long long)rv[i].a); munmap(m, (size_t)st.st_size); free(rv); free(viaf); free(foff); return -1; }
+        if (vm_region_64(mach_task_self(), &r, &sz, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&bi, &cnt, &o) != KERN_SUCCESS || r > rv[i].a) { LOG("【红】即时存档恢复：页 %#llx 在 B 里没有映射", (unsigned long long)rv[i].a); close(fd); free(rv); free(viaf); free(foff); return -1; }
         // 经文件写的条件：整条记录在同一段里、这段映射的 VM 对象就是后备文件；文件偏移 = 段偏移 + 段内位移（窗口里 = 地址 − 窗口基址，别名段是源页的偏移）
         if (fobj && r + sz >= rv[i].a + rv[i].n) { vm_address_t r2 = rv[i].a; vm_size_t sz2 = 0; vm_region_top_info_data_t ti; mach_msg_type_number_t c2 = VM_REGION_TOP_INFO_COUNT; mach_port_t o2;
             if (vm_region_64(mach_task_self(), &r2, &sz2, VM_REGION_TOP_INFO, (vm_region_info_t)&ti, &c2, &o2) == KERN_SUCCESS && r2 == r && ti.obj_id == fobj) {
                 viaf[i] = 1; foff[i] = bi.offset + (rv[i].a - r); nviaf++; bviaf += rv[i].n; } }
-        if (!(bi.protection & VM_PROT_WRITE) || r + sz < rv[i].a + rv[i].n) { if (mprotect((void *)rv[i].a, rv[i].n, PROT_READ | PROT_WRITE)) { LOG("【红】即时存档恢复：页 %#llx 放不开写（errno %d）", (unsigned long long)rv[i].a, errno); munmap(m, (size_t)st.st_size); free(rv); free(viaf); free(foff); return -1; } fixed++; }
+        if (!(bi.protection & VM_PROT_WRITE) || r + sz < rv[i].a + rv[i].n) { if (mprotect((void *)rv[i].a, rv[i].n, PROT_READ | PROT_WRITE)) { LOG("【红】即时存档恢复：页 %#llx 放不开写（errno %d）", (unsigned long long)rv[i].a, errno); close(fd); free(rv); free(viaf); free(foff); return -1; } fixed++; }
     }
     double tp0 = now_s();
     // 游戏把宿主函数地址拷进了自己的数据（分配器函数表等）：按 A→B 宿主地址对照换算。换算表先建好，写回时每段解压完（还在缓存里）当场换算，不再整片内存扫第二遍
@@ -1022,32 +1013,39 @@ static int load_mem(const char *dir, uint64_t *raw_out) {
         return k;
     };
     // 写回：固定几个工作线程按序领记录，每个线程一块缓冲（记录最长 8 MB，见 dump_mem 的 CH）
-    __block int bad = 0, wbad = 0; __block uint64_t nrep = 0; __block int next = 0;
+    __block int bad = 0, wbad = 0, rbad = 0; __block uint64_t nrep = 0; __block int next = 0;
     size_t nwk = (size_t)sysconf(_SC_NPROCESSORS_ONLN); if (nwk < 1) nwk = 1; if (nwk > 16) nwk = 16;
     uint64_t bufn = 0; for (int i = 0; i < nr; i++) if (viaf[i] && rv[i].n > bufn) bufn = rv[i].n;
+    nwk = s2a_memfile_workers((long)nwk, maxcl);   // 压缩数据缓冲合计 ≤ 64 MB
     dispatch_apply(nwk, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t wk) {
-        (void)wk; uint8_t *buf = NULL; uint64_t k = 0;
+        (void)wk; uint8_t *buf = NULL, *cb = NULL; uint64_t k = 0;
         for (;;) { int i = __atomic_fetch_add(&next, 1, __ATOMIC_RELAXED); if (i >= nr) break;
             if (!viaf[i]) {
-                if (rv[i].cl == rv[i].n) memcpy((void *)rv[i].a, rv[i].d, rv[i].n);
-                else if (compression_decode_buffer((uint8_t *)rv[i].a, rv[i].n, rv[i].d, rv[i].cl, NULL, COMPRESSION_LZ4) != rv[i].n) { __atomic_add_fetch(&bad, 1, __ATOMIC_RELAXED); continue; }
+                if (rv[i].cl == rv[i].n) { if (s2a_memfile_read(fd, (void *)rv[i].a, rv[i].n, rv[i].o)) { __atomic_add_fetch(&rbad, 1, __ATOMIC_RELAXED); continue; } }
+                else {
+                    if ((!cb && !(cb = malloc(maxcl))) || s2a_memfile_read(fd, cb, rv[i].cl, rv[i].o)) { __atomic_add_fetch(&rbad, 1, __ATOMIC_RELAXED); continue; }
+                    if (compression_decode_buffer((uint8_t *)rv[i].a, rv[i].n, cb, rv[i].cl, NULL, COMPRESSION_LZ4) != rv[i].n) { __atomic_add_fetch(&bad, 1, __ATOMIC_RELAXED); continue; } }
                 if (fix) k += ptrfix((uint64_t *)rv[i].a, rv[i].n / 8);
                 continue; }
             if (!buf && !(buf = malloc(bufn))) { __atomic_add_fetch(&wbad, 1, __ATOMIC_RELAXED); continue; }
-            const uint8_t *src = rv[i].d;
-            if (rv[i].cl != rv[i].n) { if (compression_decode_buffer(buf, rv[i].n, rv[i].d, rv[i].cl, NULL, COMPRESSION_LZ4) != rv[i].n) { __atomic_add_fetch(&bad, 1, __ATOMIC_RELAXED); continue; } src = buf; }
-            if (fix) { if (src != buf) { memcpy(buf, src, rv[i].n); src = buf; } k += ptrfix((uint64_t *)buf, rv[i].n / 8); }
+            const uint8_t *src = buf;
+            if (rv[i].cl == rv[i].n) { if (s2a_memfile_read(fd, buf, rv[i].n, rv[i].o)) { __atomic_add_fetch(&rbad, 1, __ATOMIC_RELAXED); continue; } }
+            else {
+                if ((!cb && !(cb = malloc(maxcl))) || s2a_memfile_read(fd, cb, rv[i].cl, rv[i].o)) { __atomic_add_fetch(&rbad, 1, __ATOMIC_RELAXED); continue; }
+                if (compression_decode_buffer(buf, rv[i].n, cb, rv[i].cl, NULL, COMPRESSION_LZ4) != rv[i].n) { __atomic_add_fetch(&bad, 1, __ATOMIC_RELAXED); continue; } }
+            if (fix) k += ptrfix((uint64_t *)buf, rv[i].n / 8);
             off_t off = (off_t)foff[i]; uint64_t done = 0;
             while (done < rv[i].n) { ssize_t w = pwrite(gfd, src + done, (size_t)(rv[i].n - done), off + (off_t)done); if (w <= 0) { if (w < 0 && errno == EINTR) continue; break; } done += (uint64_t)w; }
             if (done != rv[i].n) __atomic_add_fetch(&wbad, 1, __ATOMIC_RELAXED);
         }
-        free(buf); if (k) __atomic_add_fetch(&nrep, k, __ATOMIC_RELAXED);
+        free(buf); free(cb); if (k) __atomic_add_fetch(&nrep, k, __ATOMIC_RELAXED);
     });
     double tp1 = now_s();
     if (wbad) LOG("【红】即时存档恢复：页内容经后备文件写回失败 %d 段（errno %d）", wbad, errno);
+    if (rbad) LOG("【红】即时存档恢复：页内容读取 / 缓冲分配失败 %d 段（errno %d）", rbad, errno);
     LOG("%s即时存档恢复：交出的宿主指针按身份换算 %llu 个（同址 %llu、解析不了 %llu），数据段 %d 段，游戏内存里替换 %llu 处", nunres ? "【红】" : "", (unsigned long long)nm, (unsigned long long)nsame, (unsigned long long)nunres, nr2, (unsigned long long)nrep);
     LOG("即时存档恢复：页内容拆账 映射核对 + 放开写 %.2f、写回 + 指针换算 %.2f（秒）；经后备文件写 %d 段 %.0f MB、经映射写 %d 段", tp0 - t_lm0, tp1 - tp0, nviaf, bviaf / 1048576.0, nr - nviaf);
-    free(hk); free(hv); free(from); free(to); free(rg); free(rgto); free(viaf); free(foff); bad += wbad;
+    free(hk); free(hv); free(from); free(to); free(rg); free(rgto); free(viaf); free(foff); bad += wbad + rbad;
     // 按内容去重的页（memdup.bin，存时只记「这页 = 那页」）：源页已写回、宿主指针已换算，整页拷过去（换算按内容做，拷来的就是换算后的）。
     //   目标页不可写的先放开（同上面记录的放开写；权限最后由权限账统一收回）
     dup_t *dv = NULL; uint64_t ndv = 0; int dbad = 0;
@@ -1071,7 +1069,7 @@ static int load_mem(const char *dir, uint64_t *raw_out) {
                 free(ar); conv_guest_objs(gr, ng); }
             free(gr); } }
     free(dv);
-    munmap(m, (size_t)st.st_size); free(rv); *raw_out = raw;
+    close(fd); free(rv); *raw_out = raw;
     LOG("%s即时存档恢复：页内容 %d 段 %.0f MB 写回（放开写 %d 段，解压失败 %d）", bad ? "【红】" : "", nr, raw / 1048576.0, fixed, bad);
     return bad || hobad ? -1 : 0;
 }
@@ -1109,7 +1107,19 @@ static int snap_restore_body(const char *dir) {
     if (r) s2a_snap_ap_hold = 0;
     return r;
 }
+static int memfile_check(const char *dir) {
+    char p[2048], me[512]; snprintf(p, sizeof p, "%s/mem2.bin", dir); int fd = open(p, O_RDONLY);
+    if (fd < 0) { snprintf(p, sizeof p, "%s/mem.bin", dir); fd = open(p, O_RDONLY); }
+    if (fd < 0) { LOG("【红】即时存档恢复：打不开页内容文件（errno %d），什么都没动", errno); return -1; }
+    s2a_memrec *rv; int nr; uint64_t raw, maxcl; int r = s2a_memfile_index(fd, &rv, &nr, &raw, &maxcl, me, sizeof me); close(fd);
+    if (r) { LOG("【红】即时存档恢复：页内容文件%s，什么都没动", me); return -1; }
+    free(rv);
+    size_t nwk = s2a_memfile_workers(sysconf(_SC_NPROCESSORS_ONLN), maxcl); void *t = malloc(nwk * maxcl + 1);   // 读线程缓冲先试分配
+    if (!t) { LOG("【红】即时存档恢复：读页内容的缓冲分配不出（%zu 线程 × %llu 字节），什么都没动", nwk, (unsigned long long)maxcl); return -1; }
+    free(t); return 0;
+}
 static int restore_body(const char *dir) {
+    if (memfile_check(dir)) return -1;
     {   // 动态装载的 NRO：先按快照顺序重新装（落点与存档时相同），再核模块落点、写回游戏内存
         int s2a_snap_nro_preload(FILE *); FILE *nf = open_in(dir, "nro.bin", "rb");
         if (!nf) { LOG("【红】即时存档恢复：快照缺动态模块表（nro.bin）"); return -1; }
