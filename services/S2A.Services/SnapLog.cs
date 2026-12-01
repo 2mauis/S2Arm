@@ -774,6 +774,7 @@ namespace S2A.Services
                 Dispatcher d = Dispatcher.Instance;
                 byte[] all = ReqLog.Load(File.ReadAllBytes(Marshal.PtrToStringUTF8((IntPtr)path)));   // 分块压缩的解开；旧快照原样
                 Ryujinx.HLE.S2AHooks.SnapReplayUndo.Clear(); Ryujinx.HLE.S2AHooks.SnapReplaying = true;
+                Ryujinx.HLE.S2AHooks.SnapFrom = SnapFrom(Path.GetDirectoryName(Marshal.PtrToStringUTF8((IntPtr)path)), all);
                 Dictionary<int, int[]> outIds = OutIdsOf(all); Dictionary<int, ulong[]> outCookies = SessionCookiesOf(all); int forcedLeft = 0; Ryujinx.HLE.S2AHooks.SnapForceDomainIdMiss = 0; Ryujinx.Horizon.S2AHorizonHooks.SnapForceDomainIdMiss = 0;
                 var r = new BinaryReader(new MemoryStream(all));
                 long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -911,6 +912,40 @@ namespace S2A.Services
             uint type = r.ReadUInt32() & 0xFFFF;
             return (type == 5 || type == 7) && (cmd == 2 || cmd == 4);
         }
+        // 快照是哪份：存它的宿主二进制（清单里的指纹头 12 位，同原生层「跨版本恢复」那行）、请求日志带不带克隆关系（0.6.13 起带）
+        internal static string SnapFrom(string dir, byte[] all)
+        {
+            string exe = "读不出";
+            try { foreach (string l in File.ReadLines(Path.Combine(dir ?? ".", "manifest.tsv"))) if (l.StartsWith("宿主二进制\t", StringComparison.Ordinal)) { exe = l[6..Math.Min(l.Length, 18)]; break; } }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            string clones = "读不出";
+            try { clones = HasClones(all) ? "带" : "不带"; }
+            catch (Exception e) when (e is IOException or ArgumentException) { }
+            return $"快照宿主 {exe}，{clones}克隆关系";
+        }
+
+        // 请求日志末尾的元数据里有没有克隆关系那一段（ReqTable.WriteMeta）
+        internal static bool HasClones(byte[] all)
+        {
+            var r = new BinaryReader(new MemoryStream(all));
+            while (r.BaseStream.Position < r.BaseStream.Length)
+            {
+                uint kind = r.ReadUInt32(); r.ReadInt32();
+                if (kind == EntReq) { SkipEntryBody(r); continue; }
+                if (kind == EntObjs) { int c = r.ReadInt32(); r.BaseStream.Seek(4L * c, SeekOrigin.Current); continue; }
+                if (kind != EntMeta) continue;
+                int ne = r.ReadInt32();
+                for (int i = 0; i < ne; i++)
+                {
+                    r.BaseStream.Seek(16, SeekOrigin.Current);
+                    r.BaseStream.Seek(12L * r.ReadInt32(), SeekOrigin.Current); r.BaseStream.Seek(4L * r.ReadInt32(), SeekOrigin.Current); r.BaseStream.Seek(4L * r.ReadInt32(), SeekOrigin.Current);
+                }
+                r.BaseStream.Seek(12L * r.ReadInt32(), SeekOrigin.Current);
+                return r.BaseStream.Position < r.BaseStream.Length;
+            }
+            return false;
+        }
+
         internal static void RebuildTable(byte[] all)
         {
             _tab.Clear(); _lastNvWait.Clear(); _nvMapped.Clear(); _nvCookies.Clear(); _lastNifm.Clear();

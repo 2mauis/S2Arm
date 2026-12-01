@@ -79,6 +79,8 @@ namespace Ryujinx.HLE
         //   such path now (the file was deleted later, before the snapshot) gets an empty placeholder so the object numbering stays the
         //   same; each placeholder registers its removal here and the replayer runs them once the log is done.
         public static bool SnapReplaying;
+        // S2Arm instant snapshot: which snapshot this run was restored from, for log lines (services SnapLog.Replay sets it)
+        public static string SnapFrom = "";
         public static readonly System.Collections.Generic.List<System.Func<bool>> SnapReplayUndo = new();
         // S2Arm instant snapshot: domain object ids a replayed request must hand out (the ids it got when it was logged). Requests of
         //   several threads on one domain finish in a different order than they were logged, so allocating lowest-free on replay can

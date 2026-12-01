@@ -197,6 +197,8 @@ namespace Ryujinx.HLE.FileSystem
         //   号没被别的对象再用过时日志里没有任何东西能认出它。恢复后认得出：真机上开着写模式文件时提交必被拒，游戏自己的流程是写完、关、再提交——
         //   来提交（或回滚）了还没碰过它，就是多出来的 → 不算开着。之后游戏真再用它，回错误，不许写进换出的旧树悄悄丢掉
         private readonly HashSet<WritableFile> _replayOpened = new();
+        private static int _staleTotal;
+        internal static string LastStaleLine;   // 单测读
         private void DropStaleReplayOpens()
         {
             if (Volatile.Read(ref _openWritable) == 0) return;
@@ -210,7 +212,10 @@ namespace Ryujinx.HLE.FileSystem
                     (dropped ??= new List<string>()).Add(f.OpenKey);
                 }
             }
-            if (dropped != null) Logger.Warning?.Print(LogClass.ServiceFs, $"【黄】即时存档恢复：{dropped.Count} 个写模式文件是旧快照多带的打开（恢复后游戏没用过它），提交 / 回滚时不算开着：{string.Join("；", dropped)}");
+            if (dropped == null) return;
+            // 一行一次认定，按「多余写文件」数（每份日志 = 一局）：个数、本进程累计、快照是哪份、文件名
+            LastStaleLine = $"【黄】即时存档恢复：多余写文件 +{dropped.Count}（本进程累计 {Interlocked.Add(ref _staleTotal, dropped.Count)}），恢复后游戏没用过、提交 / 回滚时不算开着｜{S2AHooks.SnapFrom}｜{string.Join("；", dropped)}";
+            Logger.Warning?.Print(LogClass.ServiceFs, LastStaleLine);
         }
         // 上次提交（或挂载、回滚）以来游戏对每个文件的最后一次写入：偏移 + 头 64 字节，按游戏的实际调用记（WritableFile）。提交前把这些文件刷到盘再克隆，
         //   克隆后逐个核对新版本里这段字节就是游戏写的；对不上就不提交（已提交版本不动、报红）。一款游戏（iPhone）写成功的 2 字节存档被提交成了 2 个零字节，
