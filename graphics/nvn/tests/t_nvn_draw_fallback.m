@@ -5,7 +5,8 @@
 //   ③ GPU 内存用满（错误码 8 / 描述 OutOfMemory）不隔离；④ 旧版（没有版本头）的隔离文件读时作废重学
 //   ⑤ GPU 挂死 / 超时且出事前约 10 秒本进程大量写盘（≥ 1 GB）或缺页读入（≥ 10000 次）→ 不隔离（D-9R4S：3 GB / 10 s 写回下挂死，5 对无辜绘制被记住）；
 //      挂死但没在写回、或不是挂死的错误、或没有 ≥ 1 秒前的基准 → 照旧隔离。⑥ v2 文件（写回挂死也记过）读时作废重学
-//   反证：改前的 nvn_mtl.m 没有 quar_* / pso_err_transient，本单测编不过；去掉 quar_blameless 那行 → ③ 红；去掉版本头判断 → ④ 红；去掉挂死写回豁免 → ⑤a/⑤d/⑤f 红
+//   ⑦ 系统不许后台提交（最里层每一条都是它，按错误域 + 码）→ 不隔离、文件不写；同时带着挂死 / 只有描述文字像 → 照旧隔离。⑧ v3 文件（后台拒绝也记过）读时作废重学
+//   反证：改前的 nvn_mtl.m 没有 quar_* / pso_err_transient，本单测编不过；去掉 quar_blameless 那行 → ③ 红；去掉版本头判断 → ④ 红；去掉挂死写回豁免 → ⑤a/⑤d/⑤f 红；去掉 gpu_err_background 那行 → ⑦ 红；版本头改回 v3 → ⑧ 红
 #include "../gfx/nvn/nvn_mtl.m"
 #include <sys/wait.h>
 
@@ -79,6 +80,37 @@ int main(void) {
                 _exit(!hit && g_quar_n == 0 && ![NSFileManager.defaultManager fileExistsAtPath:qp] ? 0 : 1); }
             int s6 = 0; waitpid(c6, &s6, 0);
             VERIFY(WIFEXITED(s6) && !WEXITSTATUS(s6), "⑥ v2 隔离文件：作废重学、开局不跳过、文件删掉");
+        }
+        {   // ⑦ 后台拒绝：错误结构照 D-B2XY 诊断原文（外层 MTL4 码 1 → 里层 MTL4 码 2，同一条挂在两个键上 → 最里层 IOGPU 码 6）
+            NSError *(^iog)(long) = ^(long c) { return [NSError errorWithDomain:@"IOGPUCommandQueueErrorDomain" code:c userInfo:nil]; };
+            NSError *(^in4)(long, NSString *, NSError *) = ^(long c, NSString *d, NSError *u) { return [NSError errorWithDomain:@"MTL4CommandQueueErrorDomain" code:c userInfo:u ? @{NSLocalizedDescriptionKey: d, NSUnderlyingErrorKey: u} : @{NSLocalizedDescriptionKey: d}]; };
+            NSError *(^top)(NSArray *) = ^(NSArray *a) { return [NSError errorWithDomain:@"MTL4CommandQueueErrorDomain" code:1 userInfo:@{@"NSMultipleUnderlyingErrorsKey": a, NSUnderlyingErrorKey: a[0]}]; };
+            NSString *bgd = @"Insufficient Permission (to submit GPU work from background) (00000006:kIOGPUCommandBufferCallbackErrorBackgroundExecutionNotPermitted)", *hgd = @"Caused GPU Hang Error (00000003:kIOGPUCommandBufferCallbackErrorHang)";
+            NSError *bg = in4(2, bgd, iog(6)), *hg = in4(1, hgd, iog(3));
+            NSString *qp = [@(dir) stringByAppendingPathComponent:@"gpu_quarantine.tsv"], *(^file)(void) = ^{ return [NSString stringWithContentsOfFile:qp encoding:NSUTF8StringEncoding error:nil]; };
+            NSString *before = file();
+            VERIFY(!case5("h1h1", 0, 0, 0, 0, 0, top(@[bg])), "⑦a 后台拒绝（三层，同原文）：不隔离");
+            VERIFY(!case5("h2h2", 0, 0, 0, 0, 0, top(@[in4(2, bgd, nil)])), "⑦b 后台拒绝（没有 IOGPU 那层）：不隔离");
+            NSString *after = file();
+            VERIFY(before == after || [before isEqualToString:after], "⑦c 后台拒绝：隔离文件一个字没变");
+            VERIFY(case5("h3h3", 0, 0, 0, 0, 0, top(@[hg])), "⑦d 真挂死（同样三层）：照旧隔离");
+            VERIFY(case5("h4h4", 0, 0, 0, 0, 0, top(@[bg, hg])), "⑦e 后台拒绝和挂死混在一起：照旧隔离");
+            VERIFY(case5("h5h5", 0, 0, 0, 0, 0, in4(1, bgd, nil)), "⑦f 只有描述文字像、码不是：照旧隔离（不按文字判）");
+            VERIFY(case5("h6h6", 0, 0, 0, 0, 0, in4(2, bgd, iog(3))), "⑦g 最里层是别的码：照旧隔离");
+            NSError *(^in3)(long, NSError *) = ^(long c, NSError *u) { return [NSError errorWithDomain:MTLCommandBufferErrorDomain code:c userInfo:u ? @{NSLocalizedDescriptionKey: bgd, NSUnderlyingErrorKey: u} : @{NSLocalizedDescriptionKey: bgd}]; };
+            VERIFY(!case5("h7h7", 0, 0, 0, 0, 0, in3(7, iog(6))), "⑦i Metal 3 后台拒绝（码 7 → IOGPU 6，同原文）：不隔离");
+            VERIFY(!case5("h8h8", 0, 0, 0, 0, 0, in3(7, nil)), "⑦j Metal 3 后台拒绝（没有 IOGPU 那层）：不隔离");
+            VERIFY(case5("h9h9", 0, 0, 0, 0, 0, in3(1, nil)), "⑦k Metal 3 别的码、描述文字像：照旧隔离");
+            VERIFY([file() containsString:@"h3h3"] && ![file() containsString:@"h1h1"], "⑦h 文件里有真挂死那一对、没有后台拒绝那一对");
+        }
+        {   // ⑧ v3 文件（后台拒绝也记过，分不清）：读时作废重学
+            NSString *qp = [@(dir) stringByAppendingPathComponent:@"gpu_quarantine.tsv"];
+            [@"# gpu_quarantine v3: program pairs whose first commit faulted (not GPU memory exhaustion, not a hang under heavy write-back / paging)\n5555555555555555\t6666666666666666\n" writeToFile:qp atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            pid_t c8 = fork();
+            if (c8 == 0) { g_quar = nil; g_quar_n = 0; int hit = quar_has(sh("5555555555555555_b"), sh("6666666666666666_b"));
+                _exit(!hit && g_quar_n == 0 && ![NSFileManager.defaultManager fileExistsAtPath:qp] ? 0 : 1); }
+            int s8 = 0; waitpid(c8, &s8, 0);
+            VERIFY(WIFEXITED(s8) && !WEXITSTATUS(s8), "⑧ v3 隔离文件：作废重学、开局不跳过、文件删掉");
         }
         NSError *(^E)(NSString *) = ^(NSString *d) { return [NSError errorWithDomain:@"t" code:1 userInfo:@{NSLocalizedDescriptionKey: d}]; };
         VERIFY(pso_err_transient(E(@"Compilation failed due to an interrupted connection: XPC_ERROR_CONNECTION_INTERRUPTED. This error occurred after multiple retries.")), "② 巫师3 那条（XPC 连接中断）判暂时性");
