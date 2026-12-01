@@ -5,6 +5,7 @@ namespace S2A.Services.Tests
 {
     public static partial class Program
     {
+        private sealed class SnapProbe : SessionTarget { public override string Name => "probe"; public override unsafe uint Process(Dispatcher d, byte* msg, int size) => 0; }
         private sealed class DomainProbe : Ryujinx.HLE.HOS.Services.IpcService, IDisposable { internal bool Closed; public void Dispose() => Closed = true; }
         // 即时存档请求日志按活对象有界（ReqTable，维护者 11-19 判据）：固定一批活对象 + 大量「开对象 → 发几条请求 → 关对象」，
         //   条目数 / 字节只随活对象数变，不随循环次数变。期望值按活对象数手算（每个活对象：建它 1 条 + 发给它 R 条），不跑被测实现推。
@@ -149,6 +150,40 @@ namespace S2A.Services.Tests
                 rows.Add(($"⑫ 旧快照恢复后从克隆会话关域对象（{(infer ? "推克隆关系" : "负对照：不推")}）：恢复时在 / 关后还在", infer ? "是 / 否" : "是 / 是", $"{(had ? "是" : "否")} / {(t.Has(3) ? "是" : "否")}"));
             }
             SnapLog.CloneInfer = true;
+            // ⑬ 恢复局：会话号按原号放（2–9），不推进分配游标 → 关掉 8，下一个新会话马上拿到 8（真 Dispatcher 分配）。元数据带克隆关系（8 → 7）。
+            //   会话 8 先建域对象 3；关 8 后这个号给了无关会话，它再建域对象 3 → 原来那条（3）与新的（6）都在；元数据里关了的克隆还留着关系（旧格式存坏的）一样
+            {
+                var disp = (Dispatcher)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(Dispatcher));
+                void Set(string f, object v) => typeof(Dispatcher).GetField(f, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).SetValue(disp, v);
+                Set("_sessionLock", new object()); Set("_sessions", new SessionTarget[16]);
+                disp.SnapForceCookies = new Queue<ulong>(new ulong[] { 2, 3, 4, 5, 6, 7, 8, 9 });
+                for (int i = 0; i < 8; i++) disp.AddSession(new SnapProbe());
+                disp.SnapForceCookies = null; ulong got1 = disp.AddSession(new SnapProbe()); disp.RemoveSession(8); ulong again = disp.AddSession(new SnapProbe());
+                rows.Add(("⑬ 恢复后新会话的号：先拿空着的 1、关 8 后马上拿回 8", "1 / 8", $"{got1} / {again}"));
+            }
+            foreach (bool stale in new[] { false, true })
+            {
+                byte[] Req(int seq, ulong cookie, ushort type, uint cmd)
+                {
+                    var m = new System.IO.MemoryStream(); var w = new System.IO.BinaryWriter(m);
+                    w.Write(1u); w.Write(seq); w.Write(0u); w.Write(cookie); w.Write((long)cmd); w.Write("svc"); w.Write(0x20);
+                    var msg = new byte[0x20]; BitConverter.TryWriteBytes(msg, (uint)type); w.Write(msg); w.Write(0); w.Flush(); return m.ToArray();
+                }
+                var log = new System.IO.MemoryStream(); var lw = new System.IO.BinaryWriter(log);
+                lw.Write(Req(1, 1, 4, 0)); lw.Write(Req(2, 7, 5, 2)); lw.Write(Req(3, 7, 4, 8));
+                lw.Write(7u); lw.Write(0); lw.Write(3);
+                void M(int seq, ulong tc, int to, ulong cc, int co) { lw.Write(seq); lw.Write(tc); lw.Write(to); lw.Write(1); lw.Write(cc); lw.Write(co); lw.Write(0); lw.Write(0); }
+                M(1, 1, 0, 7, 0); M(2, 7, 0, 8, 0); M(3, 7, 1, 7, 3);
+                lw.Write(0);
+                lw.Write(1); lw.Write(8ul); lw.Write(7ul);   // 克隆关系：8 → 7
+                lw.Write(1); lw.Write(7ul); lw.Write(stale ? 1 : 2); lw.Write(7ul); if (!stale) lw.Write(8ul);   // 组里还开着的会话
+                lw.Flush();
+                var t = SnapLog.Table; SnapLog.RebuildTable(log.ToArray());
+                t.CloseSession(8);
+                t.Add(5, new byte[Bytes], new ReqTable.Key(1, 0)); t.Created(5, new ReqTable.Key(8, 0));
+                t.Add(6, new byte[Bytes], new ReqTable.Key(8, 1)); t.Created(6, new ReqTable.Key(8, 3));
+                rows.Add(($"⑬ 恢复局刚关的号 8 马上再用（元数据{(stale ? "残留已关的克隆" : "正常")}）：旧域对象 3 的建立 / 新的建立", "是 / 是", $"{(t.Has(3) ? "是" : "否")} / {(t.Has(6) ? "是" : "否")}"));
+            }
             int failures = 0;
             foreach ((string n, string e, string ac) in rows) { bool ok = e == ac; if (!ok) failures++; Console.WriteLine($"{(ok ? "✓" : "✗")} {n}：{e} → {ac}"); }
             return failures == 0 ? 0 : 1;
