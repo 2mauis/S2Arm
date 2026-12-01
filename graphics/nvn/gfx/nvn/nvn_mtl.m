@@ -24222,7 +24222,8 @@ void nvn_be_alloc_stats(uint64_t *waits, uint64_t *grown, int *n) { *waits = g_a
 #include "nvn_snap.inc"   // 即时存档：图形实时状态存 / 取
 #pragma clang attribute pop
 
-_Static_assert(NVN_GPU_CONTRACT_VERSION == 28, "核对 Metal 兼容入口与新版 NVN GPU 契约");
+// Metal 原生回放已有 tex_upgrade；共用回放通过可选入口识别支持按需换底的后端。
+_Static_assert(NVN_GPU_CONTRACT_VERSION == 29, "核对 Metal 兼容入口与新版 NVN GPU 契约");
 
 // This backend still uses its own PoolArrays implementation; the new cross-platform
 // contract is not connected to Metal replay and must fail explicitly.

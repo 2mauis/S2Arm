@@ -15,6 +15,9 @@ uint64_t rp_seg_serial(void) { return fixture_fence_value + 1; }
 int rp_buf_gpu_pending(uint64_t addr, uint64_t n) { (void)addr; (void)n; return 0; }
 nvn_gpu_cmd rp_xfer_cmd(uint64_t *sub) { *sub = rp_sub_serial(); return active; }
 
+// 此夹具只有计算和传输命令，始终处在渲染通道外。
+void rp_pass_flush(nvn_gpu_cmd c) { CHECK(c == active, "unexpected command stream"); }
+
 static void finish(void) {
     nvn_gpu_err e = {0};
     ++fixture_fence_value;
@@ -90,6 +93,9 @@ static void volume_case(const char *dir, const char *variant, int rg, int flat, 
     if (early == 1) check_pixels(sample,sampler,2,"reader before GPU write",rg,0);
     active=begin_cmd();
     nvn_gpu_binding out={.ent=0,.cls=NVN_GPU_RES_IMAGE};
+    const int ready = rp_tex_ensure_storage(&writer, active);
+    CHECK(ready, "storage writer upgraded before descriptor binding");
+    if (!ready) { nvn_gpu_cmd_abort(active); return; }
     out.u.view=rp_view_by_id(1,active,NULL);
     nvn_gpu_set_pipe(active,store); nvn_gpu_bind(active,NVN_GPU_SH_CS,&out,1);
     nvn_gpu_dispatch(active,store,2,1,1,NULL,0);

@@ -2,6 +2,8 @@
 // Copyright 2026 S2Arm contributors
 #include "rp_exec.h"
 #include "rp_res.h"
+// 弱链接[replay]：rp_tex_ensure_view_format
+#pragma weak rp_tex_ensure_view_format
 #include "rp_state.h"
 #include "nvn_unimpl.h"
 #include "nvn_fmt_info.h"
@@ -115,6 +117,7 @@ void rp_op_clear_tex(nvn_gpu_cmd c, const p_clear_tex *o, const void *rec) {
     const int can_park = result == RP_TF_N;
     if (rp_pass_prepare_tex_clear) rp_pass_prepare_tex_clear(c, t, can_park);
     if (rp_tex_fold_count && !can_park) rp_tex_fold_count(result);
+    if (reinterpret && rp_tex_ensure_view_format && !rp_tex_ensure_view_format(t, &o->view, c, 0)) return;
     nvn_gpu_tex storage = reinterpret ? rp_tex_resolve(t, c) : NULL;
     if (reinterpret && !storage) return;
     // 即时与延后清除共用下方按级、层重建的视图。源视图的采样映射与目标类型不参与写入。

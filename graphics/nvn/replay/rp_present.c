@@ -7,6 +7,8 @@
 #include "rp_shader.h"
 #include "rp_fps_seg.h"
 #include "rp_res.h"
+// 弱链接[replay]：rp_tex_afbc_take
+#pragma weak rp_tex_afbc_take
 #include "nvn_unimpl.h"
 #include "nvn_plat.h"
 #include "nvn_dirty.h"
@@ -447,6 +449,13 @@ static uint64_t present_impl(const tex_t *t, double period_s, const int crop[4],
                     snprintf(b + strlen(b), sizeof b - strlen(b), "；显卡写登记 %.0f 条共 %.0f KB、同段合并 %.0f 条省 %.0f KB",
                              (double)pf[RP_PERF_GW_REG_N] / f, (double)pf[RP_PERF_GW_REG_KB] / f, (double)pf[RP_PERF_GW_MERGED_N] / f, (double)pf[RP_PERF_GW_MERGED_KB] / f);
                 nvn_plat_log(NVN_PLAT_LOG_INFO, "present", b);
+                uint64_t afbc[4];
+                if (rp_tex_afbc_take && rp_tex_afbc_take(afbc)) {
+                    snprintf(b, sizeof b, "afbc_rt created_no_storage=%llu upgraded_storage=%llu upgraded_view_fmt=%llu premarked_storage=%llu",
+                             (unsigned long long)afbc[0], (unsigned long long)afbc[1],
+                             (unsigned long long)afbc[2], (unsigned long long)afbc[3]);
+                    nvn_plat_log(NVN_PLAT_LOG_INFO, "present", b);
+                }
                 if (pf[RP_PERF_TEX_BYTE_EQUAL] || pf[RP_PERF_TEX_BYTE_CHANGED] || nvn_plat_flag("nvk_tex_byte_equal", 0)) {
                     snprintf(b, sizeof b, "窗口合计 byte_equal_skipped=%llu byte_changed=%llu skipped_bytes=%llu",
                              (unsigned long long)pf[RP_PERF_TEX_BYTE_EQUAL], (unsigned long long)pf[RP_PERF_TEX_BYTE_CHANGED],
