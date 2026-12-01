@@ -467,6 +467,8 @@
 "save.exportReady" = "Backup created. Choose where to save it.";
 "save.exported" = "Backup exported.";
 "save.import" = "Choose a backup to check…";
+"save.folder.choose" = "This folder has several backups. Which one?";
+"save.folder.none" = "There’s no .s2asave backup in this folder or one level inside it.";
 "save.inspected" = "Backup checked. Waiting for your confirmation.";
 "save.intro" = "The game hasn’t started yet. You can export your save to Files, import a .s2asave backup from a Mac or another device, or import a save folder or zip from another emulator or tool (JKSV, Checkpoint, Ryujinx, yuzu and so on). Your current save is kept before restoring.";
 "save.journalUnreadable" = "Can’t read the save operation records folder (%@), so there’s no way to tell whether the last import / restore finished.\n%@";
