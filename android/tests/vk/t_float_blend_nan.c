@@ -33,7 +33,7 @@ static struct nan_src_stats read_nan_src_stats(void) {
     return st;
 }
 
-static nvn_gpu_shader load_stage(const char *dir, const char *name, nvn_gpu_stage stage, int precompiled, size_t *out_bytes) {
+static nvn_gpu_shader load_stage_keyed(const char *dir, const char *name, nvn_gpu_stage stage, int precompiled, size_t *out_bytes, uint8_t key) {
     char path[512];
     size_t bytes = 0;
     snprintf(path, sizeof path, "%s/%s.spv", dir, name);
@@ -41,7 +41,7 @@ static nvn_gpu_shader load_stage(const char *dir, const char *name, nvn_gpu_stag
     CHECK(words != NULL, "read %s", name);
     if (!words) return NULL;
     if (out_bytes) *out_bytes = bytes;
-    const nvn_gpu_shader_src src = {.stage = stage, .kind = NVN_GPU_BLOB_SPIRV,
+    const nvn_gpu_shader_src src = {.stage = stage, .key = {key}, .kind = NVN_GPU_BLOB_SPIRV,
         .blob = words, .bytes = bytes, .entry = "main", .precompiled = precompiled};
     nvn_gpu_shader shader = NULL;
     nvn_gpu_err err = {0};
@@ -49,6 +49,10 @@ static nvn_gpu_shader load_stage(const char *dir, const char *name, nvn_gpu_stag
     CHECK(OK(result) && shader, "load %s: %s", name, err.why);
     free(words);   // Production program consumption also drops its result bytes after loading.
     return shader;
+}
+
+static nvn_gpu_shader load_stage(const char *dir, const char *name, nvn_gpu_stage stage, int precompiled, size_t *out_bytes) {
+    return load_stage_keyed(dir, name, stage, precompiled, out_bytes, 0);
 }
 
 static int is_half_nan(uint16_t bits) { return (bits & 0x7c00u) == 0x7c00u && (bits & 0x03ffu); }
@@ -202,7 +206,7 @@ out:
 static void test_unused_shader_release(const char *dir) {
     const struct nan_src_stats before = read_nan_src_stats();
     size_t fs_bytes = 0;
-    nvn_gpu_shader fs = load_stage(dir, "float_blend_nan.frag", NVN_GPU_SH_FS, 0, &fs_bytes);
+    nvn_gpu_shader fs = load_stage_keyed(dir, "float_blend_nan.frag", NVN_GPU_SH_FS, 0, &fs_bytes, 1);   // 键不同才是新对象：test_source 的管线还持有同内容那份，按内容会共用它
     if (!fs) return;
     const struct nan_src_stats after_load = read_nan_src_stats();
     if (!use_original_module) {
@@ -256,7 +260,7 @@ int main(int argc, char **argv) {
         test_unused_shader_release(argv[1]);
         // Load one unreleased fragment shader so close-time teardown + session reopen reset are both exercised.
         size_t close_bytes = 0;
-        nvn_gpu_shader leaked_to_close = load_stage(argv[1], "float_blend_nan.frag", NVN_GPU_SH_FS, 0, &close_bytes);
+        nvn_gpu_shader leaked_to_close = load_stage_keyed(argv[1], "float_blend_nan.frag", NVN_GPU_SH_FS, 0, &close_bytes, 1);
         if (leaked_to_close && !use_original_module) {
             const struct nan_src_stats before_close = read_nan_src_stats();
             CHECK(before_close.live == 1 && before_close.bytes == close_bytes &&
