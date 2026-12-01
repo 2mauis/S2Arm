@@ -13358,13 +13358,8 @@ static NSArray<WarmTask *> *warm_parse(NSArray<NSString *> *paths, long *lines) 
           if (drop.count) { MLOG("pipeline prewarm: %lu unpadded task / mesh lines dropped (the same pair has a padded line: the unpadded one was refused)", (unsigned long)drop.count);
                             [tasks removeObjectsAtIndexes:drop]; n -= (long)drop.count; }
       } }
-    // Prioritize task/mesh pipelines (M rows) at the front of the prewarm queue so heavy mesh shaders warm before thousands of R rows.
-    { NSMutableArray<WarmTask *> *mfirst = [NSMutableArray arrayWithCapacity:tasks.count];
-      for (WarmTask *t in tasks) if (t->kind == 4) [mfirst addObject:t];
-      if (mfirst.count && mfirst.count < tasks.count) {
-          for (WarmTask *t in tasks) if (t->kind != 4) [mfirst addObject:t];
-          tasks = mfirst;
-      } }
+    // 顺序照清单（M 行由种子生成时放在头一千条图形 / 计算行之后，graphics/tools/direct/pso_seed.py M_AFTER），这里不再把 M 行提到队头：
+    //   提到队头时网格行占满头几十秒、开机即发热（测试设备一局：42 条两路 32 秒、热到 2）
     *lines = n; return tasks;
 }
 // 预热插队（11-06 卡顿线，异度3 测试设备1 冷装读档）：清单按录制局「首次用到的先后」排，读档直接进的场景，它的管线在 12796 行的清单里排第 12679–12744 行；
@@ -13626,6 +13621,23 @@ static void warm_tick_full(long total) { if (!atomic_exchange(&g_wp_full_sent, 1
 //   31 条等的管线 31 条都在清单里，只是后台还没排到。判据（维护者 10-29）：首装一次性 loading ≤ 15 s、之后不卡 → 首帧前满核编清单最前面（首遇先后）的，
 //   15 s（DM_PSO_PREPARE_MAX_MS）到点必放行、前端也不能延长，剩下的交给后台 DM_PSO_BG_THREADS 路 utility（同 11-02 的后台）
 //   11-22 #502：有加载页前端时不再到点放行（玩家选择等、编译还在往前走，到点硬进 = 替玩家做决定、半编进局首遇卡顿）；只在玩家点「先开始玩」或前端判无进展时放行。上限只管没有前端的宿主（Mac、单测）
+// 先建基础那一遍（warm_prepare 的 base_first）领到清单第 j 行：图形行只建拉取基础管线，精确的留给下一遍；计算 / 网格行没有基础可建，当场按清单顺序编精确的
+//   （先前整遍跳过它们，押到几万条图形行的基础都建完之后，首装局内网格 / 计算一条都轮不到；标成已领，下一遍不重编）。着色器库行（只装载库）照旧押后
+#ifndef WARM_BASE_EXACT
+#define WARM_BASE_EXACT warm_task     // 单测换成计数的
+#define WARM_BASE_R warm_task_base
+#endif
+static void warm_task_base(WarmTask *t);
+static _Atomic long g_warm_bg_after_cap;   // 到点放行后由后台 utility 工人编的行数（单测 t_nvn_warm_cap 看）
+static int warm_claim_row(long i) {   // 1 = 这一行由我领走（没有标记数组或超出时也算领到，同 warm_pick）
+    os_unfair_lock_lock(&g_wu_lock); _Atomic(uint8_t) *c = g_wu_claim; long cn = g_wu_n; os_unfair_lock_unlock(&g_wu_lock);
+    return !c || i >= cn || !atomic_exchange(&c[i], 1);
+}
+static void warm_base_step(NSArray<WarmTask *> *tasks, long j) {
+    WarmTask *t = tasks[(NSUInteger)j];
+    if (t->kind == 2 || t->kind == 4) { if (warm_claim_row(j)) { atomic_fetch_add(&g_warm_bg_after_cap, 1); WARM_BASE_EXACT(t); } }
+    else WARM_BASE_R(t);
+}
 static int prepare_on(void) {
     static int v = -1;
     if (v < 0) { const char *e = getenv("DM_PSO_PREPARE"); v = !(e && !strcmp(e, "0")); }
@@ -13655,7 +13667,6 @@ __attribute__((visibility("default"))) int s2a_warm_progress(s2a_warm_state *o) 
     return 1;
 }
 __attribute__((visibility("default"))) void s2a_warm_play_now(void) { atomic_store(&g_wp_play, 1); }
-static _Atomic long g_warm_bg_after_cap;   // 到点放行后由后台 utility 工人编的行数（单测 t_nvn_warm_cap 看）
 #ifndef WARM_PREPARE_TASK
 #define WARM_PREPARE_TASK warm_task   // the prepare workers' per-line call (t_nvn_warmtick.m swaps in one that holds the last line to test the tail release)
 #endif
@@ -13664,6 +13675,38 @@ static _Atomic long g_warm_bg_after_cap;   // 到点放行后由后台 utility �
 //   2 路 default 5143 条 45.6 s（系统缓存命中三臂相近 1721 / 1635 / 1589）——utility 被排到能效核是慢的主因，加线程几乎不帮；
 //   同停菜单同时长（约 554 s）的整局整机 3 路 utility 2.35 W / 2 路 default 2.37 W，能耗差 1% 内。首遇现建（user-initiated）仍排在它前面
 #define WARM_BG_QOS QOS_CLASS_DEFAULT
+#ifndef WARM_HOLD_US
+#define WARM_HOLD_US 500000   // 窗外低余量时等多久再看
+#endif
+// 窗外的后台活：余量 < WARM_ROLL_MIN 时不跑（每领一行看一次，余量回来再接着），急件照编
+static int warm_roll_low(void) {
+    uint64_t av = 0; int has = mem_avail(&av), low = !warm_roll_ok(has, av);
+    if (low) { static _Atomic int said; if (!atomic_exchange(&said, 1)) MLOG("pipeline prewarm: outside the window held back, memory headroom %llu MB under %llu MB", (unsigned long long)(av >> 20), (unsigned long long)(WARM_ROLL_MIN >> 20)); }
+    return low;
+}
+#ifndef WARM_BG_TASK
+#define WARM_BG_TASK warm_task   // 单测换成记顺序的
+#endif
+// 放行之后的后台工人：窗口（真首装）→ 窗外先建基础 → 按序精确。急件始终在最前
+typedef struct { NSArray<WarmTask *> *__unsafe_unretained tasks; long n; _Atomic long next, bnext, wnext; long *worder, wm; int base_first; _Atomic int left; uint64_t t0; } warm_bg;
+static int warm_bg_urgent(warm_bg *b) { long u = warm_pick_urgent(); if (u < 0) return 0; atomic_fetch_add(&g_warm_bg_after_cap, 1); WARM_BG_TASK(b->tasks[(NSUInteger)u]); return 1; }
+static void warm_bg_worker(warm_bg *b) {
+    if (b->base_first) {
+        for (;;) { warm_yield(); if (dm_gfx_session_stopping()) break;
+            if (warm_bg_urgent(b)) continue;
+            long q = atomic_fetch_add(&b->wnext, 1); if (q >= b->wm) break;
+            long i = b->worder[q]; if (warm_claim_row(i)) { atomic_fetch_add(&g_warm_bg_after_cap, 1); WARM_BG_TASK(b->tasks[(NSUInteger)i]); } }
+        for (;;) { warm_yield(); if (dm_gfx_session_stopping()) break;
+            if (warm_bg_urgent(b)) continue;
+            if (warm_roll_low()) { usleep(WARM_HOLD_US); continue; }
+            long j = atomic_fetch_add(&b->bnext, 1); if (j >= b->n) break; warm_base_step(b->tasks, j); }
+    }
+    for (;;) { if (dm_gfx_session_stopping()) break;
+        if (b->base_first && warm_roll_low()) { if (!warm_bg_urgent(b)) usleep(WARM_HOLD_US); continue; }
+        long i = warm_pick(&b->next, b->n); if (i < 0) break; atomic_fetch_add(&g_warm_bg_after_cap, 1); WARM_BG_TASK(b->tasks[(NSUInteger)i]); }
+    if (atomic_fetch_sub(&b->left, 1) == 1) MLOG("pipeline prewarm: background workers done in %.1f s (window %ld lines); pulling bases %llu from the package, %llu built, %llu failed", (bp_now() - b->t0) / 1e9, b->wm,
+        (unsigned long long)atomic_load(&g_hy_pb_pkg), (unsigned long long)atomic_load(&g_hy_pb_built), (unsigned long long)atomic_load(&g_hy_pb_fail));
+}
 static int warm_prepare(NSArray<WarmTask *> *tasks, long lines) {
     int workers = prepare_workers(); long n = (long)tasks.count; uint64_t t0 = bp_now(), lim = (uint64_t)prepare_max_ms() * 1000000ull, stall = (uint64_t)prepare_stall_ms() * 1000000ull;
     atomic_store(&g_wp_total, lines); atomic_store(&g_wp_phase, WARM_FRONT);
@@ -13694,26 +13737,27 @@ static int warm_prepare(NSArray<WarmTask *> *tasks, long lines) {
             if (compiled >= 32) MLOG("pipeline prepare: %ld of %ld lines done after %.1f s, %ld really compiled (estimate %.1f s more at that compile rate)", done, lines, el / 1e9, compiled, (double)el * (double)(lines - done) / (double)compiled / 1e9);
             else MLOG("pipeline prepare: %ld of %ld lines done after %.1f s, %ld really compiled (no estimate until real compiles run)", done, lines, el / 1e9, compiled); }
     }
+    warm_bg *bgctx = NULL;
     if (late) {
         atomic_store(&stop, 1);   // 满核的准备工人做完手上这行就退；剩下的从同一位置交给后台 DM_PSO_BG_THREADS 路 WARM_BG_QOS（11-02 怪猎发热：别让满核 user-initiated 一直编下去）
         { const char *e = getenv("DM_PSO_BG_THREADS"); int bw = e && atoi(e) > 0 ? atoi(e) : 2; workers = bw;
-          // 先建基础（11-27 维护者：「没编好的先用基础版本顶上」）：放行时还在真现编（随包 / 本机归档没有这些管线，首装）、混合管线开着，
-          //   后台先按剩下的顺序把每一对的拉取基础管线建上（一对一条），之后首遇的绘制按本笔特化先画；急件（游戏刚登记的程序）照旧先编精确的。建完再按顺序编精确管线。
-          //   之后的启动不走这一遍：精确管线从本机归档几千行一秒地取，基础管线不落盘、每次重建反而多编
-          __block _Atomic long bnext = atomic_load(&next); long compiled_at = (long)(atomic_load(&g_par_compiled) - compiled0);
+          // 真首装（放行时还在真现编、混合管线开着，不是之后的启动）：截断之后的窗口里先编精确的（nvn_warm.h warm_win_order：头几条网格、图形 / 计算、其余网格），
+          //   一窗编完再走「先建基础」（11-27 维护者：「没编好的先用基础版本顶上」，窗外剩下的每一对先建拉取基础管线，计算 / 网格行当场编精确的）、再按顺序编精确的；
+          //   窗外这两遍低余量不跑（warm_roll_low）。急件（游戏刚登记的程序）始终在最前。之后的启动不走这里：精确管线从本机归档几千行一秒地取
+          long compiled_at = (long)(atomic_load(&g_par_compiled) - compiled0);
           int base_first = hybrid_on() && compiled_at >= 32 && late != WARM_WHY_LATER;
-          __block _Atomic int base_left = base_first ? bw : 0; uint64_t bt0 = bp_now();
-          if (base_first) MLOG("pipeline prewarm: %ld really compiled before the first frame: the background builds the pulling bases of the remaining pairs first, then the exact pipelines", compiled_at);
-          for (int w = 0; w < bw; w++) dispatch_group_async(g, dispatch_get_global_queue(WARM_BG_QOS, 0), ^{
-              if (base_first) {
-                  for (;;) { warm_yield(); if (dm_gfx_session_stopping()) break;
-                      long u = warm_pick_urgent(); if (u >= 0) { atomic_fetch_add(&g_warm_bg_after_cap, 1); warm_task(tasks[(NSUInteger)u]); continue; }
-                      long j = atomic_fetch_add(&bnext, 1); if (j >= n) break; warm_task_base(tasks[(NSUInteger)j]); }
-                  if (atomic_fetch_sub(&base_left, 1) == 1) MLOG("pipeline prewarm: pulling bases ahead done in %.1f s: %llu from the package, %llu built (%.1f s of building), %llu failed; the exact pipelines follow",
-                      (bp_now() - bt0) / 1e9, (unsigned long long)atomic_load(&g_hy_pb_pkg), (unsigned long long)atomic_load(&g_hy_pb_built), atomic_load(&g_hy_pb_ns) / 1e9, (unsigned long long)atomic_load(&g_hy_pb_fail));
-              }
-              for (;;) { long i = warm_pick(&next, n); if (i < 0 || dm_gfx_session_stopping()) break; atomic_fetch_add(&g_warm_bg_after_cap, 1); warm_task(tasks[(NSUInteger)i]); }
-          }); }
+          long w0 = atomic_load(&next), wend = w0 + WARM_WIN_ROWS < n ? w0 + WARM_WIN_ROWS : n; long *worder = NULL, wm = 0;
+          if (base_first) {
+              uint8_t *kinds = malloc((size_t)n ? (size_t)n : 1); worder = malloc(sizeof *worder * WARM_WIN_ROWS);
+              if (kinds && worder) { for (long i = 0; i < n; i++) kinds[i] = (uint8_t)tasks[(NSUInteger)i]->kind; wm = warm_win_order(kinds, n, w0, worder); }
+              free(kinds);
+              MLOG("pipeline prewarm: %ld really compiled before the first frame: the background builds the exact pipelines of the %ld lines after the cut first (%ld meshes ahead), then the pulling bases of the rest, then their exact pipelines",
+                   compiled_at, wm, (long)WARM_WIN_MESH);
+          }
+          bgctx = calloc(1, sizeof *bgctx); if (!bgctx) abort();
+          warm_bg *b = bgctx; CFRetain((__bridge CFTypeRef)tasks); b->tasks = tasks;   // 工人在本函数返回后还在跑：收尾（下面 notify）放
+          b->n = n; atomic_store(&b->next, w0); atomic_store(&b->bnext, wend); b->worder = worder; b->wm = wm; b->base_first = base_first; atomic_store(&b->left, bw); b->t0 = bp_now();
+          for (int w = 0; w < bw; w++) dispatch_group_async(g, dispatch_get_global_queue(WARM_BG_QOS, 0), ^{ warm_bg_worker(b); }); }
         atomic_store(&g_wp_why, late); atomic_store(&g_wp_phase, WARM_BG);
         MLOG("pipeline prepare: the first frame waited %.0f ms (%s); %ld of %ld lines done, the rest goes on in the background on %d workers", (bp_now() - t0) / 1e6,
              late == WARM_WHY_PLAYER ? "the player chose to play now" : late == WARM_WHY_FRONT ? "the load page let go (its own line gives why)" : late == WARM_WHY_LATER ? "a later start: this package was fully prewarmed before" : late == WARM_WHY_STALL ? "no line finished for DM_PSO_PREPARE_STALL_MS" :
@@ -13721,7 +13765,8 @@ static int warm_prepare(NSArray<WarmTask *> *tasks, long lines) {
              (long)g_warm_done, lines, workers);
         if (front) s2a_front_warm_released();
         { long left = lines - (long)g_warm_done; pthread_mutex_lock(&g_fe_mu); fe_bg_begin(&g_fe, left > 0 ? (uint64_t)left : 0, bp_now()); pthread_mutex_unlock(&g_fe_mu); }   // fe_stat.h ②
-        dispatch_group_notify(g, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ pthread_mutex_lock(&g_fe_mu); fe_bg_end(&g_fe, bp_now()); pthread_mutex_unlock(&g_fe_mu); warm_finish(); });
+        dispatch_group_notify(g, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ pthread_mutex_lock(&g_fe_mu); fe_bg_end(&g_fe, bp_now()); pthread_mutex_unlock(&g_fe_mu); warm_finish();
+            if (bgctx) { CFRelease((__bridge CFTypeRef)bgctx->tasks); free(bgctx->worder); free(bgctx); } });
         return 0;
     }
     MLOG("pipeline prepare: %ld lines (%llu shaders, %llu render pipelines, %llu compute pipelines) in %.2f s on %d workers before the first frame (the first frame waited %.0f ms)%s",
