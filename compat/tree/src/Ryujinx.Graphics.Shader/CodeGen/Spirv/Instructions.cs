@@ -1813,6 +1813,18 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
 
         private static OperationResult GenerateLoadOrStore(CodeGenContext context, AstOperation operation, bool isStore)
         {
+            if (operation.StorageKind == StorageKind.Input && operation.GetSource(0) is AstOperand s2aLayer &&
+                s2aLayer.Type == OperandType.Constant && (IoVariable)s2aLayer.Value == IoVariable.S2ALayerSel)
+            {
+                // S2A：折掉选层几何后片元的「当前层」= 32 位无符号特化常量 1026（缺省 0）；只读
+                if (isStore)
+                {
+                    throw new InvalidOperationException("S2ALayerSel is read-only.");
+                }
+
+                return new OperationResult(AggregateType.U32, context.S2ALayerSel());
+            }
+
             if (!isStore && operation.StorageKind == StorageKind.Input && operation.GetSource(0) is AstOperand io0 &&
                 io0.Type == OperandType.Constant && LaneIdEmulated(context, (IoVariable)io0.Value))
             {

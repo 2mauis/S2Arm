@@ -94,7 +94,11 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
                     int location = 0;
                     int component = 0;
 
-                    if (context.Definitions.HasPerLocationInputOrOutput(ioVariable, isOutput))
+                    if (ioVariable == IoVariable.S2ALayerSel)
+                    {
+                        // 特化常量，不是接口变量：不声明、不进接口预算（SPIR-V 生成时按需建 OpSpecConstant）
+                    }
+                    else if (context.Definitions.HasPerLocationInputOrOutput(ioVariable, isOutput))
                     {
                         location = operation.GetSource(1).Value;
 
@@ -106,7 +110,10 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
                         }
                     }
 
-                    context.Info.IoDefinitions.Add(new IoDefinition(storageKind, ioVariable, location, component));
+                    if (ioVariable != IoVariable.S2ALayerSel)
+                    {
+                        context.Info.IoDefinitions.Add(new IoDefinition(storageKind, ioVariable, location, component));
+                    }
                 }
                 else if (storageKind == StorageKind.ConstantBuffer && operation.GetSource(0).Type == OperandType.Constant)
                 {
