@@ -1883,6 +1883,15 @@ public sealed partial class EnvironmentWindow
     /// <summary>可确认的停装码要问的那句标题：文案表有 errors.&lt;码&gt;.title 就用它，没有用通用的 install.drop_title</summary>
     private string ConfirmTitle(string? code) => code is { Length: > 0 } && text.Has("errors." + code + ".title") ? text.Error(code, "title", language, readiness?.DeviceKind) : T("install.drop_title");
 
+    /// <summary>作业层给的办法（第一条带 suggestion 的诊断）：确认页要和正文一起给玩家看</summary>
+    private static string JobSuggestion(LibraryJobOutput job)
+    {
+        if (job.Report.Diagnostics.ValueKind != JsonValueKind.Array) return "";
+        foreach (var d in job.Report.Diagnostics.EnumerateArray())
+            if (d.ValueKind == JsonValueKind.Object && d.TryGetProperty("suggestion", out var s) && s.ValueKind == JsonValueKind.String && s.GetString() is { Length: > 0 } next) return next;
+        return "";
+    }
+
     /// <summary>控制口请求里带的确认参数（acceptDropped / acceptNoBackup / acceptStale）</summary>
     private HashSet<string> AcceptFlags(ControlRequest r) => ConfirmCodes.Values.Where(r.Flag).ToHashSet();
 
@@ -1903,7 +1912,7 @@ public sealed partial class EnvironmentWindow
         lastInstall = () => InstallAsync(game, sent, ask, export, target, sign, onDone);   // 失败页「重试」：同样的参数再发一次
         installExport = export; installChoice = null; installDevice = target; installCode = null;
         var front = BeginPhoneJob(game, "");
-        string? dropAsk = null, askCode = null;
+        string? dropAsk = null, askCode = null, askNext = null;
         try
         {
             var extra = AcceptExtra(accept, target) ?? new Dictionary<string, object?>();
@@ -1911,7 +1920,7 @@ public sealed partial class EnvironmentWindow
             if (sign is not null) extra["sign"] = sign;
             if (!HomeWidget) extra["widget"] = false;   // 玩家关了「装到 iPhone 时带主屏小组件」
             var job = await PackJobClient.RunAsync(PackRequest("install", game.Id, extra), e => Dispatcher.UIThread.Post(() => IngestPhoneEvent(e)), front.Token, front.Next());
-            if (ask && JobCode(job) is { } c && ConfirmCodes.ContainsKey(c)) { dropAsk = job.Report.Message; askCode = c; }
+            if (ask && JobCode(job) is { } c && ConfirmCodes.ContainsKey(c)) { dropAsk = job.Report.Message; askCode = c; askNext = JobSuggestion(job); }
             installedTo = job.Report.Succeeded ? InstalledLabel(job.Report.Result) : "";
             installCode = job.Report.Succeeded ? null : JobCode(job);
             installChoice = !job.Report.Succeeded && PhoneOverview.ChoiceFacts(job.Report.Diagnostics) is { } choice
@@ -1936,7 +1945,7 @@ public sealed partial class EnvironmentWindow
         { installState = "failed"; installDiagnostics = error.Message; }
         finally { EndJob(front); readinessFor = null; DynamicFinished(installState); AfterArtifactJob(); Render(); }
         var (endState, endMessage, endCode) = (installState, installState is "succeeded" ? "" : installMessage, installCode);
-        if (dropAsk is not null && await ConfirmInstallActionAsync("install.drop", dropAsk, ConfirmTitle(askCode), askCode, game))
+        if (dropAsk is not null && await ConfirmInstallActionAsync("install.drop", dropAsk, ConfirmTitle(askCode), askCode, game, askNext))
             await InstallAsync(game, new HashSet<string>(accept) { ConfirmCodes[askCode!] }, export: export, device: device, sign: sign, onDone: onDone);
         else onDone?.Invoke(endState, endMessage, endCode);
     }
@@ -2051,7 +2060,7 @@ public sealed partial class EnvironmentWindow
     private async Task<bool> ConfirmLibraryAsync(LibraryJobOutput setup, HashSet<string> accept)
     {
         if (setup.Report.Succeeded || JobCode(setup) is not { } code || !LibraryConfirmCodes.TryGetValue(code, out var flag) || accept.Contains(flag)) return false;
-        if (!await ConfirmInstallActionAsync("install.drop", setup.Report.Message, ConfirmTitle(code))) return false;
+        if (!await ConfirmInstallActionAsync("install.drop", setup.Report.Message, ConfirmTitle(code), nextText: JobSuggestion(setup))) return false;
         accept.Add(flag);
         return true;
     }
@@ -2059,7 +2068,7 @@ public sealed partial class EnvironmentWindow
     /// <summary>Confirm dialog for a phone-side action; texts are &lt;prefix&gt;_title / _body / _confirm.</summary>
     /// askCode：作业层的可确认停装码；它在共享体验表登记了 alternate（如新建证书确认的「改用已有证书」）就多画一个并列按钮，
     /// 点了不重发（返回 false）、按 alternate 的动作走装机前清单同一个派发 RunInstallAction（devCertSettings = 设置页签名方式那一栏）
-    private async Task<bool> ConfirmInstallActionAsync(string prefix, string? bodyText = null, string? titleText = null, string? askCode = null, LibraryGame? game = null)
+    private async Task<bool> ConfirmInstallActionAsync(string prefix, string? bodyText = null, string? titleText = null, string? askCode = null, LibraryGame? game = null, string? nextText = null)
     {
         var dialog = new Window
         {
@@ -2072,6 +2081,11 @@ public sealed partial class EnvironmentWindow
         var body = new StackPanel { Spacing = 16, Margin = new Thickness(28) };
         body.Children.Add(Label(titleText ?? T(prefix + "_title"), 20));
         body.Children.Add(Muted(bodyText ?? T(prefix + "_body"), 14));
+        if (nextText is { Length: > 0 })   // 作业层给的办法（如先导出存档再继续）：点头之前要看得到
+        {
+            var label = Muted(T("phone.next"), 12); label.FontWeight = FontWeight.Bold;
+            body.Children.Add(new StackPanel { Spacing = 4, Children = { label, Label(nextText) } });
+        }
         var buttons = new WrapPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         var cancel = new Button { Content = T("action.cancel"), Padding = new Thickness(16, 9),
             Background = Brush.Parse("#29292D"), Foreground = Ink, CornerRadius = new CornerRadius(8),
@@ -2106,11 +2120,11 @@ public sealed partial class EnvironmentWindow
         if (QueuePhone(game.Id, () => RunPhoneJobAsync(game, operation, prefix, accept, ask))) return;   // 同 InstallAsync
         accept ??= new HashSet<string>();
         var front = BeginPhoneJob(game, T(prefix + "_running"), operation);
-        string? dropAsk = null, askCode = null;
+        string? dropAsk = null, askCode = null, askNext = null;
         try
         {
             var job = await PackJobClient.RunAsync(PackRequest(operation, game.Id, AcceptExtra(accept, game.IphoneInstallDevice is { Length: > 0 } d ? d : InstallDevice(game))), e => Dispatcher.UIThread.Post(() => IngestPhoneEvent(e)), front.Token, front.Next());
-            if (ask && JobCode(job) is { } c && ConfirmCodes.ContainsKey(c)) { dropAsk = job.Report.Message; askCode = c; }
+            if (ask && JobCode(job) is { } c && ConfirmCodes.ContainsKey(c)) { dropAsk = job.Report.Message; askCode = c; askNext = JobSuggestion(job); }
             installState = job.Report.State;
             installMessage = job.Report.Succeeded ? T(prefix + "_done") : job.Report.Message;
             installDiagnostics = JobDiagnostics(job);
@@ -2121,7 +2135,7 @@ public sealed partial class EnvironmentWindow
             OperationCanceledException or PlatformNotSupportedException or System.ComponentModel.Win32Exception)
         { installState = "failed"; installMessage = T(prefix + "_failed"); installDiagnostics = error.Message; }
         finally { EndJob(front); AfterArtifactJob(); Render(); }
-        if (dropAsk is not null && await ConfirmInstallActionAsync("install.drop", dropAsk, ConfirmTitle(askCode), askCode, game))
+        if (dropAsk is not null && await ConfirmInstallActionAsync("install.drop", dropAsk, ConfirmTitle(askCode), askCode, game, askNext))
             await RunPhoneJobAsync(game, operation, prefix, new HashSet<string>(accept) { ConfirmCodes[askCode!] });
     }
 

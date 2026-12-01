@@ -127,7 +127,10 @@ public enum BackendText {
 
     /// 错误码的标题（共享规格 errors.items）；指代这一台的标题里 {0} 填 device（作业结果 deviceKind / 总控台 kind），不知道是哪台填「iPhone / iPad」
     public static func errorTitle(_ code: String, language: String, device: String? = nil) -> String? {
-        errorTitles[code]?[language]?.replacingOccurrences(of: "{0}", with: deviceKind(device))
+        guard let titles = errorTitles[code] else { return nil }
+        // 表里只有简中 / 英文两列，别的语言按简中原句查叠加文案；没翻就回落，仍是这个码自己的标题（原先取不到回 nil，调用方换成了另一个码的标题）
+        let title = titles[language] ?? titles["zh-Hans"].flatMap { overlay(language).text[$0] } ?? titles[fallback(language)] ?? titles["en"]
+        return title?.replacingOccurrences(of: "{0}", with: deviceKind(device))
     }
 
     /// 两端共用的表只在共享体验表一处（11-19 结构 9：Mac / Windows 原先各写一份，Mac 缺 cert_revoke_confirm、两端缺 shaderMiss）：

@@ -49,7 +49,14 @@ public sealed class SharedText
     public static string DeviceKind(string? kind) => kind?.ToLowerInvariant() switch { "ipad" => "iPad", "iphone" => "iPhone", _ => "iPhone / iPad" };
 
     /// <summary>错误码的标题 / 正文（errors.&lt;码&gt;.title / .detail）；指代这一台的句子里 {0} 填 kind（作业结果 deviceKind / 清单 DeviceKind），不知道填「iPhone / iPad」</summary>
-    public string Error(string? code, string part, string language, string? kind = null) => Get("errors." + code + "." + part, language).Replace("{0}", DeviceKind(kind));
+    /// 表里只有简中 / 英文两列，别的语言按简中原句查叠加文件的 text 块（同 Mac BackendText.errorTitle）；没翻照 Get 回落
+    public string Error(string? code, string part, string language, string? kind = null)
+    {
+        var key = "errors." + code + "." + part;
+        var hit = texts.TryGetValue(key, out var value) && !value.ContainsKey(language) && value.TryGetValue("zh-Hans", out var source)
+            && overlayTexts.TryGetValue(language, out var o) && o.TryGetValue(source, out var t) ? t : Get(key, language);
+        return hit.Replace("{0}", DeviceKind(kind));
+    }
 
     /// <summary>规格里有没有这个键（没有时 Get 返回「[键]」原样，界面不该显示它）。</summary>
     public bool Has(string key) => texts.ContainsKey(key);
@@ -71,9 +78,9 @@ public sealed class SharedText
     /// <summary>「建议更新」原因的文案键（共享体验表 update_reasons）；不认识的原因 → null（不显示）</summary>
     public string? UpdateReasonKey(string reason) => updateReasonKeys.TryGetValue(reason, out var key) ? key : null;
 
-    private readonly Dictionary<string, Dictionary<string, string>> overlays = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Dictionary<string, string>> overlays = new(StringComparer.Ordinal), overlayTexts = new(StringComparer.Ordinal);
 
-    /// <summary>一门语言的叠加文案（共享 l10n/<语言>.json 的 launcher 块，按 id）：11-14 加新语言，同 Mac BackendText.overlay。</summary>
+    /// <summary>一门语言的叠加文案（共享 l10n/<语言>.json 的 launcher 块，按 id；text 块按简中原句，给 Error 用）：11-14 加新语言，同 Mac BackendText.overlay。</summary>
     public void AddOverlay(string language, string json)
     {
         var map = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -82,6 +89,11 @@ public sealed class SharedText
             foreach (var p in launcher.EnumerateObject())
                 if (p.Value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(p.Value.GetString())) map[p.Name] = p.Value.GetString()!;
         overlays[language] = map;
+        var bySource = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (doc.RootElement.TryGetProperty("text", out var block) && block.ValueKind == JsonValueKind.Object)
+            foreach (var p in block.EnumerateObject())
+                if (p.Value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(p.Value.GetString())) bySource[p.Name] = p.Value.GetString()!;
+        overlayTexts[language] = bySource;
     }
 
     /// <summary>这门语言还没翻的回落：繁中回落简中，其余回落英文（同 Mac BackendText.fallback）。</summary>

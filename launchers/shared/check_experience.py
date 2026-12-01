@@ -37,6 +37,8 @@ INIT_FAIL_H = ROOT / "runtime" / "include" / "s2a_init_fail.h"
 SELFCHECK_H = ROOT / "runtime" / "include" / "s2a_selfcheck_page.h"
 PROTOCOL = ROOT / "pack" / "contracts" / "protocol.py"
 ERRORS_PY = ROOT / "pack" / "jobs" / "errors.py"
+L10N = ROOT / "launchers" / "shared" / "l10n"
+TITLE_OVERLAYS = ("zh-Hant", "ja", "fr", "es")   # 简中 / 英文就是 title 的两列
 IOS_SETTINGS_M = ROOT / "ios" / "settings.m"
 MAC_PACK_MODE_SWIFT = ROOT / "launchers" / "macos" / "Sources" / "S2ArmLauncher" / "PackMode.swift"
 ADAPTER = ROOT / "launchers" / "macos" / "adapter"
@@ -170,6 +172,11 @@ def main() -> int:
     ok(errors_block.get("code_source") == "pack/jobs/errors.py#RECOVERY",
        "errors.code_source 必须指向 pack/jobs/errors.py#RECOVERY")
     items = errors_block["items"]
+    # 六语都要有标题：Mac BackendText.errorTitle 与 Windows SharedText 都按简中原句查叠加文案；缺了就回落成别的语言
+    for lang in TITLE_OVERLAYS:
+        table = json.loads((L10N / f"{lang}.json").read_text(encoding="utf-8"))["text"]
+        lost = [i["code"] for i in items if not str(table.get(i["title"]["zh-Hans"], "")).strip()]
+        ok(not lost, f"errors 标题缺 {lang} 译文 {len(lost)} 条（补进 launchers/shared/l10n/{lang}.json 的 text）：{lost[:8]}")
     codes = [e["code"] for e in items]
     ok(len(codes) == len(set(codes)), "errors 里有重复 code")
     ok(set(codes) == set(recovery) | EXTRA_CODES,

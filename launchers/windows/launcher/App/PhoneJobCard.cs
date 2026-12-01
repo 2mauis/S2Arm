@@ -199,6 +199,11 @@ public sealed partial class EnvironmentWindow
             panel.Children.Add(Seal("!", "#FFC857"));
             panel.Children.Add(Headline(dropTitle ?? T("install.drop_title")));
             if (message.Length > 0) panel.Children.Add(WrappedMuted(B(message), 16));
+            if (tr.Suggestion.Length > 0)   // 作业层给的办法（如先导出存档再继续）：点头之前要看得到
+            {
+                var label = Muted(T("phone.next"), 12); label.FontWeight = FontWeight.Bold;
+                panel.Children.Add(new StackPanel { Spacing = 4, Children = { label, Label(tr.Suggestion) } });
+            }
             var choose = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
             var go = Primary(T("install.drop_confirm"), () => confirmDrop?.Invoke(), confirmDrop is not null);
             AutomationId(go, "phone.drop.confirm");
