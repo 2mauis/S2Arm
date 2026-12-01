@@ -436,6 +436,8 @@
 "save.exportReady" = "備份已產生，請選擇儲存位置。";
 "save.exported" = "備份已匯出。";
 "save.import" = "選擇備份並檢查…";
+"save.folder.choose" = "檔案夾裡有幾份備份，要選哪一份？";
+"save.folder.none" = "這個檔案夾和它的下一層裡沒有 .s2asave 備份。";
 "save.inspected" = "備份檢查通過，等待確認。";
 "save.intro" = "遊戲尚未啟動。可將存檔匯出到「檔案」，或匯入 Mac / 其他裝置的 .s2asave 備份，也能匯入其他模擬器 / 工具（JKSV、Checkpoint、Ryujinx、yuzu 等）的存檔資料夾或 zip。回復前會保留目前的存檔。";
 "save.journalUnreadable" = "讀不到存檔操作紀錄目錄（%@），無法確認上次的匯入 / 回復是否已完成。\n%@";

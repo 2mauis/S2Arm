@@ -5269,7 +5269,7 @@ static void tp_cand_add(const tex_t *t) {   // g_tp_lk held (tp_reg)
     tp_cand *c = &g_tp_c[g_tp_nc++]; memset(c, 0, sizeof *c); c->t = *t; c->ser = t->serial;
 }
 static int tp_storage_ok(const tex_t *t) {   // the texture's pool is still a pool and still registered (the object copy holds pointers into game memory)
-    if (!t->pool || t->pool->magic != MAGIC('P', 'O', 'O', 'L') || !t->mem) return 0;
+    if (!t->pool || !span_readable(t->pool, sizeof *t->pool) || t->pool->magic != MAGIC('P', 'O', 'O', 'L') || !t->mem) return 0;   // a candidate is a copy that outlives its registration: after a snapshot restore the pool object's page may be gone (D-Q5HQ)
     pthread_mutex_lock(&g_mu); int i = pool_known((uint64_t)(uintptr_t)t->mem, tex_rd_size(t)); pthread_mutex_unlock(&g_mu); return i;
 }
 static void tp_demand(const tex_t *t, uint64_t fp) {   // submit thread: a first use (first upload, or the first use of one uploaded ahead), for the first-use list

@@ -7,6 +7,7 @@
 #import "settings.h"
 #import "play_layout.h"
 #include "save_gate.h"
+#import "save_pick.h"
 #include "s2a_launch_ctx.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <stdlib.h>
@@ -444,7 +445,7 @@ S2A_VERTICAL_BAR_OFF
     if (warning) fprintf(stderr, "[S2A 存档] 上次的临时副本没删掉，照常继续：%s\n", warning.UTF8String);
     // #2070：其他工具的存档常是一个文件夹，文件夹也能选（服务层按存档位置的同一套规则认）
     // asCopy 必须是 NO：YES 时系统不让选文件夹（右上「打开」一直是灰的，0.6.9 iPad 报修「打不开存档文件夹」），
-    //   NO 给的是带授权的原地址，下面 didPick 里 startAccessing 后自己拷进 imports/ 临时副本，选文件也照旧
+    //   NO 给的是带授权的原地址，下面 copyImport 里 startAccessing 后自己拷一份临时副本（Caches，见 save_pick.h），选文件也照旧
     UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeData, UTTypeFolder] asCopy:NO];
     picker.directoryURL = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
     picker.allowsMultipleSelection = NO; picker.delegate = self;
@@ -466,30 +467,68 @@ S2A_VERTICAL_BAR_OFF
 }
 - (void)importFrom:(NSURL *)url {
     self.busy = YES; self.status.text = S2AL(@"save.reading"); [self updateButtons];
+    NSArray<NSString *> *own = @[NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject, self.workRoot, s2a_save_import_dir()];
     dispatch_async(self.worker, ^{
         BOOL scoped = [url startAccessingSecurityScopedResource];
-        NSString *folder = [self.workRoot stringByAppendingPathComponent:@"imports"];
-        // 临时副本保留原扩展名（文件夹没有）：是不是我方备份由服务层按内容认，不靠名字
-        NSString *path = [folder stringByAppendingPathComponent:url.pathExtension.length ? [NSUUID.UUID.UUIDString stringByAppendingPathExtension:url.pathExtension] : NSUUID.UUID.UUIDString];
-        NSError *error = nil;
-        BOOL copied = [NSFileManager.defaultManager createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:&error] &&
-            [NSFileManager.defaultManager copyItemAtURL:url toURL:[NSURL fileURLWithPath:path] error:&error];
-        NSNumber *dir = nil, *size = nil; [url getResourceValue:&dir forKey:NSURLIsDirectoryKey error:nil]; [url getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
-        fprintf(stderr, "[S2A 存档] 导入：选了%s（扩展名 %s，%lld 字节），拷临时副本%s %ld\n", dir.boolValue ? "文件夹" : "文件", url.pathExtension.length ? url.pathExtension.UTF8String : "无", size.longLongValue, copied ? "成功" : "失败", copied ? 0L : (long)error.code);
+        NSArray<NSURL *> *found = nil; enum s2a_save_pick pick = s2a_save_pick_plan(url, own, &found);
         if (scoped) [url stopAccessingSecurityScopedResource];
+        if (found.count != 1 || ![found.firstObject isEqual:url])
+            fprintf(stderr, "[S2A 存档] 导入：选了文件夹，这层和下一层里 .s2asave %lu 份，%s\n", (unsigned long)found.count,
+                    pick == S2A_SAVE_PICK_ONE ? "直接检查" : pick == S2A_SAVE_PICK_MANY ? "让玩家点" : pick == S2A_SAVE_PICK_FOLDER ? "当其他工具的存档整个检查" : "包住 S2Arm 自己的目录，不拷");
+        if (pick == S2A_SAVE_PICK_ONE) { [self copyImport:found.firstObject scope:url]; return; }
+        if (pick == S2A_SAVE_PICK_FOLDER) { [self copyImport:url scope:url]; return; }
         dispatch_async(dispatch_get_main_queue(), ^{
-            self.busy = NO;
-            self.importPath = path;
-            if (!copied) {
-                NSString *warning = [self clearImport];
-                [self showError:warning ? [NSString stringWithFormat:S2AL(@"save.readFailed.detail"), warning] : S2AL(@"save.readFailed")];
-                return;
-            }
-            [self request:@{ @"operation": @"inspect", @"path": path } completion:^(NSDictionary *result) {
-                fprintf(stderr, "[S2A 存档] 导入：检查通过（%s，%lld 个文件），等玩家确认\n", [result[@"community"] boolValue] ? "其他工具的存档" : "S2Arm 备份", [result[@"fileCount"] longLongValue]);
-                self.preview = result; [self confirmRestore];
-            }];
+            self.busy = NO; [self updateButtons];
+            if (pick == S2A_SAVE_PICK_NONE) [self showError:S2AL(@"save.folder.none")];
+            else { [self showStatus:S2AL(@"save.folder.choose")]; [self chooseBackup:found scope:url]; }
         });
+    });
+}
+// 文件夹里有几份备份：列出来点一份，接着走同一条「检查 → 确认」
+- (void)chooseBackup:(NSArray<NSURL *> *)found scope:(NSURL *)scope {
+    if (self.presentedViewController) {   // 选择框还没收完，这时弹会被系统丢掉：收完再弹
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [weakSelf chooseBackup:found scope:scope]; });
+        return;
+    }
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:S2AL(@"save.folder.choose") message:nil preferredStyle:UIAlertControllerStyleAlert];
+    for (NSURL *u in found) {
+        NSDate *t = nil; [u getResourceValue:&t forKey:NSURLContentModificationDateKey error:nil];
+        NSString *when = t ? [NSDateFormatter localizedStringFromDate:t dateStyle:NSDateFormatterShortStyle timeStyle:NSDateFormatterShortStyle] : @"";
+        [alert addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"%@  %@", u.lastPathComponent, when] style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            (void)action; self.busy = YES; self.status.text = S2AL(@"save.reading"); [self updateButtons];
+            dispatch_async(self.worker, ^{ [self copyImport:u scope:scope]; });
+        }]];
+    }
+    [alert addAction:[UIAlertAction actionWithTitle:S2AL(@"common.cancel") style:UIAlertActionStyleCancel handler:^(UIAlertAction *action) {
+        (void)action; fprintf(stderr, "[S2A 存档] 导入：几份备份，没选\n"); [self showStatus:S2AL(@"save.pickCancelled")];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+// 在 worker 上：拷临时副本，检查。授权跟着选中的那一项（scope），文件夹里的文件靠它读
+- (void)copyImport:(NSURL *)url scope:(NSURL *)scope {
+    BOOL scoped = [scope startAccessingSecurityScopedResource];
+    NSString *folder = s2a_save_import_dir();
+    // 临时副本保留原扩展名（文件夹没有）：是不是我方备份由服务层按内容认，不靠名字
+    NSString *path = [folder stringByAppendingPathComponent:url.pathExtension.length ? [NSUUID.UUID.UUIDString stringByAppendingPathExtension:url.pathExtension] : NSUUID.UUID.UUIDString];
+    NSError *error = nil;
+    BOOL copied = [NSFileManager.defaultManager createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:&error] &&
+        [NSFileManager.defaultManager copyItemAtURL:url toURL:[NSURL fileURLWithPath:path] error:&error];
+    NSNumber *dir = nil, *size = nil; [url getResourceValue:&dir forKey:NSURLIsDirectoryKey error:nil]; [url getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
+    fprintf(stderr, "[S2A 存档] 导入：选了%s（扩展名 %s，%lld 字节），拷临时副本%s %ld\n", dir.boolValue ? "文件夹" : "文件", url.pathExtension.length ? url.pathExtension.UTF8String : "无", size.longLongValue, copied ? "成功" : "失败", copied ? 0L : (long)error.code);
+    if (scoped) [scope stopAccessingSecurityScopedResource];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self.busy = NO;
+        self.importPath = path;
+        if (!copied) {
+            NSString *warning = [self clearImport];
+            [self showError:warning ? [NSString stringWithFormat:S2AL(@"save.readFailed.detail"), warning] : S2AL(@"save.readFailed")];
+            return;
+        }
+        [self request:@{ @"operation": @"inspect", @"path": path } completion:^(NSDictionary *result) {
+            fprintf(stderr, "[S2A 存档] 导入：检查通过（%s，%lld 个文件），等玩家确认\n", [result[@"community"] boolValue] ? "其他工具的存档" : "S2Arm 备份", [result[@"fileCount"] longLongValue]);
+            self.preview = result; [self confirmRestore];
+        }];
     });
 }
 - (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
