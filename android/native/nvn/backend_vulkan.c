@@ -4215,25 +4215,39 @@ static void sh_ht_del_locked(struct nvn_gpu_shader_s *sh) {
     for (struct nvn_gpu_shader_s **pp = &g_sh_ht[sh_ht_at(sh->content)]; *pp; pp = &(*pp)->hnext)
         if (*pp == sh) { *pp = sh->hnext; return; }
 }
-// 决定这份着色器对象的全部输入：SPIR-V 字节、阶段、入口、是否出库件、阶段键（出库件的管线建路径要用）、布局（逐字段，不带结构填充）。
-// 会话内不变的开关与设备能力不进键（表随会话清）。
+// 决定这份着色器对象的全部输入 = 装载参数结构体整体：指针项换成所指的内容，其余字节原样进摘要。以后给 nvn_gpu_shader_src / nvn_gpu_layout /
+//   nvn_gpu_layout_ent 加字段，不用改这里也会进键：加的是标量就直接在字节里；加的是指针，键里是指针值——各不相同，只会少合并、不会合错
+//   （要合并时把它换成内容）。填充字节若不是 0 同理只会少合并。用例 C209 逐字节翻转核（除下面换成内容的四个指针）。
+// 特化常量不在装载参数里，在管线描述 nvn_gpu_stage_desc.spec，管线判等（same_spec）与散列按值比。会话内不变的开关与设备能力不进键（表随会话清）。
 static void shader_content_key(const nvn_gpu_shader_src *s, const uint8_t blob_sha[32], uint8_t out[32]) {
     s2a_sha256 h;
     s2a_sha256_init(&h);
-    s2a_sha256_update(&h, blob_sha, 32);
-    const uint32_t nent = s->layout ? s->layout->nent : 0;
+    s2a_sha256_update(&h, blob_sha, 32);   // blob 的内容
+    nvn_gpu_shader_src v;
+    memcpy(&v, s, sizeof v);
+    v.blob = NULL; v.entry = NULL; v.layout = NULL;
+    s2a_sha256_update(&h, &v, sizeof v);
     const char *entry = s->entry && s->entry[0] ? s->entry : "main";
-    uint32_t head[7] = {(uint32_t)s->stage, (uint32_t)s->kind, s->precompiled, s->layout != NULL, nent,
-                        s->layout ? s->layout->push_off : 0, s->layout ? s->layout->push_bytes : 0};
-    s2a_sha256_update(&h, head, sizeof head);
-    s2a_sha256_update(&h, s->key, sizeof s->key);
     s2a_sha256_update(&h, entry, strlen(entry) + 1);
-    for (uint32_t i = 0; i < nent; i++) {
-        const nvn_gpu_layout_ent *e = &s->layout->ent[i];
-        const uint32_t v[11] = {e->set, e->cls, e->access, e->src_kind, e->binding, e->src_reg, e->src_off, e->count, e->aid, e->stages, e->src_reg2};
-        s2a_sha256_update(&h, v, sizeof v);
-    }
+    nvn_gpu_layout l;
+    memset(&l, 0, sizeof l);
+    if (s->layout) memcpy(&l, s->layout, sizeof l);
+    const char *id = l.id_src ? l.id_src : "";
+    l.ent = NULL; l.id_src = NULL;
+    const uint8_t have = s->layout != NULL;
+    s2a_sha256_update(&h, &have, 1);
+    s2a_sha256_update(&h, &l, sizeof l);
+    s2a_sha256_update(&h, id, strlen(id) + 1);
+    if (s->layout && s->layout->nent) s2a_sha256_update(&h, s->layout->ent, (size_t)s->layout->nent * sizeof *s->layout->ent);
     s2a_sha256_final(&h, out);
+}
+void nvn_vk_dbg_shader_content_key(const nvn_gpu_shader_src *s, uint8_t out[32]) {
+    s2a_sha256 h;
+    uint8_t sha[32];
+    s2a_sha256_init(&h);
+    s2a_sha256_update(&h, s->blob, s->bytes);
+    s2a_sha256_final(&h, sha);
+    shader_content_key(s, sha, out);
 }
 static void destroy_shader_locked(struct nvn_gpu_vk *vk, struct nvn_gpu_shader_s *sh) {
     sh_ht_del_locked(sh);

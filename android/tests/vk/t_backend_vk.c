@@ -10660,9 +10660,49 @@ done:
     if (fs2) nvn_gpu_shader_release(fs2);
     free(vm); free(fm); free(vm2); free(fm2);
 }
+// C209b：合并键覆盖装载参数的每个字节。逐字节翻转 src / layout / 每个布局项，键必须变；只有换成内容的四个指针（blob / entry / layout / layout.ent、id_src）
+//   按内容算：指针变、内容不变 → 键不变，内容变 → 键变。结构体加字段（含塞进填充里的）自动落在逐字节翻转里，不靠人记。
+extern void nvn_vk_dbg_shader_content_key(const nvn_gpu_shader_src *s, uint8_t out[32]);
+static int c209_in(size_t at, size_t off, size_t n) { return at >= off && at < off + n; }
+static void c209_key_bytes(void) {
+    uint32_t blob[8] = {0x07230203, 1, 2, 3, 4, 5, 6, 7}, blob2[8];
+    char entry[8] = "main", entry2[8] = "main", id[8] = "abc", id2[8] = "abc";
+    nvn_gpu_layout_ent ent[2], ent2[2]; memset(ent, 0, sizeof ent);
+    ent[1].binding = 1;
+    memcpy(ent2, ent, sizeof ent2); memcpy(blob2, blob, sizeof blob2);
+    nvn_gpu_layout lay; memset(&lay, 0, sizeof lay); lay.ent = ent; lay.nent = 2; lay.id_src = id;
+    nvn_gpu_shader_src src; memset(&src, 0, sizeof src); src.blob = blob; src.bytes = sizeof blob; src.entry = entry; src.layout = &lay;
+    uint8_t k0[32], k[32]; int same = 0, tried = 0;
+    nvn_vk_dbg_shader_content_key(&src, k0);
+    for (size_t i = 0; i < sizeof src; i++) {
+        if (c209_in(i, offsetof(nvn_gpu_shader_src, blob), sizeof src.blob) || c209_in(i, offsetof(nvn_gpu_shader_src, entry), sizeof src.entry) ||
+            c209_in(i, offsetof(nvn_gpu_shader_src, layout), sizeof src.layout) || c209_in(i, offsetof(nvn_gpu_shader_src, bytes), sizeof src.bytes)) continue;
+        ((uint8_t *)&src)[i] ^= 0x41; nvn_vk_dbg_shader_content_key(&src, k); ((uint8_t *)&src)[i] ^= 0x41;
+        tried++; same += !memcmp(k, k0, 32);
+    }
+    src.bytes = sizeof blob - 4; nvn_vk_dbg_shader_content_key(&src, k); src.bytes = sizeof blob; tried++; same += !memcmp(k, k0, 32);
+    for (size_t i = 0; i < sizeof lay; i++) {
+        if (c209_in(i, offsetof(nvn_gpu_layout, ent), sizeof lay.ent) || c209_in(i, offsetof(nvn_gpu_layout, id_src), sizeof lay.id_src) ||
+            c209_in(i, offsetof(nvn_gpu_layout, nent), sizeof lay.nent)) continue;
+        ((uint8_t *)&lay)[i] ^= 0x41; nvn_vk_dbg_shader_content_key(&src, k); ((uint8_t *)&lay)[i] ^= 0x41;
+        tried++; same += !memcmp(k, k0, 32);
+    }
+    lay.nent = 1; nvn_vk_dbg_shader_content_key(&src, k); lay.nent = 2; tried++; same += !memcmp(k, k0, 32);
+    for (size_t i = 0; i < sizeof ent; i++) { ((uint8_t *)ent)[i] ^= 0x41; nvn_vk_dbg_shader_content_key(&src, k); ((uint8_t *)ent)[i] ^= 0x41; tried++; same += !memcmp(k, k0, 32); }
+    for (size_t i = 0; i < sizeof blob; i++) { ((uint8_t *)blob)[i] ^= 0x41; nvn_vk_dbg_shader_content_key(&src, k); ((uint8_t *)blob)[i] ^= 0x41; tried++; same += !memcmp(k, k0, 32); }
+    entry[0] = 'x'; nvn_vk_dbg_shader_content_key(&src, k); entry[0] = 'm'; tried++; same += !memcmp(k, k0, 32);
+    id[0] = 'x'; nvn_vk_dbg_shader_content_key(&src, k); id[0] = 'a'; tried++; same += !memcmp(k, k0, 32);
+    src.layout = NULL; nvn_vk_dbg_shader_content_key(&src, k); src.layout = &lay; tried++; same += !memcmp(k, k0, 32);
+    CHECK(same == 0, "C209b：装载参数每处改动都要换键 → %d / %d 处键没变", same, tried);
+    nvn_gpu_layout lay2 = lay; lay2.ent = ent2; lay2.id_src = id2;
+    src.blob = blob2; src.entry = entry2; src.layout = &lay2; nvn_vk_dbg_shader_content_key(&src, k);
+    CHECK(!memcmp(k, k0, 32), "C209b：内容相同、指针全换，键期望不变");
+    printf("C209b 合并键：装载参数逐字节 %d 处改动，键没变 %d 处\n", tried, same);
+}
 static void c209_all(const char *dir) {
     nvn_gpu_err e = {0};
     if (!open_backend()) { CHECK(0, "C209 open"); return; }
+    c209_key_bytes();
     c209_pipe_tag(dir);
     CHECK(OK(nvn_gpu_close(5000000000ull, &e)), "C209 close：%d %s", e.rc.code, e.why);
     printf("C209 管线标签随对象：新对象标签为 0 / 翻倍重排后对象与标签不丢 / 指针不复用 / 同内容共用句柄、差一处不共用，已核对\n");
