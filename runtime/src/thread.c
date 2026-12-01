@@ -2803,11 +2803,11 @@ int s2a_snap_replay_end(int seq) {
 }
 int s2a_snap_replay_prelude(void) { g_close_upto = INT_MIN; g_nproxy = 0; return snap_apply_closes(INT_MIN, -1); }
 uint64_t gate_dispatch(uint64_t ret_addr, uint64_t *regs);
-void *sw_xstack_slot(void);
+void sw_xstack_snap_enter(uint64_t *F);
 void sw_snap_resume(void *frame) __attribute__((noreturn));
 // 线程单测不链 gate.c / entry.S：快照恢复线程在单测里永远不起（快照关），弱缺省只为链得上
 __attribute__((weak)) uint64_t gate_dispatch(uint64_t ret_addr, uint64_t *regs) { (void)ret_addr; (void)regs; return 0; }
-__attribute__((weak)) void *sw_xstack_slot(void) { return 0; }
+__attribute__((weak)) void sw_xstack_snap_enter(uint64_t *F) { (void)F; }
 __attribute__((weak, noreturn)) void sw_snap_resume(void *frame) { (void)frame; abort(); }
 static _Atomic int g_snap_settled;
 // 恢复的游戏线程：绑宿主、按快照装 TSD / TLR，宿主栈上做一个门帧，按停法续跑。全程 g_frz 开着：续跑出来的线程都停回门里，等全体就位后统一放开
@@ -2840,8 +2840,7 @@ static void *snap_thread_main(void *arg) {
     // 旧快照里主线程栈顶是 0（见 s2a_thread_main_stack）：主线程一定在客体栈上跑，按「有客体栈、栈顶不限」登记（拷栈参数不封顶，同 0），会话停止才能在门上停住它
     sw_xstack_thread_init(here, t->stack_top ? t->stack_top : t->is_main ? UINT64_MAX : 0);
     memcpy(F, r->frame, sizeof F);
-    uint64_t *slot = sw_xstack_slot();
-    if (F[816 / 8]) { F[808 / 8] = slot[0]; F[816 / 8] = (uint64_t)(uintptr_t)slot; slot[0] = (uint64_t)(uintptr_t)F; }
+    sw_xstack_snap_enter(F);
     t->svc_regs = F; t->last_svc = (int)r->last_svc;
     int reblock = r->state == SNAP_T_WAIT && (r->last_svc == 0x1C || (r->last_svc == 0x34 && r->wtype == 1));
     atomic_fetch_add(&g_snap_settled, 1);   // 已就位（下面的动作都会停回门里 / 挂进等待）
