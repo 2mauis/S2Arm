@@ -132,6 +132,22 @@ int main(void) { @autoreleasepool {
     // ⑯ D-SKTJ / D-A2PJ：序列化失败时 Metal 不判空就碰 *error → 必须给真槽位；交回的指针失效 → 不能 retain / 读。期望：不崩、返回 NO、槽位非空
     { BOOL r; @autoreleasepool { r = par_serialize((id<MTLBinaryArchive>)[FakeArchive new], @"/tmp/t-fake.metalarchive"); }
       VERIFY(!r && g_fake_slot, "⑯ 序列化失败：error 给了真槽位（%d，应 1）、失效指针没人碰、返回 %d（应 0）", g_fake_slot != NULL, r); }
+    // ⑰ 写归档只删自己的临时目录（11-30）：有包名的 Mac 宿主只看自己包名下的；写的期间别的程序在共用目录新建的必须留着，自己目录里新出现的删掉、之前就在的留着。
+    //   没有包名的照旧看共用目录；容器里（iPhone）两处都是自己的
+    { char gt[] = "/tmp/t_ga.XXXXXX"; REQUIRE(mkdtemp(gt)); NSString *base = [@(gt) stringByResolvingSymlinksInPath]; NSFileManager *fm = NSFileManager.defaultManager;
+      NSString *own = [base stringByAppendingPathComponent:@"t.app/com.apple.gpuarchiver"], *sh = [base stringByAppendingPathComponent:@"com.apple.gpuarchiver"];
+      NSArray *app = par_ga_dirs_of(@[base], @"t.app", 0), *bare = par_ga_dirs_of(@[base], nil, 0), *ios = par_ga_dirs_of(@[base], @"t.app", 1);
+      VERIFY(app.count == 1 && [app[0][@"path"] hasSuffix:@"/t.app/com.apple.gpuarchiver"] && bare.count == 1 && ![bare[0][@"path"] containsString:@"t.app"] && ios.count == 2,
+             "⑰a 看哪些目录：有包名的 Mac %lu 处（应 1，包名下）、没有包名 %lu 处（应 1，共用）、容器里 %lu 处（应 2）", (unsigned long)app.count, (unsigned long)bare.count, (unsigned long)ios.count);
+      NSArray *was = par_ga_dirs(); g_par_ga_dirs = app;
+      for (NSString *d in @[own, sh]) REQUIRE([fm createDirectoryAtPath:[d stringByAppendingPathComponent:@"gpuarchiver-old"] withIntermediateDirectories:YES attributes:nil error:nil]);
+      NSSet *before = par_ga_list(0);
+      for (NSString *d in @[own, sh]) REQUIRE([fm createDirectoryAtPath:[d stringByAppendingPathComponent:@"gpuarchiver-new"] withIntermediateDirectories:YES attributes:nil error:nil]);
+      par_ga_remove_new(before); g_par_ga_dirs = was;
+      int o1 = [fm fileExistsAtPath:[own stringByAppendingPathComponent:@"gpuarchiver-old"]], o2 = [fm fileExistsAtPath:[own stringByAppendingPathComponent:@"gpuarchiver-new"]],
+          s1 = [fm fileExistsAtPath:[sh stringByAppendingPathComponent:@"gpuarchiver-old"]], s2 = [fm fileExistsAtPath:[sh stringByAppendingPathComponent:@"gpuarchiver-new"]];
+      VERIFY(o1 && !o2 && s1 && s2, "⑰b 自己目录：原有的留 %d（应 1）、新出现的留 %d（应 0）；共用目录：原有的留 %d、旁路进程新建的留 %d（应 1、1）", o1, o2, s1, s2);
+      [fm removeItemAtPath:base error:nil]; }
     if (failures) { printf("✗ t_nvn_pso_batch：%u 项里 %u 项不符\n", checks, failures); return 1; }
     printf("✓ t_nvn_pso_batch：%u 项全过（70 条管线写成 3 个批文件，按键全部取回；老版本的 .writing 与全机真崩标记都删掉、照常写；序列化失败不读 error、只计数；正常收局不留标记）\n", checks); return 0;
 } }

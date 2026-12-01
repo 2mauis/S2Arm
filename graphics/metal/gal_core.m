@@ -2106,9 +2106,11 @@ static void dev_write3(const char *why) {
         BOOL ok = [entry[@"compute"] boolValue] ? [writing addComputePipelineFunctionsWithDescriptor:d error:&e] : [writing addRenderPipelineFunctionsWithDescriptor:d error:&e];
         if (!ok) { atomic_store(&g_archive_write_error, 1); GLOG("【红】Metal 3 设备归档写盘批次重建失败：%s", e.localizedDescription.UTF8String); dev_remove3(itmp); return; }
     }
-    if (![writing serializeToURL:[NSURL fileURLWithPath:tmp] error:&e]) {
+    // error 给真槽位、永不读、不经 ARC（同 graphics/nvn/gfx/nvn/pso_archive.h par_serialize）：给 nil，Metal 失败分支不判空就读；给 NSError *，老系统交回的指针已失效，ARC 写回 retain 即崩（#756）
+    void *unread = NULL; BOOL (*ser)(id, SEL, NSURL *, void **) = (void *)[(NSObject *)writing methodForSelector:@selector(serializeToURL:error:)];
+    if (!ser(writing, @selector(serializeToURL:error:), [NSURL fileURLWithPath:tmp], &unread)) {
         atomic_store(&g_archive_write_error, 1);
-        GLOG("【红】Metal 3 设备归档序列化失败（%s）：%s", why, e.localizedDescription.UTF8String);
+        GLOG("【红】Metal 3 设备归档序列化失败（%s；Metal 的 error 不读）", why);
         writing = nil; dev_remove3(tmp); dev_remove3(itmp); return;
     }
     if (rename(tmp.fileSystemRepresentation, path.fileSystemRepresentation)) {
