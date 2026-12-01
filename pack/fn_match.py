@@ -293,6 +293,19 @@ def parse(text):
     return dict(groups=groups, carry=carry, when=when)
 
 
+def _nxn_match():
+    """同目录的 pack/nxn_match.py，按文件路径加载：本文件被作业层按文件路径加载（pack/jobs/rewrite_refresh.py _fn_match），那时 pack/ 不在模块搜索路径里，
+    裸 import nxn_match 找不到，更新 / 推送重改写整单失败（D-E6VD）。做法同 pack/img.py _romfs_img"""
+    import importlib.util
+    mod = sys.modules.get('s2a_pack_nxn_match')
+    if mod is None:
+        spec = importlib.util.spec_from_file_location('s2a_pack_nxn_match', Path(__file__).resolve().parent / 'nxn_match.py')
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        sys.modules['s2a_pack_nxn_match'] = mod
+    return mod
+
+
 def find_any(img, size, prints):
     """按指纹找函数：nxn:<sha256> 用 nxnative 口径（pack/nxn_match.py），其余用我方口径；→ 起点列表，nxnative 口径算不了（没有 capstone）→ None"""
     own = {p for p in prints if not p.startswith('nxn:')}
@@ -300,7 +313,7 @@ def find_any(img, size, prints):
     hits = set(img.find(size, own)) if own else set()
     if nx:
         if getattr(img, '_nxn', None) is None:
-            import nxn_match
+            nxn_match = _nxn_match()
             try:
                 img._nxn = nxn_match.NxnPrints(img)
             except nxn_match.NxnUnavailable:

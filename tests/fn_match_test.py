@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """pack/fn_match.py 单测（python3 tests/fn_match_test.py；tests/fn_match_test.sh 调）。
 合成两版 NSO（不含任何游戏代码）：同一批函数在第二版里整体后移、adrp 指向的页也不同，期望值按指令编码手算。"""
+import json
+import os
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -176,6 +179,46 @@ class FnMatch(unittest.TestCase):
             self.assertIn(f'{self.a2["f_uniq"] + 4:#x}', out)
         else:
             self.assertIsNone(out); self.assertTrue(any('capstone' in l and '【黄】' in l for l in log))
+
+    def _jobs_layer(self, hide_capstone):
+        """从作业层的加载路径跑 nxn: 规则：子进程只有 pack/jobs 在搜索路径（同 pack/jobs/main.py），fn_match 由 rewrite_refresh._fn_match 按文件路径取（D-E6VD）。
+        → 子进程输出的字典；指纹由本进程按 nxnative 口径先算好"""
+        try:
+            import capstone  # noqa: F401
+            import nxn_match
+            fp = nxn_match.NxnPrints(self.i1).fingerprint(self.a1['f_uniq'])
+        except ImportError:
+            fp = '0' * 64
+        with tempfile.TemporaryDirectory() as d:
+            main = Path(d) / 'main'; main.write_bytes(nso(F2, B2, shift=0x40, data_page=0x2000)[0])
+            rules = '\n'.join(['group g', 'source nxnative abc123', f'match f_uniq main {self.i1.functions[self.a1["f_uniq"]]:#x} nxn:{fp}',
+                               f'c main +0x4 word {NOP:08x} 52800062', 'end']) + '\n'
+            code = ('import json, sys\nrepo, main, rules, hide = sys.argv[1:5]\n'
+                    'if hide == "1": sys.modules["capstone"] = None\n'
+                    'sys.path.insert(0, repo + "/pack/jobs")\n'
+                    'import types, rewrite_refresh as rr\n'
+                    'fm = rr._fn_match(types.SimpleNamespace(engine=repo))\n'
+                    'img = fm.Image(*fm.load_nso(main)[:2])\n'
+                    'out, applied, log = fm.expand(rules, img, "%s", "fix")\n'
+                    'print(json.dumps(dict(pack_on_path=any(p.rstrip("/").endswith("/pack") for p in sys.path), applied=applied, hit=bool(out), log=log)))\n' % B2)
+            r = subprocess.run([sys.executable, '-B', '-c', code, str(REPO), str(main), rules, '1' if hide_capstone else '0'],
+                               cwd=d, capture_output=True, text=True, encoding='utf-8', env={k: v for k, v in os.environ.items() if k != 'PYTHONPATH'})
+            self.assertEqual(r.returncode, 0, r.stderr[-800:])
+            return json.loads(r.stdout.strip().splitlines()[-1]), fp != '0' * 64
+
+    def test_nxn_from_jobs_layer(self):
+        got, have = self._jobs_layer(False)
+        self.assertFalse(got['pack_on_path'], '子进程搜索路径里有 pack/：没测到作业层的加载路径')
+        if have:
+            self.assertEqual(got['applied'], ['g']); self.assertTrue(got['hit'])
+        else:
+            self.assertFalse(got['hit']); self.assertTrue(any('capstone' in l and '【黄】' in l for l in got['log']))
+
+    def test_nxn_from_jobs_layer_without_capstone(self):
+        got, _ = self._jobs_layer(True)   # Windows 嵌入 Python 没有 capstone：整组不适用（黄），不崩
+        self.assertFalse(got['pack_on_path'])
+        self.assertEqual(got['applied'], []); self.assertFalse(got['hit'])
+        self.assertTrue(any('capstone' in l and '【黄】' in l for l in got['log']))
 
     def test_bl_token_relocated(self):
         five = self.a1['f_five']
