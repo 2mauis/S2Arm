@@ -116,19 +116,22 @@ int main(int argc, char **argv) {
         test_dispatch(pipe, input, flags[i], i + 1);
         CHECK(variants == expected_variants[i], "variants for mask %u: expected %u -> %u", flags[i], expected_variants[i], variants);
     }
-    if (!probed) {   // 设备本来就钳：不改写的着色器一条变体都不建，读数照样对
-        nvn_gpu_vk_test_half_store(0);
-        nvn_gpu_shader plain_shader = NULL;
-        nvn_gpu_pipe plain = mk_cpipe(argv[1], "fp16_store_rebind", &layout, &plain_shader);
-        CHECK(plain && plain != pipe, "plain pipeline");
-        if (plain) test_dispatch(plain, input, 3, 7);
-        CHECK(variants == 3, "no variant without rewrite: expected 3 -> %u", variants);
-        nvn_gpu_shader_release(plain_shader);
-    }
     nvn_gpu_buf_release(input, NULL, NULL);
     nvn_gpu_shader_release(shader);
     nvn_gpu_err err = {0};
     CHECK(OK(nvn_gpu_close(5000000000ull, &err)), "close %s", err.why);
+    if (!probed) {   // 设备本来就钳：不改写的着色器一条变体都不建，读数照样对。另开会话：同会话里同内容的着色器是同一个对象，前面带改写的那份还在
+        if (!open_backend()) return 1;
+        CHECK(!nvn_gpu_vk_test_half_store(-1), "second open probes the same device");
+        input = make_buf(sizeof input_bits, NVN_GPU_MEM_SHARED, input_bits);
+        pipe = mk_cpipe(argv[1], "fp16_store_rebind", &layout, &shader);
+        CHECK(pipe, "plain pipeline");
+        if (pipe) test_dispatch(pipe, input, 3, 1);
+        CHECK(variants == 3, "no variant without rewrite: expected 3 -> %u", variants);
+        nvn_gpu_buf_release(input, NULL, NULL);
+        nvn_gpu_shader_release(shader);
+        CHECK(OK(nvn_gpu_close(5000000000ull, &err)), "second close %s", err.why);
+    }
     CHECK(!s2a_vk_device_destroy(&g_dev, 1), "destroy device");
     printf("fp16-store-rebind: failures=%d variants=%u\n", g_fail, variants);
     return g_fail ? 1 : 0;
