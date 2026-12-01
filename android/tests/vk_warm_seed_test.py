@@ -40,7 +40,7 @@ def sha8(s): return hashlib.sha256(s.encode()).digest()[:8]
 
 
 def prog_file(ids, profile='profile-A', closure='closure-A', corrupt=False):
-    hdr = struct.pack('<IIII', 0x31575053, 3, 112, len(ids)) + hashlib.sha256(profile.encode()).digest() + struct.pack('<i', 7) + sha8(closure)
+    hdr = struct.pack('<IIII', 0x31575053, 4, 112, len(ids)) + hashlib.sha256(profile.encode()).digest() + struct.pack('<i', 7) + sha8(closure)
     assert len(hdr) == 60
     body = b''.join(ident(n) + struct.pack('<I', 3) + bytes(40) + b'\x03\x02\x00\x00' + struct.pack('<IIIIIIQ', 0x100, 0x100, 0, 0, 0, 9, 1) + bytes([n]) * 0x200 for n in ids)   # 112 字节头 + 两段 0x100 的 c1
     b = hdr + body
@@ -52,7 +52,7 @@ def pipe_entry(n): return ident(n) + bytes([3]) + bytes([n]) * 351 + struct.pack
 
 def pipe_file(ids, entry_size=388):
     body = b''.join(pipe_entry(n) for n in ids)
-    return b'S2APW1\0\0' + struct.pack('<IIII', 1, 352, entry_size, len(ids)) + struct.pack('<Q', fnv(body)) + body
+    return b'S2APW1\0\0' + struct.pack('<IIII', 2, 352, entry_size, len(ids)) + struct.pack('<Q', fnv(body)) + body
 
 
 def put(d, name, b):
@@ -83,21 +83,21 @@ class T(unittest.TestCase):
 
     def test_1_pair_and_filter(self):
         pb, pn = prog_file([1, 2]); src = os.path.join(self.d, 'src')
-        put(src, pn, pb); put(src, 'pipes-v1-352.bin', pipe_file([1, 2, 9]))
+        put(src, pn, pb); put(src, 'pipes-v2-352.bin', pipe_file([1, 2, 9]))
         rc, out = run(os.path.join(self.d, 'out'), src)
         self.assertEqual(rc, 0, out)
         got = tree(os.path.join(self.d, 'out'))
-        self.assertEqual(sorted(got), sorted([f'{self.dir_a}/{pn}', f'{self.dir_a}/pipes-v1-352.bin']))
+        self.assertEqual(sorted(got), sorted([f'{self.dir_a}/{pn}', f'{self.dir_a}/pipes-v2-352.bin']))
         self.assertEqual(got[f'{self.dir_a}/{pn}'], pb)
         body = pipe_entry(1) + pipe_entry(2)
-        want = b'S2APW1\0\0' + struct.pack('<IIII', 1, 352, 388, 2) + struct.pack('<Q', fnv(body)) + body
-        self.assertEqual(got[f'{self.dir_a}/pipes-v1-352.bin'], want)
+        want = b'S2APW1\0\0' + struct.pack('<IIII', 2, 352, 388, 2) + struct.pack('<Q', fnv(body)) + body
+        self.assertEqual(got[f'{self.dir_a}/pipes-v2-352.bin'], want)
         self.assertIn('程序 2 条、管线 2 条（程序不在的管线 1 条不收）', out)
 
     def test_2_bad_files_skipped(self):
         pb, pn = prog_file([1, 2]); bad, _ = prog_file([3], corrupt=True); other, on = prog_file([4], closure='closure-B')
         src = os.path.join(self.d, 'src')
-        put(src, pn, pb); put(src, 'pipes-v1-352.bin', pipe_file([1], entry_size=400))
+        put(src, pn, pb); put(src, 'pipes-v2-352.bin', pipe_file([1], entry_size=400))
         put(os.path.join(src, 'b'), pn, bad)                                  # 校验和坏
         put(os.path.join(src, 'c'), 'programs-v1-0000000000000000.bin', other)   # 文件名的闭包与文件头不符
         rc, out = run(os.path.join(self.d, 'out'), src)
@@ -109,10 +109,10 @@ class T(unittest.TestCase):
     def test_3_bigger_wins_order_free(self):
         p2, pn = prog_file([1, 2]); p3, _ = prog_file([1, 2, 3])
         a, b = os.path.join(self.d, 'a'), os.path.join(self.d, 'b')
-        put(a, pn, p2); put(b, pn, p3); put(b, 'pipes-v1-352.bin', pipe_file([3]))
+        put(a, pn, p2); put(b, pn, p3); put(b, 'pipes-v2-352.bin', pipe_file([3]))
         run(os.path.join(self.d, 'o1'), a, b); run(os.path.join(self.d, 'o2'), b, a)
         x, y = os.path.join(self.d, 'x'), os.path.join(self.d, 'y')
-        put(os.path.join(x, 'zz'), pn, p2); put(os.path.join(x, 'aa'), pn, p3); put(os.path.join(x, 'aa'), 'pipes-v1-352.bin', pipe_file([3]))
+        put(os.path.join(x, 'zz'), pn, p2); put(os.path.join(x, 'aa'), pn, p3); put(os.path.join(x, 'aa'), 'pipes-v2-352.bin', pipe_file([3]))
         run(os.path.join(self.d, 'o3'), x)
         o1, o2, o3 = (tree(os.path.join(self.d, k)) for k in ('o1', 'o2', 'o3'))
         self.assertEqual(o1[f'{self.dir_a}/{pn}'], p3)
