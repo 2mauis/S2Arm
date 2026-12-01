@@ -368,6 +368,7 @@ namespace S2A.Services
 
             foreach (string f in Directory.EnumerateFiles(hostDir))
             {
+                if (SaveFolder.IsBackup(f)) continue;   // 玩家和裸存档放在一起的备份包不拷进游戏存档（#2216）
                 NoLink(f);
                 using FileStream src = new(f, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.SequentialScan);
                 long length = src.Length;
