@@ -569,7 +569,7 @@ def _swap_pack(c, gid, pack_dir, want):
     from rewrite_refresh import game_bid, rewriter_id, tables_id   # 这次的改写产物出自哪版改写器 / 哪份逐款表：以后变了，更新手机时只核记号不同的款（rewrite_refresh.py）
     import xlate_affected   # 出这份库的翻译器指纹记进兼容记录（ios.xlateFp）：以后按它对翻译器修复清单定位置
     from sgrade_bf import BF_GEN   # 这次的直连库出自本引擎翻译器：可读瓦片版代数（S 级升级按它判要不要补 _bf，pack/jobs/sgrade_bf.py）
-    layout.update_info(c, gid, ios=dict(shellId=current_shell_id(c), pack=want, rewriterId=rewriter_id(c), tablesId=tables_id(c, game_bid(c, gid)), bfGen=BF_GEN, libGen=host_update.LIB_GEN, builtBy=host_update.built_by(c), **compat, **({"xlateFp": fp} if (fp := xlate_affected.lib_xfp(dest / "shaders/direct")) else {})))   # libGen：直连库内容代数（host_update.LIB_GEN）
+    layout.update_info(c, gid, ios=dict(shellId=current_shell_id(c), pack=want, rewriterId=rewriter_id(c), tablesId=tables_id(c, game_bid(c, gid), gid), bfGen=BF_GEN, libGen=host_update.LIB_GEN, builtBy=host_update.built_by(c), **compat, **({"xlateFp": fp} if (fp := xlate_affected.lib_xfp(dest / "shaders/direct")) else {})))   # libGen：直连库内容代数（host_update.LIB_GEN）
 
 
 def drop_iphone_delivery(c, gid):

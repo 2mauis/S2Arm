@@ -966,6 +966,14 @@ def produce_locks(c):
         yield
 
 
+def rewrite_marks(c, gid, root):
+    """Mac 运行版本清单里的改写记号：出自哪版改写器、哪份逐款表（带程序号：指纹规则 runtime/fix/match/<程序号>.tsv 也算，
+    同 rewrite_refresh.refresh_mac 起局前比的；少传程序号的话出完包第一次就被判成「逐款表变了」、白改写一次）"""
+    import rewrite_refresh as rr
+    main = Path(root) / "exefs/main"
+    return dict(rewriterId=rr.rewriter_id(c), tablesId=rr.tables_id(c, main.read_bytes()[0x40:0x48].hex() if main.is_file() else "", gid))
+
+
 def prepare(c):
     with produce_locks(c):
         c.begin("检查游戏输入")
@@ -1072,8 +1080,7 @@ def prepare(c):
                             memoryRequirementsSha256=digest(current / "addr_need.tsv"),
                             engine="S2Arm", gameId=game["id"], gameName=game["name"], compatibility="unverified",
                             files=snapshot(c, temporary), **(host_update.engine_compat(c) or {}),   # 只换宿主的判据（host_update.py）
-                            rewriterId=__import__("rewrite_refresh").rewriter_id(c),
-                            tablesId=__import__("rewrite_refresh").tables_id(c, (current / "exefs/main").read_bytes()[0x40:0x48].hex() if (current / "exefs/main").is_file() else ""),
+                            **rewrite_marks(c, game["id"], current),
                             bfGen=__import__("sgrade_bf").BF_GEN, libGen=host_update.LIB_GEN, builtBy=host_update.built_by(c))   # 直连库的可读瓦片版代数（S 级升级按它判要不要补 _bf，pack/jobs/sgrade_bf.py）   # 改写产物出自哪版改写器：改写器修了，起局前只核记号不同的（rewrite_refresh.refresh_mac）
             atomic(temporary / "manifest.json", manifest)   # v0.2.3 清理：不再紧接着全量复验——清单就是同一进程刚从这些文件量出来的
             sha = host_update.install_host(c, host)
