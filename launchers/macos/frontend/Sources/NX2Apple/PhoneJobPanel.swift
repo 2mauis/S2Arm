@@ -421,7 +421,17 @@ struct PhoneJobPanel: View {
         let code = pendingConfirm?.code ?? "container_would_drop"
         let title = BackendText.errorTitle(code, language: language, device: model.installTargetKind) ?? t("install.drop_title")
         return VStack(alignment: .leading, spacing: 24) {
-            headline(seal: AnyView(StatusSeal(symbol: "exclamationmark", color: LauncherPalette.building)), title: title, subtitle: loc.backend(session.message))
+            // 要玩家点头的事必须看得全：标题、正文都换行不省略（headline 的标题行固定一行），作业层给的办法也画出来
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 20) {   // 标记放标题左边：最小窗口里长文案也不把按钮挤到滚动区外
+                    StatusSeal(symbol: "exclamationmark", color: LauncherPalette.building)
+                    Text(title).font(.manrope(36, .heavy)).tracking(-1.0).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("phone.title")
+                }
+                Text(loc.backend(session.message)).font(.manrope(18)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }
+            if !session.suggestion.isEmpty {
+                PhoneJobFact(label: t("phone.next"), text: loc.backend(session.suggestion))
+            }
             LauncherFlowRow(spacing: 12, rowSpacing: 10) {
                 Button { if let d = model.dropConfirm { model.confirmDrop(d) } } label: { Label(t("install.drop_confirm"), systemImage: "arrow.right") }
                     .controllerButtonStyle(LauncherPrimaryButtonStyle(size: .prominent)).controllerID("phone.drop.confirm").controllerShortcut(.rightTrigger)

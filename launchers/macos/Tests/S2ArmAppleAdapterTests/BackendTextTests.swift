@@ -68,6 +68,21 @@ final class BackendTextTests: XCTestCase {
                        "Not enough disk space: on the drive where the games are stored this build needs about 106 GB (Unpack 12 GB; single IMG written while freeing the unpacked files, no extra space; direct shaders up to 4 GB), but only 48 GB is left. Continuing anyway, as you chose.")
     }
 
+    /// 确认页标题：表里没有的语言查叠加文案，不许拿别的码的标题顶替（原先回 nil，界面换成 container_would_drop 那条）。期望手写
+    func testErrorTitleInEveryLanguage() {
+        XCTAssertEqual(BackendText.errorTitle("cert_revoke_confirm", language: "zh-Hans"), "会撤掉一张已有的开发证书")
+        XCTAssertEqual(BackendText.errorTitle("cert_revoke_confirm", language: "en"), "An existing development certificate will be revoked")
+        XCTAssertEqual(BackendText.errorTitle("cert_revoke_confirm", language: "fr"), "Un certificat de développement existant sera révoqué")
+        XCTAssertEqual(BackendText.errorTitle("phone_app_outdated", language: "zh-Hant", device: "ipad"), "iPad 上的 S2Arm 是舊版")
+        for code in BackendText.confirmFlags.keys {
+            for language in ["zh-Hans", "zh-Hant", "en", "ja", "fr", "es"] {
+                XCTAssertNotNil(BackendText.errorTitle(code, language: language), "\(code) \(language)")
+            }
+        }
+        XCTAssertEqual(BackendText.errorTitle("cert_revoke_confirm", language: "xx"), "An existing development certificate will be revoked", "没有叠加文件的语言回落同一个码的英文")
+        XCTAssertNil(BackendText.errorTitle("没有这个码", language: "fr"))
+    }
+
     /// 叠加语言（11-14 加繁中）：资源包里的 l10n.zh-Hant.json 生效；没有文件的语言整表回落英文
     func testOverlayLanguages() {
         XCTAssertEqual(BackendText.launcherText("report.button", language: "zh-Hant"), "故障報修")
