@@ -75,7 +75,8 @@ class AutoHeavyTests(JobCase):
         code = ("import sys, os, subprocess; sys.path.insert(0, sys.argv[1]); import main; main.background_priority(); "
                 "print(os.nice(0), subprocess.run(['ps', '-o', 'nice=', '-p', str(os.getpid())], capture_output=True, text=True).stdout.strip(), "
                 "subprocess.run(['/bin/sh', '-c', 'ps -o nice= -p $$'], capture_output=True, text=True).stdout.strip())")
-        out = subprocess.run([sys.executable, "-c", code, str(JOBS)], capture_output=True, text=True, timeout=60)
+        # 不设墙钟上限：子进程自己降到 nice 19，机器满载时排不上 CPU（门禁机负载 65 时 60 秒超时，两次误红误撤）；判据只看继承到的 nice 值，真卡住由整步时限收
+        out = subprocess.run([sys.executable, "-c", code, str(JOBS)], capture_output=True, text=True)
         self.assertEqual(out.returncode, 0, out.stderr[-400:])
         self.assertEqual(out.stdout.split(), ["19", "19", "19"])
 
