@@ -93,6 +93,27 @@ static int snap_tex_live(const tex_t *t) {
     if (span_readable(t->pool, sizeof *t->pool) && t->pool->magic == MAGIC('P', 'O', 'O', 'L')) return 1;
     g_snap_dead_tex++; return 0;
 }
+// 恢复末尾：登记表里还挂着已死内存池的贴图一次标成已释放（同 nvnMemoryPoolFinalize 走的 treg_drop_pool_views）。存档进程里池对象那页早被游戏还掉、登记没撤，
+//   当时照样读得到（宿主没收回）；恢复后那页不可访问，之后谁按登记读池对象就 SIGBUS——建贴图那处上面已护，池表遍历（tex_storage_live）等没护
+//   （0.6.11 D-87PK、0.6.12 D-Q5HQ，都在恢复后头几次提交）。标成已释放后那些 ID 等游戏重新登记才再建。返回标掉的池数，*ids = 受影响的登记数
+static int snap_drop_dead_pools(int *ids) {
+    const void **pool = NULL; uint8_t *dead = NULL; int n = 0, cap = 0, nd = 0; *ids = 0;
+    rmu_lock();
+    for (int i = 0, last = -1; i < g_ntreg; i++) {
+        const pool_t *p = g_treg[i].ok && !g_treg[i].gone ? g_treg[i].t.pool : NULL; if (!p) continue;
+        if (last < 0 || pool[last] != p) {
+            for (last = n - 1; last >= 0 && pool[last] != p; last--) {}
+            if (last < 0) {
+                if (n == cap) { int c = cap ? 2 * cap : 64; const void **q = realloc(pool, (size_t)c * sizeof *q); if (q) pool = q; uint8_t *d = realloc(dead, (size_t)c); if (d) dead = d; if (!q || !d) break; cap = c; }
+                pool[n] = p; dead[n] = !(span_readable(p, sizeof *p) && p->magic == MAGIC('P', 'O', 'O', 'L')); nd += dead[n]; last = n++; }
+        }
+        *ids += dead[last];
+    }
+    rmu_unlock();
+    for (int i = 0; i < n; i++) if (dead[i]) treg_drop_pool_views(pool[i]);
+    free(pool); free(dead);
+    return nd;
+}
 static int snap_all_zero(const uint8_t *p, uint64_t n) { return n && !p[0] && !memcmp(p, p + 1, n - 1); }
 static int g_snap_pkg_zero;   // 上一次 snap_put_pkg 里这样处理的张数（日志）
 // 分批写回（iPhone 恢复局在这一层被系统按内存收掉：原先整个文件 655 MB 先全部读进暂存缓冲、建完全部贴图才开始拷，暂存缓冲与 Metal 自动释放对象同时常驻）：
@@ -579,6 +600,7 @@ static int nvn_snap_restore_body(const char *dir) {
     if (ng == 8) MLOG("即时存档恢复：图形拆账 命令块 %.2f、回放层表 %.2f、共享存储贴图 %.2f、GPU 私有贴图 %.2f、只读普通贴图 %.2f、预排布贴图 %.2f、后端状态 + 视频 %.2f（秒）",
                       tg[1] - tg[0], tg[2] - tg[1], tg[3] - tg[2], tg[4] - tg[3], tg[5] - tg[4], tg[6] - tg[5], tg[7] - tg[6]);
 #undef SNAP_TG
+    { int ids = 0, nd = snap_drop_dead_pools(&ids); if (nd) MLOG("即时存档恢复：%d 个内存池已被游戏释放（池对象不可读或已收尾），还挂着它们的 %d 个贴图登记标成已释放", nd, ids); }
     MLOG("即时存档恢复：图形 贴图登记 %d 个、栅栏接到 %llu、出图序号接到 %llu、对象序号下限 %llu、帧 %llu（GPU 私有贴图首版不写回）", ntreg, (unsigned long long)g_fence, (unsigned long long)lv.pq_in, (unsigned long long)lv.serial + 1, (unsigned long long)lv.frame);
     return 0;
 }
