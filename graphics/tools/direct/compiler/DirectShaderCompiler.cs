@@ -84,10 +84,12 @@ namespace S2A.DirectCompiler
                 throw new DirectCompileException("UNSUPPORTED_PROGRAM", "linkMapDiag requires requiresLinkedVaryingInterface");
             if (program.StageOf("tcs") != null && !profile.TessellationShader)
                 throw new DirectCompileException("UNSUPPORTED_PROGRAM", "tessellationShader is not enabled in the profile");
+            // S2A：设备没有几何着色器时，「只选层」的几何阶段可以折掉（TranslatorContext.S2AGeometryLayerSelect）：只出顶点 + 片元，
+            //   片元按层号丢弃、回放逐层画（结果带 layerSelect）。认不出这个形状照旧拒收
+            bool foldGs = false;
             if (program.StageOf("gs") is DirectStage gs)
             {
-                if (!profile.Caps.SupportsGeometryShader)
-                    throw new DirectCompileException("UNSUPPORTED_PROGRAM", "geometryShader is not enabled in the profile");
+                foldGs = !profile.Caps.SupportsGeometryShader;
                 // 邻接图元：Vulkan 有原生邻接输入（翻译器按 InputTopology 出 InputLinesAdjacency / InputTrianglesAdjacency 执行模式），不拒。
                 // 直通型几何头（NV passthrough）：宿主不支持该扩展时翻译器生成等价的普通 GS（Ryujinx EmitterContext 的 passthrough 模拟，
                 //   以 profile 的 SupportsGeometryShaderPassthrough 为准），不拒。只校验这一段确实是几何着色器头。
@@ -98,6 +100,7 @@ namespace S2A.DirectCompiler
             _ = sourceParserVersion;
 
             var queries = new List<DirectQuery>();
+            (int location, int component)? layerSelect = null;
             var allocator = new DirectAllocator(profile) { RequestKey = requestId };
             var accessors = new List<DirectGpuAccessor>();
             var translated = new List<(DirectStage stage, ShaderProgram shader, DirectGpuAccessor accessor)>();
@@ -144,14 +147,29 @@ namespace S2A.DirectCompiler
                     // NVN 槽序与执行序不同；解码后按实际管线顺序串联。
                     var ordered = new[] { (name: "vs", index: 1), (name: "tcs", index: 2), (name: "tes", index: 3), (name: "gs", index: 4), (name: "fs", index: 5) };
                     var contexts = new List<(DirectStage stage, DirectGpuAccessor accessor, TranslatorContext context)>();
+                    if (foldGs)
+                    {
+                        // 只用来认形状：单独的分配器 / 查询表，不进本程序的绑定、查询与内容
+                        var gsAccessor = new DirectGpuAccessor(profile, program, program.StageOf("gs"), 4,
+                            new DirectAllocator(profile) { RequestKey = requestId }, new List<DirectQuery>(), linked);
+                        TranslatorContext gsContext = ShaderCache.DecodeGraphicsShader(gsAccessor, TargetApi.Vulkan, GraphicsFlags("gs"), 0);
+                        if (program.StageOf("fs") == null)
+                            throw new DirectCompileException("UNSUPPORTED_PROGRAM", "geometryShader is not enabled in the profile and the geometry stage cannot be folded: no fragment stage");
+                        if (!gsContext.S2AGeometryLayerSelect(out int selLocation, out int selComponent, out string why))
+                            throw new DirectCompileException("UNSUPPORTED_PROGRAM", "geometryShader is not enabled in the profile and the geometry stage cannot be folded: " + why);
+                        layerSelect = (selLocation, selComponent);
+                    }
                     foreach (var item in ordered)
                     {
                         DirectStage stage = program.StageOf(item.name);
-                        if (stage == null) continue;
+                        if (stage == null || (layerSelect != null && item.name == "gs")) continue;
                         var accessor = new DirectGpuAccessor(profile, program, stage, item.index, allocator, queries, linked);
                         accessors.Add(accessor);
                         contexts.Add((stage, accessor, ShaderCache.DecodeGraphicsShader(accessor, TargetApi.Vulkan, GraphicsFlags(item.name), 0)));
                     }
+                    if (layerSelect is (int loc, int comp) &&
+                        !contexts.First(c => c.stage.Stage == "fs").context.S2ASetLayerSelect(loc, comp, out string selWhy))
+                        throw new DirectCompileException("UNSUPPORTED_PROGRAM", "geometryShader is not enabled in the profile and the geometry stage cannot be folded: " + selWhy);
                     for (int i = contexts.Count - 2; i >= 0; i--)
                     {
                         // 直接接片元的细分求值阶段使用实际的片元输入位置。
@@ -200,7 +218,7 @@ namespace S2A.DirectCompiler
             ResolveStorageSlots(translated, allocator);
 
             bool v2 = allocator.Bindings.Any(b => b.SamplerSlot >= 0 || b.ConstSampler >= 0 || b.Pool != null);   // 新字段（samp_slot / constSampler / pool）都按 v2 写：v1 宿主不认就整份拒
-            byte[] content = WriteContent(program, profile, translated, allocator, queries, v2);
+            byte[] content = WriteContent(program, profile, translated, allocator, queries, v2, layerSelect);
             string contentHash = "sha256-" + Convert.ToHexStringLower(Sha256.HashData(content));
             return WriteEnvelope(session, generation, requestId, content, contentHash, v2, linkMapVs, linkMapFs);
         }
@@ -664,7 +682,8 @@ namespace S2A.DirectCompiler
 
         private static byte[] WriteContent(DirectProgram program, DirectProfile profile,
             List<(DirectStage stage, ShaderProgram shader, DirectGpuAccessor accessor)> translated,
-            DirectAllocator allocator, List<DirectQuery> queries, bool v2)
+            DirectAllocator allocator, List<DirectQuery> queries, bool v2,
+            (int location, int component)? layerSelect = null)
         {
             using var stream = new MemoryStream();
             using (var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = false }))
@@ -732,6 +751,16 @@ namespace S2A.DirectCompiler
                         }
                         writer.WriteEndArray();
                     }
+                }
+                if (layerSelect is (int selLocation, int selComponent))
+                {
+                    // S2A：几何阶段已折掉（设备没有几何着色器）：stages 只有 vs / fs；片元按层号（上一阶段输出 location / 分量）
+                    //   不等于特化常量 1026 就丢弃，回放要按目标层数逐层画、每层给 1026 = 层号
+                    writer.WriteStartObject("layerSelect");
+                    writer.WriteNumber("location", selLocation);
+                    writer.WriteNumber("component", selComponent);
+                    writer.WriteNumber("specId", 1026);
+                    writer.WriteEndObject();
                 }
                 writer.WriteStartArray("stages");
                 foreach (var (stage, shader, accessor) in translated)

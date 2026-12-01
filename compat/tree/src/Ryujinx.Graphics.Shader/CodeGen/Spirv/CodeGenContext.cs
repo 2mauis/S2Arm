@@ -59,6 +59,7 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
         private readonly Dictionary<int, Instruction> _funcArgs = new();
         private readonly Dictionary<int, (StructuredFunction, Instruction)> _functions = new();
         private Instruction _storageWindowMask;
+        private Instruction _s2aLayerSel;
 
         private class BlockState
         {
@@ -293,6 +294,19 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
                 Name(_storageWindowMask, "s2a_storage_window_mask");
             }
             return BitcastIfNeeded(type, AggregateType.U32, _storageWindowMask);
+        }
+
+        // S2A：折掉选层几何后的「当前层」特化常量（IoVariable.S2ALayerSel）
+        public Instruction S2ALayerSel()
+        {
+            if (_s2aLayerSel == null)
+            {
+                _s2aLayerSel = SpecConstant(TypeU32(), 0u);
+                Decorate(_s2aLayerSel, Spv.Specification.Decoration.SpecId, (LiteralInteger)1026);
+                Name(_s2aLayerSel, "s2a_layer_sel");
+            }
+
+            return _s2aLayerSel;
         }
 
         public Instruction GetLocalPointer(AstOperand local)

@@ -1640,6 +1640,104 @@ internal static unsafe class Program
 
             Throws("UNSUPPORTED_PROGRAM", () => DirectShaderCompiler.Compile(Encoding.UTF8.GetBytes(request)),
                 "GS request rejected when geometry is not enabled");
+            // 选层几何折叠（设备没有几何着色器）：几何只做「位置、loc0 照搬，Layer = 输入 loc1.w」，翻译器折掉几何、只出 VS + FS，
+            //   片元读 loc1.w（平插）不等于特化常量 1026 就丢弃；结果带 layerSelect。上一条（几何算位置、不写层）照旧拒收 = 负对照
+            {
+                static ulong AldAt(int addr, int reg, bool four = false) =>
+                    0xEFD8000000000000UL | (0xFFUL << 39) | ((four ? 3UL : 0UL) << 47) | ((ulong)addr << 20) | (7UL << 16) | (0xFFUL << 8) | (uint)reg;
+                static ulong AstAt(int addr, int reg) =>
+                    0xEFF0000000000000UL | (0xFFUL << 39) | ((ulong)addr << 20) | (7UL << 16) | (0xFFUL << 8) | (uint)reg;
+                ulong emitOne = 0xFBE0000000000000UL | (1UL << 39) | (0xFFUL << 20) | (7UL << 16) | (0xFFUL << 8) | 0xFFUL;
+                ulong emitCut = 0xFBE0000000000000UL | (3UL << 39) | (0xFFUL << 20) | (7UL << 16) | (0xFFUL << 8) | 0xFFUL;
+                var lops = new List<ulong>();
+                for (int v = 0; v < 3; v++)
+                    lops.AddRange(new[] { AldAt(0x70, 4, true), Ast4Pos(4), Ald(0, 0, 0), Ast(0, 0, 0), Ald(1, 3, 1), AstAt(0x64, 1), v == 2 ? emitCut : emitOne });
+                byte[] lgs = Guest(false, lops.ToArray());
+                BinaryPrimitives.WriteUInt32LittleEndian(lgs, 1u | (3u << 5) | (4u << 10));
+                BinaryPrimitives.WriteUInt32LittleEndian(lgs.AsSpan(8), 1u << 24);
+                BinaryPrimitives.WriteUInt32LittleEndian(lgs.AsSpan(12), 7u << 24);
+                BinaryPrimitives.WriteUInt32LittleEndian(lgs.AsSpan(16), 3);
+                byte[] lvs = Guest(false, new[] { Ast(0), Ast(1, 3, 0) });
+                var layerReq = System.Text.Json.Nodes.JsonNode.Parse(request);
+                layerReq["program"]["stages"][0]["code"] = Convert.ToBase64String(lvs);
+                layerReq["program"]["stages"][2]["code"] = Convert.ToBase64String(lgs);
+                static uint[] Spv(JsonElement st) => MemoryMarshal.Cast<byte, uint>(st.GetProperty("spirv").GetBytesFromBase64()).ToArray();
+                try
+                {
+                    using JsonDocument folded = ParseResult(DirectShaderCompiler.Compile(Encoding.UTF8.GetBytes(layerReq.ToJsonString())));
+                    JsonElement content = folded.RootElement.GetProperty("content");
+                    JsonElement sel = content.GetProperty("layerSelect");
+                    Check(sel.GetProperty("location").GetInt32() == 1 && sel.GetProperty("component").GetInt32() == 3 && sel.GetProperty("specId").GetInt32() == 1026,
+                        "layer-select GS folds: layerSelect names input loc1.w and spec constant 1026");
+                    JsonElement st = content.GetProperty("stages");
+                    Check(st.GetArrayLength() == 2 && st[0].GetProperty("stage").GetString() == "vs" && st[1].GetProperty("stage").GetString() == "fs",
+                        "folded layer-select program has only VS + FS");
+                    uint[] w = Spv(st[1]);
+                    bool spec1026 = false, kill = false; var flat = new HashSet<uint>(); var loc1 = new HashSet<uint>(); var inputs = new HashSet<uint>();
+                    for (int i = 5; i < w.Length;)
+                    {
+                        int n = (int)(w[i] >> 16), op = (int)(w[i] & 0xffff);
+                        if (n == 0 || i + n > w.Length) throw new InvalidDataException("invalid SPIR-V instruction");
+                        if (op == 71 && n >= 4 && w[i + 2] == 1 && w[i + 3] == 1026) spec1026 = true;   // OpDecorate SpecId 1026
+                        if (op == 71 && n >= 3 && w[i + 2] == 14) flat.Add(w[i + 1]);                 // Flat
+                        if (op == 71 && n >= 4 && w[i + 2] == 30 && w[i + 3] == 1) loc1.Add(w[i + 1]); // Location 1
+                        if (op == 59 && n >= 4 && w[i + 3] == 1) inputs.Add(w[i + 2]);                 // OpVariable Input
+                        if (op is 252 or 4416 or 5380) kill = true;                                      // OpKill / OpTerminateInvocation / OpDemoteToHelperInvocation
+                        i += n;
+                    }
+                    Check(spec1026 && kill, "folded FS discards against spec constant 1026");
+                    Check(loc1.Overlaps(inputs) && loc1.Where(inputs.Contains).All(flat.Contains), "folded FS reads the layer at input location 1 with flat interpolation");
+                }
+                catch (DirectCompileException ex) { Console.Error.WriteLine("layer-select GS fold rejected: " + ex.Code + " " + ex.Message); Check(false, "layer-select GS folds: layerSelect names input loc1.w and spec constant 1026"); }
+                // 负对照：设备有几何着色器时不折（三段照出、没有 layerSelect）
+                var layerEnabled = layerReq.DeepClone();
+                layerEnabled["profile"] = System.Text.Json.Nodes.JsonNode.Parse(DirectProfileComposer.Compose(CapsJson(geometry: true), DirectBuildIdentity.TranslatorClosure));
+                try
+                {
+                    using JsonDocument kept = ParseResult(DirectShaderCompiler.Compile(Encoding.UTF8.GetBytes(layerEnabled.ToJsonString())));
+                    JsonElement content = kept.RootElement.GetProperty("content");
+                    Check(!content.TryGetProperty("layerSelect", out _) && content.GetProperty("stages").GetArrayLength() == 3,
+                        "layer-select GS is not folded when the profile has geometry shaders");
+                }
+                catch (DirectCompileException ex) { Console.Error.WriteLine("layer-select GS with geometry rejected: " + ex.Code + " " + ex.Message); Check(false, "layer-select GS is not folded when the profile has geometry shaders"); }
+                // 负对照：层号不是输入属性（写成 loc0 拷贝之外的常量寄存器）→ 不折、照旧拒收
+                var layerConst = layerReq.DeepClone();
+                var cops = new List<ulong>(lops); cops.Insert(0, Fadd32i(2, 5)); for (int i = 0; i < cops.Count; i++) if (cops[i] == AstAt(0x64, 1)) cops[i] = AstAt(0x64, 2);
+                byte[] cgs = Guest(false, cops.ToArray());
+                BinaryPrimitives.WriteUInt32LittleEndian(cgs, 1u | (3u << 5) | (4u << 10));
+                BinaryPrimitives.WriteUInt32LittleEndian(cgs.AsSpan(8), 1u << 24);
+                BinaryPrimitives.WriteUInt32LittleEndian(cgs.AsSpan(12), 7u << 24);
+                BinaryPrimitives.WriteUInt32LittleEndian(cgs.AsSpan(16), 3);
+                layerConst["program"]["stages"][2]["code"] = Convert.ToBase64String(cgs);
+                Throws("UNSUPPORTED_PROGRAM", () => DirectShaderCompiler.Compile(Encoding.UTF8.GetBytes(layerConst.ToJsonString())),
+                    "GS whose layer is computed (not an input attribute) is not folded");
+                // 负对照：选层几何带按数据剔除（读输入 loc1.x，非 0 就跳过全部发射）——条件发射，折掉会把该剔的图元画出来，不折、照旧拒收
+                {
+                    static int GSlot(int oi) => oi / 3 * 4 + oi % 3 + 1;
+                    static ulong GBra(int from, int to, int pred) => 0xE240000000000000UL | ((ulong)((GSlot(to) - GSlot(from) - 1) * 8 & 0xFFFFFF) << 20) | ((ulong)pred << 16) | 0xFUL;
+                    const ulong IsetpNeP0R1 = 0x3660000000000000UL | (5UL << 49) | (7UL << 39) | (7UL << 16) | (1UL << 8) | 7UL;   // ISETP.NE.AND P0, PT, R1, 0, PT
+                    var kops = new List<ulong> { Ald(1, 0, 1), IsetpNeP0R1, 0 };
+                    kops.AddRange(lops);
+                    kops[2] = GBra(2, kops.Count, 0);   // @P0 BRA 到末尾（Guest 在指令之后补 EXIT）
+                    byte[] kgs = Guest(false, kops.ToArray());
+                    BinaryPrimitives.WriteUInt32LittleEndian(kgs, 1u | (3u << 5) | (4u << 10));
+                    BinaryPrimitives.WriteUInt32LittleEndian(kgs.AsSpan(8), 1u << 24);
+                    BinaryPrimitives.WriteUInt32LittleEndian(kgs.AsSpan(12), 7u << 24);
+                    BinaryPrimitives.WriteUInt32LittleEndian(kgs.AsSpan(16), 3);
+                    var layerCull = layerReq.DeepClone();
+                    layerCull["program"]["stages"][2]["code"] = Convert.ToBase64String(kgs);
+                    try
+                    {
+                        DirectShaderCompiler.Compile(Encoding.UTF8.GetBytes(layerCull.ToJsonString()));
+                        Check(false, "layer-select GS with data-dependent culling is not folded");
+                    }
+                    catch (DirectCompileException ex)
+                    {
+                        Check(ex.Code == "UNSUPPORTED_PROGRAM" && ex.Message.Contains("branches on data"), "layer-select GS with data-dependent culling is not folded");
+                        if (!ex.Message.Contains("branches on data")) Console.Error.WriteLine("cull GS rejected for another reason: " + ex.Message);
+                    }
+                }
+            }
             byte[] enabledProfile = DirectProfileComposer.Compose(CapsJson(geometry: true), DirectBuildIdentity.TranslatorClosure);
             requestNode["profile"] = System.Text.Json.Nodes.JsonNode.Parse(enabledProfile);
             byte[] enabledRequest = Encoding.UTF8.GetBytes(requestNode.ToJsonString());
