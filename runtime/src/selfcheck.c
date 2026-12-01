@@ -88,7 +88,7 @@ void s2a_selfcheck_page(const char **title, const char **body) { *title = g_scr_
 #include <unistd.h>
 #include <stdlib.h>
 int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
-static const char k_key_iml[] = "com.apple.developer.kernel.increased-memory-limit";
+static const char k_key_iml[] = "com.apple.developer.kernel.increased-memory-limit", k_key_eva[] = "com.apple.developer.kernel.extended-virtual-addressing";
 // 读本进程签名里的权限：1 已签 true、0 没有、-1 读不到（CS_OPS_ENTITLEMENTS_BLOB = 7：8 字节头 = 魔数 0xfade7171 + 总长，大端，之后是 XML）
 static int ent_state(const char *key) {
     uint8_t h[8] = {0};
@@ -108,6 +108,8 @@ int s2a_selfcheck(void) {
 #endif
     const char *es = ent == 1 ? "已签" : ent == 0 ? "未签" : "读不到";
 #if TARGET_OS_IPHONE
+    // 扩展寻址权限只记进日志（不拦、不改窗口）：地址上限低的设备要分清是权限没签还是机型给不出
+    int eva = ent_state(k_key_eva); const char *xs = eva == 1 ? "已签" : eva == 0 ? "未签" : "读不出";
     uint64_t avail = os_proc_available_memory() >> 20;
     // 系统给本 App 的内存上限 = 本进程物理占用（phys_footprint，iOS 判杀同口径）+ os_proc_available_memory（同 hud.c）。11-05 时之笛：带「提高内存上限」权限的测试设备2
     //   上限约 7.5 GB，进游戏场景加载时顶到上限被系统终止；把上限写进自检行，开局就看得到
@@ -115,8 +117,8 @@ int s2a_selfcheck(void) {
     uint64_t need, fit; s2a_window_need(&need, &fit);   // 本款要的跨度（包里 main.npdm 定）、本机 2^39 以下最大能放的一块（vawin.c 起局时量）
     int win_ok = s2a_window_ok(), mem_ok = avail >= MEM_NEED_MB;
     // 「自检：窗口 <状态>（」格式下游在解析（tools/health_table.py、score_cells.py）：占到 / 不够
-    LOG("自检：窗口 %s（%#llx +%llu MB，本款要 %llu MB，本机最多 %llu MB）｜可用内存 %llu MB（需 ≥ %d MB）｜物理内存 %llu MB｜地址上限 %#llx｜『提高内存上限』权限 %s｜系统给本 App 的上限约 %llu MB（占用 %llu + 可用 %llu）",
-        win_ok ? "占到" : "不够", (unsigned long long)wb, (unsigned long long)(ws >> 20), (unsigned long long)(need >> 20), (unsigned long long)(fit >> 20), (unsigned long long)avail, MEM_NEED_MB, (unsigned long long)pm, (unsigned long long)top, es, (unsigned long long)(foot + avail), (unsigned long long)foot, (unsigned long long)avail);
+    LOG("自检：窗口 %s（%#llx +%llu MB，本款要 %llu MB，本机最多 %llu MB）｜可用内存 %llu MB（需 ≥ %d MB）｜物理内存 %llu MB｜地址上限 %#llx｜『提高内存上限』权限 %s｜扩展寻址权限 %s｜系统给本 App 的上限约 %llu MB（占用 %llu + 可用 %llu）",
+        win_ok ? "占到" : "不够", (unsigned long long)wb, (unsigned long long)(ws >> 20), (unsigned long long)(need >> 20), (unsigned long long)(fit >> 20), (unsigned long long)avail, MEM_NEED_MB, (unsigned long long)pm, (unsigned long long)top, es, xs, (unsigned long long)(foot + avail), (unsigned long long)foot, (unsigned long long)avail);
     int mem_block = s2a_selfcheck_mem_blocks(mem_ok, ent);
     if (!mem_ok && !mem_block)
         LOG("【黄】这台手机内存偏小（系统给本 App 约 %llu MB，可用 %llu MB），大游戏可能被系统结束；已放行起局", (unsigned long long)(foot + avail), (unsigned long long)avail);
