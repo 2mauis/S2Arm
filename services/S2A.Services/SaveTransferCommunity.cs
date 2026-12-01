@@ -63,6 +63,9 @@ public static partial class SaveTransfer
             try { bounds = ZipBounds(probe); zip = true; }
             catch (Failure) { zip = false; }
         }
+        // .s2asave 都是 zip：连 zip 都不是的就是坏了或不是我们导出的，别说成「只选了一个存档文件」
+        Require(zip || !string.Equals(Path.GetExtension(source), ".s2asave", StringComparison.OrdinalIgnoreCase),
+            T("这份备份读不出来（可能损坏，或不是 S2Arm 导出的）。", "This backup can’t be read (it may be damaged, or it wasn’t exported by S2Arm)."), "save_backup_unreadable");
         Require(zip, T("只选了一个存档文件。请选存档所在的整个文件夹，或把这些文件一起打包成 zip 再选。", "You picked a single save file. Pick the whole folder the save is in, or zip those files together and pick the zip."), "save_single_file");
         long total = 0;
         int count = 0;

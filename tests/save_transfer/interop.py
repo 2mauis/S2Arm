@@ -507,6 +507,14 @@ with tempfile.TemporaryDirectory(prefix="s2arm-public-save-interop-") as tempora
     single = community / "0.celeste"
     single.write_bytes(b"slot0")
     csharp_call("inspect", single, root=com_root, saveFolder=str(folder), expected_code="save_single_file")
+    # ③b 坏的 .s2asave（连 zip 都不是，大小写不论）→ save_backup_unreadable；同样内容换个扩展名仍是 save_single_file
+    for name in ("bad.s2asave", "BAD2.S2ASAVE"):
+        bad = community / name
+        bad.write_bytes(b"PKxx")
+        csharp_call("inspect", bad, root=com_root, saveFolder=str(folder), expected_code="save_backup_unreadable")
+    raw = community / "bad.sav"
+    raw.write_bytes(b"PKxx")
+    csharp_call("inspect", raw, root=com_root, saveFolder=str(folder), expected_code="save_single_file")
     cheats = community / "cheats.zip"
     with zipfile.ZipFile(cheats, "w") as z:
         z.writestr("cheats/a.txt", b"[x]")
