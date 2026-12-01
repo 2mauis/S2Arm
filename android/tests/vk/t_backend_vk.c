@@ -2706,7 +2706,6 @@ static void t32_expand_bounds(void) {
 
 
 // ---- C33–C35 公共绘制助手：只在已开始的通道里画，不管理 pass ----
-static uint8_t g_load_key;   // 装载键首字节：同内容同键会共用同一份着色器（连带管线），要独立的一份就换键
 static int load_shader_pair(const char *dir, const char *vs_name, const char *fs_name,
                             const nvn_gpu_layout *vlay, const nvn_gpu_layout *flay,
                             nvn_gpu_shader *vs, nvn_gpu_shader *fs, void **vsmem, void **fsmem) {
@@ -2722,7 +2721,6 @@ static int load_shader_pair(const char *dir, const char *vs_name, const char *fs
     nvn_gpu_err e;
     nvn_gpu_shader_src src;
     memset(&src, 0, sizeof src);
-    src.key[0] = g_load_key;
     src.stage = NVN_GPU_SH_VS; src.kind = NVN_GPU_BLOB_SPIRV; src.entry = "main";
     src.blob = *vsmem; src.bytes = vsz; src.layout = vlay ? vlay : &empty;
     if (!OK(nvn_gpu_shader_load(&src, vs, &e))) return 0;
@@ -9029,7 +9027,6 @@ static void creation_feedback_arm(const char *sdir, struct s2a_vk_device *dev, e
         c88_make_pipes(sdir);
         nvn_gpu_pipe_warm_scope(0);
         CHECK(rp_sync_pipelines_created() == before, "warm pipelines excluded from long-frame counts");
-        g_load_key = 1;   // 预热那三条的图形管线按内容会被直接复用：前台要新建，换键
         c88_make_pipes(sdir);
         CHECK(rp_sync_pipelines_created() - before == 3, "long frame counts two foreground graphics pipelines and one compute");
         g_inspect_creation_feedback = 0;
@@ -9061,14 +9058,12 @@ static void creation_feedback_arm(const char *sdir, struct s2a_vk_device *dev, e
         }
         nvn_gpu_err e = {0};
         pthread_t worker;
-        g_load_key = 2;   // 后台按需线程也各建一份新的
         const int started = pthread_create(&worker, NULL, create_demand_pipelines, (void *)sdir) == 0;
         CHECK(started, "start demand build thread");
         if (started) pthread_join(worker, NULL);
         CHECK(rp_sync_pipelines_created() - before == 3, "background demand builds excluded from long-frame counts");
         CHECK(OK(nvn_gpu_close(5000000000ull, &e)), "PSO feedback close: %s", e.why);
     }
-    g_load_key = 0;
     g_creation_feedback_off = 0;
     g_desc.host_device = &g_dev;
 }
@@ -10584,8 +10579,8 @@ static void c207_all(const char *dir) {
 
 // C209：管线标签随对象（#1274）。管线预热清单把（槽号, 槽代号）标签存在后端管线对象上（nvn_gpu_pipe_warm_tag / _tag_set），
 // 热路径上换到同一条管线时只读标签、不再序列化配方和算散列。这个做法靠两条前提：
-//   ① 一局内管线对象与（配方 + 着色器内容）一一对应：着色器句柄按装载内容共用（同 SPIR-V、阶段、入口、布局、键 = 同一个句柄），
-//      同一份描述就是同一条管线；许多程序身份因此共用一条管线，清单按代表身份只记一条（rp_prog.warm_identity）。内容差一处就是另一个句柄；
+//   ① 一局内管线对象与（配方 + 程序）一一对应：缓存键含着色器句柄指针，句柄不按内容合并——同一份 SPIR-V 载入两次是两个句柄，
+//      配同一份描述得到两条管线。将来若有人让句柄按内容合并，这里变红：请回头看清单标签的前提（nvn_vk_pipe_warm.h）；
 //   ② 一局内管线不淘汰、指针不复用：销毁只在会话收尾整批做；哈希表翻倍重排只搬节点，不换对象。
 // 起始 16 桶（用例开关 4）建 C209_N = 700 条互不相同的管线（翻倍 6 次）。建每条时标签必须是 0（新对象不继承旧的），
 // 建完立刻写一个互不相同的标签；全部建完再按描述逐条取一遍：取回的是原对象、标签原样读回。
@@ -10622,42 +10617,13 @@ static void c209_pipe_tag(const char *dir) {
         else if (nvn_gpu_pipe_warm_tag(q) != c209_tag_of(i)) lost++;
     }
     CHECK(miss == 0 && lost == 0, "C209：翻倍重排后按描述再取一遍期望取回原对象、标签原样读回 → 没取回 %d、标签变了 %d / %d", miss, lost, C209_N);
-    // 前提 ①：同一份内容再载入一次是同一个句柄、同一条管线、标签不动；release 一次之后另一次持有照常能用
+    // 前提 ①：同一份 SPIR-V 再载入一次得到新句柄，配同一份描述（只换句柄）是另一条管线，标签 0，原来那条的标签不动
     if (!load_shader_pair(dir, "tri3.vert", "solid_green.frag", NULL, NULL, &vs2, &fs2, &vm2, &fm2)) { CHECK(0, "C209 再读着色器"); goto done; }
-    CHECK(vs2 == vs && fs2 == fs, "C209：同一份内容载入两次期望是同一个句柄 → 顶点 %s、片元 %s", vs2 != vs ? "不同" : "相同", fs2 != fs ? "不同" : "相同");
-    if (vs2) { nvn_gpu_shader_release(vs2); vs2 = NULL; }
-    if (fs2) { nvn_gpu_shader_release(fs2); fs2 = NULL; }
-    {   // 负对照：SPIR-V 相同、阶段键 / 布局 / 入口各差一处，必须是另一个句柄（合并键漏了这一项就会红）
-        size_t vsz = 0; void *blob = NULL; char path[512];
-        snprintf(path, sizeof path, "%s/tri3.vert.spv", dir);
-        FILE *fp = fopen(path, "rb");
-        if (fp) { fseek(fp, 0, SEEK_END); vsz = (size_t)ftell(fp); rewind(fp); blob = malloc(vsz); if (blob && fread(blob, 1, vsz, fp) != vsz) { free(blob); blob = NULL; } fclose(fp); }
-        CHECK(blob, "C209 负对照读 tri3.vert");
-        if (blob) {
-            nvn_gpu_layout_ent ent[2]; memset(ent, 0, sizeof ent);
-            ent[0].cls = NVN_GPU_RES_UBO; ent[0].access = NVN_GPU_ACC_R; ent[0].count = 1; ent[0].stages = 1u << NVN_GPU_SH_VS; ent[0].binding = 3;
-            ent[1] = ent[0]; ent[1].src_reg = 7;
-            nvn_gpu_layout l0 = {0}, l1 = {0}, l2 = {0}; l1.ent = &ent[0]; l1.nent = 1; l2.ent = &ent[1]; l2.nent = 1;
-            nvn_gpu_shader_src src = {0}; src.stage = NVN_GPU_SH_VS; src.kind = NVN_GPU_BLOB_SPIRV; src.blob = blob; src.bytes = vsz; src.entry = "main"; src.layout = &l0;
-            nvn_gpu_shader h[7] = {0}; nvn_gpu_err le = {0};
-            CHECK(OK(nvn_gpu_shader_load(&src, &h[0], &le)), "C209 负对照 0：%s", le.why);
-            src.key[0] = 1; CHECK(OK(nvn_gpu_shader_load(&src, &h[1], &le)), "C209 负对照 键：%s", le.why); src.key[0] = 0;
-            src.layout = &l1; CHECK(OK(nvn_gpu_shader_load(&src, &h[2], &le)), "C209 负对照 布局：%s", le.why);
-            src.layout = &l2; CHECK(OK(nvn_gpu_shader_load(&src, &h[3], &le)), "C209 负对照 布局来源槽：%s", le.why);
-            src.layout = &l0; src.precompiled = 1; CHECK(OK(nvn_gpu_shader_load(&src, &h[4], &le)), "C209 负对照 出库件：%s", le.why); src.precompiled = 0;
-            src.entry = "other"; CHECK(OK(nvn_gpu_shader_load(&src, &h[5], &le)), "C209 负对照 入口：%s", le.why); src.entry = "main";
-            ((uint32_t *)blob)[2] ^= 1u;   // 生成器字：不改语义，只让 SPIR-V 字节不同
-            CHECK(OK(nvn_gpu_shader_load(&src, &h[6], &le)), "C209 负对照 SPIR-V 字节：%s", le.why);
-            for (int a = 0; a < 7; a++) for (int b = a + 1; b < 7; b++) CHECK(h[a] && h[a] != h[b], "C209 负对照：第 %d 份与第 %d 份内容不同，期望两个句柄", a, b);
-            for (int a = 0; a < 7; a++) if (h[a]) nvn_gpu_shader_release(h[a]);
-            free(blob);
-        }
-    }
-    vs2 = vs; fs2 = fs;
+    CHECK(vs2 != vs && fs2 != fs, "C209：同一份 SPIR-V 载入两次期望是两个句柄（句柄不按内容合并）→ 顶点 %s、片元 %s", vs2 != vs ? "不同" : "相同", fs2 != fs ? "不同" : "相同");
     fill_gpipe_desc(&base2, vs2, fs2, 0);
     c205_desc(&base2, 0, &d2);
-    CHECK(OK(nvn_gpu_pipe_get(&d2, NVN_GPU_PIPE_SYNC, &p2, &e)) && p2 == pp[0], "C209：内容相同的着色器配同一份描述期望是同一条管线对象 → %s", e.why);
-    vs2 = fs2 = NULL;
+    CHECK(OK(nvn_gpu_pipe_get(&d2, NVN_GPU_PIPE_SYNC, &p2, &e)) && p2 && p2 != pp[0], "C209：只换着色器句柄的同一份描述期望是另一条管线对象（管线按句柄分，不按内容合并）→ %s", e.why);
+    CHECK(p2 && nvn_gpu_pipe_warm_tag(p2) == 0, "C209：另一条管线对象的标签期望是 0");
     CHECK(pp[0] && nvn_gpu_pipe_warm_tag(pp[0]) == c209_tag_of(0), "C209：原来那条管线的标签期望不动");
 done:
     free(pp); free(srt);
@@ -10667,64 +10633,12 @@ done:
     if (fs2) nvn_gpu_shader_release(fs2);
     free(vm); free(fm); free(vm2); free(fm2);
 }
-// C209b：合并键。每个字段的每个字节翻转都要换键；结构填充填垃圾、字段不变，键不变；指针换地址、内容不变，键不变，内容变则键变。
-//   「加了字段键没跟」由 android/tests/shader_key_fields_test.py 比对头文件与取键函数。
-extern void nvn_vk_dbg_shader_content_key(const nvn_gpu_shader_src *s, uint8_t out[32]);
-#define C209_F(T, f) {offsetof(T, f), sizeof(((T *)0)->f)}
-static int c209_flip(void *obj, const size_t (*fld)[2], int nf, const nvn_gpu_shader_src *src, const uint8_t k0[32], int *tried) {
-    int same = 0; uint8_t k[32];
-    for (int f = 0; f < nf; f++) for (size_t i = fld[f][0]; i < fld[f][0] + fld[f][1]; i++) {
-        ((uint8_t *)obj)[i] ^= 0x41; nvn_vk_dbg_shader_content_key(src, k); ((uint8_t *)obj)[i] ^= 0x41;
-        (*tried)++; same += !memcmp(k, k0, 32);
-    }
-    return same;
-}
-static void c209_fill(nvn_gpu_shader_src *src, nvn_gpu_layout *lay, nvn_gpu_layout_ent *ent, const void *blob, size_t bytes, const char *entry, const char *id, int junk) {
-    memset(src, junk, sizeof *src); memset(lay, junk, sizeof *lay); memset(ent, junk, 2 * sizeof *ent);
-    for (int i = 0; i < 2; i++) { nvn_gpu_layout_ent *e = &ent[i]; e->set = 1; e->cls = 2; e->access = 3; e->src_kind = 4; e->binding = (uint16_t)(5 + i); e->src_reg = 6; e->src_off = 7; e->count = 8; e->aid = 9; e->stages = 10; e->src_reg2 = 11; }
-    lay->ent = ent; lay->nent = 2; lay->push_off = 4; lay->push_bytes = 8; lay->support_bytes = 12; memset(lay->id, 0x5a, sizeof lay->id); lay->id_src = id;
-    src->stage = NVN_GPU_SH_VS; memset(src->key, 0x33, sizeof src->key); src->kind = NVN_GPU_BLOB_SPIRV; src->blob = blob; src->bytes = bytes; src->entry = entry; src->layout = lay; src->precompiled = 1;
-}
-static void c209_key_bytes(void) {
-    uint32_t blob[8] = {0x07230203, 1, 2, 3, 4, 5, 6, 7}, blob2[8];
-    char entry[8] = "main", entry2[8] = "main", id[8] = "abc", id2[8] = "abc";
-    nvn_gpu_layout_ent ent[2], ent2[2]; nvn_gpu_layout lay, lay2; nvn_gpu_shader_src src, src2;
-    uint8_t k0[32], k[32]; int same = 0, tried = 0;
-    memcpy(blob2, blob, sizeof blob2);
-    c209_fill(&src, &lay, ent, blob, sizeof blob, entry, id, 0);
-    nvn_vk_dbg_shader_content_key(&src, k0);
-    static const size_t fs[][2] = {C209_F(nvn_gpu_shader_src, stage), C209_F(nvn_gpu_shader_src, key), C209_F(nvn_gpu_shader_src, kind), C209_F(nvn_gpu_shader_src, precompiled)};
-    static const size_t fl[][2] = {C209_F(nvn_gpu_layout, push_off), C209_F(nvn_gpu_layout, push_bytes), C209_F(nvn_gpu_layout, support_bytes), C209_F(nvn_gpu_layout, id)};
-    static const size_t fe[][2] = {C209_F(nvn_gpu_layout_ent, set), C209_F(nvn_gpu_layout_ent, cls), C209_F(nvn_gpu_layout_ent, access), C209_F(nvn_gpu_layout_ent, src_kind), C209_F(nvn_gpu_layout_ent, binding),
-        C209_F(nvn_gpu_layout_ent, src_reg), C209_F(nvn_gpu_layout_ent, src_off), C209_F(nvn_gpu_layout_ent, count), C209_F(nvn_gpu_layout_ent, aid), C209_F(nvn_gpu_layout_ent, stages), C209_F(nvn_gpu_layout_ent, src_reg2)};
-    same += c209_flip(&src, fs, (int)(sizeof fs / sizeof *fs), &src, k0, &tried);
-    same += c209_flip(&lay, fl, (int)(sizeof fl / sizeof *fl), &src, k0, &tried);
-    for (int i = 0; i < 2; i++) same += c209_flip(&ent[i], fe, (int)(sizeof fe / sizeof *fe), &src, k0, &tried);
-#define C209_ONE(set, undo) do { set; nvn_vk_dbg_shader_content_key(&src, k); undo; tried++; same += !memcmp(k, k0, 32); } while (0)
-    for (size_t i = 0; i < sizeof blob; i++) C209_ONE(((uint8_t *)blob)[i] ^= 0x41, ((uint8_t *)blob)[i] ^= 0x41);
-    C209_ONE(src.bytes -= 4, src.bytes += 4);
-    C209_ONE(lay.nent = 1, lay.nent = 2);
-    C209_ONE(entry[0] = 'x', entry[0] = 'm');
-    C209_ONE(id[0] = 'x', id[0] = 'a');
-    C209_ONE(src.layout = NULL, src.layout = &lay);
-    CHECK(same == 0, "C209b：装载参数每处改动都要换键 → %d / %d 处键没变", same, tried);
-    static const int junk[] = {0xff, 0xaa, 0x01};
-    int moved = 0;
-    for (unsigned j = 0; j < 3; j++) {   // 填充垃圾 + 指针全换，字段与内容不变
-        c209_fill(&src2, &lay2, ent2, blob2, sizeof blob2, entry2, id2, junk[j]);
-        nvn_vk_dbg_shader_content_key(&src2, k);
-        moved += memcmp(k, k0, 32) != 0;
-    }
-    CHECK(moved == 0, "C209b：填充里的垃圾不该换键 → %d / 3 种换了", moved);
-    printf("C209b 合并键：改动 %d 处键没变 %d 处；填充垃圾 3 种键变了 %d 种\n", tried, same, moved);
-}
 static void c209_all(const char *dir) {
     nvn_gpu_err e = {0};
     if (!open_backend()) { CHECK(0, "C209 open"); return; }
-    c209_key_bytes();
     c209_pipe_tag(dir);
     CHECK(OK(nvn_gpu_close(5000000000ull, &e)), "C209 close：%d %s", e.rc.code, e.why);
-    printf("C209 管线标签随对象：新对象标签为 0 / 翻倍重排后对象与标签不丢 / 指针不复用 / 同内容共用句柄、差一处不共用，已核对\n");
+    printf("C209 管线标签随对象：新对象标签为 0 / 翻倍重排后对象与标签不丢 / 指针不复用 / 同一份 SPIR-V 载入两次不合并句柄，已核对\n");
 }
 
 // 上屏 EASU 开关夹具：单独进程跑一次，先关后开各呈现一次。

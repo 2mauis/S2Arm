@@ -6789,52 +6789,6 @@ static void t_pipe_fail_table(void) {
     g_pipe_rc = 0; g_pipe_why = NULL; nvn_be_set_frame(0); pass_fresh();
 }
 
-// 状态记录里不是状态的位（位域没占满的填充：游戏状态对象没写到的内存残留）不进管线描述：每类状态、残留填什么，交给后端的描述都逐字节等于残留为 0 的那份
-//   （后端按整份字节判等与散列，逐字节相等就是同一条管线；按需后台的待定表也按整份字节比）。负对照：只差一个有定义的位，描述必须不同。
-//   残留取遍单个位与全 1：期望值（残留为 0 的那份）由用例自己拼，不依赖被测的清零。
-static void t_state_reserved_bits(void) {
-    // 有名字的位一位不动：各字段全 1 的对象清零前后逐字节相同（位数写少了这里红），填充全 1 的空对象清完全 0（位数写多了这里红）
-    { blend_st b, z0; memset(&b, 0, sizeof b); b.target = 7; b.src_rgb = b.dst_rgb = b.src_a = b.dst_a = 127; b.eq_rgb = b.eq_a = 7; b.adv_mode = 63; b.adv_overlap = 3; b.adv_premul = b.adv_normdst = 1;
-      memcpy(&z0, &b, sizeof b); nvn_state_canon(0, &b); CHECK(memcmp(&b, &z0, sizeof b) == 0); }
-    { color_st b, z0; memset(&b, 0, sizeof b); b.blend_en = 255; b.logic_op = 15; b.alpha_func = 15; memcpy(&z0, &b, sizeof b); nvn_state_canon(1, &b); CHECK(memcmp(&b, &z0, sizeof b) == 0); }
-    { poly_st b, z0; memset(&b, 0, sizeof b); b.cull = 3; b.front = 1; b.mode = 3; b.offset_en = 7; memcpy(&z0, &b, sizeof b); nvn_state_canon(4, &b); CHECK(memcmp(&b, &z0, sizeof b) == 0); }
-    { ds_st b, z0; memset(&b, 0, sizeof b); b.dt = b.dw = b.st = 1; b.df = b.sf_f = b.sf_b = b.fail_f = b.zfail_f = b.zpass_f = b.fail_b = b.zfail_b = b.zpass_b = 15; memcpy(&z0, &b, sizeof b); nvn_state_canon(5, &b); CHECK(memcmp(&b, &z0, sizeof b) == 0); }
-    { ms_st m; memset(&m, 0xff, sizeof m); ms_st m0 = m; nvn_state_canon(3, &m); CHECK(memcmp(&m, &m0, sizeof m) == 0); uint32_t c = 0xffffffffu; nvn_state_canon(2, &c); CHECK(c == 0xffffffffu); }   // 没有填充的两类原样
-    static const struct { int kind, lo, hi; const char *nm; } k[] = {{0, 47, 64, "blend"}, {1, 16, 32, "color"}, {4, 8, 32, "poly"}, {5, 39, 64, "ds"}};   // [lo, hi) = 不是状态的位
-    for (unsigned i = 0; i < sizeof k / sizeof *k; i++) {
-        uint64_t base = 0;
-        if (k[i].kind == 0) { blend_st v; memset(&v, 0, sizeof v); v.src_rgb = NVN_BLEND_FUNC_ONE; v.dst_rgb = NVN_BLEND_FUNC_ONE; v.src_a = NVN_BLEND_FUNC_ONE; v.dst_a = NVN_BLEND_FUNC_ZERO; v.eq_rgb = v.eq_a = NVN_BLEND_EQUATION_ADD; memcpy(&base, &v, sizeof v); }
-        if (k[i].kind == 1) { color_st v; memset(&v, 0, sizeof v); v.blend_en = 1; v.logic_op = NVN_LOGIC_OP_COPY; v.alpha_func = NVN_ALPHA_FUNC_ALWAYS; memcpy(&base, &v, sizeof v); }
-        if (k[i].kind == 4) { poly_st v; memset(&v, 0, sizeof v); v.cull = NVN_FACE_BACK; v.front = NVN_FRONT_FACE_CCW; v.mode = NVN_POLYGON_MODE_FILL; memcpy(&base, &v, sizeof v); }
-        if (k[i].kind == 5) { ds_st v; memset(&v, 0, sizeof v); v.dw = 1; v.df = NVN_DEPTH_FUNC_LESS; v.sf_f = v.sf_b = NVN_STENCIL_FUNC_ALWAYS; v.fail_f = v.zfail_f = v.zpass_f = v.fail_b = v.zfail_b = v.zpass_b = 1; memcpy(&base, &v, sizeof v); }
-        nvn_gpu_pipe_desc want; int same = 0, total = 0;
-        // 第 0 轮残留为 0（基准）；1..n 每轮一个残留位为 1；n+1 残留全 1；n+2 负对照：翻一个有定义的位
-        const int nrsv = k[i].hi - k[i].lo;
-        for (int r = 0; r <= nrsv + 2; r++) {
-            uint64_t v = base, all = (k[i].hi == 64 ? ~0ull : (1ull << k[i].hi) - 1) & ~((1ull << k[i].lo) - 1);
-            CHECK(!(base & all));
-            if (r >= 1 && r <= nrsv) v |= 1ull << (k[i].lo + r - 1);
-            else if (r == nrsv + 1) v |= all;
-            else if (r == nrsv + 2) v ^= k[i].kind == 0 ? 2ull << 10 : k[i].kind == 1 ? 1ull << 12 : 1ull;   // blend dst_rgb / color alpha_func / poly cull / ds dt
-            pass_fresh(); rp_draw_reset(); nvn_unimpl_reset();
-            memset(&g_fprog, 0, sizeof g_fprog); g_fprog.sh[0] = &g_fsh[0]; g_fprog.sh[1] = &g_fsh[1]; g_fprog.color_out_mask = 0xffffffffu; g_resolve_rc = 0;
-            tex_t rt = mk_tex(864, 0, NVN_FORMAT_RGBA8, 16, 16, 1, 0);
-            stream s = {0}; put_set_rt(&s, &rt, NULL);
-            put_state(&s, k[i].kind, &v, k[i].kind == 0 || k[i].kind == 5 ? 8 : 4);
-            p_draw *d = put(&s, OP_DRAW, sizeof *d); d->prim = 4; d->count = 3; end(&s);
-            const int gets = g_pipe_gets; submit1(&s); fake_complete(NVN_GPU_DONE_OK);
-            CHECK(g_pipe_gets > gets);
-            if (r == 0) { want = g_last_pdesc; continue; }
-            const int eq = memcmp(&want, &g_last_pdesc, sizeof want) == 0;
-            if (r == nrsv + 2) { if (eq) printf("STATE_RSV %s: 负对照没红（改了有定义的位，描述没变）\n", k[i].nm); CHECK(!eq); }
-            else { total++; same += eq; }
-        }
-        printf("STATE_RSV %s: 残留位填值 %d 种，描述与残留为 0 逐字节相同 %d 种\n", k[i].nm, total, same);
-        CHECK(same == total && total == nrsv + 1);
-    }
-    pass_fresh();
-}
-
 // #863: a rejecting backend attributes only unsupported non-COPY operations by op number.
 static void t_logic_op_accounting(void) {
     pass_fresh();
@@ -8835,7 +8789,6 @@ int main(int argc, char **argv) {
     t_draw();
     t_arena697_detail();
     t_logic_op_accounting();
-    t_state_reserved_bits();
     t_pipe_fail_table();
     t_gs_dirty_and_topology();
     t_gs_bind(); t_tessellation(); t_ub_fill_async(); t_ub_fill_steal_all(); t_storage_null_binding(); t_storage_sync_before_pass(); t_stage_dropped_clears_binds(); t_sbuf_window(); t_sbuf_past_pool_end();

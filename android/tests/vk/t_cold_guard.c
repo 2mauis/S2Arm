@@ -94,16 +94,12 @@ static void *load_bytes(const char *dir, const char *name, size_t *bytes) {
     return data;
 }
 
-static nvn_gpu_shader load_shader_keyed(const void *code, size_t size, nvn_gpu_stage stage, const nvn_gpu_layout *layout, uint8_t key) {
-    const nvn_gpu_shader_src desc = {.stage = stage, .key = {key}, .kind = NVN_GPU_BLOB_SPIRV, .entry = "main",
+static nvn_gpu_shader load_shader(const void *code, size_t size, nvn_gpu_stage stage, const nvn_gpu_layout *layout) {
+    const nvn_gpu_shader_src desc = {.stage = stage, .kind = NVN_GPU_BLOB_SPIRV, .entry = "main",
         .blob = code, .bytes = size, .layout = layout};
     nvn_gpu_shader shader;
     GPU(nvn_gpu_shader_load(&desc, &shader, &err));
     return shader;
-}
-
-static nvn_gpu_shader load_shader(const void *code, size_t size, nvn_gpu_stage stage, const nvn_gpu_layout *layout) {
-    return load_shader_keyed(code, size, stage, layout, 0);
 }
 
 static nvn_gpu_shader load(const char *dir, const char *name, nvn_gpu_stage stage, const nvn_gpu_layout *layout) {
@@ -357,7 +353,7 @@ int main(int argc, char **argv) {
             verified.recipe.count == COUNT && verified.recipe.prefix_ent == 1 &&
             verified.recipe.prefix_byte == DRIVER_BYTE && verified.recipe.prefix_mask == DRIVER_MASK);
     nvn_gpu_shader fs[] = {load_shader(original_code, original_bytes, NVN_GPU_SH_FS, &layout),
-                           load_shader_keyed(original_code, original_bytes, NVN_GPU_SH_FS, &layout, 1),   // A/A 要两条独立的管线：键不同才不按内容共用句柄
+                           load_shader(original_code, original_bytes, NVN_GPU_SH_FS, &layout),
                            load_shader(verified.variant, verified.variant_size, NVN_GPU_SH_FS, &layout)};
     identity[0] ^= 1;
     REQUIRE(!nvk_cold_asset_parse(asset, asset_bytes, identity, original_sha, &layout, &verified));

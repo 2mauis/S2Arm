@@ -176,21 +176,6 @@ int main(void) {
     }
 
 
-    // 2z) 代表身份：touch 只给已有条目加使用、不新增；不在清单里的返回 0，什么也不记
-    {
-        dir_reset();
-        struct nvk_prog_rec a = mkrec(1, 3), none = mkrec(2, 3);
-        CHECK(nvk_prog_warm_touch(a.identity) == 0, "touch on an empty list finds nothing");
-        nvk_prog_warm_note(&a);
-        CHECK(nvk_prog_warm_touch(a.identity) == 1 && nvk_prog_warm_touch(a.identity) == 1, "touch finds the noted identity");
-        CHECK(nvk_prog_warm_touch(none.identity) == 0, "touch on an unknown identity finds nothing");
-        nvk_prog_warm_save();
-        nvk_prog_warm_reset();
-        CHECK(load_now() == 1, "touch adds no entry");
-        struct nvk_prog_rec got;
-        CHECK(nvk_prog_warm_take(&got) == 1 && rec_is(&got, 1) && got.uses == 3, "touch counted two uses (got uses=%u, want 3)", (unsigned)got.uses);
-    }
-
     // 2a) 预编库可用位 lp_ok：随清单落盘读回；旧清单（保留字节为 0）读作 0；同身份再 note 时按最新值刷新。
     {
         dir_reset();
@@ -231,7 +216,7 @@ int main(void) {
         const int readable = read_file(file, &wire, &size) == 0 && size == HEADER + ENTRY + 2 * 256 + 8;
         CHECK(readable, "v3 record header and both c1 blocks keep their size");
         if (readable) {
-            CHECK(wire[4] == 4 && wire[8] == ENTRY && wire[LP] == 2 && wire[WINDOW] == 1 &&
+            CHECK(wire[4] == 3 && wire[8] == ENTRY && wire[LP] == 2 && wire[WINDOW] == 1 &&
                   wire[WINDOW + 1] == 0, "v3 window immediately follows LP_OK and keeps the remaining pad byte");
             for (unsigned bad = 0; bad <= 1; bad++) {
                 wire[WINDOW] = bad ? 2 : 0;
@@ -441,8 +426,8 @@ int main(void) {
             free(longer);
             free(bad);
         }
-        // 旧格式（版本 1：每阶段 c1 定长 0x100、条目 844 字节）：整份作废（打黄、不打红），不按变长条目误读；
-        //   本局照常记，落盘写成现行版本 4（文件头第 4 字节起 = 4），下一局读回。
+        // 旧格式（版本 1：每阶段 c1 定长 0x100、条目 844 字节）：整份按「版本不符」拒收，不按版本 3 的变长条目误读；
+        //   本局照常记，落盘写成版本 3（文件头第 4 字节起 = 3），下一局按版本 3 读回。
         //   期望值手算：版本 1 文件 = 60 + 2×844 + 8 = 1756 字节，头 magic/版本 1/条目 844/条数 2，FNV 按宿主同一公式算对（只有版本不同）。
         {
             size_t olen = 60 + 2 * 844 + 8; uint8_t *old = (uint8_t *)calloc(olen, 1);
@@ -457,10 +442,10 @@ int main(void) {
             nvk_prog_warm_reset(); g_last_red[0] = 0;
             CHECK(load_now() == 0, "version-1 manifest is rejected as a whole (not misread as version 3)");
             struct nvk_prog_warm_stats s; stats_now(&s);
-            CHECK(s.loaded == 0 && !g_last_red[0], "version-1 manifest is dropped without a red line: loaded=%llu red=%s", (unsigned long long)s.loaded, g_last_red);
+            CHECK(s.loaded == 0 && strstr(g_last_red, "版本不符"), "version-1 manifest: loaded=%llu red=%s", (unsigned long long)s.loaded, g_last_red);
             struct nvk_prog_rec r = mkrec(9, 3); nvk_prog_warm_note(&r); nvk_prog_warm_save();
             uint8_t *nb = NULL; size_t nl = 0;
-            CHECK(read_file(file, &nb, &nl) == 0 && nl == 60 + 624 + 8 && nb[4] == 4 && nb[8] == 112, "after a version-1 file, save rewrites it as version 4 (len=%zu ver=%u)", nl, nb ? nb[4] : 0);
+            CHECK(read_file(file, &nb, &nl) == 0 && nl == 60 + 624 + 8 && nb[4] == 3 && nb[8] == 112, "after a version-1 file, save rewrites it as version 3 (len=%zu ver=%u)", nl, nb ? nb[4] : 0);
             free(nb);
             nvk_prog_warm_reset();
             CHECK(load_now() == 1, "the rewritten version-3 manifest loads back");

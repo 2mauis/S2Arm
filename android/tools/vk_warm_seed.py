@@ -2,8 +2,8 @@
 """安卓首局预热随包种子：vk_warm_seed.py <输出目录> <程序号 | 产物根> [来源…]
 
 把安卓真机跑局落下的两份预热清单（运行时 <状态目录>/direct-cache/nvn-vk/ 下的
-programs-v1-<闭包摘要>.bin 与 pipes-v2-352.bin，格式见 android/native/nvn/nvn_vk_{prog,pipe}_warm.c）
-整理成包里的种子：<输出目录>/<闭包摘要前 8 字节 hex>-<profile 摘要前 8 字节 hex>/{programs-v1-<闭包>.bin, pipes-v2-352.bin}。
+programs-v1-<闭包摘要>.bin 与 pipes-v1-352.bin，格式见 android/native/nvn/nvn_vk_{prog,pipe}_warm.c）
+整理成包里的种子：<输出目录>/<闭包摘要前 8 字节 hex>-<profile 摘要前 8 字节 hex>/{programs-v1-<闭包>.bin, pipes-v1-352.bin}。
 宿主首局（本机还没有清单）按本局的闭包与 profile 找同名目录读它（nvk_prog_warm_load / nvk_pipe_warm_load「随包种子」）。
 
 为什么种子只能来自安卓真机、不从苹果的跑局知识（seen.tsv）转：安卓清单的程序身份是 S2AI1 v3 规范输入的 SHA-256
@@ -25,10 +25,10 @@ import shutil
 import struct
 import sys
 
-PROG_MAGIC, PROG_VERSION, PROG_HDR, PROG_ENTRY = 0x31575053, 4, 60, 112
+PROG_MAGIC, PROG_VERSION, PROG_HDR, PROG_ENTRY = 0x31575053, 3, 60, 112
 PROG_STAGES, PROG_C1_OK, PROG_C1_LEN, PROG_USES = 5, 76, 80, 100
 PROG_C1_MIN, PROG_C1_MAX = 0x100, 0x10000   # NVK_PROG_REC_C1_MIN / MAX
-PIPE_MAGIC, PIPE_FORMAT, PIPE_DESC, PIPE_HDR = b'S2APW1\0\0', 2, 352, 32
+PIPE_MAGIC, PIPE_FORMAT, PIPE_DESC, PIPE_HDR = b'S2APW1\0\0', 1, 352, 32
 PIPE_ENTRY = 32 + PIPE_DESC + 4
 PIPE_NAME = f'pipes-v{PIPE_FORMAT}-{PIPE_DESC}.bin'
 PROG_PREFIX = 'programs-v1-'

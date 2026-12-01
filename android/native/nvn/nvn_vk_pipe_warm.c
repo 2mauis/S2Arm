@@ -42,7 +42,7 @@ int nvk_prog_warm_contains(const uint8_t identity[32]) __attribute__((weak));
 // ---- 文件格式 ----
 // 头 32 字节：magic(8) + 格式版本 + 描述版本（=紧凑配方字节数）+ 条目大小 + 条数 + FNV-1a 整份校验。
 // 条目 388 字节：程序身份(32) + 紧凑配方(NVK_PW_DESC_BYTES) + uses(4)。任一项不符整份拒绝。
-#define NVK_PW_FORMAT 2u   // 2：程序身份是代表身份（同一组着色器句柄只记一条），旧清单里同一条管线按身份重复上万条，作废重采
+#define NVK_PW_FORMAT 1u
 #define NVK_PW_ENTRY (32 + NVK_PW_DESC_BYTES + 4)
 #define NVK_PW_HDR 32
 #define NVK_PW_MAX_HARD 8192          // 内存上限：8192 × 400 B ≈ 3.2 MiB
@@ -1111,11 +1111,6 @@ void nvk_pipe_warm_save(void) {
     pthread_mutex_unlock(&g.mu);
 
     int rc = pw_write_atomic(path, buf, bytes);
-    if (rc == 0) {   // 上一版格式的清单（名字里带格式号，不会再读）：新的落盘成功就删，不留在玩家盘上
-        char old[sizeof path];
-        const char *slash = strrchr(path, '/');
-        if (slash && snprintf(old, sizeof old, "%.*s/pipes-v1-%u.bin", (int)(slash - path), path, (unsigned)NVK_PW_DESC_BYTES) < (int)sizeof old) unlink(old);
-    }
     free(buf);
     pthread_mutex_lock(&g.mu);
     if (rc == 0) {

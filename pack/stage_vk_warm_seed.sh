@@ -1,6 +1,6 @@
 #!/bin/bash
 # 出包·安卓首局预热种子阶段：pack/stage_vk_warm_seed.sh <款>（只在 S2A_PACK_PLAT=android 的刷新里跑，pack/refresh.sh）
-# 出 shaders/direct/warm-vk/<闭包摘要>-<profile 摘要>/{programs-v1-<闭包>.bin, pipes-v2-352.bin}：安卓真机跑局落下的预热清单，
+# 出 shaders/direct/warm-vk/<闭包摘要>-<profile 摘要>/{programs-v1-<闭包>.bin, pipes-v1-352.bin}：安卓真机跑局落下的预热清单，
 #   宿主首局（本机还没有清单）读它在后台预建程序与管线（android/native/nvn/nvn_vk_{prog,pipe}_warm.h「随包种子」）。
 #   来源 = <运行根>/s2arm/vk_warm/<程序号>/（或 S2A_VK_WARM_SOURCES），由 android/tools/vk_warm_seed.py 校验、配对、按程序身份滤管线后写出。
 # 苹果的种子表（pack/stage_direct_seed.sh，跑局知识 seen.tsv）换不出安卓清单：安卓的程序身份含设备 profile 与现场事实，见 vk_warm_seed.py 头注释。

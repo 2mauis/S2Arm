@@ -235,9 +235,8 @@ struct nvn_gpu_shader_s {
     uint32_t nent;
     uint32_t push_off, push_bytes;
     char entry[32];
-    int holds, refs;             // holds：核心还持有几次（同内容的装载共用这一份，各自 release 一次）；refs = holds 的次数 + 管线持有数
-    uint8_t content[32];         // 装载内容摘要（见 shader_content_key）
-    struct nvn_gpu_shader_s *all_next, *hnext;
+    int released, refs;
+    struct nvn_gpu_shader_s *all_next;
 };
 
 struct nvn_gpu_pipe_s {
@@ -887,12 +886,6 @@ static void queue_retire_locked(struct nvn_gpu_vk *vk, struct nvn_gpu_buf_s *b) 
     pthread_cond_broadcast(&g_cv);
 }
 
-// 着色器按装载内容共用一份：同一份代码 + 绑定布局被许多程序身份各装一遍（出包库件：一局 2.6 万个身份只有约 500 份库件），
-//   管线缓存按着色器句柄判等，句柄各是各的 → 同一条管线反复建、预热建的认不出。装载给同一个句柄，引用计数到 0 才销毁。
-//   表随会话：关会话时着色器整表销毁、表清零。持 g_mu。
-#define SH_HT_N 4096u
-static struct nvn_gpu_shader_s *g_sh_ht[SH_HT_N];
-static uint64_t g_sh_shared, g_sh_made;   // 共用到已有对象的次数 / 新建的对象数（会话累计）
 static void destroy_pipe_objects(struct nvn_gpu_pipe_s *p);
 static void dlay_close(void);
 static void destroy_tex_locked(struct nvn_gpu_vk *vk, struct nvn_gpu_tex_s *t);
@@ -2781,8 +2774,6 @@ nvn_gpu_rc nvn_gpu_open(const nvn_gpu_open_desc *d, nvn_gpu_err *err) {
         return fail(err, NVN_GPU_E_ARG, "host_device 不是已建好的 Vulkan 设备上下文");
 
     memset(&g, 0, sizeof g);
-    memset(g_sh_ht, 0, sizeof g_sh_ht);
-    g_sh_shared = g_sh_made = 0;
     g.dev = dev;
     pipe_creation_open(dev);
     float_nan_src_stats_reset();
@@ -3046,7 +3037,6 @@ nvn_gpu_rc nvn_gpu_close(uint64_t timeout_ns, nvn_gpu_err *err) {
     dlay_close();   // 管线都销毁了：描述符组布局（布局表）此时才销毁
     struct nvn_gpu_shader_s *sh = g.shaders;
     g.shaders = NULL;
-    memset(g_sh_ht, 0, sizeof g_sh_ht);
     while (sh) {
         struct nvn_gpu_shader_s *sn = sh->all_next;
         destroy_shader_objects(g.d, sh);
@@ -4205,53 +4195,7 @@ static void destroy_shader_objects(VkDevice dev, struct nvn_gpu_shader_s *sh) {
     free(sh);
 }
 
-static uint32_t sh_ht_at(const uint8_t content[32]) { uint32_t h; memcpy(&h, content, 4); return h & (SH_HT_N - 1); }
-static struct nvn_gpu_shader_s *sh_ht_find_locked(const uint8_t content[32]) {
-    for (struct nvn_gpu_shader_s *q = g_sh_ht[sh_ht_at(content)]; q; q = q->hnext)
-        if (!memcmp(q->content, content, 32)) return q;
-    return NULL;
-}
-static void sh_ht_del_locked(struct nvn_gpu_shader_s *sh) {
-    for (struct nvn_gpu_shader_s **pp = &g_sh_ht[sh_ht_at(sh->content)]; *pp; pp = &(*pp)->hnext)
-        if (*pp == sh) { *pp = sh->hnext; return; }
-}
-// 决定这份着色器对象的全部输入 = 装载参数的每个字段：逐字段取值进摘要（不拿整块字节，结构填充里的残留不会让同内容认不出），指针取所指的内容。
-//   nvn_gpu_shader_src / nvn_gpu_layout / nvn_gpu_layout_ent 加了字段而这里没跟着加，android/tests/shader_key_fields_test.py 会红；
-//   C209b 核「每个字段的每个字节都算数、填充不算数」。
-// 特化常量不在装载参数里，在管线描述 nvn_gpu_stage_desc.spec，管线判等（same_spec）与散列按值比。会话内不变的开关与设备能力不进键（表随会话清）。
-static void key_str(s2a_sha256 *h, const char *t) { s2a_sha256_update(h, t, strlen(t) + 1); }
-static void shader_content_key(const nvn_gpu_shader_src *s, const uint8_t blob_sha[32], uint8_t out[32]) {
-    s2a_sha256 h;
-    s2a_sha256_init(&h);
-    s2a_sha256_update(&h, blob_sha, 32);   // s->blob 的 s->bytes 字节
-    const uint64_t head[5] = {(uint64_t)s->stage, (uint64_t)s->kind, (uint64_t)s->bytes, s->precompiled, s->layout != NULL};
-    s2a_sha256_update(&h, head, sizeof head);
-    s2a_sha256_update(&h, s->key, sizeof s->key);
-    key_str(&h, s->entry && s->entry[0] ? s->entry : "main");
-    const nvn_gpu_layout *l = s->layout;
-    if (l) {
-        const uint32_t v[4] = {l->nent, l->push_off, l->push_bytes, l->support_bytes};
-        s2a_sha256_update(&h, v, sizeof v);
-        s2a_sha256_update(&h, l->id, sizeof l->id);
-        key_str(&h, l->id_src ? l->id_src : "");
-        for (uint32_t i = 0; i < l->nent; i++) {
-            const nvn_gpu_layout_ent *e = &l->ent[i];
-            const uint32_t w[11] = {e->set, e->cls, e->access, e->src_kind, e->binding, e->src_reg, e->src_off, e->count, e->aid, e->stages, e->src_reg2};
-            s2a_sha256_update(&h, w, sizeof w);
-        }
-    }
-    s2a_sha256_final(&h, out);
-}
-void nvn_vk_dbg_shader_content_key(const nvn_gpu_shader_src *s, uint8_t out[32]) {
-    s2a_sha256 h;
-    uint8_t sha[32];
-    s2a_sha256_init(&h);
-    s2a_sha256_update(&h, s->blob, s->bytes);
-    s2a_sha256_final(&h, sha);
-    shader_content_key(s, sha, out);
-}
 static void destroy_shader_locked(struct nvn_gpu_vk *vk, struct nvn_gpu_shader_s *sh) {
-    sh_ht_del_locked(sh);
     struct nvn_gpu_shader_s **pp = &vk->shaders;
     while (*pp && *pp != sh) pp = &(*pp)->all_next;
     if (*pp) *pp = sh->all_next;
@@ -4488,19 +4432,6 @@ nvn_gpu_rc nvn_gpu_shader_load(const nvn_gpu_shader_src *s, nvn_gpu_shader *out,
         return fail(err, NVN_GPU_E_UNSUPPORTED, "细分着色器未启用或设备不支持 tessellationShader");
     if (s->kind != NVN_GPU_BLOB_SPIRV) return fail(err, NVN_GPU_E_UNSUPPORTED, "只收 SPIR-V blob（kind=%d）", s->kind);
     if (s->bytes & 3) return fail(err, NVN_GPU_E_ARG, "SPIR-V 字节数不是 4 的倍数");
-    uint8_t blob_sha[32], content[32];
-    {
-        s2a_sha256 hash;
-        s2a_sha256_init(&hash);
-        s2a_sha256_update(&hash, s->blob, s->bytes);
-        s2a_sha256_final(&hash, blob_sha);
-        shader_content_key(s, blob_sha, content);
-        pthread_mutex_lock(&g_mu);
-        struct nvn_gpu_shader_s *hit = sh_ht_find_locked(content);
-        if (hit) { hit->holds++; hit->refs++; g_sh_shared++; }
-        pthread_mutex_unlock(&g_mu);
-        if (hit) { *out = hit; return rc(NVN_GPU_OK); }
-    }
     // #1865 统一合规核对：能力 / 扩展声明、SPIR-V 版本、push 与描述符用量、计算工作组（含 Workgroup 字节）。
     //   原 Int16 行内拒与 CS 工作组预检都在表里；缺设备特性的按程序报 UNSUPPORTED、why 点名特性名。
     {
@@ -4510,7 +4441,6 @@ nvn_gpu_rc nvn_gpu_shader_load(const nvn_gpu_shader_src *s, nvn_gpu_shader *out,
     struct nvn_gpu_shader_s *sh = calloc(1, sizeof *sh);
     if (!sh) return fail(err, NVN_GPU_E_OOM, "着色器结构分配失败");
     sh->stage = s->stage;
-    memcpy(sh->content, content, sizeof sh->content);
     memcpy(sh->src_key, s->key, sizeof sh->src_key);
     snprintf(sh->entry, sizeof sh->entry, "%s", s->entry && s->entry[0] ? s->entry : "main");
     if (s->layout) {
@@ -4616,19 +4546,11 @@ nvn_gpu_rc nvn_gpu_shader_load(const nvn_gpu_shader_src *s, nvn_gpu_shader *out,
             return fail(err, NVN_GPU_E_COMPILE, "vkCreateShaderModule 失败（stage %d）", s->stage);
         }
     }
-    sh->holds = sh->refs = 1;   // 核心持有
+    sh->refs = 1;   // 核心持有
     pthread_mutex_lock(&g_mu);
-    struct nvn_gpu_shader_s *raced = sh_ht_find_locked(content);   // 另一个线程先装好了同一份：用它的，这份不留
-    if (raced) { raced->holds++; raced->refs++; g_sh_shared++; }
-    else {
-        sh->all_next = g.shaders;
-        g.shaders = sh;
-        sh->hnext = g_sh_ht[sh_ht_at(content)];
-        g_sh_ht[sh_ht_at(content)] = sh;
-        g_sh_made++;
-    }
+    sh->all_next = g.shaders;
+    g.shaders = sh;
     pthread_mutex_unlock(&g_mu);
-    if (raced) { destroy_shader_objects(g.d, sh); *out = raced; return rc(NVN_GPU_OK); }
     *out = sh;
     return rc(NVN_GPU_OK);
 }
@@ -4652,16 +4574,11 @@ void nvn_gpu_shader_release(nvn_gpu_shader sh) {
     struct nvn_gpu_shader_s *s = sh;
     if (!s) return;
     pthread_mutex_lock(&g_mu);
-    if (s->holds > 0) {
-        s->holds--;
+    if (!s->released) {
+        s->released = 1;
         if (s->refs > 0) s->refs--;
         if (s->refs == 0) destroy_shader_locked(&g, s);
     }
-    pthread_mutex_unlock(&g_mu);
-}
-void nvn_vk_dbg_shader_share(uint64_t *shared, uint64_t *made) {
-    pthread_mutex_lock(&g_mu);
-    *shared = g_sh_shared; *made = g_sh_made;
     pthread_mutex_unlock(&g_mu);
 }
 

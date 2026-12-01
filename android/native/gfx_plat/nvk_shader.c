@@ -311,32 +311,6 @@ static void orphan_note(struct entry *e) {   // 调用方持 g_progs_mu
 // -1 = 丢弃（停局 / 代际变了 / 预热已静默；调用方释放自己的 entry）。首次结果为准：失败项与成功项互不覆盖
 // （与原有 g_progs 语义一致：同一份输入只编一次，失败也不反复编）。lib_bad 旧项例外：绑定核对拒收的出库版
 // 被现编版顶替（对象转入孤儿表，借用方手里那份仍有效）。
-// 一组着色器句柄 → 第一个带着它发布的身份（预热清单的代表，见 rp_prog.warm_identity）。句柄由已发布的 entry 持有到会话收尾，
-// 指针在一局内不会复用；g_progs_mu 下读写，随 rp_shader_reset 清。值 = 32 字节身份（malloc，表里持有）。
-static nvn_hmap g_warm_rep = {.klen = sizeof(void *) * RP_PROG_STAGES};
-static void warm_rep_locked(struct rp_prog *p, const uint8_t identity[32]) {
-    void *key[RP_PROG_STAGES];
-    int any = 0;
-    for (int st = 0; st < RP_PROG_STAGES; st++) { key[st] = (void *)p->sh[st]; any |= p->sh[st] != NULL; }
-    if (!any) return;
-    uint8_t *rep = nvn_hm_get(&g_warm_rep, key);
-    if (!rep && (rep = malloc(32))) {
-        memcpy(rep, identity, 32);
-        (void)nvn_hm_put(&g_warm_rep, key, rep);
-    }
-    if (rep) memcpy(p->warm_identity, rep, 32);
-}
-static const uint8_t *prog_warm_identity(const struct rp_prog *p) {
-    uint8_t acc = 0;
-    for (int i = 0; i < 32; i++) acc |= p->warm_identity[i];
-    return acc ? p->warm_identity : p->identity;
-}
-// 记进程序清单：这份程序不是代表，就只给代表那条加一次使用；代表不在清单里（被挤掉）才照记自己。
-static void prog_warm_note(const struct nvk_prog_rec *rec, const struct rp_prog *p) {
-    const uint8_t *rep = prog_warm_identity(p);
-    if (memcmp(rep, rec->identity, 32) && nvk_prog_warm_touch(rep)) return;
-    nvk_prog_warm_note(rec);
-}
 static int progs_publish(const uint8_t identity[32], struct entry *e, int from_warm, uint64_t epoch, struct entry **existing, int *failed) {
     if (existing) *existing = NULL;
     if (failed) *failed = 0;
@@ -352,7 +326,6 @@ static int progs_publish(const uint8_t identity[32], struct entry *e, int from_w
     } else {
         e->warm = from_warm;
         if (failed) *failed = e->failed;
-        if (!e->failed) warm_rep_locked(&e->prog, identity);
         struct entry *old = (struct entry *)nvn_hm_put(&g_progs, identity, e);
         if (old && old != e) orphan_note(old);   // lib_bad 旧项被顶替：转孤儿表，借用方持有的指针仍有效
         if (alias_on() && e->res_ok && !e->failed && !nvn_hm_get(&g_res_tab, e->res_key)) (void)nvn_hm_put(&g_res_tab, e->res_key, e);   // 结果合并：比对键相同的以后由它代表
@@ -1168,7 +1141,7 @@ static void load_cold_fragment(struct rp_prog *p, const nvn_gpu_shader_src *sour
 //   调用方照旧 mark_bad 退回现编。离线库 / 跨局缓存 / 现编结果传 0。
 static _Atomic uint64_t g_lp_link_refused;   // 出包预编程序因两段接口对不上退回现编的份数（本局）
 // v26 的 64 位程序对象为 12560 字节。新增的普通程序固定开销只包括指针和阶段元数据。
-_Static_assert(sizeof(void *) != 8 || sizeof(struct rp_prog) <= 12656, "rp_prog inline layout grew");
+_Static_assert(sizeof(void *) != 8 || sizeof(struct rp_prog) <= 12624, "rp_prog inline layout grew");
 static struct entry *build(const uint8_t *bytes, size_t len, const struct s2a_source_entry_view views[RP_PROG_STAGES], uint32_t stages,
                            const uint8_t identity[32], int lib) {
     struct entry *e = calloc(1, sizeof *e);
@@ -2853,7 +2826,7 @@ static void prog_note_use(const uint8_t sha[32], uint32_t stages, int nst, const
             }
         }
     }
-    prog_warm_note(&rec, prog);
+    nvk_prog_warm_note(&rec);
     for (int st = 0; st < RP_PROG_STAGES; st++) if (held[st]) s2a_source_release(v[st].ref);
 }
 
@@ -2993,7 +2966,7 @@ static int resolve_candidate(const struct rp_shader_req *q, const struct rp_prog
               if (stages & (1u << st)) memcpy(rec.keys[st], id.keys[identity_stage_index(stages, st)], 8);
           for (int st = 0; st < nst; st++)
               if (win->prog.c1_ok & (1u << st)) (void)rec_c1_put(&rec, st, win->prog.c1[st], win->prog.c1_len[st]);
-          prog_warm_note(&rec, &win->prog); }
+          nvk_prog_warm_note(&rec); }
         return 0;
     }
     // 3) 本线程接手：认领在途 → 捕获快照（读 rp_S 只在这里）→ 工作 → 发布。
@@ -3077,7 +3050,7 @@ static int resolve_candidate(const struct rp_shader_req *q, const struct rp_prog
     for (int st = 0; st < nst; st++)
         if (use->prog.c1_ok & (1u << st)) (void)rec_c1_put(&rec, st, use->prog.c1[st], use->prog.c1_len[st]);
     libpack_note_state(&rec, libpack_state_for_gate(libpack_gate_mask(&f->gfx)), &use->prog);
-    prog_warm_note(&rec, &use->prog);   // 真实 resolve 成功：记身份 + uses（含 c1 整段）
+    nvk_prog_warm_note(&rec);   // 真实 resolve 成功：记身份 + uses（含 c1 整段）
     prog_tally_log();
     return 0;
 }
@@ -3227,7 +3200,7 @@ static void compute_warm_note(const struct rp_prog *p, const struct s2a_direct_c
         if (rp_S.ssbo[5][i].addr && pc->storage_buffer_offset_alignment &&
             rp_S.ssbo[5][i].addr % pc->storage_buffer_offset_alignment) unaligned = 1;
     libpack_note_state(&rec, unaligned ? LIBPACK_SSBO_WINDOW : LIBPACK_ALIGNED, p);
-    prog_warm_note(&rec, p);
+    nvk_prog_warm_note(&rec);
 }
 static int shader_resolve_compute(const struct rp_prog **out) {   // 快路在内层；外层 rp_shader_resolve_compute 做停局准入登记（#907）
     *out = NULL;
@@ -3456,8 +3429,6 @@ void rp_shader_reset(void) {
         g_borrow_full_said = g_borrow_unmatched_said = 0;
     }
     free(g_progs.keys); free(g_progs.vals); nvn_hm_init(&g_progs, 32);
-    for (uint32_t i = 0; i < g_warm_rep.cap; i++) free(g_warm_rep.vals[i]);
-    free(g_warm_rep.keys); free(g_warm_rep.vals); nvn_hm_init(&g_warm_rep, sizeof(void *) * RP_PROG_STAGES);
     free(g_res_tab.keys); free(g_res_tab.vals); nvn_hm_init(&g_res_tab, 32);   // 结果表只借用 entry，随上面的释放一起清
     memset(g_inflight, 0, sizeof g_inflight);
     g_inflight_n = g_inflight_bg = 0;
@@ -3491,7 +3462,7 @@ int rp_shader_prog_identity(const struct rp_prog *p, uint8_t out[32]) {
     uint8_t acc = 0;
     for (int i = 0; i < 32; i++) acc |= p->identity[i];
     if (!acc) return 0;   // 全 0 = 没有身份（失败项 / 还没算出来）：这种程序不进任何清单
-    memcpy(out, prog_warm_identity(p), 32);   // 管线配方清单记代表身份：同一组句柄的管线只记一条
+    memcpy(out, p->identity, 32);
     return 1;
 }
 int rp_shader_prog_by_identity(const uint8_t identity[32], const struct rp_prog **out) {

@@ -1445,12 +1445,6 @@ static void graphics_alias_fact_bg_test(int flag_on) {
         if ((f->c1_ok & (1u << st)) && f->c1_len[st] <= sizeof c1copy[st]) { memcpy(c1copy[st], f->c1[st], f->c1_len[st]); rec.c1[st] = c1copy[st]; rec.c1_len[st] = f->c1_len[st]; } }
     fixture_depth_zero = 1;
     CHECK(!rp_shader_resolve(&q, &g) && g && compiler_calls == 2, "alias fact-bg[%s] s1: G (only the depth mode differs) compiles live", tag);
-    if (f && g) {   // 替身按阶段给同一个句柄 = 后端按内容共用：两份程序身份不同，预热清单记的是先发布的那一个
-        uint8_t wf[32] = {0}, wg[32] = {1};
-        CHECK(memcmp(f->identity, g->identity, 32) && !memcmp(f->sh, g->sh, sizeof f->sh), "alias fact-bg[%s] s1: two identities share one set of handles", tag);
-        CHECK(rp_shader_prog_identity(f, wf) && rp_shader_prog_identity(g, wg) && !memcmp(wf, f->identity, 32) && !memcmp(wg, wf, 32),
-              "alias fact-bg[%s] s1: programs sharing handles are recorded under the first published identity", tag);
-    }
     CHECK(s2a_program_cache_drain(5000) == 0, "alias fact-bg[%s] s1: cache writes drained", tag);
     rp_shader_reset(); compiler_calls = 0; alias_bind(k1); fixture_depth_zero = 0;
     CHECK(nvk_prog_warm_build(&rec) == 0 && compiler_calls == 0, "alias fact-bg[%s] s2: the warm thread builds F from its cache file", tag);

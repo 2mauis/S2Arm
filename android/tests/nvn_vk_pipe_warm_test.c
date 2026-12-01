@@ -556,7 +556,7 @@ static int mode_hardcap(void) { setenv("S2A_PW_MAX", "100000", 1); return mode_d
 static int file_path(char *out, size_t n) {
     const char *dir = getenv("S2A_PW_DIR");
     if (!dir || !*dir) return -1;
-    snprintf(out, n, "%s/pipes-v2-%d.bin", dir, NVK_PW_DESC_BYTES);
+    snprintf(out, n, "%s/pipes-v1-%d.bin", dir, NVK_PW_DESC_BYTES);
     return 0;
 }
 
@@ -1430,7 +1430,7 @@ static int diag_equiv(const char *self, const char *base) {
     for (int i = 0; i < 2; i++) {
         snprintf(dir[i], sizeof dir[i], "%s/diag-%s", base, i ? "on" : "off");
         mkdir(dir[i], 0700);
-        snprintf(file[i], sizeof file[i], "%.500s/pipes-v2-%d.bin", dir[i], NVK_PW_DESC_BYTES);
+        snprintf(file[i], sizeof file[i], "%.500s/pipes-v1-%d.bin", dir[i], NVK_PW_DESC_BYTES);
         unlink(file[i]);
         setenv("S2A_PW_DIR", dir[i], 1);
         if (flag[i]) setenv("S2A_PW_DIAG", flag[i], 1); else unsetenv("S2A_PW_DIAG");
@@ -1515,8 +1515,8 @@ int main(int argc, char **argv) {
         int r2 = run_child(argv[0], "tag_new", vs);
         unsetenv("S2A_PW_MAX");
         setenv("S2A_PW_DIR", base, 1);
-        snprintf(fa, sizeof fa, "%s/pipes-v2-%d.bin", da, NVK_PW_DESC_BYTES);
-        snprintf(fb, sizeof fb, "%s/pipes-v2-%d.bin", db, NVK_PW_DESC_BYTES);
+        snprintf(fa, sizeof fa, "%s/pipes-v1-%d.bin", da, NVK_PW_DESC_BYTES);
+        snprintf(fb, sizeof fb, "%s/pipes-v1-%d.bin", db, NVK_PW_DESC_BYTES);
         unsigned char *ba = NULL, *bb = NULL; long na = 0, nb = 0;
         int same = read_all(fa, &ba, &na) == 0 && read_all(fb, &bb, &nb) == 0 && na > 32 && na == nb && memcmp(ba, bb, (size_t)na) == 0;
         printf("tag/%-7s 完整路径=%d 带标签=%d 清单 %ld 字节 %s\n", k_tag_name[variant], r1, r2, na, same ? "逐字节相同" : "不同");

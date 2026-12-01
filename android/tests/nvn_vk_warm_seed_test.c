@@ -112,7 +112,7 @@ static void write_prog(const char *path, const int *ids, const uint32_t *masks, 
     size_t len = 60 + (size_t)n * 624 + 8;   // 条目 = 112 字节头 + 顶点 / 片元两段 c1 各 0x100
     uint8_t *b = calloc(1, len);
     uint8_t ps[32], cs[32]; sha(profile, ps); sha(g_closure, cs);
-    w32(b, 0x31575053u); w32(b + 4, 4); w32(b + 8, 112); w32(b + 12, (uint32_t)n);
+    w32(b, 0x31575053u); w32(b + 4, 3); w32(b + 8, 112); w32(b + 12, (uint32_t)n);
     memcpy(b + 16, ps, 32); w32(b + 48, (uint32_t)g_abi); memcpy(b + 52, cs, 8);
     for (int i = 0; i < n; i++) {
         uint8_t *e = b + 60 + (size_t)i * 624;
@@ -148,7 +148,7 @@ static void mkdesc(uint8_t d[352], int tag) {
 static void write_pipe(const char *path, const int *ids, int n, int corrupt) {
     size_t len = 32 + (size_t)n * 388;
     uint8_t *b = calloc(1, len);
-    memcpy(b, "S2APW1\0\0", 8); w32(b + 8, 2); w32(b + 12, 352); w32(b + 16, 388); w32(b + 20, (uint32_t)n);
+    memcpy(b, "S2APW1\0\0", 8); w32(b + 8, 1); w32(b + 12, 352); w32(b + 16, 388); w32(b + 20, (uint32_t)n);
     for (int i = 0; i < n; i++) {
         uint8_t *e = b + 32 + (size_t)i * 388;
         ident(ids[i], e); mkdesc(e + 32, ids[i]); w32(e + 384, (uint32_t)(5 - i));
@@ -172,9 +172,9 @@ static void setup(const char *base, const char *name) {
     char c16[17], p16[17]; hex8(cs, c16); hex8(ps, p16);
     snprintf(g_seed, sizeof g_seed, "%s/shaders/direct/warm-vk/%s-%s", g_root, c16, p16); mkdir(g_seed, 0700);
     snprintf(g_seed_prog, sizeof g_seed_prog, "%s/programs-v1-%s.bin", g_seed, c16);
-    snprintf(g_seed_pipe, sizeof g_seed_pipe, "%s/pipes-v2-352.bin", g_seed);
+    snprintf(g_seed_pipe, sizeof g_seed_pipe, "%s/pipes-v1-352.bin", g_seed);
     snprintf(g_local_prog, sizeof g_local_prog, "%s/programs-v1-%s.bin", g_cache, c16);
-    snprintf(g_local_pipe, sizeof g_local_pipe, "%s/pipes-v2-352.bin", g_cache);
+    snprintf(g_local_pipe, sizeof g_local_pipe, "%s/pipes-v1-352.bin", g_cache);
     setenv("S2A_SHADER_REVISION_ROOT", g_root, 1);
     ident(1, g_progs[0].identity); g_progs[0].sh[0] = (nvn_gpu_shader)(uintptr_t)0x101; g_progs[0].sh[1] = (nvn_gpu_shader)(uintptr_t)0x102;
     ident(2, g_progs[1].identity); g_progs[1].sh[0] = (nvn_gpu_shader)(uintptr_t)0x201; g_progs[1].sh[1] = (nvn_gpu_shader)(uintptr_t)0x202;
@@ -286,7 +286,7 @@ static void write_other_seed(const char *closure, const char *profile, char key[
     snprintf(dir, sizeof dir, "%s/shaders/direct/warm-vk/%s", g_root, key);
     CHECK(mkdir(dir, 0700) == 0, "create a different seed directory");
     snprintf(program, sizeof program, "%s/programs-v1-%s.bin", dir, c16);
-    snprintf(pipe, sizeof pipe, "%s/pipes-v2-352.bin", dir);
+    snprintf(pipe, sizeof pipe, "%s/pipes-v1-352.bin", dir);
     const char *expected_closure = g_closure;
     g_closure = closure;
     write_prog(program, k_seed_prog, k_masks, 2, profile, 0);
@@ -337,7 +337,7 @@ static void case_no_seed_candidates(void) {
     snprintf(warm_root, sizeof warm_root, "%s/shaders/direct/warm-vk", g_root);
     snprintf(candidate, sizeof candidate, "%s/1111111111111111-2222222222222222", warm_root);
     CHECK(mkdir(candidate, 0700) == 0, "create an empty unrelated directory");
-    snprintf(path, sizeof path, "%s/pipes-v2-352.bin", candidate);
+    snprintf(path, sizeof path, "%s/pipes-v1-352.bin", candidate);
     write_pipe(path, k_seed_pipe, 3, 0);
     write_other_seed("closure-B", "profile-B", alias_key);
     snprintf(candidate, sizeof candidate, "%s/%s", warm_root, alias_key);
@@ -374,7 +374,7 @@ int main(int argc, char **argv) {
         uint8_t id[32]; ident(k_nowindow_ident, id);
         char why[128] = "";
         CHECK(s2a_program_cache_store(nw, id, k_nowindow_result, sizeof k_nowindow_result, why, sizeof why) == 0, "store nowindow result (%s)", why);
-        char np[900]; snprintf(np, sizeof np, "%s/pipes-v2-352.bin", nw);
+        char np[900]; snprintf(np, sizeof np, "%s/pipes-v1-352.bin", nw);
         static const int one[] = {2};
         write_pipe(np, one, 1, 0);
         return failures != 0;

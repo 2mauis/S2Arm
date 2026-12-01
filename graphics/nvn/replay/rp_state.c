@@ -119,8 +119,7 @@ int rp_state_op(uint32_t op, const void *a, uint32_t size) {
             stage_sweep();
             return 1; }
         case OP_BIND_STATE: {
-            p_bind_state rec; memcpy(&rec, a, sizeof rec); nvn_state_canon(rec.kind, rec.bytes);   // 不是状态的位不进 rp_S / 管线描述
-            const p_bind_state *b = &rec; void *dst = NULL; size_t n = 0; blend_st bs;
+            const p_bind_state *b = a; void *dst = NULL; size_t n = 0; blend_st bs;
             switch (b->kind) {
                 case 0: memcpy(&bs, b->bytes, sizeof bs); dst = &rp_S.blend[bs.target]; n = sizeof bs; break;
                 case 1: dst = &rp_S.color; n = sizeof rp_S.color; break;
