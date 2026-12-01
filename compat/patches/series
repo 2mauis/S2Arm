@@ -714,3 +714,4 @@
 20261130-1644-audio-start-never-reads-guest.patch
 20261130-1659-gs-layer-select-fold.patch
 20261130-2043-snap-domain-id-evicts-stale.patch
+20261201-1432-snap-stale-writable-open.patch

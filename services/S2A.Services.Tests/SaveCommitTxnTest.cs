@@ -94,6 +94,43 @@ namespace S2A.Services.Tests
                     "写文件没关 / NEW ‖ True / OLD / E0 / OLD / 报红 +1", $"{whileOpen} ‖ {after}");
             }
 
+            // 即时存档恢复：重放时开、恢复后游戏没用过的写模式文件 = 旧快照多带的打开，提交 / 回滚时不算开着；用过的、平时开的照旧拒绝；
+            //   认定多余后再用回错误；关掉它不多减一次计数（之后平时开一个，提交仍被拒）。改前：没用过的也拒 → 判红
+            {
+                Ryujinx.HLE.FileSystem.S2AHostFileSystem.Transaction = real;
+                string R(LibHac.Result r) => r.IsSuccess() ? "成功" : r == LibHac.Fs.ResultFs.WriteModeFileNotClosed.Value ? "写文件没关" : "别的失败";
+                var p0 = new LibHac.Fs.Path();
+                string d = NewSave("stale_commit");
+                var tx = OpenWith(d, new FakeSaveFs { File = () => new FakeFile() });
+                using LibHac.Common.UniqueRef<LibHac.Fs.Fsa.IFile> stale = new(), used = new(), live = new();
+                Ryujinx.HLE.S2AHooks.SnapReplaying = true;
+                tx.OpenFile(ref stale.Ref, in p0, LibHac.Fs.OpenMode.ReadWrite);
+                tx.OpenFile(ref used.Ref, in p0, LibHac.Fs.OpenMode.ReadWrite);
+                Ryujinx.HLE.S2AHooks.SnapReplaying = false;
+                used.Get.Flush();
+                string a1 = R(tx.Commit());      // used 用过：拒
+                used.Reset();
+                string a2 = R(tx.Commit());      // 只剩 stale（上一次检查已认定）：成功
+                string a3 = R(stale.Get.Flush()); // 认定多余后再用：错误
+                stale.Reset();
+                tx.OpenFile(ref live.Ref, in p0, LibHac.Fs.OpenMode.ReadWrite);
+                string a4 = R(tx.Commit());      // 平时开的：拒（计数没被多减）
+                live.Reset();
+                string a5 = R(tx.Commit());
+                tx.Dispose();
+                string d2 = NewSave("stale_rollback");
+                var tx2 = OpenWith(d2, new FakeSaveFs { File = () => new FakeFile() });
+                using LibHac.Common.UniqueRef<LibHac.Fs.Fsa.IFile> stale2 = new();
+                Ryujinx.HLE.S2AHooks.SnapReplaying = true;
+                tx2.OpenFile(ref stale2.Ref, in p0, LibHac.Fs.OpenMode.ReadWrite);
+                Ryujinx.HLE.S2AHooks.SnapReplaying = false;
+                string b1 = R(tx2.Rollback());
+                stale2.Reset();
+                tx2.Dispose();
+                Row("恢复后没用过的重放打开：另有用过的时提交 / 只剩没用过的时提交 / 再用它 / 平时开一个时提交 / 关了再提交 ‖ 回滚",
+                    "写文件没关 / 成功 / 别的失败 / 写文件没关 / 成功 ‖ 成功", $"{a1} / {a2} / {a3} / {a4} / {a5} ‖ {b1}");
+            }
+
             // P2-29 读提交号失败：已提交 0/ 带提交号 T，待写附加数据 = T + 「E1new」。读提交号报 EIO 时挂载报原因（不静默成功）、待写文件留着、ExtraData0 仍 E0；
             //   读恢复后再挂载：成功、待写文件用掉、ExtraData0 = E1new。旧代码读失败当成没交换，挂载成功并删掉待写文件 → 判红
             {
