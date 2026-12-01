@@ -3663,12 +3663,13 @@ static nvn_hmap g_alias_wrote = {.klen = sizeof(alias_key)};   // key → g_fenc
 //   sampled through another descriptor of the same storage with no flags; the sampled one was read from the pages, which hold none of what the GPU drew, and the route came out empty).
 //   key → the mapping generation and dirty stamp at the shared texture's last GPU write (alias_note_write), under g_smu: a sampled texture over that storage reads the shared texture
 //   while no mapping in its range changed and the CPU wrote none of its physical pages since (vpkg_gpu_shared). g_vpw_n counts keys, read without the lock to skip the lookup
-typedef struct { uint64_t gen, stamp; const void *o; } vpw_rec;   // o: the shared texture that write went to (another one under the key since has not been written)
+typedef struct { uint64_t gen, stamp; const void *o; uint8_t declined; } vpw_rec;   // o: the shared texture that write went to (another one under the key since has not been written); declined: a reader took the pages since
+static uint64_t g_vpw_fresh;   // moves when a write starts a record or follows a declined one: a reader resolved from the pages earlier in the submission looks again (encode thread, under g_smu)
 static nvn_hmap g_vpw = {.klen = sizeof(alias_key)};
 static _Atomic uint64_t g_vpw_n;
 static void vpw_del_locked(const alias_key *k) { void *w = nvn_hm_del(&g_vpw, k); if (w) { free(w); atomic_fetch_sub(&g_vpw_n, 1); } }
 // Serials resolved that way → their range and the write they took: a later mapping change in the range drops the serial, so it is read from its pages again (vpsh_sweep). Under g_smu
-typedef struct { const void *pool; uint64_t a, n, gen, stamp; const void *o; } vpsh_rec;
+typedef struct { const void *pool; uint64_t a, n, gen, stamp; const void *o; uint64_t ep, fresh; } vpsh_rec;   // ep / fresh: g_pkg_epoch and g_vpw_fresh it was last checked in
 static nvn_hmap g_vpsh = {.klen = 8};
 static _Atomic uint64_t g_vpsh_n;
 uint64_t nvn_sparse_gen(void); int nvn_sparse_since(const void *pool, uint64_t a, uint64_t n, uint64_t gen, uint64_t stamp);
@@ -3878,7 +3879,8 @@ static void alias_note_write(const tex_t *t) {   // gpw_mark: the texture's stor
     if (shared && virt) {   // over a virtual pool: what the pages held is overwritten from here on (g_vpw)
         vpw_rec *w = nvn_hm_get(&g_vpw, &ak);
         if (!w) { if (!(w = calloc(1, sizeof *w))) MDIE("virtual-pool GPU write table allocation failed"); nvn_hm_put(&g_vpw, &ak, w); atomic_fetch_add(&g_vpw_n, 1); }
-        w->gen = vg; w->stamp = vs; w->o = sho;
+        if (w->o != sho || w->declined) { g_vpw_fresh++; g_ser_gen++; }
+        w->gen = vg; w->stamp = vs; w->o = sho; w->declined = 0;
     }
     pthread_mutex_unlock(&g_smu);
     cpu_key_gpu_write(&ak, t);   // CPU-written textures over the same storage (g_cpu_key)
@@ -4330,7 +4332,7 @@ int nvn_be_tex_from_gl(tex_t *t, uint32_t gl_name) { @autoreleasepool {
 // spare: the texture the last re-upload replaced, kept resident and written by the next re-upload once the GPU has passed spare_fence (a texture the CPU rewrites every frame, a movie frame,
 // alternates between two textures instead of allocating one per frame: Link's Awakening's title movie made and freed an 8 MB texture a frame)
 static void ph_free(uint64_t *ph, uint32_t n);
-@interface NvPkg : NSObject { @public id<MTLTexture> tex, spare, view; uint64_t stamp, seen, hash, spare_fence, vgen, vseen, check_epoch; const void *span; int sparse, vbase; uint64_t *ph, *pgpu; uint32_t nph; int pre; uint64_t pre_fp; void *stex; uint64_t lseq; uint64_t (*runs)[2]; int nruns; uint8_t tex_shared; } @end   // tex_shared: tex is also the sharing table's (gpw_mark); the table's removal is then the NvPkg's own   // lseq / runs / nruns：稀疏贴图上次整段走页表时的映射日志序号与背后的物理段（nruns 0 = 没缓存，-1 = 段太多不缓存；马车世界缺口 ①，pkg_sparse_clean）   // hash: full hash of the uploaded content under DM_NVN_DIRTYCHECK; span: its tracked range (nvn_dirty_span, NULL = untracked);
+@interface NvPkg : NSObject { @public id<MTLTexture> tex, spare, view; uint64_t stamp, seen, hash, spare_fence, vgen, vseen, check_epoch; const void *span; int sparse, vbase; uint64_t *ph, *pgpu; uint32_t nph; int pre; uint64_t pre_fp, vpw_fresh; void *stex; uint64_t lseq; uint64_t (*runs)[2]; int nruns; uint8_t tex_shared; } @end   // tex_shared: tex is also the sharing table's (gpw_mark); the table's removal is then the NvPkg's own   // lseq / runs / nruns：稀疏贴图上次整段走页表时的映射日志序号与背后的物理段（nruns 0 = 没缓存，-1 = 段太多不缓存；马车世界缺口 ①，pkg_sparse_clean）   // hash: full hash of the uploaded content under DM_NVN_DIRTYCHECK; span: its tracked range (nvn_dirty_span, NULL = untracked);
 static void evict_note(id obj) {
     id o = [obj isKindOfClass:[NvPkg class]] ? ((NvPkg *)obj)->tex : obj;
     id<MTLTexture> m = [o conformsToProtocol:@protocol(MTLTexture)] ? o : nil; while (m.parentTexture) m = m.parentTexture;
@@ -6144,10 +6146,41 @@ static void gpw_mark(const tex_t *t, unsigned level, unsigned layer0, unsigned n
     }
     pthread_mutex_unlock(&g_gpw_mu);
 }
+// A texture read through a virtual pool's page table (vpkg in tex_mtl_: no use flags) that the GPU draws into or stores to: what was drawn is only in its own Metal texture, and the same
+//   storage's other descriptors must read it (#2382, 01007EF00011E000's hero path: target and sampled texture both without flags, each with its own swizzle). It stops being an NvPkg and
+//   becomes the sharing table's texture, as the target of a pool's first GPU write does (cpu_unc_drop); vpkg_gpu_shared then gives it to every descriptor of the storage while no page
+//   behind it changed, and after a change both read their pages again. The last texture written is the table's: an earlier one under the key holds what the pages held before
+static int tex_cpu_written(uint64_t serial);
+static void vpkg_gpu_written(const tex_t *t) {
+    if (!t || !t->serial || !t->mem || !t->pool || !(t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) || t->has_layout || t->d.target == NVN_TEXTURE_TARGET_BUFFER
+        || (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET))) return;
+    id cur = tex_get(t->serial); NvPkg *pk = [cur isKindOfClass:[NvPkg class]] ? cur : nil; id<MTLTexture> mt = nil;
+    if (pk) { if (pk->sparse && !pk->stex && !pk->view && !tex_cpu_written(t->serial)) mt = pk->tex; }
+    else if ([cur conformsToProtocol:@protocol(MTLTexture)] && !((id<MTLTexture>)cur).parentTexture) mt = cur;
+    if (!mt) return;
+    alias_key ak; alias_key_of(&ak, t);
+    pthread_mutex_lock(&g_smu);
+    __unsafe_unretained id ex = hm_get_id(&g_alias, &ak);
+    if (!pk && (!ex || ex == mt)) { pthread_mutex_unlock(&g_smu); return; }   // a GPU texture that is the table's already (or not in it at all)
+    if (ex != mt) {
+        if (ex) {
+            id o = CFBridgingRelease(alias_del_locked(&ak));
+            if (pkg_unshare(o) || serial_holds(&g_by_serial, o) || serial_holds(&g_ghost, o) || serial_holds(&g_ghost_active, o)) defer_obj_unref(o); else defer_obj_release(o);
+        }
+        alias_take_over(&ak);
+        alias_put_locked(&ak, mt);
+    }
+    nvn_hm_put(&g_alias_seen, &ak, (void *)(uintptr_t)(g_fence + 1));
+    if (pk) { rev_pkg_rebind_locked(pk, mt, nil); pk->tex = nil; tex_put_locked(t->serial, mt); }
+    pthread_mutex_unlock(&g_smu);
+    static _Atomic uint64_t nl; if (pk && atomic_fetch_add(&nl, 1) < 4) MLOG("texture ser=%llu %ux%u format %#x read through a virtual pool's page table: the GPU writes it, shared with its storage's other descriptors (#2382)",
+                                                                           (unsigned long long)t->serial, t->d.width, t->d.height, t->d.format);
+}
 static void gpw_mark_view(const tex_t *t, const view_t *v, int hv, int all_layers) {   // an attachment / image through its view: its base level, its first layer (all_layers: every layer it has)
     unsigned lv = hv && v->set_levels ? v->base_level : 0, l0 = hv && v->set_layers ? v->min_layer : 0, n = all_layers ? (hv && v->set_layers && v->nlayers ? v->nlayers : tex_layers(t) - MIN(l0, tex_layers(t))) : 1;
     // Render / image writes must also protect an existing NvPkg's GPU pages from a later partial CPU update.
     // The global stale-byte ledger alone is only consulted when storage first becomes packaged (carry_gpu).
+    vpkg_gpu_written(t);
     pkg_gpu_wrote(t, lv, l0, n, 0, 0, 0, 0);
 }
 static void gpw_forget(uint64_t serial) {   // the texture is gone: its bytes stay as they are (a later texture over that memory checks the GOBs, not the serial)
@@ -6903,14 +6936,17 @@ static id vpkg_gpu_shared(const tex_t *t) {
     pthread_mutex_unlock(&g_smu);
     if (!sh || ![sh conformsToProtocol:@protocol(MTLTexture)]) return nil;
     uint64_t a = (uint64_t)(uintptr_t)t->mem, n = t->L.size;
-    if (nvn_sparse_since(t->pool, a, n, wr.gen, wr.stamp)) return nil;   // remapped, or the CPU wrote a page behind it, after the GPU write: the pages hold the newer content
+    if (nvn_sparse_since(t->pool, a, n, wr.gen, wr.stamp)) {   // remapped, or the CPU wrote a page behind it, after the GPU write: the pages hold the newer content
+        pthread_mutex_lock(&g_smu); vpw_rec *d = nvn_hm_get(&g_vpw, &ak); if (d && d->o == wr.o) d->declined = 1; pthread_mutex_unlock(&g_smu);
+        return nil;
+    }
     pthread_mutex_lock(&g_smu);
     if (hm_get_id(&g_alias, &ak) != sh) { pthread_mutex_unlock(&g_smu); return nil; }   // taken over meanwhile
     if (hm_get_id(&g_by_serial, &t->serial) != sh) tex_put_locked(t->serial, sh);   // an NvPkg made before the write is dropped (deferred, as any replaced entry)
     nvn_hm_put(&g_alias_seen, &ak, (void *)(uintptr_t)(g_fence + 1));
     vpsh_rec *r = nvn_hm_get(&g_vpsh, &t->serial);
     if (!r) { if (!(r = calloc(1, sizeof *r))) MDIE("virtual-pool shared texture table allocation failed"); nvn_hm_put(&g_vpsh, &t->serial, r); atomic_fetch_add(&g_vpsh_n, 1); }
-    *r = (vpsh_rec){t->pool, a, n, wr.gen, wr.stamp, (__bridge const void *)sh};
+    *r = (vpsh_rec){t->pool, a, n, wr.gen, wr.stamp, (__bridge const void *)sh, g_cb && on_sub_thread() ? g_pkg_epoch : 0, g_vpw_fresh};
     pthread_mutex_unlock(&g_smu);
     static _Atomic uint64_t nl; if (atomic_fetch_add(&nl, 1) < 4) MLOG("texture ser=%llu %ux%u format %#x read through a virtual pool's page table: the GPU drew over its storage through a shared texture, which it reads (#2382)",
                                                                      (unsigned long long)t->serial, t->d.width, t->d.height, t->d.format);
@@ -7015,7 +7051,14 @@ static id<MTLTexture> tex_mtl_(const tex_t *ct) {
     }
     if (packaged && vpkg && !vimg && !t->has_layout && !cpuw && !content) {   // read through the page table only for want of a CPU write: a GPU write over its storage reads as drawn (#2382)
         NvPkg *pk0 = [have isKindOfClass:[NvPkg class]] ? have : nil;
-        if (!pk0 || !g_cb || !g_pkg_epoch || pk0->check_epoch != g_pkg_epoch) { id sh = vpkg_gpu_shared(t); if (sh) return sh; }   // an uploaded one: once per submission, with its page check
+        if (!pk0 && have && g_cb && g_pkg_epoch) {   // resolved to the shared texture already in this check period, and no write changed whose texture that is: its pages are not walked again
+            pthread_mutex_lock(&g_smu); const vpsh_rec *r = nvn_hm_get(&g_vpsh, &t->serial); int ok = r && r->o == (__bridge const void *)have && r->ep == g_pkg_epoch && r->fresh == g_vpw_fresh; pthread_mutex_unlock(&g_smu);
+            if (ok) return have;
+        }
+        if (!pk0 || !g_cb || !g_pkg_epoch || pk0->check_epoch != g_pkg_epoch || pk0->vpw_fresh != g_vpw_fresh) {   // an uploaded one: once per submission, with its page check, and after a write that starts a record
+            if (pk0) pk0->vpw_fresh = g_vpw_fresh;
+            id sh = vpkg_gpu_shared(t); if (sh) return sh;
+        }
     }
     if (packaged) {
         NvPkg *pk = [have isKindOfClass:[NvPkg class]] ? have : nil;   // resolved as GPU-only before the CPU wrote it: dropped and rebuilt as packaged
@@ -7106,7 +7149,7 @@ static id<MTLTexture> tex_mtl_(const tex_t *ct) {
             return pk->view ? pk->view : pk->tex;
         }
         pk = [NvPkg new];
-        pk->check_epoch = g_pkg_epoch;
+        pk->check_epoch = g_pkg_epoch; pk->vpw_fresh = g_vpw_fresh;
         pk->sparse = t->pool && nvn_sparse_pool(t->pool); pk->vgen = pk->vseen = nvn_sparse_gen();
         uint64_t *gr = NULL, gb = 0; int gn = 0; id<MTLTexture> gfrom = nil;   // turning packaged from a GPU-only texture: its texels a GPU write left stale in guest memory (carry_gpu)
         if (have && !pk->sparse && [have conformsToProtocol:@protocol(MTLTexture)]) { gfrom = have; gn = gpw_stale(t->mem, t->L.size, &gr, &gb); }
