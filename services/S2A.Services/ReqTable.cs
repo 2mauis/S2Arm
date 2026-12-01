@@ -69,6 +69,11 @@ namespace S2A.Services
                 int late = old.LateCloses + 1; old.Closed = true; if (Collecting) Collect(child);
                 if (!_objs.ContainsKey(child)) O(child).LateCloses = late;
             }
+            // 旧快照里同一个号有两条建立：先建的那个在存档前早关了（号是唯一的），是旧版漏收的，不再带
+            if (restoring && child.Obj != 0 && _objs.TryGetValue(child, out Obj dup) && dup.Creator >= 0 && dup.Creator != seq && _ents.TryGetValue(dup.Creator, out Ent de))
+            {
+                de.Created.Remove(child); if (de.Created.Count == 0 && !Blocked(dup.Creator)) Remove(dup.Creator);
+            }
             e.Created.Add(child); e.Creator = true;
             Obj o = O(child); o.Creator = seq; o.Parent = e.Target; o.HasParent = true; o.Closed = false;
             O(e.Target).Children.Add(child);

@@ -88,6 +88,13 @@ namespace S2A.Services.Tests
                 t.Add(5, new byte[Bytes], dom); t.Close(dom, 5);
                 rows.Add(("⑧ 新对象正常关掉：只剩建会话那条", "1", $"{t.Count}"));
             }
+            // ⑨ 旧快照接回：同一个号两条建立（2 是旧版漏收的、4 才是存档时开着的）→ 只留后一条
+            {
+                var t = new ReqTable(); var r = new ReqTable.Key(7, 1); var dom = new ReqTable.Key(7, 3);
+                t.Add(2, new byte[Bytes], r); t.Add(4, new byte[Bytes], r); t.Created(2, dom, true); t.Created(4, dom, true);
+                rows.Add(("⑨ 旧快照同号两条建立：先建 / 后建 还在不在", "否 / 是", $"{(t.Has(2) ? "是" : "否")} / {(t.Has(4) ? "是" : "否")}"));
+                t.Add(5, new byte[Bytes], dom); t.Close(dom, 5); rows.Add(("⑨ 关掉后全收", "0", $"{t.Count}"));
+            }
             int failures = 0;
             foreach ((string n, string e, string ac) in rows) { bool ok = e == ac; if (!ok) failures++; Console.WriteLine($"{(ok ? "✓" : "✗")} {n}：{e} → {ac}"); }
             return failures == 0 ? 0 : 1;
