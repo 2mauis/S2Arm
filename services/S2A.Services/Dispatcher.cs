@@ -59,6 +59,7 @@ namespace S2A.Services
                 case 2: // CloneCurrentObject
                 case 4: // CloneCurrentObjectEx
                     {
+                        if (SnapSwitch.Save) SnapLog.SessionCloning();
                         uint h = d.NewSessionHandle(Clone());
                         response.HandleDesc = IpcHandleDesc.MakeMove((int)h);
                         FillControl(response, s, h != 0 ? 0 : Dispatcher.KernelHandleTableFull, null);

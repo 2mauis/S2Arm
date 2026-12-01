@@ -63,6 +63,31 @@ namespace S2A.Services.Tests
                 if (dep) rows.Add(("⑥ 句柄依赖：关会话 1 后 / 关会话 2 后条数、解钉调用", "4 / 0 / 7", $"{afterS1} / {afterS2} / {string.Join(",", unused)}"));
                 else rows.Add(("⑥ 负对照：不登记依赖，关会话 1 后条数", "2", $"{afterS1}"));
             }
+            // ⑦ 克隆会话共用一个域：会话 7 上建的域对象 3 从克隆出来的会话 8 关 → 建它的、发给它的、关它的全收（剩根、建会话 7、克隆会话 8 三条）；
+            //   两个会话都关了才收域里剩下的对象。没登记克隆关系时收不掉建它的那条：恢复时重放它，多出一个没人关的对象（写模式文件 → 提交被拒 2002-6457）
+            {
+                var t = new ReqTable(); var root = new ReqTable.Key(1, 0); t.Add(0, new byte[Bytes], root);
+                t.Add(1, new byte[Bytes], root); var s7 = new ReqTable.Key(7, 0); t.Created(1, s7);
+                t.Add(2, new byte[Bytes], s7); t.Created(2, new ReqTable.Key(8, 0)); t.Cloned(8, 7);
+                var dom = new ReqTable.Key(7, 3); t.Add(3, new byte[Bytes], new ReqTable.Key(7, 1)); t.Created(3, dom);
+                var viaClone = new ReqTable.Key(8, 3); t.Add(4, new byte[Bytes], viaClone); t.Add(5, new byte[Bytes], viaClone); t.Close(viaClone, 5);
+                rows.Add(("⑦ 克隆会话关掉另一会话建的域对象：剩根 + 建会话 + 克隆", "3", $"{t.Count}"));
+                t.Add(6, new byte[Bytes], new ReqTable.Key(8, 1)); t.Created(6, new ReqTable.Key(8, 4));
+                t.CloseSession(7); rows.Add(("⑦ 原会话先关、克隆还在：域对象 4 的建立不收", "是", t.Has(6) ? "是" : "否"));
+                t.CloseSession(8); rows.Add(("⑦ 两个会话都关了：只剩根", "1", $"{t.Count}"));
+            }
+            // ⑧ 关闭与同号重建交错：线程甲关对象 3（处理完、还没记账）→ 线程乙建出新的对象 3 并先记账 → 甲的关闭后到。
+            //   期望 旧的建立（2）和那条关闭（3）收掉，新的建立（4）留着；新对象正常关掉后全收
+            {
+                var t = new ReqTable(); var s7 = new ReqTable.Key(7, 0); t.Add(0, new byte[Bytes], new ReqTable.Key(1, 0)); t.Created(0, s7);
+                var r = new ReqTable.Key(7, 1); var dom = new ReqTable.Key(7, 3);
+                t.Add(2, new byte[Bytes], r); t.Created(2, dom);
+                t.Add(4, new byte[Bytes], r); t.Created(4, dom);      // 乙先记账
+                t.Add(3, new byte[Bytes], dom); t.Close(dom, 3);      // 甲的关闭后到
+                rows.Add(("⑧ 迟到的关闭：旧建立 / 那条关闭 / 新建立 还在不在", "否 / 否 / 是", $"{(t.Has(2) ? "是" : "否")} / {(t.Has(3) ? "是" : "否")} / {(t.Has(4) ? "是" : "否")}"));
+                t.Add(5, new byte[Bytes], dom); t.Close(dom, 5);
+                rows.Add(("⑧ 新对象正常关掉：只剩建会话那条", "1", $"{t.Count}"));
+            }
             int failures = 0;
             foreach ((string n, string e, string ac) in rows) { bool ok = e == ac; if (!ok) failures++; Console.WriteLine($"{(ok ? "✓" : "✗")} {n}：{e} → {ac}"); }
             return failures == 0 ? 0 : 1;
