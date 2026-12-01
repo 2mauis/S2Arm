@@ -2270,18 +2270,22 @@ void s2a_vm_top(const char *when) {
     enum { TOPN = 12, NTAG = 256 };
     struct { uint64_t a, n; int p, mp; unsigned tag; } top[TOPN]; int nt = 0; uint64_t bytag[NTAG] = {0}, tot = 0;
     uint64_t wlo = g_ok ? g_base : 0, whi = g_ok ? g_base + g_size : 0;
-    vm_address_t a = 0x100000000ull;
+    vm_address_t a = 0x100000000ull; uint64_t cur = a;
     for (;;) {
         vm_size_t sz = 0; natural_t depth = 0; vm_region_submap_info_data_64_t info; mach_msg_type_number_t cnt = VM_REGION_SUBMAP_INFO_COUNT_64;
         if (vm_region_recurse_64(mach_task_self(), &a, &sz, &depth, (vm_region_recurse_info_t)&info, &cnt) != KERN_SUCCESS) break;
-        // 窗口本身不算（本进程占位 / 游戏地址空间）。接着从这块的末尾往后走，不从窗口末：窗口收到前一段、尾部留着不还时（s2a_window_trim 有远端段那支），
-        //   文件后备整段是一块映射，跨过窗口末；从窗口末再问，内核回的还是这块的起点（在窗口里），就停在这里打转（D-PAYE：起局帧 0、满载一个核）
-        if (a >= wlo && a < whi) { uint64_t e = a + sz; a = e > whi ? e : whi; continue; }
+        // 下一次从这块的末尾问起；窗口本身不算（本进程占位 / 游戏地址空间），跳到窗口末或这块末尾里靠后的那个。
+        //   原先一律跳到窗口末：窗口收到前一段、尾部留着不还时（s2a_window_trim 有远端段那支），文件后备整段是一块映射、跨过窗口末，
+        //   从窗口末再问，内核回的还是这块的起点（在窗口里），就在这里打转（D-PAYE：起局停住、帧 0、满载一个核）。
+        //   不靠内核回的块对齐：每一步都要严格往后，内核回来的末尾没有越过问的位置（形状不对 / 长度回绕）就停
+        uint64_t next = (uint64_t)a + sz; int inwin = a >= wlo && a < whi; if (inwin && next < whi) next = whi;
+        if (next <= cur) break;
+        if (inwin) { a = next; cur = next; continue; }
         unsigned tag = info.user_tag < NTAG ? info.user_tag : 0; bytag[tag] += sz; tot += sz;
         int k = nt < TOPN ? nt++ : -1;
         if (k < 0) { int m = 0; for (int i = 1; i < TOPN; i++) if (top[i].n < top[m].n) m = i; if (top[m].n < sz) k = m; }
         if (k >= 0) { top[k].a = a; top[k].n = sz; top[k].p = info.protection; top[k].mp = info.max_protection; top[k].tag = info.user_tag; }
-        a += sz;
+        a = next; cur = next;
     }
     char b[1600]; int o = snprintf(b, sizeof b, "窗口外映射 [%s]：合计 %llu MB；最大 %d 块：", when, (unsigned long long)(tot >> 20), nt);
     for (int r = 0; r < nt; r++) { int m = r; for (int i = r + 1; i < nt; i++) if (top[i].n > top[m].n) m = i; if (m != r) { __typeof__(top[0]) x = top[r]; top[r] = top[m]; top[m] = x; }
