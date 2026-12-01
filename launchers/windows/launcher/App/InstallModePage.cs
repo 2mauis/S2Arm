@@ -50,7 +50,7 @@ public sealed partial class EnvironmentWindow
     {
         var box = new StackPanel { Spacing = 14 };
         box.Children.Add(PhoneUpdateJobCard());
-        if (updateState is "failed" && updateCode is "apple_not_signed_in" or "apple_session_expired")
+        if (updateState is "failed" && updateCode is "apple_not_signed_in" or "apple_session_expired" or "apple_team_not_chosen")
         {
             var impactor = Action("action.open_impactor", OpenBundledImpactor, File.Exists(BundledImpactor));
             AutomationId(impactor, "phoneupdate.open_impactor");

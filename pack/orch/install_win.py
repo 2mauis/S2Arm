@@ -234,6 +234,9 @@ def sign_install(exe, ipa, dev_id, name, log, out_ipa, bundle=None, register=Tru
     """register=False：只签名出 out_ipa、不登记设备也不装（设备已在团队里、plumesign 却认不出时用，见 ALREADY_REGISTERED），装机另走 install_signed"""
     cmd = [exe, 'sign', '--package', str(ipa), '--apple-id'] + (['--register-and-install', '--udid', str(dev_id)] if register else []) + ['-o', str(out_ipa)]
     if name: cmd += ['--custom-name', name]
+    # 账号在多个团队里时用哪个（补丁 0007 的 plumesign 才有 --team；不带也能跑：它自己按存档里那个团队挑）。和别处（App ID、描述文件、包名）同一个来源
+    team = impactor.selected_team()
+    if team and team_arg(exe, subprocess.run): cmd += ['--team', team]
     # 包名由调用方定（install.container_bundle_id，和 Mac 一致的小写团队号）：不给时 plumesign 自己在包里的包名后接「.大写团队号」，
     #   它查已有 App ID 分大小写，同一团队在 Mac 注册过的小写包名认不出、去新建又撞 Apple 9401（包名不分大小写已被占）。给了它就原样用、不再接团队号
     if bundle: cmd += ['--custom-identifier', bundle]
@@ -331,16 +334,26 @@ def parse_certs(text):
 
 
 PLUME_MACHINE_NAME = 'AltStore'   # plumesign v2.7.2 sign 不传机器名时的缺省（crates/plume_core/src/utils/certificate.rs MACHINE_NAME）
+TEAM_MARK = '+s2a-team'   # 自编补丁 0007 的版本标记：sign 有 --team，多个团队时不弹选单
 KEYCERT_MARK = '+s2a-keycert'   # 自编补丁 0006 的版本标记：带它的 plumesign 只按公钥认自己的证书、不看机器名（SideStore 建的证书私钥给它也认）
+
+
+def _version_text(exe, run):
+    try:
+        p = run([exe, '--version'], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return ''
+    return p.stdout or ''
 
 
 def keycert(exe, run=subprocess.run):
     """这个 plumesign 是否按公钥复用证书（补丁 0006，--version 带 KEYCERT_MARK）。不带 = 上游原版：只认机器名 AltStore 的那张"""
-    try:
-        p = run([exe, '--version'], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=30)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return KEYCERT_MARK in (p.stdout or '')
+    return KEYCERT_MARK in _version_text(exe, run)
+
+
+def team_arg(exe, run=subprocess.run):
+    """这个 plumesign 的 sign 认不认 --team（补丁 0007，--version 带 TEAM_MARK）。不认的传了会整条命令报参数错"""
+    return TEAM_MARK in _version_text(exe, run)
 
 
 def _ours(c, m, mine, by_key):

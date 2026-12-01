@@ -29,14 +29,14 @@ PRODUCT = 'plumeimpactor'
 BUNDLE_DIR = 'ThirdParty/Impactor'
 IMPACTOR_EXE = 'Impactor-windows-x86_64-portable.exe'
 PLUMESIGN_EXE = 'plumesign-windows-x86_64.exe'
-BUNDLED = {IMPACTOR_EXE: '1fba984d8f384b742edf1ef84a45be27d24f625073b06bbb881073d3b6429a44',   # 自编 v2.7.3-s2a7（Windows 实机，rustc 1.99.1；补丁 0001～0006；s2a7：0006 按公钥复用证书，不看机器名，#2015）
-           PLUMESIGN_EXE: '532a7b6c3ebdb267584448c39e56255f9a2cf2213017c432c62a8b231a1f3dd7'}   # s2a7 重编（0006 改 plume_core 认证书 + plumesign 版本标记 +s2a-keycert）
+BUNDLED = {IMPACTOR_EXE: '50a2cdb3dc15c63242d700f538ff779e8680f29513b2135c8e5364be2ff974ce',   # 自编 v2.7.3-s2a8（Windows 实机，rustc 1.99.1；补丁 0001～0007；s2a8：0007 多个团队时不弹选单，D-QH77）
+           PLUMESIGN_EXE: 'c5312f3dff41756c42c68888dd81c031778a3fea286461754c57603811550ad9'}   # s2a8 重编（0007 挑团队 + sign --team + 版本标记 +s2a-team）
 # Mac 启动器随包同版 plumesign（0.6.0 通用壳：Mac 的 Apple ID 改用它登录、签名，自管私钥，免费团队也能签程序库）。
-#   自编 v2.7.3-s2a7 通用版（补丁 0001～0006；0006 按公钥复用证书，导入的 SideStore 证书也认，#2015）（Mac 实机，rustc 1.94.0，固定目标目录）；Mac 发版要公证，随包时由 sign_release.sh 用我们的开发者身份重签外层签名，内容不改
+#   自编 v2.7.3-s2a8 通用版（补丁 0001～0007；0006 按公钥复用证书，导入的 SideStore 证书也认，#2015；0007 多个团队时不弹选单）（Mac 实机，rustc 1.94.0，固定目标目录）；Mac 发版要公证，随包时由 sign_release.sh 用我们的开发者身份重签外层签名，内容不改
 PLUMESIGN_MAC = 'plumesign-macos-universal'
-BUNDLED_MAC = {PLUMESIGN_MAC: 'cf8aef77a9289d59565d808fd46291029f7c9d4c35cf60ee4992b55cfbe93578'}
+BUNDLED_MAC = {PLUMESIGN_MAC: '31b7aec61a5fa51c95393a901952dca2e8f015c20fe94d19af34ecfac3014780'}
 PLUME_HOME_ENV = 'S2A_PLUME_HOME'   # 设了就是 plumesign 的数据目录（XDG_CONFIG_HOME，下面 PlumeImpactor/）：Mac 通用壳放启动器私有目录，不碰玩家 ~/.config
-OWN_BUILD = 's2a7'   # 自编版号（补丁或 Rust 版本变了加一，产物缓存目录 v{TESTED}-{OWN_BUILD}）
+OWN_BUILD = 's2a8'   # 自编版号（补丁或 Rust 版本变了加一，产物缓存目录 v{TESTED}-{OWN_BUILD}）
 SOURCE_TREE = f'https://github.com/claration/impactor/tree/v{TESTED}'
 # 自编产物的固定来源：我们公开仓的一个 Release（标签 impactor-v{TESTED}-{OWN_BUILD}，预发布、不进「最新版」，附补丁原文与许可）。
 #   打包时本机缓存没有（或哈希不对）就从这里下，按 BUNDLED / BUNDLED_MAC 钉的 SHA-256 校验，不符直接失败；缓存只是加速，任何一台机器都能打包
@@ -169,10 +169,14 @@ EXPLAIN = (
     #   11-20 定因（D-6NB2 / D-KRNJ）：这不是网络问题——苹果 GSA 边缘层拒收 X-Mme-Client-Info 系统名写 macOS; 的请求，一律 503，换网络、换 anisette 服务器都一样；
     #   随包 plumesign 补丁 0002 曾这样拼（s2a4 起改 Mac OS X;）。单列 apple_login_refused，不再叫玩家换网络 / 换 DNS
     (r'http request error 5\d\d attempting to connect to https?://[^\s]*\bapple\.com', 'apple_login_refused'),
-    # 装机时恢复保存的登录要交互（D-G8Z8，Mac 0.6.1 plumesign「Restoring session for …」后「IO error: not a terminal」×6）：
-    #   会话恢复要重新验证、管道里没终端问不了 → 等同登录过期，叫玩家重新登录。原先落 device_install_failed、建议「检查设备连接」，方向全错。
+    # Apple ID 在多个团队里、没定下用哪个（补丁 0007 的 plumesign 说清这一句；D-QH77）：和登录过期无关，叫玩家重新登录没用
+    (r's2a_team_not_chosen', 'apple_team_not_chosen'),
+    (r's2a_no_team', 'apple_no_team'),   # 账号一个团队都没有：旧 plumesign 也走那个选单、报同一句 not a terminal（dialoguer 先判没终端、再判列表空），新的说清
+    # 同一件在旧 plumesign（没有补丁 0007）上的样子：恢复会话成功之后它要弹选单问团队（0 个或多个都弹），启动器没给终端 →「Restoring session for …」后「IO error: not a terminal」
+    #   （上游 v2.7.3 account.rs teams()：恰好 1 个团队直接用，否则弹）。原先当登录过期（D-G8Z8，0.6.2），玩家重新登录多少次都一样
     #   只认「恢复会话」后面紧跟的这句：登录作业里多手机号选号的 not a terminal 由 apple_login.NO_TERMINAL 先认（不经过恢复会话）
-    (r'restoring session for[^\n]*\n(?:[^\n]*\n){0,3}?[^\n]*not a terminal', 'apple_session_expired'),
+    (r'restoring session for[^\n]*\n(?:[^\n]*\n){0,3}?[^\n]*not a terminal', 'apple_team_not_chosen'),
+    (r's2a_prompt_no_terminal', 'signing_tool_prompted'),   # 补丁 0007：选手机 / 选 App 的选单没有终端（启动器都给了 --udid，走不到）
     (r'developer api error 1100\b|\b1100\b[^\n]{0,40}session|session has expired|please log ?in again', 'apple_session_expired'),
     # 还没登录 / 存了账号却没选中（D-ZM37 plumesign 原文「No account selected. Please login first」）：原先归「登录已过期」，
     #   对从没登录成功过的玩家措辞不对（#edc5f5）。添加即选中（v2.7.2 accounts_add 设 selected_account）；只存了一个的在签名前已替玩家选上（select_only_account）
@@ -198,6 +202,7 @@ EXPLAIN = (
     #   也是没配好对，原先落到 device_install_failed、建议成「检查设备连接与包」
     (r'pairing|not paired|invalidhostid|trust|pair ?record', 'device_pairing_required'),
     (r'no device|not connected|usbmux', 'device_not_connected'),
+    (r'not a terminal', 'signing_tool_prompted'),   # 上面都没认出、又在要终端：签名工具停在要人选的地方，不落进 device_install_failed（「检查设备连接」）。排最后，不抢更具体的
 )
 
 

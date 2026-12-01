@@ -600,7 +600,7 @@ public sealed partial class EnvironmentWindow
             {
                 var acts = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
                 if (code is "shell_install_required" or "shell_update_required") acts.Children.Add(Action("export.device.openConsole", () => OpenConsoleFor(device)));
-                if (code is "apple_not_signed_in" or "apple_session_expired") acts.Children.Add(Action("action.open_impactor", OpenBundledImpactor, File.Exists(BundledImpactor)));   // 登录好点「重试」
+                if (code is "apple_not_signed_in" or "apple_session_expired" or "apple_team_not_chosen") acts.Children.Add(Action("action.open_impactor", OpenBundledImpactor, File.Exists(BundledImpactor)));   // 登录好点「重试」
                 var retry = Action("phone.retry", () => { RunExportRow(run, game, device, chain: false); Render(); }, !PhonePushing(game.Id) || installDevice != device);
                 AutomationId(retry, "exportgame.retry." + device);
                 acts.Children.Add(retry);
