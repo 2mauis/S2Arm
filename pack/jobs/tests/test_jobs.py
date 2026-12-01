@@ -3382,6 +3382,23 @@ class JobsTests(unittest.TestCase):
         self.assertFalse((out / "roots").exists())
         self.assertEqual(sorted(p.name for p in layout.path(self.c, gid, "image").iterdir()), ["ios", "mac"])   # 半成品 mac.partial 清掉，交付件 image/ios 不动
 
+    def test_sweep_deletes_outside_execution_lock(self):
+        """D-E4ZS：启动清扫在慢盘上删残留时占着执行锁，开游戏等满 30 秒报忙。每次真删时执行锁必须拿得到，删完残留与回收站都空"""
+        import unittest.mock as um
+        gid, out, _ = self.stopped_game()
+        c, real, held = self.stop_context(gid), library._rmtree, []
+
+        def probe(p):
+            with self.stop_context(gid).idle("execution") as free:
+                held.append(not free)
+            return real(p)
+        with um.patch.object(library, "_rmtree", probe):
+            library.sweep_residue(c)
+        self.assertTrue(held)
+        self.assertEqual([h for h in held if h], [])
+        self.assertFalse((out / "roots").exists())
+        self.assertEqual([p for r in (c.library, c.work_root) if (r / library.TRASH).is_dir() for p in (r / library.TRASH).iterdir()], [])
+
     def test_catalog_sweeps_and_prunes_only_on_startup_refresh(self):
         # 剃刀 H14：残留清扫与任务目录清理只在启动器打开后那次刷新（startup: true）做；之后的刷新（装机页、导入完、切回窗口）都不做。
         #   用真残留夹具：普通刷新后残留还在、清理没调；startup 刷新后残留清掉、清理调了一次

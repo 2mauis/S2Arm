@@ -2740,7 +2740,17 @@ def unseal_tree(top):
 def sweep_residue(c):
     """启动器空闲时扫掉崩溃、断电、进程被杀留下的解包和中间产物；有出包在跑时不动。
     先不拿锁扫一遍，真有残留才拿执行锁、锁内再扫一遍再删：catalog 每次读游戏库都调它，扫描期间占着执行锁的话，
-    紧接着开始的任务（起局、存档、出包）拿不到锁当场报「另一个任务正在使用游戏库」（11-09 main 守望红：SaveManagementTests 备份完刷新游戏库、查看存档撞锁）"""
+    紧接着开始的任务（起局、存档、出包）拿不到锁当场报「另一个任务正在使用游戏库」（11-09 main 守望红：SaveManagementTests 备份完刷新游戏库、查看存档撞锁）。
+    锁内只改名挪进 .s2a-trash，真删放锁外（同 delete）：出包打断留下的几十 GB 在慢盘上删好几分钟，期间开游戏等满 30 秒报忙（D-E4ZS：
+    占锁的是刷新游戏库）。没删完的下次启动 sweep_trash 接着删"""
+    trashed = []
+
+    def aside(c, root, p):
+        if _is_link(Path(p)) or not Path(p).is_dir():   # 链接与单个文件删得快（链接也不许进回收站），当场删
+            return _rm(c, root, p)
+        moved = _to_trash(c, root, p, "residue")
+        if moved:
+            trashed.append((root, moved))
     try:
         if not _residue(c):
             return
@@ -2749,17 +2759,22 @@ def sweep_residue(c):
                 return
             for gid, stale, partials in _residue(c):
                 if stale:
-                    prune_build(c, gid, record=False)
+                    prune_build(c, gid, record=False, rm=aside)
                 for partial in partials:
-                    _rm(c, layout.root_of(c, gid), partial)
+                    aside(c, layout.root_of(c, gid), partial)
     except (Failure, OSError, ValueError):
         pass   # 清不掉不影响读游戏库，下次再扫
+    for root, p in trashed:
+        with contextlib.suppress(Failure, OSError, ValueError):
+            _rm(c, root, p)
 
 
-def prune_build(c, gid, *, retain_compiler=True, record=True):
+def prune_build(c, gid, *, retain_compiler=True, record=True, rm=None):
     """出包结束后清本款解包和中间产物，保留共享编库缓存；显式清缓存用 retain_compiler=False。
     交付件（容器件、资源包）出包收尾已搬进 image/ios，build/ 整个删；有资源包没容器件时留现行产物根，免得装机报 container_stale。
-    出包成功后的清理先记一行出包实测（record_pack_usage）：要量清之前的整套占用"""
+    出包成功后的清理先记一行出包实测（record_pack_usage）：要量清之前的整套占用。
+    rm(c, 托管根, 路径)：整块目录怎么去掉，缺省当场删；启动清扫传「先挪进回收站」（sweep_residue）"""
+    rm = rm or _rm
     if retain_compiler and record:
         game = next((g for g in read(c.library / "catalog.json", {}).get("games", []) if g.get("id") == gid), None)
         if game:
@@ -2769,7 +2784,7 @@ def prune_build(c, gid, *, retain_compiler=True, record=True):
     kit_ready = _residue_disposable(c, gid)
     if retain_compiler and kit_ready:
         for p in _build_entries(c, gid):   # 含 iPhone 出包工作目录 build/ios（交付件已搬进 image/ios），只留出包日志 build/ios/logs
-            _rm(c, layout.root_of(c, gid), p); n += 1
+            rm(c, layout.root_of(c, gid), p); n += 1
     elif out.is_dir():
         # 有资源包没容器件（只会是出包收尾存容器件前被打断）：现行产物根是装机的唯一来源，留着，其余照清
         for p in out.iterdir():
@@ -2799,7 +2814,7 @@ def prune_build(c, gid, *, retain_compiler=True, record=True):
         if retain_compiler and p.parent == direct:
             n += _rm_direct_transient(c, direct, p)
         else:
-            _rm(c, _direct_base(c, direct) if p == direct else c.work_root, p); n += 1
+            rm(c, _direct_base(c, direct) if p == direct else c.work_root, p); n += 1
     return n
 
 
@@ -2917,18 +2932,22 @@ def sweep_private_tmp(c, now=None):
         return 0
     if not cands:
         return 0
-    n = 0
-    with c.idle("execution") as free, c.idle("auto-heavy") as auto_free:
+    n, old = 0, []
+    with c.idle("execution") as free, c.idle("auto-heavy") as auto_free:   # 锁内只判没人在用；新任务各建新名字，不会再用到这些
         if not (free and auto_free):
             return 0
         for p in cands:
             try:
                 newest = max([p.lstat().st_mtime] + [e.stat(follow_symlinks=False).st_mtime for e in os.scandir(p)])
-                if now - newest < PRIVATE_TMP_AGE_S:
-                    continue
-                _rm(c, c.private, p); n += 1
-            except (Failure, OSError):
+                if now - newest >= PRIVATE_TMP_AGE_S:
+                    old.append(p)
+            except OSError:
                 continue
+    for p in old:   # 真删放锁外（同 sweep_residue）
+        try:
+            _rm(c, c.private, p); n += 1
+        except (Failure, OSError):
+            continue
     if n:
         print(f"清掉私有目录里作业被打断留下的临时目录 {n} 个", file=sys.stderr)  # 非玩家句
     return n
