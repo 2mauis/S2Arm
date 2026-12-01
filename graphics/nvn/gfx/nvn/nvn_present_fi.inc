@@ -354,7 +354,11 @@ static int fi_commit(NvPresentFI *f, int s, id<CAMetalDrawable> dr, int (^enc)(i
     [cb endCommandBuffer];
     if (!ok) { if (dr) [g_q4 signalDrawable:dr]; pthread_mutex_unlock(&g_fi_enc_mu); dispatch_semaphore_signal(f->slot_free[s]); return 0; }
     dispatch_semaphore_t fr = f->slot_free[s];
-    id o = fb_new(); fb_add(o, ^(id fbk) { NSError *fe = [fbk error]; int good = !fe; if (!good) MLOG("【红】 frame interpolation command buffer error (slot %d): %s", s, fe.description.UTF8String);
+    id o = fb_new(); fb_add(o, ^(id fbk) { NSError *fe = [fbk error]; int good = !fe;
+                                // 切后台那一刻已交出、还没跑的补帧命令，系统一律拒跑（诊断 D-NDSB：每次切后台两对）：这一帧本来就看不见，回前台照常补，不算错
+                                int bg = fe && [fe.description containsString:@"BackgroundExecutionNotPermitted"];
+                                if (bg) MLOG("frame interpolation command buffer not run (slot %d): the system refuses GPU work in the background; that frame is not displayed", s);
+                                else if (!good) MLOG("【红】 frame interpolation command buffer error (slot %d): %s", s, fe.description.UTF8String);
                                 double gs = [fbk GPUStartTime], ge = [fbk GPUEndTime];
                                 dispatch_semaphore_signal(fr); if (after) after(good, gs > 0 && ge >= gs ? (ge - gs) * 1000 : -1); });
     res_commit(); m4_commit_one(cb, o);
