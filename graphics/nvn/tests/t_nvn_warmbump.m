@@ -6,8 +6,16 @@
 @class WarmTask; static void bx_exact(WarmTask *t); static void bx_base(WarmTask *t);
 #define WARM_BASE_EXACT bx_exact
 #define WARM_BASE_R bx_base
+#define WARM_BG_TASK bg_task
+#define WARM_HOLD_US 5000
+@class WarmTask; static void bg_task(WarmTask *t);
 #include "../gfx/nvn/nvn_mtl.m"
+static char g_bg_seq[64]; static _Atomic int g_bg_n;
+static void bg_put(char c) { int i = atomic_fetch_add(&g_bg_n, 1); if (i < 63) g_bg_seq[i] = c; }
+static void bg_task(WarmTask *t);
 static int g_bx_exact, g_bx_base; static char g_bx_seq[64];
+static int g_bg_drop;   // 编完这一条余量就掉
+static void bg_task(WarmTask *t) { if (g_bg_drop) { g_bg_drop = 0; atomic_store(&g_mem_avail_fake, (int64_t)100 << 20); } bg_put(t->kind == 1 ? 'R' : t->kind == 2 ? 'C' : t->kind == 4 ? 'M' : 'S'); }
 static void bx_exact(WarmTask *t) { g_bx_seq[g_bx_exact++ + g_bx_base] = t->kind == 2 ? 'c' : t->kind == 4 ? 'm' : '?'; }
 static void bx_base(WarmTask *t) { g_bx_seq[g_bx_exact + g_bx_base++] = t->kind == 1 ? 'r' : 's'; }
 static int bad;
@@ -30,6 +38,28 @@ int main(void) {
           ck([[got componentsJoinedByString:@" "] isEqualToString:@"0 3 4"], "下一遍只剩 0 3 4：C、M 已领，不重编");
           g_bx_exact = g_bx_base = 0; memset(g_bx_seq, 0, sizeof g_bx_seq); warm_base_step(l, 1);
           ck(g_bx_exact == 0, "同一计算行再来一次：已领过，不重编"); }
+        // 放行之后的后台工人（真首装）：清单 R0 M1 C2 S3 R4，窗口里先编 M1 R0；窗外 C2 当场编、S3 / R4 走先建基础那一遍，再精确。余量低：只有窗口在跑，余量回来才接窗外
+        { NSMutableArray<WarmTask *> *l = [NSMutableArray array]; const int ks[5] = {1, 4, 2, 0, 1};
+          for (int i = 0; i < 5; i++) { WarmTask *t = [WarmTask new]; t->kind = ks[i]; t->vkey = @"a"; t->fkey = @"x"; [l addObject:t]; }
+          warm_urgent_index(l); long ord[2] = {1, 0}; g_bg_n = 0; memset(g_bg_seq, 0, sizeof g_bg_seq); g_bx_exact = g_bx_base = 0; memset(g_bx_seq, 0, sizeof g_bx_seq);
+          warm_bg *b = calloc(1, sizeof *b); b->tasks = l; b->n = 5; atomic_store(&b->bnext, 2); b->worder = ord; b->wm = 2; b->base_first = 1; atomic_store(&b->left, 1);
+          atomic_store(&g_mem_avail_fake, (int64_t)100 << 20);   // 100 MB：低于 1536
+          __block int done = 0; dispatch_group_t gg = dispatch_group_create(); dispatch_group_async(gg, dispatch_get_global_queue(0, 0), ^{ warm_bg_worker(b); done = 1; });
+          usleep(120000); ck(!strcmp(g_bg_seq, "MR") && !done && !g_bx_exact && !g_bx_base, "低余量：只编了窗口 M1、R0，窗外（先建基础遍、精确遍）一条没跑");
+          atomic_store(&g_mem_avail_fake, (int64_t)4096 << 20); dispatch_group_wait(gg, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC));
+          ck(done && !strcmp(g_bx_seq, "csr"), "余量回来：窗外先建基础遍照清单序 C2 当场编、S3 / R4 走基础（c s r）");
+          ck(!strcmp(g_bg_seq, "MRSR"), "再精确：只剩 S3、R4（窗口的 M1、R0 与当场编的 C2 不重编）");
+          // 先建基础遍已走完（bnext = n），精确遍编完第一条 R0 余量就掉：别的一条不领，急件不受影响；余量回来接着编完
+          warm_urgent_index(l); g_bg_n = 0; memset(g_bg_seq, 0, sizeof g_bg_seq); g_bx_exact = g_bx_base = 0;
+          memset(b, 0, sizeof *b); b->tasks = l; b->n = 5; atomic_store(&b->bnext, 5); b->base_first = 1; atomic_store(&b->left, 1);
+          done = 0; g_bg_drop = 1;
+          dispatch_group_async(gg, dispatch_get_global_queue(0, 0), ^{ warm_bg_worker(b); done = 1; });
+          usleep(120000); ck(!strcmp(g_bg_seq, "R") && !done, "精确遍途中余量掉了：停在 R0");
+          warm_bump("a", "x");   // 急件索引只含图形 / 网格行：M1、R4 与已领的 R0 同一对
+          usleep(120000); ck(!strcmp(g_bg_seq, "RMR") && !done, "低余量时急件 M1、R4 照编，别的一条不领");
+          atomic_store(&g_mem_avail_fake, (int64_t)4096 << 20); dispatch_group_wait(gg, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC));
+          ck(done && !strcmp(g_bg_seq, "RMRCS"), "余量回来：按清单序编完其余 C、S");
+          atomic_store(&g_mem_avail_fake, -2); free(b); atomic_store(&g_wu_bumped, 0); atomic_store(&g_wu_taken, 0); }
         _Atomic long next = 0; warm_urgent_index(mk());
         ck([seq(&next, 7) isEqualToString:@"0 1 2 3 4 5 -1"], "① 不插队：按清单顺序，领完回 -1");
 
