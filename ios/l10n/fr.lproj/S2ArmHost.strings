@@ -462,6 +462,8 @@
 "save.exportReady" = "Sauvegarde créée. Choisissez où l'enregistrer.";
 "save.exported" = "Sauvegarde exportée.";
 "save.import" = "Choisir une sauvegarde à vérifier…";
+"save.folder.choose" = "Ce dossier contient plusieurs sauvegardes. Laquelle choisir ?";
+"save.folder.none" = "Aucune sauvegarde .s2asave dans ce dossier ni au niveau juste en dessous.";
 "save.inspected" = "Sauvegarde vérifiée. En attente de confirmation.";
 "save.intro" = "Le jeu n'a pas encore démarré. Vous pouvez exporter votre sauvegarde vers Fichiers, importer une sauvegarde .s2asave depuis un Mac ou un autre appareil, ou importer un dossier ou un zip de sauvegarde d’un autre émulateur ou outil (JKSV, Checkpoint, Ryujinx, yuzu, etc.). La sauvegarde actuelle est conservée avant la restauration.";
 "save.journalUnreadable" = "Impossible de lire le dossier des enregistrements d'opérations de sauvegarde (%@) ; impossible de déterminer si le dernier import / restauration s'est terminé.\n%@";
