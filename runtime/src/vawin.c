@@ -2278,6 +2278,7 @@ void s2a_vm_top(const char *when) {
         //   原先一律跳到窗口末：窗口收到前一段、尾部留着不还时（s2a_window_trim 有远端段那支），文件后备整段是一块映射、跨过窗口末，
         //   从窗口末再问，内核回的还是这块的起点（在窗口里），就在这里打转（D-PAYE：起局停住、帧 0、满载一个核）。
         //   不靠内核回的块对齐：每一步都要严格往后，内核回来的末尾没有越过问的位置（形状不对 / 长度回绕）就停
+        //   这两条各有单测：t_vawin_topfile ②③（跨窗口末的大块、其后还有块）与 ④⑤（回值不前进、末尾回绕）
         uint64_t next = (uint64_t)a + sz; int inwin = a >= wlo && a < whi; if (inwin && next < whi) next = whi;
         if (next <= cur) break;
         if (inwin) { a = next; cur = next; continue; }
