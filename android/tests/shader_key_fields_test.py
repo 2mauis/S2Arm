@@ -38,9 +38,11 @@ bad = missing(header, source)
 if bad:
     sys.exit('FAIL 合并键没用到这些字段：' + '、'.join(bad))
 total = sum(len(fields(header, n)) for n in STRUCTS)
+print('【负对照开始】')
 for name in STRUCTS:   # 负对照：给每个结构体加一个字段，必须被点名
     m = re.search(r'\}\s*' + name + r'\s*;', header)
     mutated = header[:m.start()] + ' uint8_t added_probe_field; ' + header[m.start():]
     if missing(mutated, source) != [f'{name}.added_probe_field']:
         sys.exit(f'FAIL 负对照：{name} 加字段没被点名')
+print('【负对照结束】')
 print(f'PASS 合并键用到全部 {total} 个字段；加字段负对照 {len(STRUCTS)} / {len(STRUCTS)} 变红')
