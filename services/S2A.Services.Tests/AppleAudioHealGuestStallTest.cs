@@ -15,6 +15,7 @@ namespace S2A.Services.Tests
     //   期望手算（上闸在钩子之前，第 1 秒之前排的 1.6 秒已读满，之后要读的都读不动）：
     // ① 看门狗没被闸住：被闸住的线程只能是 S2A.AudioPace（或没人被闸住）
     // ② 闸着时关会话 3 秒内返回
+    // ③ ④ 开播（Start）也不在持会话锁的游戏线程上读游戏内存：被闸住的只能是 S2A.AudioPace，关会话 3 秒内返回
     static class AppleAudioHealGuestStallTest
     {
         private sealed class StallReader : HardwareDeviceSessionOutputBase
@@ -46,6 +47,32 @@ namespace S2A.Services.Tests
             public override void Stop() { }
             public override ulong GetPlayedSampleCount() => 0;
             public override bool WasBufferFullyConsumed(AudioBuffer buffer) => false;
+        }
+
+        // 先排数、上闸、再开播：开播要读的第一块就读不动
+        private static void StartStalled(AppleHardwareDeviceDriver driver, Action<string, string, string, bool> row)   // 平台例外：苹果音频后端单测
+        {
+            var reader = new StallReader();
+            IHardwareDeviceSession session = driver.OpenDeviceSession(IHardwareDeviceDriver.Direction.Output, null, SampleFormat.PcmInt16, 48000, 2);
+            const ulong Bytes = 4800 * 4;   // 100 ms
+            for (int i = 0; i < 10; i++)
+            {
+                var b = new AudioBuffer { DataPointer = 0x100000UL + (ulong)i * Bytes, DataSize = Bytes, BufferTag = (ulong)i, SampleReader = reader };
+                session.RegisterBuffer(b);
+                session.QueueBuffer(b);
+            }
+
+            reader.Armed = true;
+            var starter = new Thread(session.Start) { IsBackground = true, Name = "游戏线程" };
+            starter.Start();
+            bool blocked = reader.Blocked.Wait(3000);
+            row("③ 开播时被闸住的线程", "S2A.AudioPace", blocked ? reader.BlockedThread : "没有（用例没走到读内存）", blocked && reader.BlockedThread == "S2A.AudioPace");
+            var closer = new Thread(session.Dispose) { IsBackground = true };
+            var sw = Stopwatch.StartNew();
+            closer.Start();
+            bool closed = closer.Join(3000);
+            row("④ 开播卡在读内存时关会话", "3 秒内返回", closed ? $"{sw.ElapsedMilliseconds} ms" : "3 秒没返回", closed);
+            reader.Release.Set();
         }
 
         [SoloTest("--apple-audio-heal-guest-stall")]
@@ -80,6 +107,7 @@ namespace S2A.Services.Tests
             bool closed = closer.Join(3000);
             Row("② 闸着时关会话", "3 秒内返回", closed && done ? $"{sw.ElapsedMilliseconds} ms" : "3 秒没返回", closed);
             reader.Release.Set();
+            StartStalled(driver, Row);
             return bad == 0 ? 0 : 1;
         }
     }

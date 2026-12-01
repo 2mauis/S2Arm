@@ -1605,7 +1605,7 @@ namespace Ryujinx.Audio.Backends.Apple
                 _started = true;
                 _diag.SetStarted(true);
                 _startTicks = Stopwatch.GetTimestamp();
-                _pump.Pump();
+                S2APumpOnPace();   // 预充由送数线程读游戏内存、限时等：这里持着会话锁，读不动时关会话会跟着挂住
                 S2ACredit();
 
                 Volatile.Write(ref _lastCallbackTicks, _startTicks); // S2Arm: 停播看门狗从开播时刻起算
