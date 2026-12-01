@@ -1166,6 +1166,21 @@ class JobsTests(unittest.TestCase):
             self.assertIn("logs/t1-degrade.log", archive.namelist())
             self.assertEqual(json.loads(archive.read("manifest.json"))["degrade_summary"], {"t1": {"rewrite/x18": 30, "direct/lazy": 5}})
 
+    def test_diagnostics_drops_people_names_local_sentence_keeps_them(self):
+        # 人名 / 手机名 / 电脑名（#edc5f5）：导出的诊断包里抹掉（日志与任务记录两处）；本机提示照旧——玩家要看见会撤掉哪张证书。句式与规则的用例在 tests/redact_cases_test.py
+        import zipfile
+        said = "苹果会撤掉列表里的第一张「Apple Development: 合成甲」（在 合成乙的 Mac mini 上创建，2026-01-02 生效）"
+        (self.c.logs / "t1.log").write_text(said + "\n[x INFO plumesign::commands::sign] Installing to device: 合成丙的手机\n", encoding="utf-8")
+        destination = self.root / "diag-people.zip"; self.c.r["path"] = str(destination)
+        library.diagnostics(self.c)
+        with zipfile.ZipFile(destination) as archive:
+            log = archive.read("logs/t1.log").decode()
+            everything = b"".join(archive.read(n) for n in archive.namelist()).decode(errors="replace")
+        self.assertIn("「Apple Development: [NAME]」（在 [MACHINE] 上创建，2026-01-02 生效）", log)
+        self.assertIn("Installing to device: [DEVICE_NAME]\n", log)
+        self.assertNotIn("合成", everything)
+        self.assertEqual(self.c.redact(said), said)
+
     def test_diagnostics_carries_pipeline_records(self):
         # 本机管线记录（11-13 维护者：诊断收进众包种子）：游戏库里各款 temp/<号>/wire/<号>/pso_user.tsv 原样进 pso/<号>.tsv；没跑过（没这份）的不放；
         #   空文件、超过 4 MB 的、链接都不放。期望按规则手写

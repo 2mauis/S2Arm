@@ -141,7 +141,7 @@ def add_summary(c, path):
         except Failure:
             text = None
     if text is None and given:
-        text = c.redact(c.r["summary"], limit=None)
+        text = c.redact(c.r["summary"], limit=None, people=True)
     if text is None:
         return False
     with zipfile.ZipFile(path, "a", zipfile.ZIP_DEFLATED) as z:

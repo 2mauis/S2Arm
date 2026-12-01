@@ -149,7 +149,7 @@ class DiagUploadTests(JobCase):
     def test_summary_text_without_job_record(self):
         svc = FakeService()
         try:
-            self.c.r["summary"] = f"环境检查没过：Xcode 在 {Path.home()}/Applications"
+            self.c.r["summary"] = f"环境检查没过：Xcode 在 {Path.home()}/Applications，证书「Apple Development: 合成」"
             with mock.patch.dict(os.environ, {"S2A_DIAG_UPLOAD_URL": svc.url}):
                 diag_upload.upload(self.c)
         finally:
@@ -157,6 +157,7 @@ class DiagUploadTests(JobCase):
         text = zipfile.ZipFile(io.BytesIO(svc.got[0][1])).read("logs/error-summary.log").decode()
         self.assertIn("环境检查没过", text)
         self.assertNotIn(str(Path.home()), text)
+        self.assertIn("证书「Apple Development: [NAME]」", text)   # 要离开这台电脑的：人名抹掉
 
     def test_issue_url_matches_template(self):
         """链接字段 = 模板（.github/ISSUE_TEMPLATE/问题回报.yml）里真有的 id；platform 选项逐字是模板下拉里的一项。只用标准库按行读模板（门禁机不装 yaml）"""

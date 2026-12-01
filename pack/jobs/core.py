@@ -1018,13 +1018,14 @@ class Context:
         self.check()
         self.emit(done=done, total=total, unit="B")
 
-    def redact(self, value, *, limit=3000):
+    def redact(self, value, *, limit=3000, people=False):
         # 只留一份脱敏规则（维护者 10-23）：形状规则 + 按值匹配都在 tools/redact.py（与诊断报告共用，PR #64）。
         # 这里先把游戏库 / 私有目录 / 引擎 / 主目录换成标签（保留可读的相对位置），再交给共用规则；按值匹配用玩家导入的 prod.keys
         text = str(value)
         for p, label in ((self.library, "[LIBRARY]"), (self.private, "[PRIVATE]"), (self.engine, "[SOURCE]"), (Path.home(), "~")):
             text = text.replace(str(p), label)
-        text = shared_redact().redact_text(text, key_values=self.key_values())
+        # people：要离开这台电脑的（导出 / 上传）才抹人名、手机名、电脑名；本机提示里玩家要看见「会撤掉哪张证书」
+        text = shared_redact().redact_text(text, key_values=self.key_values(), people=people)
         return text if limit is None else text[-limit:]
 
     def key_values(self):

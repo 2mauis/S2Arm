@@ -3399,7 +3399,7 @@ def diagnostics(c):
     import subprocess
 
     def redact(value):
-        return c.redact(value, limit=None)
+        return c.redact(value, limit=None, people=True)
 
     task_prefix = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
