@@ -718,9 +718,17 @@ static void rumble_stats(float raw) {
                 (now - since) / 1e9, bins[0], bins[1], bins[2], bins[3], bins[4], bins[5], S2A_HP_FLOOR, peak);
     since = now; memset(bins, 0, sizeof bins); peak = 0;
 }
+static BOOL rumbler_channel_stop(S2ARumbler *r, int k) {   // 第 k 路停震；停不下来就丢掉引擎从头建（s2a_hp_stop）
+    r->playing[k] = NO;
+    NSError *error = nil;
+    if (s2a_hp_stop(r->player[k], r->engine[k], &error)) return YES;
+    static BOOL said; if (!said) { said = YES; fprintf(stderr, "【黄】手柄震动：停播放器失败（%s/%ld），停掉这一路引擎，下次震动从头建\n", error.domain.UTF8String ?: "-", error ? (long)error.code : 0L); }
+    r->player[k] = nil; r->engine[k] = nil;
+    return NO;
+}
 static void rumbler_stop(S2ARumbler *r) {
     if (!r) return;
-    for (int k = 0; k < 2; k++) { if (r->player[k] && r->playing[k]) s2a_hp_stop(r->player[k]); r->playing[k] = NO; }
+    for (int k = 0; k < 2; k++) if (r->playing[k]) rumbler_channel_stop(r, k);
     if (r->timer) dispatch_source_set_timer(r->timer, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
 }
 static void rumbler_reset(S2ARumbler *r) {
@@ -784,7 +792,7 @@ static BOOL rumbler_channel(S2ARumbler *r, int k, GCHapticsLocality locality, fl
     }
     uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     if (r->playing[k] && !r->loops[k] && now - r->startedNs[k] > MAC_RUMBLE_RESTART_NS) {   // 普通播放器：事件 30 秒，连着震到 20 秒就重起一轮
-        s2a_hp_stop(r->player[k]); r->playing[k] = NO;
+        if (!rumbler_channel_stop(r, k)) { *again = YES; return NO; }
     }
     if (!r->playing[k] && !s2a_hp_start(r->player[k], &error)) { rumbler_fail(r, "播放失败", error); return NO; }
     if (!r->playing[k]) r->startedNs[k] = now;

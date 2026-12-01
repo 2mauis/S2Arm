@@ -56,7 +56,8 @@ int main(int argc, char **argv) {
     check(after(source, "createAdvancedPlayerWithPattern:", "r->plainOnly = YES; *again = YES; return NO;") && after(source, "static void rumbler_play", "rumbler_reset(r); if (again) rumbler_play(r, pair); return;"),
           "循环播放器建失败：记下、丢掉引擎、从头再来（失败过的引擎上再建普通播放器报 Client not registred）");
     check(after(source, "static void rumble_select", "[S2ARumbler new]"), "换手柄后重新试循环播放器（新的 S2ARumbler，plainOnly 从零开始）");
-    check(after(source, "!r->loops[k] && now - r->startedNs[k] > MAC_RUMBLE_RESTART_NS", "r->playing[k] = NO;"), "普通播放器不能循环：连着震到期限就重起一轮");
+    check(after(source, "!r->loops[k] && now - r->startedNs[k] > MAC_RUMBLE_RESTART_NS", "if (!rumbler_channel_stop(r, k)) { *again = YES; return NO; }") &&
+          after(source, "static BOOL rumbler_channel_stop", "r->playing[k] = NO;"), "普通播放器不能循环：连着震到期限就停这一路、重起一轮");
     check(count_in(source, "loopEnabled = YES") == 1, "循环只对循环播放器开");
     check(after(source, "if (!r->device.haptics)", "s2a_mac_hid_pad_rumble"), "无 CoreHaptics 的第三方 Pro 走 HID 震动出口");
     check(after(source, "static void rumble_select", "s2a_mac_hid_pad_has_pro"), "第三方 Pro 有 HID 震动出口时建立反馈会话");
