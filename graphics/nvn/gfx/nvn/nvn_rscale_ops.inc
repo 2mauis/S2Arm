@@ -106,7 +106,7 @@ static void rs_rts(void) {
         if (!any && !(R.rt.depth && rs_fit_tex(R.rt.depth) != 1.0)) return;
     }
     rs_flush();
-    const tex_t *ts[9]; int n = 0, block = 0;
+    const tex_t *ts[9]; int n = 0, block = 0; unsigned follow = 0;
     for (int i = 0; i < R.rt.n && i < 8; i++) if (R.rt.color[i]) ts[n++] = R.rt.color[i];
     if (R.rt.depth) ts[n++] = R.rt.depth;
     // 本遍有超上限缩建的附件（rs_pinned：退不回原尺寸）：它的比例就是本遍的比例，别的附件不论可不可缩、拉没拉黑都换到这个比例
@@ -128,7 +128,14 @@ static void rs_rts(void) {
         id<MTLTexture> b = tex_mtl(ts[k]); int st = rs_state(b);
         if (!b) continue;
         if (st == RS_BLACK) block = 1;
-        else if (st == RS_NONE) { const char *why = NULL; if (!rs_eligible(ts[k], b, &why)) { rs_set_info(b, RS_BLACK, 0, 0, 1.0); rs_note_skip(ts[k], why); block = 1; } }
+        else if (st == RS_NONE) { const char *why = NULL; int fo = 0; if (!rs_eligible_f(ts[k], b, &why, &fo)) { rs_set_info(b, RS_BLACK, 0, 0, 1.0); rs_note_skip(ts[k], why); block = 1; } else if (fo) follow |= 1u << k; }
+    }
+    // 放大（> 1）时，不带 COMPRESSIBLE、只因池属性可缩的附件（follow）只跟着同遍里带标志的附件或已放大的附件走：这一遍里全是它们（没有带头的）就都按原尺寸画。
+    //   #2418 01007EF00011E000 ×2：游戏每帧新建的 2400x1140 单通道目标也被放大到 4800x2280，约每帧一份，内存涨到安全停。缩小时照旧。
+    //   不记成不缩（保持未定）：以后和带头的附件同遍时照旧放大；记成不缩的话，单独画过一遍的附件会把之后同遍的带头附件拖回原尺寸（#2372 修的那种）
+    if (!block && follow && g_rs > 1.0) {
+        int lead = 0; for (int k = 0; k < n && !lead; k++) { id<MTLTexture> b = tex_mtl(ts[k]); lead = b && (rs_state(b) == RS_SCALED || (rs_state(b) == RS_NONE && !(follow >> k & 1))); }
+        if (!lead) { rs_why_note(g_rs_skip_why, "不可压缩、这一遍没有可放大的附件（每遍计）"); return; }
     }
     for (int k = 0; k < n; k++) {
         id<MTLTexture> b = tex_mtl(ts[k]); int st = rs_state(b);

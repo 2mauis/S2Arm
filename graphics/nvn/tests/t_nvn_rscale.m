@@ -803,9 +803,9 @@ int main(int argc, char **argv) {
       API(nvnMemoryPoolBuilderSetStorage)(&pb, gpu_st, 4 << 20);
       API(nvnMemoryPoolBuilderSetFlags)(&pb, NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS | NVN_MEMORY_POOL_FLAGS_GPU_CACHED | NVN_MEMORY_POOL_FLAGS_COMPRESSIBLE);
       REQUIRE(API(nvnMemoryPoolInitialize)(&gpu_pool, &pb));
-      NVNtexture C0, CZ, C_cpu; size_t off = 0;
-      NVNtexture *ts[2] = { &C0, &CZ }; NVNformat fmts[2] = { NVN_FORMAT_RGBA8, NVN_FORMAT_DEPTH32F }; int tflags[2] = { 0, NVN_TEXTURE_FLAGS_COMPRESSIBLE };
-      for (int k = 0; k < 2; k++) {
+      NVNtexture C0, CZ, C_alone, CZ2, C_cpu; size_t off = 0;
+      NVNtexture *ts[4] = { &C0, &CZ, &C_alone, &CZ2 }; NVNformat fmts[4] = { NVN_FORMAT_RGBA8, NVN_FORMAT_DEPTH32F, NVN_FORMAT_R8, NVN_FORMAT_DEPTH32F }; int tflags[4] = { 0, NVN_TEXTURE_FLAGS_COMPRESSIBLE, 0, NVN_TEXTURE_FLAGS_COMPRESSIBLE };
+      for (int k = 0; k < 4; k++) {
           NVNtextureBuilder b; API(nvnTextureBuilderSetDefaults)(&b); API(nvnTextureBuilderSetDevice)(&b, &device);
           API(nvnTextureBuilderSetTarget)(&b, NVN_TEXTURE_TARGET_2D); API(nvnTextureBuilderSetSize2D)(&b, W, H); API(nvnTextureBuilderSetLevels)(&b, 1);
           API(nvnTextureBuilderSetFormat)(&b, fmts[k]); API(nvnTextureBuilderSetFlags)(&b, tflags[k]);
@@ -821,11 +821,47 @@ int main(int argc, char **argv) {
         float c[4] = {0, 0, 1, 1}; API(nvnCommandBufferClearColor)(&commands, 0, c, 0xf);
         API(nvnCommandBufferClearDepthStencil)(&commands, 0.5f, 1, 0, 0xff); }
       clear_rt(&C_cpu, NULL, 0, RED);
+      clear_rt(&C_alone, NULL, 0, RED);   // 同遍没有带标志的附件：放大（> 1）时不放大（#2418），缩小时照旧缩
       submit();
       storage_is(&C0, SCALED_ST, SW, SH);
       storage_is(&CZ, SCALED_ST, SW, SH);
+      if (!on || (NUM > DEN)) storage_is(&C_alone, RS_NONE, W, H); else storage_is(&C_alone, SCALED_ST, SW, SH);
       storage_is(&C_cpu, on ? RS_BLACK : RS_NONE, W, H);
-      API(nvnTextureFinalize)(&C0); API(nvnTextureFinalize)(&CZ); API(nvnTextureFinalize)(&C_cpu); API(nvnMemoryPoolFinalize)(&gpu_pool); free(gpu_st);
+      // 先单独画过一遍（单独时不放大），之后和带标志的深度同遍：两张都放大；深度不许被单独画过的那张拖回原尺寸
+      begin();
+      { const NVNtexture *rts[1] = { &C_alone }; API(nvnCommandBufferSetRenderTargets)(&commands, 1, rts, NULL, &CZ2, NULL);
+        API(nvnCommandBufferSetScissor)(&commands, 0, 0, W, H);
+        float c[4] = {0, 1, 0, 1}; API(nvnCommandBufferClearColor)(&commands, 0, c, 0xf);
+        API(nvnCommandBufferClearDepthStencil)(&commands, 0.5f, 1, 0, 0xff); }
+      submit();
+      storage_is(&CZ2, SCALED_ST, SW, SH);
+      storage_is(&C_alone, SCALED_ST, SW, SH);
+      // 已放大之后又单独画：不许缩回、不许重建（存储不变）
+      begin(); clear_rt(&C_alone, NULL, 0, RED); submit();
+      storage_is(&C_alone, SCALED_ST, SW, SH);
+      // 单独画很多遍（64 次提交）后才同遍：一直未定、一直是原尺寸，不随次数多占内存；同遍一次后照旧放大
+      { NVNtexture C_long, CZ3; NVNtexture *two[2] = { &C_long, &CZ3 }; NVNformat f2[2] = { NVN_FORMAT_RGBA8, NVN_FORMAT_DEPTH32F }; int fl2[2] = { 0, NVN_TEXTURE_FLAGS_COMPRESSIBLE };
+        for (int k = 0; k < 2; k++) {
+            NVNtextureBuilder b; API(nvnTextureBuilderSetDefaults)(&b); API(nvnTextureBuilderSetDevice)(&b, &device);
+            API(nvnTextureBuilderSetTarget)(&b, NVN_TEXTURE_TARGET_2D); API(nvnTextureBuilderSetSize2D)(&b, W, H); API(nvnTextureBuilderSetLevels)(&b, 1);
+            API(nvnTextureBuilderSetFormat)(&b, f2[k]); API(nvnTextureBuilderSetFlags)(&b, fl2[k]);
+            size_t al = API(nvnTextureBuilderGetStorageAlignment)(&b), sz = API(nvnTextureBuilderGetStorageSize)(&b);
+            off = (off + al - 1) / al * al; REQUIRE(off + sz <= (4u << 20));
+            API(nvnTextureBuilderSetStorage)(&b, &gpu_pool, (ptrdiff_t)off); off += sz;
+            REQUIRE(API(nvnTextureInitialize)(two[k], &b));
+        }
+        for (int k = 0; k < 64; k++) { begin(); clear_rt(&C_long, NULL, 0, RED); submit(); }
+        if (!on || (NUM > DEN)) storage_is(&C_long, RS_NONE, W, H); else storage_is(&C_long, SCALED_ST, SW, SH);
+        { id<MTLDevice> d = g_dev; uint64_t a0 = d.currentAllocatedSize;
+          for (int k = 0; k < 64; k++) { begin(); clear_rt(&C_long, NULL, 0, RED); submit(); }
+          uint64_t a1 = d.currentAllocatedSize; printf("  单独画 64 次前后 Metal 分配 %llu → %llu 字节\n", (unsigned long long)a0, (unsigned long long)a1); REQUIRE(a1 <= a0 + (uint64_t)W * H * 4); }
+        begin();
+        { const NVNtexture *rts[1] = { &C_long }; API(nvnCommandBufferSetRenderTargets)(&commands, 1, rts, NULL, &CZ3, NULL);
+          API(nvnCommandBufferSetScissor)(&commands, 0, 0, W, H); float c[4] = {0, 0, 1, 1}; API(nvnCommandBufferClearColor)(&commands, 0, c, 0xf); API(nvnCommandBufferClearDepthStencil)(&commands, 0.5f, 1, 0, 0xff); }
+        submit();
+        storage_is(&C_long, SCALED_ST, SW, SH); storage_is(&CZ3, SCALED_ST, SW, SH);
+        API(nvnTextureFinalize)(&C_long); API(nvnTextureFinalize)(&CZ3); }
+      API(nvnTextureFinalize)(&C0); API(nvnTextureFinalize)(&CZ); API(nvnTextureFinalize)(&C_alone); API(nvnTextureFinalize)(&CZ2); API(nvnTextureFinalize)(&C_cpu); API(nvnMemoryPoolFinalize)(&gpu_pool); free(gpu_st);
       printf("  GPU 专用可压缩池 flags==0 渲染目标及同遍深度正常缩放；CPU 可访问池 flags==0 不缩\n"); }
     done();
     unlink(map); unlink(user);

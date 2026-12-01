@@ -106,7 +106,7 @@ static int rs_one_comp(MTLPixelFormat f) {
     switch (f) { case MTLPixelFormatR8Unorm: case MTLPixelFormatR8Snorm: case MTLPixelFormatR16Unorm: case MTLPixelFormatR16Snorm: case MTLPixelFormatR16Float: case MTLPixelFormatR32Float: case MTLPixelFormatA8Unorm: return 1; default: return 0; }
 }
 // 这张贴图的存储能不能缩（见文件头）；why 给不能缩的原因（日志用）
-static int rs_eligible(const tex_t *t, id<MTLTexture> base, const char **why) {
+static int rs_eligible_f(const tex_t *t, id<MTLTexture> base, const char **why, int *follow) {   // *follow = 1：不带 COMPRESSIBLE、只因池属性放行的（只许跟着同遍附件缩，rs_rts）
     const char *w = NULL;
     // 建时的存储图像标志（NVN_TEXTURE_FLAGS_IMAGE，只是「可以当存储图像绑」的能力）不再判不可缩：Ryujinx 没有建时标志，拉黑在绑定 / 使用时
     //   （TextureBindingsManager.UpdateScale → BlacklistScale）。真被当存储图像用的退回原尺寸：rs_pre_draw / rs_pre_images / rs_bind_check（nvn_rscale_ops.inc）
@@ -131,5 +131,7 @@ static int rs_eligible(const tex_t *t, id<MTLTexture> base, const char **why) {
     // 放大后的存储 ⌈画布 × s⌉（此时还没缩放，画布 = 这份存储的尺寸，宽屏放宽过的就是放宽尺寸）任一边超过设备上限：建不出来（Metal 断言），不放大
     else if (g_rs > 1.0 && (rs_up(base.width, g_rs) > rs_tex_max() || rs_up(base.height, g_rs) > rs_tex_max())) w = "放大后超过贴图上限";
     if (why) *why = w;
+    if (follow) *follow = !w && !(t->d.flags & NVN_TEXTURE_FLAGS_COMPRESSIBLE);
     return !w;
 }
+static int rs_eligible(const tex_t *t, id<MTLTexture> base, const char **why) { return rs_eligible_f(t, base, why, NULL); }
