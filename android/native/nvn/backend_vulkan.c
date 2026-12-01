@@ -610,7 +610,7 @@ struct nvn_gpu_vk {
     uint32_t border_live;          // 存活的自定义边框色 VkSampler 个数，对照 dev->custom_border_max（g_mu 下改）
     struct nvn_gpu_shader_s *shaders;
     int float_blend_nan_guard;
-    int half_store_rewrite;   // 三维半浮点存储要改写（设备把有限上溢写成无穷；half_store_overflow_probe 开会话时实测）
+    int half_store_rewrite;   // 三维半浮点存储要改写（设备把有限上溢写成无穷）；-1 = 这个会话还没自测（half_store_rewrite_needed）
     struct nvn_gpu_pipe_s *pipes;
     uint64_t stats[STAT_N];
     struct vk_land_slot land_slots[3];
@@ -2876,7 +2876,7 @@ nvn_gpu_rc nvn_gpu_open(const nvn_gpu_open_desc *d, nvn_gpu_err *err) {
     report_timestamp_open();
     gpu_time_open();
     fill_caps(&g, d);
-    g.half_store_rewrite = half_store_overflow_probe() != 0;
+    g.half_store_rewrite = -1;
     g_ref_n = g_ref_hit = 0;
     __atomic_store_n(&g_border_nearest_said, 0, __ATOMIC_RELAXED);   // 边框色就近那一行每局首个打一次
     if (pthread_create(&g.worker, NULL, worker_main, &g) != 0)
@@ -4214,6 +4214,16 @@ static nvn_gpu_rc spv_texel_formats(const void *blob, size_t bytes,
     return r;
 }
 
+// 首次遇到写三维存储图像的计算着色器时自测一次（每会话）：没有这类着色器的游戏不派发、不占一次提交。装着色器可能在多条线程上
+static int half_store_rewrite_needed(void) {
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&mu);
+    if (g.half_store_rewrite < 0) g.half_store_rewrite = half_store_overflow_probe() != 0;
+    const int needed = g.half_store_rewrite;
+    pthread_mutex_unlock(&mu);
+    return needed;
+}
+
 // Shader creation has the module and layout, but not the view formats of untyped storage images.
 static int half_store_prepare(struct nvn_gpu_shader_s *sh, const uint32_t *source, size_t words) {
     if (sh->nent > HALF_STORE_MAX_BINDINGS) return 0;   // Four descriptor sets, at most 32 layout entries each.
@@ -4231,7 +4241,7 @@ static int half_store_prepare(struct nvn_gpu_shader_s *sh, const uint32_t *sourc
     uint32_t matched = 0;
     for (uint32_t i = 0; i < count; i++)
         if (candidates[i].matched) candidates[matched++] = candidates[i];
-    if (!matched) return 0;
+    if (!matched || !half_store_rewrite_needed()) return 0;
     struct half_store_shader *info = calloc(1, sizeof *info + matched * sizeof *candidates);
     if (!info) return -1;
     info->source = malloc(words * sizeof *source);
@@ -4651,7 +4661,7 @@ nvn_gpu_rc nvn_gpu_shader_load(const nvn_gpu_shader_src *s, nvn_gpu_shader *out,
             s2a_sha256_update(&hash, ci.pCode, ci.codeSize);
             s2a_sha256_final(&hash, sh->spirv_digest);
         }
-        if (module_result == VK_SUCCESS && sh->stage == NVN_GPU_SH_CS && g.half_store_rewrite &&
+        if (module_result == VK_SUCCESS && sh->stage == NVN_GPU_SH_CS &&
             half_store_prepare(sh, ci.pCode, ci.codeSize / sizeof(uint32_t)) < 0) {
             free(array_code);
             destroy_shader_objects(g.d, sh);
@@ -10623,8 +10633,8 @@ void nvn_gpu_vk_test_delay_segment(uint64_t signal, uint32_t ms) {
 
 // 测试钩子（同步校验的检测器负控）：on = 0 时派发前不再按传输写补屏障，用来证明用例测得出缺屏障。只给测试用。
 void nvn_gpu_vk_test_xfer_barrier(int on) { g_test_no_xfer_bar = !on; }
-// 用例：读 / 改「三维半浮点存储要改写」（-1 = 只读）。自测结论随设备变，用例两边都要跑到
-int nvn_gpu_vk_test_half_store(int rewrite) { if (rewrite >= 0) g.half_store_rewrite = rewrite; return g.half_store_rewrite; }
+// 用例：读 / 改「三维半浮点存储要改写」（-1 = 只读，还没自测就测）。自测结论随设备变，用例两边都要跑到
+int nvn_gpu_vk_test_half_store(int rewrite) { if (rewrite < 0) return half_store_rewrite_needed(); return g.half_store_rewrite = rewrite; }
 
 // 只读诊断出口（连续 buf_write 合并，debug.s2a.nvk_xfer_batch）：out[0..4] = 写次数 / 实发屏障 / 实发拷贝命令 / 重叠WAW刷新 / STAT_WRITES取锁次数
 void nvn_vk_dbg_xfer_batch_stat(uint64_t out[5], int reset);
