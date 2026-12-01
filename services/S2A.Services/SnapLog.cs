@@ -123,6 +123,7 @@ namespace S2A.Services
         }
         [ThreadStatic] private static ReqTable.Key _pendingKey;
         [ThreadStatic] private static int _pendingClose;               // 1 = 关会话消息、2 = 关域对象
+        [ThreadStatic] private static bool _pendingClone;              // 这条是会话克隆：建出的新会话和它共用一个域
         [ThreadStatic] private static List<ulong> _pendingSessions;    // 这条请求建出的新会话
         [ThreadStatic] private static List<(uint Uid, int Creator)> _pendingUses;   // 这条请求消息里递的句柄：原生层建它的那条日志编号、建它的请求序号（-1 = 不是请求建的）
         [ThreadStatic] private static int[] _pendingNvMap;             // 这条是通道 MapCommandBuffer、要映射的 nvmap 句柄（成功后记成已映射）
@@ -388,7 +389,7 @@ namespace S2A.Services
             if (NifmRulesOn && n.EndsWith(NifmRequest) && ((uint)cmd == 0 || (uint)cmd == 4))
             {
                 ReqTable.Key nk = TargetKey(cookie, msg, size, out _);
-                lock (_lock) { if (!_capped) NifmLast(n, cmd, nk, () => Serialize(-1, num, cookie, cmd, n, msg, size)); _dropped++; _dropBy[n + "#" + (uint)cmd] = _dropBy.GetValueOrDefault(n + "#" + (uint)cmd) + 1; }
+                lock (_lock) { nk = _tab.Canon(nk); if (!_capped) NifmLast(n, cmd, nk, () => Serialize(-1, num, cookie, cmd, n, msg, size)); _dropped++; _dropBy[n + "#" + (uint)cmd] = _dropBy.GetValueOrDefault(n + "#" + (uint)cmd) + 1; }
                 s2a_snap_hctx(-3); return -1;
             }
             lock (_lock)
@@ -396,7 +397,7 @@ namespace S2A.Services
                 if (_capped || CapLocked()) { s2a_snap_hctx(-3); return -1; }
                 int seq = _seq++; _kept++;
                 _pending = Serialize(seq, num, cookie, cmd, n, msg, size); _pendingIds?.Clear(); _pendingTipc = size >= 4 && (*(uint*)msg & 0xFFFF) >= 0x10;
-                _pendingKey = TargetKey(cookie, msg, size, out _pendingClose); _pendingSessions?.Clear();
+                _pendingKey = TargetKey(cookie, msg, size, out _pendingClose); _pendingSessions?.Clear(); _pendingClone = false;
                 // 消息里复制 / 移交的游戏句柄：这条要留着，重放它时句柄得建得出来——钉住建它的日志（移交的处理完就关了，所以在处理前钉）
                 _pendingUses?.Clear();
                 foreach (uint h in HandlesIn(msg, size)) { int cr = s2a_snap_handle_use(h, out uint uid); if (uid != 0 || cr >= 0) (_pendingUses ??= new()).Add((uid, cr)); }
@@ -583,7 +584,7 @@ namespace S2A.Services
                         foreach (int id in ids) _tab.Created(seq, new ReqTable.Key(key.Cookie, id));   // 交出的域对象：同会话里的对象号
                     }
                     else _tab.Add(seq, e, key);
-                    if (_pendingSessions != null) foreach (ulong c in _pendingSessions) _tab.Created(seq, new ReqTable.Key(c, 0));
+                    if (_pendingSessions != null) foreach (ulong c in _pendingSessions) { _tab.Created(seq, new ReqTable.Key(c, 0)); if (_pendingClone) _tab.Cloned(c, key.Cookie); }
                     if (_pendingUses != null) foreach (var (uid, cr) in _pendingUses) _tab.Use(seq, uid, cr);
                     NvMapped(_pendingNvMap);
                 }
@@ -593,7 +594,7 @@ namespace S2A.Services
                     if (_pendingUses != null) foreach (var (uid, _) in _pendingUses) s2a_snap_handle_unuse(uid);   // 当时失败的不重放：不用钉
                 }
                 _pendingUses?.Clear();
-                if (_pendingClose == 2) _tab.Close(key);   // 关域对象：它和发给它的、建它的一起收（关会话由句柄关闭那一刻收，SessionClosed）
+                if (_pendingClose == 2) _tab.Close(key, seq);   // 关域对象：它和发给它的、建它的一起收（关会话由句柄关闭那一刻收，SessionClosed）
                 s2a_snap_hcommit(seq);   // 原生层句柄日志：此后的关闭记在这条之后（与重放先后一致）
             }
             _pendingSessions?.Clear();
@@ -640,6 +641,7 @@ namespace S2A.Services
             if (_pending != null) (_pendingSessions ??= new()).Add(cookie);
             else if (_connectSeq > 0) lock (_lock) _tab.Created(_connectSeq - 1, new ReqTable.Key(cookie, 0));
         }
+        internal static void SessionCloning() => _pendingClone = true;   // Dispatcher 的克隆控制命令（CloneCurrentObject / Ex）调
         internal static void SessionClosed(ulong cookie) { lock (_lock) _tab.CloseSession(cookie); }
 
         // 请求的目标（会话 cookie + 域对象号，非域 0）与是不是关闭：关会话（消息类型 2 / TIPC 0xF）→ 1；域请求头类型 2（关域对象）→ 2。
@@ -932,6 +934,7 @@ namespace S2A.Services
                     if (us.Count > 0 || ds.Count > 0) deps[seq] = (us, ds);
                 }
                 int ncl = r.ReadInt32(); for (int i = 0; i < ncl; i++) closed.Add(new ReqTable.Key(r.ReadUInt64(), r.ReadInt32()));
+                if (r.BaseStream.Position < r.BaseStream.Length) _tab.ReadClones(r);
             }
             foreach (var kv in parts)
             {
@@ -947,10 +950,10 @@ namespace S2A.Services
                 if (targets.TryGetValue(kv.Key, out var tc)) { _tab.Add(kv.Key, bytes, tc.T); continue; }
                 if (n.Contains("AudioRenderer") && !n.Contains("Manager") && c == 4) { var ms = new MemoryStream(); ms.Write(bytes); _lastUpdate[kv.Value.Cookie] = ms; continue; }
                 if (n.StartsWith("mm:") && (c == 2 || c == 6) && bytes.Length > 0 && MmRequestIdOf(bytes) is uint rid) { _lastMm[(kv.Value.Cookie, c, rid)] = bytes; continue; }
-                if ((c == 0 || c == 4) && n.EndsWith(NifmRequest) && NifmLast(n, c, NifmKeyOf(bytes, kv.Value.Cookie), () => bytes)) continue;   // nifm 提交 / 取状态：回到按对象只留最后一对的表（按原顺序：先提交、后取状态）
+                if ((c == 0 || c == 4) && n.EndsWith(NifmRequest) && NifmLast(n, c, _tab.Canon(NifmKeyOf(bytes, kv.Value.Cookie)), () => bytes)) continue;   // nifm 提交 / 取状态：回到按对象只留最后一对的表（按原顺序：先提交、后取状态）
                 _tab.Add(kv.Key, bytes, new ReqTable.Key(0, 0));   // 旧快照（没有元数据）：挂在根上，不收（大小定在快照那一刻）
             }
-            foreach (var kv in targets) foreach (ReqTable.Key ck in kv.Value.C) _tab.Created(kv.Key, ck);
+            foreach (var kv in targets) foreach (ReqTable.Key ck in kv.Value.C) _tab.Created(kv.Key, ck, true);
             foreach (var kv in deps) _tab.Restore(kv.Key, kv.Value.U, kv.Value.D);
             foreach (ReqTable.Key k in closed) _tab.Close(k);
         }

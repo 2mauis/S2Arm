@@ -713,3 +713,4 @@
 20261130-1617-audio-heal-never-reads-guest.patch
 20261130-1644-audio-start-never-reads-guest.patch
 20261130-1659-gs-layer-select-fold.patch
+20261130-2043-snap-domain-id-evicts-stale.patch

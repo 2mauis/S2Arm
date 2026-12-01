@@ -14,7 +14,7 @@ namespace S2A.Services
 
         // Uses：这条消息里递的句柄（原生层建它的那条日志编号，删这条时解钉）；Deps：建那些句柄的请求（它们被这条钉住）；Creator：这条建过对象
         private sealed class Ent { public byte[] Data; public Key Target; public readonly List<Key> Created = new(); public readonly List<uint> Uses = new(); public readonly List<int> Deps = new(); public bool Creator; }
-        private sealed class Obj { public int Creator = -1; public Key Parent; public bool HasParent; public readonly HashSet<int> Seqs = new(); public readonly HashSet<Key> Children = new(); public bool Closed; }
+        private sealed class Obj { public int Creator = -1; public Key Parent; public bool HasParent; public readonly HashSet<int> Seqs = new(); public readonly HashSet<Key> Children = new(); public bool Closed; public int LateCloses; }
 
         private readonly SortedDictionary<int, Ent> _ents = new();
         private readonly Dictionary<Key, Obj> _objs = new();
@@ -28,10 +28,23 @@ namespace S2A.Services
         public long Bytes { get; private set; }
         public int Count => _ents.Count;
 
+        // 克隆出来的会话和原会话共用一个域：域对象（对象号非 0）一律记在最早那个会话名下，从哪个会话建、发、关都是同一个对象
+        private readonly Dictionary<ulong, ulong> _root = new();              // 克隆会话 → 域的最早会话
+        private readonly Dictionary<ulong, HashSet<ulong>> _group = new();    // 域的最早会话 → 还开着的会话（只记克隆过的）
+        private ulong RootOf(ulong c) => _root.TryGetValue(c, out ulong r) ? r : c;
+        public Key Canon(Key k) => k.Obj != 0 ? new Key(RootOf(k.Cookie), k.Obj) : k;
+        public void Cloned(ulong clone, ulong of)
+        {
+            ulong r = RootOf(of); _root[clone] = r;
+            if (!_group.TryGetValue(r, out HashSet<ulong> g)) _group[r] = g = new HashSet<ulong> { of };
+            g.Add(clone);
+        }
+
         private Obj O(Key k) { if (!_objs.TryGetValue(k, out Obj o)) _objs[k] = o = new Obj(); return o; }
 
         public void Add(int seq, byte[] data, Key target)
         {
+            target = Canon(target);
             if (_ents.TryGetValue(seq, out Ent old)) { Bytes -= old.Data.Length; old.Data = data; Bytes += data.Length; return; }
             _ents[seq] = new Ent { Data = data, Target = target }; Bytes += data.Length; O(target).Seqs.Add(seq);
         }
@@ -45,9 +58,22 @@ namespace S2A.Services
         }
 
         // 第 seq 条请求建出了对象 child（新会话 / 域对象）
-        public void Created(int seq, Key child)
+        // restoring：恢复局按元数据接回，不是新建
+        public void Created(int seq, Key child, bool restoring = false)
         {
             if (!_ents.TryGetValue(seq, out Ent e)) return;
+            child = Canon(child);
+            // 同一个域里号还没关就又建出来：原来那个的关闭已经处理完、只是还没记账（另一条线程，号放出来就被重新分走）→ 现在按关了收，迟到的那条关闭只删自己
+            if (!restoring && child.Obj != 0 && _objs.TryGetValue(child, out Obj old) && !old.Closed && old.Creator >= 0 && old.Creator != seq)
+            {
+                int late = old.LateCloses + 1; old.Closed = true; if (Collecting) Collect(child);
+                if (!_objs.ContainsKey(child)) O(child).LateCloses = late;
+            }
+            // 旧快照里同一个号有两条建立：先建的那个在存档前早关了（号是唯一的），是旧版漏收的，不再带
+            if (restoring && child.Obj != 0 && _objs.TryGetValue(child, out Obj dup) && dup.Creator >= 0 && dup.Creator != seq && _ents.TryGetValue(dup.Creator, out Ent de))
+            {
+                de.Created.Remove(child); if (de.Created.Count == 0 && !Blocked(dup.Creator)) Remove(dup.Creator);
+            }
             e.Created.Add(child); e.Creator = true;
             Obj o = O(child); o.Creator = seq; o.Parent = e.Target; o.HasParent = true; o.Closed = false;
             O(e.Target).Children.Add(child);
@@ -61,12 +87,21 @@ namespace S2A.Services
             if (creator >= 0 && creator != seq) { e.Deps.Add(creator); _pins[creator] = _pins.GetValueOrDefault(creator) + 1; }
         }
 
-        public void Close(Key k) { O(k).Closed = true; if (Collecting) Collect(k); }
+        // seq：关它的那条请求（已 Add）
+        public void Close(Key k, int seq = -1)
+        {
+            k = Canon(k); Obj o = O(k);
+            if (o.LateCloses > 0) { o.LateCloses--; if (seq >= 0) Remove(seq); return; }
+            o.Closed = true; if (Collecting) Collect(k);
+        }
+        public bool Has(int seq) => _ents.ContainsKey(seq);
 
-        // 会话句柄关了：这个会话和它的全部域对象都算关
+        // 会话句柄关了：这个会话算关；共用这个域的会话（克隆）全关了，域对象才都算关
         public void CloseSession(ulong cookie)
         {
-            var keys = new List<Key>(); foreach (Key k in _objs.Keys) if (k.Cookie == cookie) keys.Add(k);
+            var keys = new List<Key>(); ulong root = RootOf(cookie); bool last = true;
+            if (_group.TryGetValue(root, out HashSet<ulong> g)) { g.Remove(cookie); last = g.Count == 0; if (last) { _group.Remove(root); foreach (ulong c in new List<ulong>(_root.Keys)) if (_root[c] == root) _root.Remove(c); } }
+            foreach (Key k in _objs.Keys) if (k.Obj == 0 ? k.Cookie == cookie : last && k.Cookie == root) keys.Add(k);
             foreach (Key k in keys) if (_objs.TryGetValue(k, out Obj o)) o.Closed = true;
             if (Collecting) foreach (Key k in keys) Collect(k);
         }
@@ -117,9 +152,19 @@ namespace S2A.Services
             }
             var closed = new List<Key>(); foreach (var kv in _objs) if (kv.Value.Closed) closed.Add(kv.Key);
             w.Write(closed.Count); foreach (Key k in closed) { w.Write(k.Cookie); w.Write(k.Obj); }
+            // 克隆关系（旧快照没有这一段；旧版读到上面就停）
+            w.Write(_root.Count); foreach (var kv in _root) { w.Write(kv.Key); w.Write(kv.Value); }
+            w.Write(_group.Count); foreach (var kv in _group) { w.Write(kv.Key); w.Write(kv.Value.Count); foreach (ulong c in kv.Value) w.Write(c); }
         }
 
-        public void Clear() { _ents.Clear(); _objs.Clear(); _pins.Clear(); Bytes = 0; }
+        // 恢复局接回克隆关系
+        public void ReadClones(System.IO.BinaryReader r)
+        {
+            int n = r.ReadInt32(); for (int i = 0; i < n; i++) { ulong c = r.ReadUInt64(); _root[c] = r.ReadUInt64(); }
+            n = r.ReadInt32(); for (int i = 0; i < n; i++) { ulong k = r.ReadUInt64(); int m = r.ReadInt32(); var g = new HashSet<ulong>(); for (int j = 0; j < m; j++) g.Add(r.ReadUInt64()); _group[k] = g; }
+        }
+
+        public void Clear() { _ents.Clear(); _objs.Clear(); _pins.Clear(); _root.Clear(); _group.Clear(); Bytes = 0; }
         // 恢复局接回元数据里的句柄依赖（原生层的钉数随句柄日志一起恢复，这里只接条目表这边）
         public void Restore(int seq, List<uint> uses, List<int> deps)
         {
