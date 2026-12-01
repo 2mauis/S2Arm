@@ -226,6 +226,7 @@ static int nvn_be_shutdown_session_body(void) {
     for (NvArena *a in g_sub_arenas) res_remove(a->buf);
     g_cur_arena = nil; g_sub_arenas = nil; g_arenas = nil;
     size_abi_reset(); g_wd_rs_gpu = 0; g_wd_rs_data = NULL;
+    g_rs = -1; atomic_store(&g_rs_over, 0);   // 内部分辨率的比例：下一局按当时的 S2A_RES_SCALE 重读。只在第一次用时读一次，同一进程里改了设置重启游戏，直连层还按上一局的比例画（iOS 进程内重启会重写环境变量）
     res_remove(g_ubs_buf); g_ubs_buf = nil; g_ubs_off = g_ubs_size = 0;
     pthread_mutex_lock(&g_rb_mu);
     while (g_rb_free) { rec_blk *b = g_rb_free; g_rb_free = b->next; free(b); }

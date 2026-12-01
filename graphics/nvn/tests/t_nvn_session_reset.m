@@ -42,7 +42,10 @@ int main(void) { @autoreleasepool {
     g_rc_submitted = calloc(1, sizeof *g_rc_submitted); g_rc_scap = 1; g_rc_submitted[0].addr = ra; g_rc_submitted[0].fence = 900; g_rc_nsubmitted = 1;
     rc_occ_add(ra); g_eva[0].val = (volatile uint32_t *)(uintptr_t)ra; g_neva = 1;
     memset(&g_xq[0], 0, sizeof g_xq[0]); g_xq[0].q = (void *)(uintptr_t)pk; g_xq[0].cont = malloc(16); g_nxq = 1;
+    setenv("S2A_RES_SCALE","2",1); g_rs = -1; double rs0 = rs_setting(); atomic_store(&g_rs_over, 1); setenv("S2A_RES_SCALE","1",1);   // ③ 上一局 ×2，进程内重启时设置改成 1
     REQUIRE(!nvn_be_shutdown_session()); nvn_be_begin_session();
+    { double rs1 = rs_setting(); CHECK(rs0==2.0 && rs1==1.0,"③ 内部分辨率比例：上一局 %.2f，进程内重启改成 1 后 %.2f（期望 2、1；留着 2 就按旧比例画、内存翻倍）",rs0,rs1);
+      CHECK(!atomic_load(&g_rs_over),"③ 「有超上限缩建」标志 %d（期望 0）",atomic_load(&g_rs_over)); }
     { pthread_mutex_lock(&g_smu); int aw = nvn_hm_get(&g_alias_wrote, &ak) != NULL; pthread_mutex_unlock(&g_smu);
       pthread_mutex_lock(&g_gpw_mu); int go = nvn_hm_get(&g_gpw_own, &ser) != NULL; pthread_mutex_unlock(&g_gpw_mu);
       pthread_mutex_lock(&g_pool_gpuw_mu); int pg = nvn_hm_get(&g_pool_gpuw, &pk) != NULL; pthread_mutex_unlock(&g_pool_gpuw_mu);
