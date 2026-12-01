@@ -2194,8 +2194,8 @@ CERT_REVOKE_ASK = "这台电脑上没有这个 Apple ID 能用的开发证书，
 CERT_REVOKE_ASK_NO_MACHINE = "这台电脑上没有这个 Apple ID 能用的开发证书，要新建一张。账号证书满了的话，苹果会撤掉列表里的第一张「{0}」（{1} 生效）。在 AltStore / SideStore 上创建的那张就是它们在用的证书，撤掉后 AltStore / SideStore 和它们装的 App 会打不开。"   # 苹果列表里这张没记机器名
 
 
-TEAM_LEFT = ("手机上的 S2Arm 是用另一个签名团队（{0}）装的，这个 Apple ID 现在进不去那个团队，所以会用团队 {1} 装：手机上会多出一个 S2Arm，"
-             "旧存档留在原来那个 S2Arm 里，没有删，新的里看不见。")
+TEAM_LEFT = ("手机上的 S2Arm 是用另一个签名团队（{0}）装的，这个 Apple ID 现在用不了那个团队。继续的话，会用团队 {1} 另装一个："
+             "手机上会有两个 S2Arm，旧存档留在原来那个里，不会删，但新的里看不见。")
 
 
 def installed_team(rec):
