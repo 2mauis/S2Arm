@@ -39,6 +39,16 @@ static NSString *save_folder(void) {
     [NSFileManager.defaultManager createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil];
     return folder;
 }
+// 玩家放进存档位置的备份包（#2216：导出的 .s2asave 被放进 SaveData；服务层不拿它当存档，services/S2A.Services/SaveFolder.cs IsBackup）→ 最新一份，没有 nil
+static NSURL *dropped_backup(void) {
+    NSArray<NSURL *> *all = [NSFileManager.defaultManager contentsOfDirectoryAtURL:[NSURL fileURLWithPath:save_folder()] includingPropertiesForKeys:@[NSURLContentModificationDateKey, NSURLFileSizeKey] options:NSDirectoryEnumerationSkipsHiddenFiles error:nil];
+    NSURL *best = nil; NSDate *at = nil;
+    for (NSURL *u in all) {
+        NSDate *t = nil; [u getResourceValue:&t forKey:NSURLContentModificationDateKey error:nil];
+        if ([u.pathExtension.lowercaseString isEqualToString:@"s2asave"] && (!best || (t && [t compare:at ?: NSDate.distantPast] == NSOrderedDescending))) { best = u; at = t; }
+    }
+    return best;
+}
 static NSString *save_location(NSString *root) {
     NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
     NSDictionary<NSString *, NSString *> *player = s2a_ios_local_player(NSUserDefaults.standardUserDefaults);
@@ -162,6 +172,7 @@ int s2a_ios_save_management_requested(void) {
     }
 }
 
+// 导入 / 恢复每一步记一行（#2216：原先一行没有，诊断看不出玩家选没选文件、卡在哪）。只记类型、大小、结果和服务层给的失败原因，不记文件名
 @interface S2ASaveManager : UIViewController <UIDocumentPickerDelegate>
 @property(copy) void (^startGame)(void);
 @property(strong) NSDictionary *game;
@@ -174,7 +185,7 @@ int s2a_ios_save_management_requested(void) {
 @property(weak) UIDocumentPickerViewController *exportPicker;
 @property(copy) NSString *dataRoot, *workRoot;
 @property(strong) dispatch_queue_t worker;
-@property BOOL busy, hasSave, recoveryOverridden;
+@property BOOL busy, hasSave, recoveryOverridden, droppedAsked;
 @property enum s2a_save_phase phase;
 @end
 
@@ -338,6 +349,7 @@ S2A_VERTICAL_BAR_OFF
                     NSString *message = [response[@"error"] isKindOfClass:NSDictionary.class] ? response[@"error"][@"message"] : nil;
                     NSString *cleanup = nil;
                     if ([operation[@"operation"] isEqual:@"inspect"] || [operation[@"operation"] isEqual:@"restore"]) cleanup = [self clearImport];
+                    fprintf(stderr, "[S2A 存档] %s 失败：%s\n", [operation[@"operation"] UTF8String], message ? message.UTF8String : "服务层没给有效结果");
                     message = message ?: S2AL(@"save.serviceInvalid");
                     if (cleanup) message = [NSString stringWithFormat:@"%@\n%@", message, cleanup];
                     // 恢复失败、或还原失败后留下了没做完的事务：不能只把按钮按灰就返回。还原失败但没留事务（已回滚）照常可开始
@@ -357,7 +369,7 @@ S2A_VERTICAL_BAR_OFF
         self.hasSave = [result[@"hasSave"] boolValue];
         self.backupPath = [result[@"previousBackup"] isKindOfClass:NSString.class] ? result[@"previousBackup"] : nil;
         self.status.text = self.hasSave ? S2AL(@"save.status.hasSave") : S2AL(@"save.status.noSave");
-        [self request:@{ @"operation": @"previous" } completion:^(NSDictionary *prev) { self.hasPrevious = [prev[@"hasPrevious"] boolValue]; }];
+        [self request:@{ @"operation": @"previous" } completion:^(NSDictionary *prev) { self.hasPrevious = [prev[@"hasPrevious"] boolValue]; [self offerDroppedBackup]; }];
     }];
 }
 // 回到上一份存档：已提交版本与上一份互换（服务层 restorePrevious，可逆），换完告诉玩家可以随时换回来
@@ -408,6 +420,24 @@ S2A_VERTICAL_BAR_OFF
     }];
 }
 - (void)exportBackup { if (self.backupPath.length) [self presentExport:self.backupPath]; }
+// 存档位置里有备份包：接进同一条「检查 → 确认」。同一份只主动问一次，取消后仍可自己点「选择备份并检查…」
+- (void)offerDroppedBackup {
+    if (self.droppedAsked) return;
+    if (!self.view.window) {   // 页面还没上屏弹不出确认框：等上屏再问
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [weakSelf offerDroppedBackup]; });
+        return;
+    }
+    [self updateButtons]; if (!self.importButton.enabled) return;
+    NSURL *u = dropped_backup(); if (!u) return;
+    NSDate *t = nil; NSNumber *n = nil; [u getResourceValue:&t forKey:NSURLContentModificationDateKey error:nil]; [u getResourceValue:&n forKey:NSURLFileSizeKey error:nil];
+    NSString *key = [game_manage_key() stringByAppendingString:@".dropped"], *mark = [NSString stringWithFormat:@"%@|%@|%.0f", u.lastPathComponent, n, t.timeIntervalSince1970];
+    self.droppedAsked = YES;
+    if ([[NSUserDefaults.standardUserDefaults stringForKey:key] isEqualToString:mark]) return;
+    [NSUserDefaults.standardUserDefaults setObject:mark forKey:key];
+    fprintf(stderr, "[S2A 存档] 导入：存档位置里有备份包（%lld 字节），拿去检查\n", n.longLongValue);
+    [self clearImport]; [self importFrom:u];
+}
 - (void)importSave {
     // 11-13 维护者「不许堵门」：上次的临时副本删不掉不挡这次（新副本用新名字，互不冲突）；只记一行日志，下次再清
     NSString *warning = [self clearImport];
@@ -418,6 +448,7 @@ S2A_VERTICAL_BAR_OFF
     UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeData, UTTypeFolder] asCopy:NO];
     picker.directoryURL = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
     picker.allowsMultipleSelection = NO; picker.delegate = self;
+    fprintf(stderr, "[S2A 存档] 导入：打开选择\n");
     s2a_present_picker(self, picker, "save-import");
 }
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
@@ -430,7 +461,10 @@ S2A_VERTICAL_BAR_OFF
         [self showResult:S2AL(@"save.exported") warning:warning];
         return;
     }
-    NSURL *url = urls.firstObject; if (!url || self.busy) return;
+    NSURL *url = urls.firstObject; if (!url || self.busy) { fprintf(stderr, "[S2A 存档] 导入：选了但没处理（%s）\n", url ? "上一项还在做" : "没有文件"); return; }
+    [self importFrom:url];
+}
+- (void)importFrom:(NSURL *)url {
     self.busy = YES; self.status.text = S2AL(@"save.reading"); [self updateButtons];
     dispatch_async(self.worker, ^{
         BOOL scoped = [url startAccessingSecurityScopedResource];
@@ -440,6 +474,8 @@ S2A_VERTICAL_BAR_OFF
         NSError *error = nil;
         BOOL copied = [NSFileManager.defaultManager createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:&error] &&
             [NSFileManager.defaultManager copyItemAtURL:url toURL:[NSURL fileURLWithPath:path] error:&error];
+        NSNumber *dir = nil, *size = nil; [url getResourceValue:&dir forKey:NSURLIsDirectoryKey error:nil]; [url getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
+        fprintf(stderr, "[S2A 存档] 导入：选了%s（扩展名 %s，%lld 字节），拷临时副本%s %ld\n", dir.boolValue ? "文件夹" : "文件", url.pathExtension.length ? url.pathExtension.UTF8String : "无", size.longLongValue, copied ? "成功" : "失败", copied ? 0L : (long)error.code);
         if (scoped) [url stopAccessingSecurityScopedResource];
         dispatch_async(dispatch_get_main_queue(), ^{
             self.busy = NO;
@@ -450,13 +486,14 @@ S2A_VERTICAL_BAR_OFF
                 return;
             }
             [self request:@{ @"operation": @"inspect", @"path": path } completion:^(NSDictionary *result) {
+                fprintf(stderr, "[S2A 存档] 导入：检查通过（%s，%lld 个文件），等玩家确认\n", [result[@"community"] boolValue] ? "其他工具的存档" : "S2Arm 备份", [result[@"fileCount"] longLongValue]);
                 self.preview = result; [self confirmRestore];
             }];
         });
     });
 }
 - (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
-    if (controller != self.exportPicker) { self.status.text = S2AL(@"save.pickCancelled"); return; }
+    if (controller != self.exportPicker) { fprintf(stderr, "[S2A 存档] 导入：没选，取消\n"); self.status.text = S2AL(@"save.pickCancelled"); return; }
     self.exportPicker = nil;
     NSString *warning = [self clearExport];
     [self showResult:S2AL(@"save.exportCancelled") warning:warning];
@@ -473,7 +510,7 @@ S2A_VERTICAL_BAR_OFF
     self.status.text = S2AL(@"save.inspected");
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:S2AL(@"save.restore.title") message:message preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:S2AL(@"common.cancel") style:UIAlertActionStyleCancel handler:^(UIAlertAction *action) {
-        (void)action; self.preview = nil;
+        (void)action; self.preview = nil; fprintf(stderr, "[S2A 存档] 导入：玩家取消恢复\n");
         NSString *warning = [self clearImport];
         [self showResult:S2AL(@"save.restoreCancelled") warning:warning];
     }]];
@@ -482,7 +519,7 @@ S2A_VERTICAL_BAR_OFF
         [self request:@{ @"operation": @"restore", @"path": self.importPath, @"archiveSha256": self.preview[@"archiveSha256"], @"targetFingerprint": self.preview[@"targetFingerprint"] } completion:^(NSDictionary *result) {
             self.preview = nil; self.phase = s2a_save_next(self.phase, S2A_SAVE_EV_RESTORE_OK);
             self.backupPath = [result[@"previousBackup"] isKindOfClass:NSString.class] ? result[@"previousBackup"] : nil;
-            self.hasSave = YES;
+            self.hasSave = YES; fprintf(stderr, "[S2A 存档] 导入：恢复完成%s\n", [result[@"pending"] boolValue] ? "（放进存档位置，下次起局读入）" : "");
             NSString *warning = [self clearImport];
             NSString *message = [result[@"pending"] boolValue] ? S2AL(@"save.community.done") : S2AL(@"save.restored");   // #2070：放进了存档位置，下次起局才读入
             [self showResult:message warning:warning];
