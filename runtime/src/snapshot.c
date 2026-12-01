@@ -945,9 +945,12 @@ static void scratch_done(uint64_t a, uint64_t n) { s2a_snap_scratch_unmap(a, n);
 static int load_mem(const char *dir, uint64_t *raw_out) {
     double t_lm0 = now_s(); char p[2048]; snprintf(p, sizeof p, "%s/mem2.bin", dir); int fd = open(p, O_RDONLY), v2 = fd >= 0;
     if (fd < 0) { snprintf(p, sizeof p, "%s/mem.bin", dir); fd = open(p, O_RDONLY); }   // 之前版本的快照：没有按内容去重
-    if (fd < 0) return -1;
-    struct stat st; fstat(fd, &st); uint8_t *m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0); close(fd);
-    if (m == MAP_FAILED) return -1;
+    if (fd < 0) { LOG("【红】即时存档恢复：打不开页内容文件（errno %d）", errno); return -1; }
+    struct stat st; if (fstat(fd, &st)) { LOG("【红】即时存档恢复：页内容文件读不了（errno %d）", errno); close(fd); return -1; }
+    uint8_t *m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (m == MAP_FAILED) { int e = errno; uint64_t lt = 0, ll = 0; void s2a_low_holes(uint64_t *, uint64_t *); s2a_low_holes(&lt, &ll); close(fd);
+        LOG("【红】即时存档恢复：页内容文件映射失败（文件 %llu MB，errno %d；低区空洞合计 %llu MB、最大一块 %llu MB）", (unsigned long long)(st.st_size >> 20), e, (unsigned long long)(lt >> 20), (unsigned long long)(ll >> 20)); return -1; }
+    close(fd);
     typedef struct { uint64_t a, n, cl; const uint8_t *d; } rec_t; rec_t *rv = NULL; int nr = 0, cap = 0; uint64_t off = 0, raw = 0;
     while (off + 8 <= (uint64_t)st.st_size) {
         uint64_t a = *(uint64_t *)(m + off); if (!a) break;
