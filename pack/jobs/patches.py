@@ -332,11 +332,31 @@ def seed_sources(c, game):
     return os.pathsep.join(out) or None
 
 
+def packed_mark(c, gid, exefs):
+    """这次出包带进改写的补丁记号，交付时写进这款的记录（iPhone game.json ios、Mac 清单），与更新 / 起局比的是同一个键：
+    不记的话刚出完包第一次推手机、第一次起局都判「要补 S 级优化」，按同一份补丁整款再改写一遍。
+    按查库这一刻算：出包几十分钟里补丁库或金手指变了，记号对不上、照常补。查库没成 / 玩家取消了不记；算不出 = 不记（同以前）"""
+    import rewrite_refresh as rr
+    try:
+        bid = (module_bids(exefs).get("main") or "")[:16].upper()
+        return dict(gid=gid, sgradeKey=rr.sgrade_key(c, gid, rr.rewriter_id(c), bid), mainBid=bid) if len(bid) == 16 else None
+    except Exception as e:   # 记号是附加：算不出不挡出包（同 prepare 的查库）
+        print(f"【黄】补丁记号没算出来，装机时会再核一遍：{type(e).__name__}: {e}", file=sys.stderr)
+        return None
+
+
+def packed(c, gid):
+    """prepare 记的这一款的补丁记号（packed_mark）；不是这一款 / 没有 = 空"""
+    m = getattr(c, "sgrade_packed", None)
+    return m if isinstance(m, dict) and m.get("gid") == gid.upper() else {}
+
+
 def prepare(c, game, extraction, env, target="mac"):
     """出包作业在解包之后、改写之前调（build.prepare：Mac / ipa.build：target="ios"）：金手指与补丁都按真构建号查库，结果交改写阶段的环境变量。
     出包页「S 级优化（Beta）」取消勾选（请求 sgrade = false，v0.4.0 维护者：缺省勾上、玩家可取消）= 这次出包不带社区补丁与金手指（原生方案）：
     不查库、改写阶段整体不编（S2A_CPATCH=none，pack/stage_rewrite.sh 也不再从本机补丁库目录兜底）；管线种子不是社区补丁，照带"""
     off = (getattr(c, "r", None) or {}).get("sgrade") is False
+    c.sgrade_packed = None
     try:   # 记下这款这次出包的选择：老游戏补 S 级优化（pack/jobs/rewrite_refresh.py）按它决定补不补
         import layout
         layout.update_info(c, game["id"].upper(), sgradeOff=off)
@@ -363,6 +383,7 @@ def prepare(c, game, extraction, env, target="mac"):
     except Exception as e:   # 查库是附加：任何意外都不挡出包
         print(f"【黄】金手指 / 补丁查库出错，这次不带：{type(e).__name__}: {e}", file=sys.stderr)
         return
+    c.sgrade_packed = packed_mark(c, game["id"].upper(), os.path.join(str(extraction), "exefs"))
     if dirs:
         env["S2A_CPATCH_DIRS"] = os.pathsep.join([x for x in env.get("S2A_CPATCH_DIRS", "").split(os.pathsep) if x] + dirs)   # Windows 路径带盘符冒号：按系统分隔符
 

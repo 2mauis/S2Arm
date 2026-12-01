@@ -971,7 +971,10 @@ def rewrite_marks(c, gid, root):
     同 rewrite_refresh.refresh_mac 起局前比的；少传程序号的话出完包第一次就被判成「逐款表变了」、白改写一次）"""
     import rewrite_refresh as rr
     main = Path(root) / "exefs/main"
-    return dict(rewriterId=rr.rewriter_id(c), tablesId=rr.tables_id(c, main.read_bytes()[0x40:0x48].hex() if main.is_file() else "", gid))
+    import patches
+    mark = patches.packed(c, gid)
+    return dict(rewriterId=rr.rewriter_id(c), tablesId=rr.tables_id(c, main.read_bytes()[0x40:0x48].hex() if main.is_file() else "", gid),
+                **({"sgradeKey": mark["sgradeKey"]} if mark else {}))
 
 
 def prepare(c):
