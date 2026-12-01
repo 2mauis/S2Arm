@@ -180,6 +180,8 @@ namespace S2A.Services
             }
             if (TopNames(cur).Count == 1 && TopNames(cur)[0] == "cheats") { why = "放进来的是金手指（cheats），不是存档"; return null; }
             if (!HasFiles(cur)) { why = "存档位置里没有能用的存档文件"; return null; }
+            // save/ 没了只剩写回时带的 user（用户号）：不是存档（#2216 扫诊断：原先整棵存档换成这个 32 字节的文件）
+            if (cur == folder && subs.Count == 0 && Files(folder).All(f => f == "user")) { why = "存档位置里没有能用的存档文件"; return null; }
             // 只有孤零零一个文件、游戏已有存档、这个名字不是它自己存档里的：不当存档（#2216，不然整棵存档换成它）
             if (cur == folder && subs.Count == 0 && ownTop.Count > 0 && TopNames(cur) is [var only] && !ownTop.Contains(only))
             {

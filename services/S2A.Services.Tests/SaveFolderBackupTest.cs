@@ -111,6 +111,39 @@ namespace S2A.Services.Tests
             Launch();
             Check("对照：只有一个文件、名字是这款存档里的，照常读入", "6", Read("game.sav"));
 
+            // ⑩ save/ 被拿走、只剩 user（用户号文件；30 天诊断里 5 份整棵存档被换成它）：不当存档；游戏存档里已经被它污染过也一样
+            string uid = acc.LastOpenedUser.UserId.ToString();
+            Played(8); Dir("SaveData", ("user", System.Text.Encoding.ASCII.GetBytes(uid))); File.Delete(state);
+            Launch(); string r10 = Read("game.sav"); SaveFolder.WriteBack(Host.Device);
+            string save10 = Out("save/game.sav");
+            Saves.SeedFrom(Host.Device, Pid, [("account", Dir("polluted", ("game.sav", [8]), ("user", System.Text.Encoding.ASCII.GetBytes(uid))))]);
+            Dir("SaveData", ("user", System.Text.Encoding.ASCII.GetBytes(uid))); File.Delete(state);
+            Launch(); string r10b = Read("game.sav");
+            Check("save/ 没了只剩 user：不当存档（游戏存档里已有 user 也一样）", "8、8", $"{r10}、{r10b}");
+
+            // ⑪ 换文件中途起局（save/ 拿走了还没放新的）：这局不换、退出不写回；放好新存档后的下一局照常读入
+            Played(8); Dir("SaveData", ("save/game.sav", [8]), ("user", System.Text.Encoding.ASCII.GetBytes(uid))); File.Delete(state); Launch(); SaveFolder.WriteBack(Host.Device);
+            Directory.Delete(Path.Combine(folder, "save"), true);
+            Launch(); string r11 = Read("game.sav"); Played(9); SaveFolder.WriteBack(Host.Device);
+            string back11 = Out("save/game.sav");
+            Directory.CreateDirectory(Path.Combine(folder, "save")); File.WriteAllBytes(Path.Combine(folder, "save", "game.sav"), [7]);
+            Launch(); string r11b = Read("game.sav");
+            Check("换文件中途起局：这局不换、退出不写回；放好后的下一局照常读入", "8、不写回、7", $"{r11}、{(back11 == "缺" ? "不写回" : "写回 " + back11)}、{r11b}");
+
+            // ⑫ 从备份恢复之后起局（恢复 = 存档管理直接换当前存档，不动存档位置）：上一局没写回也不被存档位置里的旧档再盖
+            Dir("SaveData", ("save/game.sav", [5])); File.Delete(state); Launch(); SaveFolder.WriteBack(Host.Device);
+            Launch(); Played(9);                                   // 没写回
+            File.WriteAllBytes(bakF, bak); Launch(); Played(3);     // 放了备份包、起局、又没写回
+            File.Delete(bakF); Played(6);                           // 拿走备份包、恢复成 6
+            Launch(); string r12 = Read("game.sav");
+            Check("恢复之后起局：不被存档位置里的旧档再盖（备份包放过又拿走、两局没写回）", "6", r12);
+            //    旧版（0.6.12）留下的、算了备份包的记录，备份包又已拿走：认不出来，第一次起局会读入存档位置里的那份（现状，钉住）；
+            //    先正常起一局再退出，记录就换成新写法，这之后恢复、起局都不再被盖（给玩家的步骤按这个顺序）
+            Dir("SaveData", ("save/game.sav", [5]), ("备份.s2asave", bak)); File.WriteAllText(state, OldDigest(folder)); File.Delete(bakF);
+            Played(6); Launch(); string r12a = Read("game.sav"); SaveFolder.WriteBack(Host.Device);
+            Played(6); Launch(); string r12b = Read("game.sav");
+            Check("旧版记录 + 备份包已拿走：先正常起一局再退出，之后恢复不再被盖", "第一次 5、之后 6", $"第一次 {r12a}、之后 {r12b}");
+
             // ⑨ 读入换存档后「上一份」留的是换之前的；游戏再存一次就被顶掉（现状，钉住：要不要多留一代另议）
             Played(1); Dir("SaveData", ("save/game.sav", [7])); File.Delete(state); Launch();
             string Prev()
