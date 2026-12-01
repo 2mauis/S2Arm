@@ -18,6 +18,10 @@ int s2a_joycon_imu_read(s2a_pad_motion *out_l, s2a_pad_motion *out_r);
 int s2a_joycon_imu_read_burst(int side, s2a_pad_motion *out, int max);   // side：JC_L(0) / JC_R(1)，Pro 算右
 int s2a_joycon_imu_read_id_burst(const char *id, s2a_pad_motion *out, int max);
 
+// 按物理 IOHIDDevice 的 IORegistry Entry ID 读取指定一只手柄的六轴（多只 Pro 同时连接时按槽位匹配，避免串台）
+int s2a_joycon_imu_read_registry(uint64_t registry_id, s2a_pad_motion *out);
+int s2a_joycon_imu_read_registry_burst(uint64_t registry_id, s2a_pad_motion *out, int max);
+
 // 一代 Joy-Con / Pro 的 HID 震动（GameController 不给 haptics 时）：which bit0 = 左只、bit1 = 右只、bit2 = Pro；pair = 左右两侧。返回实际发到的位
 int s2a_joycon_rumble(int which, const s2a_pad_vibration pair[2]);
 

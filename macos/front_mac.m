@@ -572,15 +572,51 @@ static GCMotion *g_motion_source;
 //   服务层 ControllerFeedback.TickMotion 走已有的「没有六轴 → 清姿态」，新手柄从头积分，不接着上一只的姿态。
 //   标记由读取方消费（主线程采样、HID 线程读，只改一帧样本可能被下一帧盖掉、读不到）；单只拔掉本来就是 known = 0，不另标
 static int g_motion_switched;   // 持 g_motion_mu
+static int g_motion_burst_switched;   // 持 g_motion_mu：单笔读消费 g_motion_switched 后，同拍 burst(side 0/1) 仍需退回一次以让服务层清姿态
+enum { S2A_MOTION_SLOTS = 8 };
+static _Atomic uint64_t g_slot_pro_registry[S2A_MOTION_SLOTS];
+static _Atomic int g_slot_allows_gen1_hid_imu[S2A_MOTION_SLOTS] = {1};
+static GCController *g_p1_motion_ctrl;
+static int gen1_rumble_mask(GCController *c);
+static uint64_t gc_pro_hid_registry_id(GCController *controller);
+static uint64_t (*pro_registry_id_fn)(GCController *) = gc_pro_hid_registry_id;
+static int (*jc_imu_read_reg_fn)(uint64_t, s2a_pad_motion *) = s2a_joycon_imu_read_registry;
+static int (*jc_imu_read_reg_burst_fn)(uint64_t, s2a_pad_motion *, int) = s2a_joycon_imu_read_registry_burst;
+static int (*jc_imu_read_any_fn)(s2a_pad_motion *, s2a_pad_motion *) = s2a_joycon_imu_read;
+static int (*jc_imu_read_any_burst_fn)(int, s2a_pad_motion *, int) = s2a_joycon_imu_read_burst;
+static void update_slot_hid_motion_identity(int slot, GCController *controller) {
+    if (slot < 0 || slot >= S2A_MOTION_SLOTS) return;
+    int allow = controller ? (gen1_rumble_mask(controller) != 0 ? 1 : 0) : (slot == 0 ? 1 : 0);
+    uint64_t reg = controller ? pro_registry_id_fn(controller) : 0;
+    atomic_store(&g_slot_allows_gen1_hid_imu[slot], allow);
+    atomic_store(&g_slot_pro_registry[slot], reg);
+}
+static int slot_joycon_imu_read(int slot, s2a_pad_motion *out_l, s2a_pad_motion *out_r) {
+    if (slot < 0 || slot >= S2A_MOTION_SLOTS || !atomic_load(&g_slot_allows_gen1_hid_imu[slot])) return 0;
+    uint64_t reg = atomic_load(&g_slot_pro_registry[slot]);
+    if (reg) return jc_imu_read_reg_fn(reg, out_r) ? 2 : 0;
+    return slot == 0 ? jc_imu_read_any_fn(out_l, out_r) : 0;
+}
 static void set_motion_source(GCMotion *source) {
-    if (source != g_motion_source && source && g_motion_source) { pthread_mutex_lock(&g_motion_mu); g_motion_switched = 1; pthread_mutex_unlock(&g_motion_mu); }
+    if (source != g_motion_source && source && g_motion_source) { pthread_mutex_lock(&g_motion_mu); g_motion_switched = 1; g_motion_burst_switched = 3; pthread_mutex_unlock(&g_motion_mu); }
     s2a_motion_power_select(&g_motion_source, source, nil);
 }
 static void sample_motion(GCExtendedGamepad *pad) {
     // Power requests must not depend on usable calibrated sample fields. Pro HID
     // samples can be valid while its public profile lacks separated gravity.
     BOOL ns2 = ns2_leads();
-    GCMotion *m = atomic_load(&g_motion_wanted) && !ns2 ? pad.controller.motion : nil;
+    GCController *ctrl = pad.controller;
+    update_slot_hid_motion_identity(0, ctrl);
+    if (ctrl != g_p1_motion_ctrl) {
+        if (ctrl && g_p1_motion_ctrl) {
+            pthread_mutex_lock(&g_motion_mu);
+            g_motion_switched = 1;
+            g_motion_burst_switched = 3;
+            pthread_mutex_unlock(&g_motion_mu);
+        }
+        g_p1_motion_ctrl = ctrl;
+    }
+    GCMotion *m = atomic_load(&g_motion_wanted) && !ns2 ? ctrl.motion : nil;
     set_motion_source(m);
     s2a_pad_motion sample = {0};
     int known = s2a_gc_motion_sample(m, &sample);
@@ -609,16 +645,20 @@ static int p1_hid_motion(s2a_pad_motion out[2]);
 static int p1_gen1_rumble(const s2a_pad_vibration values[2]);
 #define GEN1_P1_SESSION (MAC_RUMBLE_BASE | 0xffffffffull)   // P1 是一代 Joy-Con 单元时的震动会话（没有 GameController 引擎，走 HID）
 __attribute__((visibility("default"), used)) int s2a_pad_read_motion(s2a_pad_motion *out) {
+    if (!out) return 0;
     { s2a_pad_motion two[2]; if (p1_gen1_motion(two)) { *out = two[0]; return 1; } }
     if (ns2_leads()) return ns2_lead_player() > 0 ? s2a_mac_ns2_read_motion_player(ns2_lead_player(), out) : s2a_mac_ns2_read_motion(out);
     pthread_mutex_lock(&g_motion_mu);
-    int known = g_motion_switched ? 0 : g_motion_known;
-    *out = g_motion; g_motion_switched = 0;
+    int switched = g_motion_switched;
+    int known = g_motion_known;
+    *out = g_motion;
+    g_motion_switched = 0;
     pthread_mutex_unlock(&g_motion_mu);
+    if (switched) return 0;
     if (known == 2) return 1;
-    // GameController 没有校准六轴时先回退 Joy-Con / Pro HID（优先右、否则左），HID 没数据再用只有总加速度的那份（DualSense）
+    // GameController 没有校准六轴时先回退 Joy-Con / Pro HID（按槽位物理设备筛选；仅无 registry ID 时回退默认源），HID 没数据再用只有总加速度的那份（DualSense）
     s2a_pad_motion l = {0}, r = {0};
-    int mask = s2a_joycon_imu_read(&l, &r);
+    int mask = slot_joycon_imu_read(0, &l, &r);
     if (mask & 2) { *out = r; return 1; }
     if (mask & 1) { *out = l; return 1; }
     return known != 0;
@@ -630,8 +670,16 @@ __attribute__((visibility("default"), used)) int s2a_pad_read_motion_pair(s2a_pa
     if (p1_hid_motion(out)) return 1;   // P1 是兜底手柄（第三方 Switch 模式、带陀螺仪，macos/hid_pad.m）
     if (ns2_leads() && ns2_lead_player() > 0) { out[1] = (s2a_pad_motion){0}; return s2a_mac_ns2_read_motion_player(ns2_lead_player(), &out[0]); }   // P1 是拆开的另一只：它自己那一路
     if (ns2_leads()) return s2a_mac_ns2_read_motion_pair(out);   // NS2 手柄（启动器通道）：Joy-Con 2 拼对时左右各一路（ns2_relay.h motion_left）
+    pthread_mutex_lock(&g_motion_mu);
+    int switched = g_motion_switched;
+    int gc_known = g_motion_known;
+    s2a_pad_motion gc_sample = g_motion;
+    g_motion_switched = 0;
+    pthread_mutex_unlock(&g_motion_mu);
+    if (switched) return 0;
+    if (gc_known == 2) { out[0] = gc_sample; return 1; }
     s2a_pad_motion l = {0}, r = {0};
-    int mask = s2a_joycon_imu_read(&l, &r);
+    int mask = slot_joycon_imu_read(0, &l, &r);
     if (mask) {
         int n = 0;
         if (mask & 1) out[n++] = l;
@@ -639,10 +687,8 @@ __attribute__((visibility("default"), used)) int s2a_pad_read_motion_pair(s2a_pa
         // 只有一只时仍返回 1：服务层 UpdateSixAxis 会把同一份写到双 Joy-Con 左右
         return n;
     }
-    s2a_pad_motion one = {0};
-    if (!s2a_pad_read_motion(&one)) return 0;
-    out[0] = one;
-    return 1;
+    if (gc_known != 0) { out[0] = gc_sample; return 1; }
+    return 0;
 }
 // Joy-Con 2 光学鼠标（s2a_pad.h）：只有 NS2 手柄（Joy-Con 2）有；服务层写进游戏的 Jcms 缓冲
 __attribute__((visibility("default"), used)) int s2a_pad_read_mouse_pair(s2a_pad_mouse out[2]) {
@@ -907,6 +953,7 @@ __attribute__((visibility("default"), used)) void s2a_pad_stop_rumble(uint64_t s
 //    NS2 手柄（S2Arm 连接程序 / 直连，s2a_mac_ns2_read_player）每位玩家占一个槽，身份是 ns2_slot_id[玩家]，与系统手柄混用（#520 C）；
 //    系统手柄列表里认得出是 NS2 手柄的（s2a_pad_is_ns2）在通道连着时不另占槽，免得同一只变两位玩家。
 #define S2A_MAX_PADS 8   // 同原机最多 8 位玩家（#520）
+_Static_assert(S2A_MAX_PADS == S2A_MOTION_SLOTS, "g_slot_pro_registry 跟槽位数");
 _Static_assert(S2A_MAX_PADS == sizeof g_slot_style / sizeof g_slot_style[0], "g_slot_style 跟槽位数");
 #define S2A_LIVE_MAX (NS2_RELAY_PLAYERS + 8)   // 一拍里在线的候选：通道玩家 + 系统手柄 + 键盘，超出槽位的由 s2a_slot_plan 判 -1
 static _Atomic uint32_t pad_buttons[S2A_MAX_PADS];
@@ -1145,8 +1192,7 @@ static NSNumber *betop_gc_service_id(GCController *controller) {
     return [entry isKindOfClass:NSNumber.class] ? entry : nil;
 }
 
-static uint64_t betop_pro_registry_id(GCController *controller) {
-    if (![controller.productCategory isEqualToString:@"Switch Pro Controller"]) return 0;
+static uint64_t gc_hid_registry_id(GCController *controller) {
     NSNumber *entry = betop_gc_service_id(controller);
     uint64_t service = entry.unsignedLongLongValue;
     if (!service) return 0;
@@ -1170,6 +1216,16 @@ static uint64_t betop_pro_registry_id(GCController *controller) {
     }
     if (physical) objc_setAssociatedObject(controller, &registryCacheKey, @[entry, @(physical)], OBJC_ASSOCIATION_RETAIN);
     return physical ?: service;
+}
+
+static uint64_t betop_pro_registry_id(GCController *controller) {
+    if (![controller.productCategory isEqualToString:@"Switch Pro Controller"]) return 0;
+    return gc_hid_registry_id(controller);
+}
+
+static uint64_t gc_pro_hid_registry_id(GCController *controller) {
+    if (!controller || gen1_rumble_mask(controller) != 4) return 0;
+    return gc_hid_registry_id(controller);
 }
 static void sample_sticks(GCController *controller, GCControllerDirectionPad *left, GCControllerDirectionPad *right,
                           float *lx, float *ly, float *rx, float *ry) {
@@ -1264,10 +1320,12 @@ static GCMotion *g_slot_motion_source[S2A_MAX_PADS];   // 只在主线程碰：�
 static void sample_slot_motion(GCController *const owner_before[S2A_MAX_PADS]) {
     BOOL want = atomic_load(&g_motion_wanted);
     for (int s = 1; s < S2A_MAX_PADS; s++) {
-        GCMotion *m = want ? pad_owner[s].motion : nil;
+        GCController *ctrl = pad_owner[s];
+        update_slot_hid_motion_identity(s, ctrl);
+        GCMotion *m = want ? ctrl.motion : nil;
         s2a_motion_power_select(&g_slot_motion_source[s], m, g_motion_source);
         s2a_pad_motion sample = {0};
-        BOOL known = s2a_gc_motion_sample(m, &sample);
+        int known = s2a_gc_motion_sample(m, &sample);
         pthread_mutex_lock(&g_motion_mu);
         g_slot_motion[s] = sample; g_slot_motion_known[s] = known;
         pthread_mutex_unlock(&g_motion_mu);
@@ -1285,9 +1343,15 @@ __attribute__((visibility("default"), used)) int s2a_pad_read_motion_slot(int sl
     if (s2a_mac_hid_pad_motion(owner, &out[0])) return 1;   // 兜底手柄（第三方 Switch 模式、带陀螺仪，macos/hid_pad.m）
     pthread_mutex_lock(&g_motion_mu);
     int known = g_slot_motion_known[slot];
-    if (known) out[0] = g_slot_motion[slot];
+    s2a_pad_motion gc_sample = g_slot_motion[slot];
     pthread_mutex_unlock(&g_motion_mu);
-    return known;
+    if (known == 2) { out[0] = gc_sample; return 1; }
+    s2a_pad_motion l = {0}, r = {0};
+    int mask = slot_joycon_imu_read(slot, &l, &r);
+    if (mask & 2) { out[0] = r; return 1; }
+    if (mask & 1) { out[0] = l; return 1; }
+    if (known != 0) { out[0] = gc_sample; return 1; }
+    return 0;
 }
 static int p1_gen1_motion(s2a_pad_motion out[2]) { return gen1_of(pad_id[0]) ? gen1_motion(pad_id[0], out) : 0; }
 static int p1_hid_motion(s2a_pad_motion out[2]) { if (!s2a_mac_hid_pad_motion(pad_id[0], &out[0])) return 0; out[1] = (s2a_pad_motion){0}; return 1; }
@@ -1306,11 +1370,14 @@ static int s2a_pad_read_motion_burst(int slot, int side, s2a_pad_motion *out, in
     if (!out || max <= 0 || slot < 0 || slot >= S2A_MAX_PADS || side < 0 || side > 1) return -1;
     if (!atomic_load(&g_motion_wanted)) return -1;
     if (ns2_leads()) return -1;
-    // 系统手柄（DualSense 等）的 GCMotion 自带完整六轴：不抢它的来源，交由单笔接口
+    // 系统手柄（DualSense 等）的 GCMotion 自带完整六轴：不抢它的来源，交由单笔接口；
+    // P1 刚切换物理手柄时本拍先退回单笔接口（返回 -1），让服务层收到一次 known=0 清姿态复位。
     pthread_mutex_lock(&g_motion_mu);
-    int gc_known = g_motion_known;
+    int burst_switched = slot == 0 ? (g_motion_burst_switched & (1 << side)) : 0;
+    if (burst_switched) g_motion_burst_switched &= ~(1 << side);
+    int gc_known = slot == 0 ? g_motion_known : g_slot_motion_known[slot];
     pthread_mutex_unlock(&g_motion_mu);
-    if (gc_known == 2) return -1;
+    if (burst_switched || gc_known == 2) return -1;
 
     const void *owner = pad_id[slot];
     // 一代单元：一对时左右各按设备 id 取；单只只有主路
@@ -1331,11 +1398,16 @@ static int s2a_pad_read_motion_burst(int slot, int side, s2a_pad_motion *out, in
             return n >= 0 ? n : 0;   // 有效源但这一拍队列空 → 0（服务层保持上一份，不写伪样本）
         }
     }
-    // P1 的 Joy-Con / Pro HID 回退（GameController 无 motion 时）：优先右 / Pro，其次左
-    if (side == 0 && slot == 0) {
-        int n = s2a_joycon_imu_read_burst(1, out, max);
-        if (n < 0) n = s2a_joycon_imu_read_burst(0, out, max);
-        if (n >= 0) return n;
+    // P1 / 槽位 i 的 Switch Pro / Joy-Con HID 回退：有绑定物理 registry_id 时只读该物理设备，绝不串读其他 Pro
+    if (side == 0) {
+        if (!atomic_load(&g_slot_allows_gen1_hid_imu[slot])) return -1;
+        uint64_t reg = atomic_load(&g_slot_pro_registry[slot]);
+        if (reg) return jc_imu_read_reg_burst_fn(reg, out, max);
+        if (slot == 0) {
+            int n = jc_imu_read_any_burst_fn(1, out, max);
+            if (n < 0) n = jc_imu_read_any_burst_fn(0, out, max);
+            if (n >= 0) return n;
+        }
     }
     return -1;
 }

@@ -23,6 +23,7 @@ typedef struct {
     int product_id;
     int gc_motion_control;     // cached backend choice for framework-recognized Pro, not an ownership assertion
     uint64_t generation;       // g_mu: distinguish reattachment even if the device pointer is reused
+    uint64_t registry_id;      // IORegistry entry ID of the physical IOHIDDevice, for slot-matched Pro IMU reads
     char id[64];              // 设备 id（序列号 = 蓝牙地址；启动器 Gen1HIDWatcher.deviceID 同一套），跨进程认同一只
     s2a_pad_motion sample;
     int known;
@@ -204,6 +205,12 @@ static jc_dev *find_id_locked(const char *id) {
     return NULL;
 }
 
+static jc_dev *find_registry_locked(uint64_t registry_id) {
+    if (!registry_id) return NULL;
+    for (int i = 0; i < JC_N; i++) if (g_dev[i].device && g_dev[i].registry_id == registry_id) return &g_dev[i];
+    return NULL;
+}
+
 static void attach_device(IOHIDDeviceRef device) {
     CFNumberRef pid_cf = IOHIDDeviceGetProperty(device, CFSTR(kIOHIDProductIDKey));
     int pid = 0;
@@ -226,6 +233,9 @@ static void attach_device(IOHIDDeviceRef device) {
     // Pro sensor control; retain raw samples independently of calibrated fields.
     // The query is expensive: do it once per attachment, outside the transport lock.
     int gc_motion_control = raw_pid == JC_PID_PRO && [GCController supportsHIDDevice:device];   // 系统传感器控制只给真 Pro 产品号（冒用的照旧自己发子命令开六轴）
+    io_service_t service = IOHIDDeviceGetService(device);
+    uint64_t registry_id = 0;
+    if (service) IORegistryEntryGetRegistryEntryID(service, &registry_id);
 
     pthread_mutex_lock(&g_mu);
     jc_dev *d = NULL;
@@ -244,6 +254,7 @@ static void attach_device(IOHIDDeviceRef device) {
     d->product_id = pid;
     d->gc_motion_control = gc_motion_control;
     d->generation = ++g_attachment_generation;
+    d->registry_id = registry_id;
     d->slot = slot;
     s2a_joycon_device_id(device, d->id);
     d->pkt = g_pkt_global++;
@@ -364,6 +375,26 @@ int s2a_joycon_imu_read_id_burst(const char *id, s2a_pad_motion *out, int max) {
     jc_dev *d = find_id_locked(id);
     int n = !d ? -1 : (d->known && atomic_load(&g_want) && now_us() - d->sample.host_timestamp_us <= 250000
         ? burst_drain_locked(d, out, max) : 0);
+    pthread_mutex_unlock(&g_mu);
+    return n;
+}
+
+int s2a_joycon_imu_read_registry(uint64_t registry_id, s2a_pad_motion *out) {
+    if (!registry_id || !out) return 0;
+    pthread_mutex_lock(&g_mu);
+    jc_dev *d = find_registry_locked(registry_id);
+    int ok = d && d->known && atomic_load(&g_want) && now_us() - d->sample.host_timestamp_us <= 250000;
+    if (ok) *out = d->sample;
+    pthread_mutex_unlock(&g_mu);
+    return ok;
+}
+
+int s2a_joycon_imu_read_registry_burst(uint64_t registry_id, s2a_pad_motion *out, int max) {
+    if (!registry_id || !out || max <= 0) return -1;
+    pthread_mutex_lock(&g_mu);
+    jc_dev *d = find_registry_locked(registry_id);
+    int n = (d && d->known && atomic_load(&g_want) && now_us() - d->sample.host_timestamp_us <= 250000)
+        ? burst_drain_locked(d, out, max) : -1;
     pthread_mutex_unlock(&g_mu);
     return n;
 }

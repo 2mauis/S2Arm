@@ -13,8 +13,8 @@ static unsigned writes, opens;
 static unsigned support_queries;
 static int output_pid[128], output_dev[128], output_cmd[128], output_arg[128], output_packet[128];
 static void (*write_observer)(IOHIDDeviceRef);
-static unsigned references[6], retains, releases;
-static IOHIDReportCallback callbacks[6]; static void *contexts[6];
+static unsigned references[8], retains, releases;
+static IOHIDReportCallback callbacks[8]; static void *contexts[8];
 static IOHIDDeviceRef dev(int n) { return (IOHIDDeviceRef)(uintptr_t)n; }
 static int index_of(IOHIDDeviceRef d) { return (int)(uintptr_t)d; }
 static int pid_of(IOHIDDeviceRef d) { return d == dev(3) || d == dev(5) ? 0x2006 : 0x2009; }   // dev(5)：冒用左 Joy-Con 产品号、名字是 Pro Controller 的第三方 Pro（D-52Z8）
@@ -23,7 +23,7 @@ static const uint8_t vendor_desc[] = {0x06,0x7a,0xff,0x09,1,0xa1,1,0x75,8,0x95,6
 static CFTypeRef property(IOHIDDeviceRef d, CFStringRef key) {
     if (CFEqual(key, CFSTR(kIOHIDProductIDKey))) return (__bridge CFTypeRef)(pid_of(d) == 0x2006 ? @0x2006 : @0x2009);
     if (CFEqual(key, CFSTR(kIOHIDProductKey))) return d == dev(5) ? CFSTR("Pro Controller") : d == dev(3) ? CFSTR("Joy-Con (L)") : NULL;
-    if (CFEqual(key, CFSTR(kIOHIDSerialNumberKey))) return d == dev(3) ? CFSTR("fixture-left") : d == dev(4) ? CFSTR("fixture-unmanaged") : d == dev(5) ? CFSTR("fixture-clone") : CFSTR("fixture-pro");
+    if (CFEqual(key, CFSTR(kIOHIDSerialNumberKey))) return d == dev(3) ? CFSTR("fixture-left") : d == dev(4) ? CFSTR("fixture-unmanaged") : d == dev(5) ? CFSTR("fixture-clone") : d == dev(6) ? CFSTR("fixture-pro3") : CFSTR("fixture-pro");
     if (CFEqual(key, CFSTR(kIOHIDReportDescriptorKey))) {
         static NSData *pad, *vendor;
         if (!pad) { pad = [NSData dataWithBytes:pad_desc length:sizeof pad_desc]; vendor = [NSData dataWithBytes:vendor_desc length:sizeof vendor_desc]; }
@@ -31,6 +31,8 @@ static CFTypeRef property(IOHIDDeviceRef d, CFStringRef key) {
     }
     return NULL;
 }
+static io_service_t dev_service(IOHIDDeviceRef d) { return (io_service_t)(uintptr_t)d; }
+static kern_return_t dev_registry_id(io_registry_entry_t s, uint64_t *id) { *id = 0x1000ull + (uint64_t)(uintptr_t)s; return KERN_SUCCESS; }
 static IOReturn open_device(IOHIDDeviceRef d, IOOptionBits options) { opens++; return kIOReturnSuccess; }
 static IOReturn close_device(IOHIDDeviceRef d, IOOptionBits options) { return kIOReturnSuccess; }
 static void register_input(IOHIDDeviceRef d, uint8_t *p, CFIndex n, IOHIDReportCallback cb, void *context) { callbacks[index_of(d)] = cb; contexts[index_of(d)] = context; }
@@ -49,6 +51,8 @@ static uint64_t clock_ticks(void) { mach_timebase_info_data_t tb; mach_timebase_
 + (BOOL)supportsHIDDevice:(IOHIDDeviceRef)d { support_queries++; return d==dev(1) || d==dev(2); }
 @end
 #define IOHIDDeviceGetProperty property
+#define IOHIDDeviceGetService dev_service
+#define IORegistryEntryGetRegistryEntryID dev_registry_id
 #define IOHIDDeviceOpen open_device
 #define IOHIDDeviceClose close_device
 #define IOHIDDeviceRegisterInputReportCallback register_input
@@ -61,6 +65,8 @@ static uint64_t clock_ticks(void) { mach_timebase_info_data_t tb; mach_timebase_
 #undef GCController
 #undef CFRetain
 #undef CFRelease
+#undef IOHIDDeviceGetService
+#undef IORegistryEntryGetRegistryEntryID
 #include "../motion_power.h"
 
 @interface TestSensor : NSObject
@@ -261,5 +267,46 @@ int main(void) { @autoreleasepool {
       s2a_pad_motion c={0}; CHECK(s2a_joycon_imu_read_id("fixture-clone",&c) && c.acceleration_x < -0.99f && c.acceleration_x > -1.01f && c.acceleration_y == 0.0f,
             "clone Pro motion uses Pro axes, not sideways Joy-Con (L) axes"); }
     detach_device(dev(5)); atomic_store(&g_want,0);
+    // 多只 Pro 同时连接时按物理 IORegistry ID 隔离六轴与 burst 队列，互不串台（也不被离线/超时设备降级读到别的 Pro）
+    {   atomic_store(&g_want, 1);
+        attach_device(dev(1)); attach_device(dev(4)); attach_device(dev(6));
+        test_us += 20000;
+        uint8_t r1[64] = {0x30}; r1[42] = 0x10; r1[43] = 100;   // gx = 100 -> gyro_y = +6.103 deg/s
+        uint8_t r2[64] = {0x30}; r2[42] = 0x20; r2[43] = 200;   // gx = 200 -> gyro_y = +12.206 deg/s
+        uint8_t r3[64] = {0x30}; r3[42] = 0x30; r3[43] = 0x80; r3[44] = 0x02;   // gx = 640 -> gyro_y = +39.0592 deg/s
+        callbacks[1](contexts[1], kIOReturnSuccess, dev(1), kIOHIDReportTypeInput, 0x30, r1, sizeof r1);
+        callbacks[4](contexts[4], kIOReturnSuccess, dev(4), kIOHIDReportTypeInput, 0x30, r2, sizeof r2);
+        callbacks[6](contexts[6], kIOReturnSuccess, dev(6), kIOHIDReportTypeInput, 0x30, r3, sizeof r3);
+        s2a_pad_motion m1 = {0}, m2 = {0}, m3 = {0};
+        CHECK(s2a_joycon_imu_read_registry(0x1001ull, &m1) && fabsf(m1.gyro_y - 100 * 0.06103f) < 1e-3f,
+              "registry reader returns Pro 1 IMU for Pro 1 registry ID");
+        CHECK(s2a_joycon_imu_read_registry(0x1004ull, &m2) && fabsf(m2.gyro_y - 200 * 0.06103f) < 1e-3f,
+              "registry reader returns Pro 2 IMU without picking Pro 1 first");
+        CHECK(s2a_joycon_imu_read_registry(0x1006ull, &m3) && fabsf(m3.gyro_y - 640 * 0.06103f) < 1e-3f,
+              "registry reader returns Pro 3 IMU when switching between multiple Pros");
+        s2a_pad_motion b2[12] = {0}, b3[12] = {0}, b1[12] = {0};
+        int n2 = s2a_joycon_imu_read_registry_burst(0x1004ull, b2, 12);
+        int n3 = s2a_joycon_imu_read_registry_burst(0x1006ull, b3, 12);
+        int n1 = s2a_joycon_imu_read_registry_burst(0x1001ull, b1, 12);
+        CHECK(n2 == 3 && fabsf(b2[2].gyro_y - 200 * 0.06103f) < 1e-3f &&
+              n3 == 3 && fabsf(b3[2].gyro_y - 640 * 0.06103f) < 1e-3f &&
+              n1 == 3 && fabsf(b1[2].gyro_y - 100 * 0.06103f) < 1e-3f,
+              "registry burst drains each Pro queue independently without consuming peers");
+        CHECK(s2a_joycon_imu_read_registry_burst(0x1004ull, b2, 12) == 0,
+              "drained Pro burst queue returns 0 while device remains live");
+        CHECK(!s2a_joycon_imu_read_registry(0x9999ull, &m2) &&
+              s2a_joycon_imu_read_registry_burst(0x9999ull, b2, 12) == -1 &&
+              !s2a_joycon_imu_read_registry(0, &m2) &&
+              s2a_joycon_imu_read_registry_burst(0, b2, 12) == -1,
+              "unknown or zero registry ID never falls back to another live Pro");
+        test_us += 250001;
+        callbacks[1](contexts[1], kIOReturnSuccess, dev(1), kIOHIDReportTypeInput, 0x30, r1, sizeof r1);
+        CHECK(!s2a_joycon_imu_read_registry(0x1004ull, &m2) &&
+              s2a_joycon_imu_read_registry_burst(0x1004ull, b2, 12) == -1 &&
+              s2a_joycon_imu_read_registry(0x1001ull, &m1),
+              "stale target Pro fails closed instead of cross-reading a fresh peer Pro");
+        detach_device(dev(1)); detach_device(dev(4)); detach_device(dev(6));
+        atomic_store(&g_want, 0);
+    }
     printf("pro_motion: %u checks, %u failures\n",checks,failed); return failed ? 1 : 0;
 } }

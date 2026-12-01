@@ -542,6 +542,8 @@ static void test_capture_key_order(void) {
 @property(strong) FakePad *extendedGamepad;
 @property(strong) dispatch_queue_t handlerQueue;
 @property(strong) id motion;
+@property(copy) NSString *productCategory;
+@property(copy) NSString *vendorName;
 @end
 @implementation FakeController
 @end
@@ -570,6 +572,144 @@ static void test_pro_sensor_control(void) {
     expect(!m.sensorsActive, "P2 motion disable releases its public request");
     pad_owner[1] = old;
     puts("Mac Pro motion: public activation independent of calibrated sample capability passed");
+}
+// 多只 Switch Pro 同时连接时，按各槽位实际手柄的物理 registry ID 读取 HID 六轴，互不串台（且 DualSense 不被空闲 Pro 劫持）
+static FakeController *g_fake_pro1, *g_fake_pro2, *g_fake_pro3;
+static int g_fake_pro_live[4];
+static uint64_t fake_pro_reg_id(GCController *c) {
+    if (c == (GCController *)g_fake_pro1) return 0x2001ull;
+    if (c == (GCController *)g_fake_pro2) return 0x2002ull;
+    if (c == (GCController *)g_fake_pro3) return 0x2003ull;
+    return 0;
+}
+static s2a_pad_motion fake_pro_sample(int idx) {
+    float gx = idx == 1 ? 11.0f : idx == 2 ? 22.0f : 33.0f;
+    return (s2a_pad_motion){.host_timestamp_us = 10000ull + (uint64_t)idx, .acceleration_z = 1.0f, .gyro_x = gx};
+}
+static int fake_reg_read(uint64_t reg, s2a_pad_motion *out) {
+    int idx = reg == 0x2001ull ? 1 : reg == 0x2002ull ? 2 : reg == 0x2003ull ? 3 : 0;
+    if (!idx || !g_fake_pro_live[idx]) return 0;
+    *out = fake_pro_sample(idx);
+    return 1;
+}
+static int fake_reg_burst(uint64_t reg, s2a_pad_motion *out, int max) {
+    int idx = reg == 0x2001ull ? 1 : reg == 0x2002ull ? 2 : reg == 0x2003ull ? 3 : 0;
+    if (!idx || !g_fake_pro_live[idx] || max <= 0) return -1;
+    out[0] = fake_pro_sample(idx);
+    return 1;
+}
+static int fake_any_read(s2a_pad_motion *out_l, s2a_pad_motion *out_r) {
+    (void)out_l;
+    if (g_fake_pro_live[1]) { *out_r = fake_pro_sample(1); return 2; }   // 模拟旧实现永远先拿到排第一的 Pro1
+    if (g_fake_pro_live[2]) { *out_r = fake_pro_sample(2); return 2; }
+    if (g_fake_pro_live[3]) { *out_r = fake_pro_sample(3); return 2; }
+    return 0;
+}
+static int fake_any_burst(int side, s2a_pad_motion *out, int max) {
+    if (side != 1 || max <= 0) return -1;
+    if (g_fake_pro_live[1]) { out[0] = fake_pro_sample(1); return 1; }
+    if (g_fake_pro_live[2]) { out[0] = fake_pro_sample(2); return 1; }
+    if (g_fake_pro_live[3]) { out[0] = fake_pro_sample(3); return 1; }
+    return -1;
+}
+static void test_multi_pro_hid_motion_routing(void) {
+    uint64_t (*old_reg_fn)(GCController *) = pro_registry_id_fn;
+    int (*old_reg_read)(uint64_t, s2a_pad_motion *) = jc_imu_read_reg_fn;
+    int (*old_reg_burst)(uint64_t, s2a_pad_motion *, int) = jc_imu_read_reg_burst_fn;
+    int (*old_any_read)(s2a_pad_motion *, s2a_pad_motion *) = jc_imu_read_any_fn;
+    int (*old_any_burst)(int, s2a_pad_motion *, int) = jc_imu_read_any_burst_fn;
+    GCController *saved_owner[S2A_MAX_PADS];
+    const void *saved_id[S2A_MAX_PADS];
+    for (int i = 0; i < S2A_MAX_PADS; i++) { saved_owner[i] = pad_owner[i]; saved_id[i] = pad_id[i]; }
+
+    pro_registry_id_fn = fake_pro_reg_id;
+    jc_imu_read_reg_fn = fake_reg_read;
+    jc_imu_read_reg_burst_fn = fake_reg_burst;
+    jc_imu_read_any_fn = fake_any_read;
+    jc_imu_read_any_burst_fn = fake_any_burst;
+
+    FakePad *p1 = [FakePad new], *p2 = [FakePad new], *p3 = [FakePad new], *pds = [FakePad new];
+    g_fake_pro1 = fake_controller(p1); g_fake_pro1.productCategory = @"Switch Pro Controller"; g_fake_pro1.vendorName = @"8BitDo";
+    g_fake_pro2 = fake_controller(p2); g_fake_pro2.productCategory = @"Switch Pro Controller"; g_fake_pro2.vendorName = @"8BitDo";
+    g_fake_pro3 = fake_controller(p3); g_fake_pro3.productCategory = @"Switch Pro Controller"; g_fake_pro3.vendorName = @"8BitDo";
+    FakeController *ds = fake_controller(pds); ds.productCategory = @"DualSense";
+    FakeProSensor *dsSensor = [FakeProSensor new];
+    dsSensor.hasRotationRate = YES;
+    dsSensor.acceleration = (GCAcceleration){0, 0, -1};
+    dsSensor.rotationRate = (GCRotationRate){M_PI * 0.25, 0, 0};   // gyro_x = 45 deg/s
+    ds.motion = dsSensor;
+
+    g_fake_pro_live[1] = g_fake_pro_live[2] = g_fake_pro_live[3] = 1;
+    atomic_store(&g_motion_wanted, 1);
+
+    // 场景 1：P1=Pro2、P2=Pro1、P3=Pro3 —— 每位玩家必须只读各自物理手柄，绝不串读排第一的 Pro1
+    pad_owner[0] = (GCController *)g_fake_pro2; pad_id[0] = (__bridge const void *)g_fake_pro2;
+    pad_owner[1] = (GCController *)g_fake_pro1; pad_id[1] = (__bridge const void *)g_fake_pro1;
+    pad_owner[2] = (GCController *)g_fake_pro3; pad_id[2] = (__bridge const void *)g_fake_pro3;
+    sample_motion((GCExtendedGamepad *)p2);
+    sample_slot_motion(saved_owner);
+
+    s2a_pad_motion buf[4] = {0}, pair[2] = {0}, single = {0};
+    expect(s2a_pad_read_motion_burst(0, 0, buf, 4) == 1 && fabsf(buf[0].gyro_x - 22.0f) < 1e-3f,
+           "P1=Pro2 burst reads Pro2 (22 deg/s), not Pro1");
+    expect(s2a_pad_read_motion_pair(pair) == 1 && fabsf(pair[0].gyro_x - 22.0f) < 1e-3f,
+           "P1=Pro2 pair reader reads Pro2 (22 deg/s), not Pro1");
+    expect(s2a_pad_read_motion(&single) && fabsf(single.gyro_x - 22.0f) < 1e-3f,
+           "P1=Pro2 single reader reads Pro2 (22 deg/s), not Pro1");
+    expect(s2a_pad_read_motion_burst(1, 0, buf, 4) == 1 && fabsf(buf[0].gyro_x - 11.0f) < 1e-3f &&
+           s2a_pad_read_motion_slot(1, pair) == 1 && fabsf(pair[0].gyro_x - 11.0f) < 1e-3f,
+           "P2=Pro1 reads Pro1 (11 deg/s) via both burst and slot readers");
+    expect(s2a_pad_read_motion_burst(2, 0, buf, 4) == 1 && fabsf(buf[0].gyro_x - 33.0f) < 1e-3f &&
+           s2a_pad_read_motion_slot(2, pair) == 1 && fabsf(pair[0].gyro_x - 33.0f) < 1e-3f,
+           "P3=Pro3 reads Pro3 (33 deg/s) via both burst and slot readers");
+
+    // 场景 2：中途把 P1 从 Pro2 切到 Pro3 —— 第一拍先返回清姿态复位帧，下一拍读到 Pro3
+    pad_owner[0] = (GCController *)g_fake_pro3; pad_id[0] = (__bridge const void *)g_fake_pro3;
+    sample_motion((GCExtendedGamepad *)p3);
+    expect(s2a_pad_read_motion_pair(pair) == 0 &&
+           s2a_pad_read_motion_burst(0, 0, buf, 4) == -1 &&
+           s2a_pad_read_motion_burst(0, 1, buf, 4) == -1,
+           "switching P1 from Pro2 to Pro3 clears pose on the first tick before reading Pro3");
+    expect(s2a_pad_read_motion_burst(0, 0, buf, 4) == 1 && fabsf(buf[0].gyro_x - 33.0f) < 1e-3f &&
+           s2a_pad_read_motion(&single) && fabsf(single.gyro_x - 33.0f) < 1e-3f,
+           "after pose reset, P1 reads Pro3 (33 deg/s)");
+
+    // 场景 3：P1 换成 DualSense（总加速度 GCMotion，known=1），旁边仍有 Pro1 在线 —— 不能被 Pro1 劫持
+    pad_owner[0] = (GCController *)ds; pad_id[0] = (__bridge const void *)ds;
+    sample_motion((GCExtendedGamepad *)pds);
+    expect(s2a_pad_read_motion_pair(pair) == 0 &&
+           s2a_pad_read_motion_burst(0, 0, buf, 4) == -1 &&
+           s2a_pad_read_motion_burst(0, 1, buf, 4) == -1,
+           "switching P1 to DualSense clears pose on first tick without Pro1 HID hijack");
+    expect(s2a_pad_read_motion_burst(0, 0, buf, 4) == -1 &&
+           s2a_pad_read_motion_pair(pair) == 1 && fabsf(pair[0].gyro_x - 45.0f) < 1e-2f &&
+           s2a_pad_read_motion(&single) && fabsf(single.gyro_x - 45.0f) < 1e-2f,
+           "P1=DualSense reads its own GCMotion (45 deg/s), never hijacked by idle Pro1");
+
+    // 场景 4：P1=Pro2 自身 HID 暂无样本而 Pro1 有样本 —— 必须失败关闭，不串读 Pro1
+    pad_owner[0] = (GCController *)g_fake_pro2; pad_id[0] = (__bridge const void *)g_fake_pro2;
+    sample_motion((GCExtendedGamepad *)p2);
+    expect(s2a_pad_read_motion_pair(pair) == 0 &&
+           s2a_pad_read_motion_burst(0, 0, buf, 4) == -1 &&
+           s2a_pad_read_motion_burst(0, 1, buf, 4) == -1,
+           "switching back to Pro2 clears pose on first tick");
+    g_fake_pro_live[2] = 0;
+    expect(s2a_pad_read_motion_burst(0, 0, buf, 4) == -1 &&
+           s2a_pad_read_motion_pair(pair) == 0 &&
+           !s2a_pad_read_motion(&single),
+           "when target Pro2 has no live HID sample, never cross-read peer Pro1");
+
+    atomic_store(&g_motion_wanted, 0);
+    for (int i = 0; i < S2A_MAX_PADS; i++) { pad_owner[i] = saved_owner[i]; pad_id[i] = saved_id[i]; }
+    sample_motion(nil);
+    sample_slot_motion(saved_owner);
+    pro_registry_id_fn = old_reg_fn;
+    jc_imu_read_reg_fn = old_reg_read;
+    jc_imu_read_reg_burst_fn = old_reg_burst;
+    jc_imu_read_any_fn = old_any_read;
+    jc_imu_read_any_burst_fn = old_any_burst;
+    g_fake_pro1 = g_fake_pro2 = g_fake_pro3 = nil;
+    puts("Mac multi-Pro motion routing passed");
 }
 static void test_active_pad(void) {
     FakePad *old = [FakePad new], *recent = [FakePad new]; old.lastEventTimestamp = 10; recent.lastEventTimestamp = 20;
@@ -1815,6 +1955,7 @@ int main(int argc, const char **argv) {
         test_shared_input_config();
         test_active_pad();
         test_pro_sensor_control();
+        test_multi_pro_hid_motion_routing();
         test_pad_slots();
     test_pad_slot_pin();
         // 同一个真实前端实现：通用 attach 先发布层，detach 先通知再清层；
