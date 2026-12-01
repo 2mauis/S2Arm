@@ -2274,7 +2274,9 @@ void s2a_vm_top(const char *when) {
     for (;;) {
         vm_size_t sz = 0; natural_t depth = 0; vm_region_submap_info_data_64_t info; mach_msg_type_number_t cnt = VM_REGION_SUBMAP_INFO_COUNT_64;
         if (vm_region_recurse_64(mach_task_self(), &a, &sz, &depth, (vm_region_recurse_info_t)&info, &cnt) != KERN_SUCCESS) break;
-        if (a >= wlo && a < whi) { a = whi; continue; }   // 窗口本身不算（本进程占位 / 游戏地址空间）
+        // 窗口本身不算（本进程占位 / 游戏地址空间）。接着从这块的末尾往后走，不从窗口末：窗口收到前一段、尾部留着不还时（s2a_window_trim 有远端段那支），
+        //   文件后备整段是一块映射，跨过窗口末；从窗口末再问，内核回的还是这块的起点（在窗口里），就停在这里打转（D-PAYE：起局帧 0、满载一个核）
+        if (a >= wlo && a < whi) { uint64_t e = a + sz; a = e > whi ? e : whi; continue; }
         unsigned tag = info.user_tag < NTAG ? info.user_tag : 0; bytag[tag] += sz; tot += sz;
         int k = nt < TOPN ? nt++ : -1;
         if (k < 0) { int m = 0; for (int i = 1; i < TOPN; i++) if (top[i].n < top[m].n) m = i; if (top[m].n < sz) k = m; }
