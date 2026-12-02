@@ -426,6 +426,8 @@ namespace S2A.Dsh
                 if (tensorMma > 0) src = DshTensor.Lower(src);
                 uint spill = 0;   // 共享内存超过 32 KB 的计算核：最大的数组挪到设备缓冲（同 dmsh_build.py spill_fix，在 fs_lb 之前）
                 if (stage == "cs") (src, spill) = NxgalSpvCross.SpillFix(src, SPILL_SLOT);
+                if (stage == "ps" && j["atlas_mask_gradient_samples"] is JsonValue maskCount && maskCount.TryGetValue<int>(out int count))
+                    src = AtlasMaskGradients(src, count);
                 if (stage == "ps") src = FsUvx(src);   // 宽屏 16:9 采样换算，在整数输出入口复制 main0 之前（同 dmsh_build.py）
                 if (stage == "ps" || stage == "cs") src = FsLb(src);   // #800 采样器偏置进主体，在整数输出入口复制前
                 var first = new List<(string Name, long Word, long Value)>();
@@ -1203,6 +1205,53 @@ namespace S2A.Dsh
         }
         /// <summary>采样调用匹配里的贴图成员名：第一个匹配上的捕获组（s_lbCall 的两种形态各一组；别的调用正则只有第 1 组）</summary>
         static string Tx(Match m) { for (int g = 1; g < m.Groups.Count; g++) if (m.Groups[g].Success) return m.Groups[g].Value; return ""; }
+        static readonly Regex s_atlasCoord = R(@"^    float (\w+) = fma\((\w+), ([0-9.]+), -\((\w+)\.([xy]) \* \(\*spvDescriptorSet0\.\w+\)\._m0\[\d+\]\.[xyzw]\)\);$", RegexOptions.Multiline);
+        static readonly Regex s_atlasSample = R(
+            @"^ {8,}float2 (?<coord>\w+) = float2\((?<u>\w+), (?<v>\w+)\);\n"
+            + @" {8,}float(?:2)? \w+ = \(&spvDescriptorSet0\.\w+_t2d_\w+->e\[0\]\)\[[^\n;]+\]\.sample"
+            + @"\([^;\n]+, select\(\k<coord>, float2\(0\.0\), isnan\(\k<coord>\)\)(?<end>\))\.x(?:y)?;$",
+            RegexOptions.Multiline);
+
+        // 图集的过渡遮罩：登记过的片元才改。块原点来自图集页表采样，跨块时跳变；
+        // 在入口直线段对缩放后的连续坐标求导，采样位置继续用原来的块内坐标（#1956）。
+        internal static string AtlasMaskGradients(string src, int expected)
+        {
+            if (expected <= 0 || src.Contains("s2a_atlas_dx", StringComparison.Ordinal)) return src;
+            var entry = s_redEntry.Match(src);
+            if (!entry.Success || entry.Groups[2].Value != "fragment") return src;
+            int start = entry.Index + entry.Length;
+            int end = src.IndexOf("\n}\n", start - 1, StringComparison.Ordinal);
+            if (end < 0) return src;
+            string body = src[start..end];
+            int branch = body.IndexOf("\n    if (", StringComparison.Ordinal);
+            if (branch < 0) return src;
+            string prefix = body[..branch];
+            var matches = s_atlasSample.Matches(body).Cast<Match>().Where(m => m.Index > branch).ToArray();
+            var coords = s_atlasCoord.Matches(prefix).Cast<Match>().ToDictionary(m => m.Groups[1].Value);
+            foreach (var group in matches.GroupBy(m =>
+            {
+                string u = m.Groups["u"].Value, v = m.Groups["v"].Value;
+                return string.CompareOrdinal(u, v) <= 0 ? (u, v) : (v, u);
+            }))
+            {
+                if (group.Count() != expected || !coords.TryGetValue(group.Key.Item1, out var x) ||
+                    !coords.TryGetValue(group.Key.Item2, out var y)) continue;
+                if (x.Groups[5].Value == "y") (x, y) = (y, x);
+                if (x.Groups[5].Value != "x" || y.Groups[5].Value != "y" ||
+                    x.Groups[3].Value != y.Groups[3].Value || x.Groups[4].Value != y.Groups[4].Value) continue;
+                string origin = Regex.Escape(x.Groups[4].Value);
+                if (!Search(@"^    float2 " + origin + @" = [^;\n]*\.sample\(", prefix, RegexOptions.Multiline).Success) continue;
+
+                var edited = new StringBuilder(body);
+                foreach (var sample in group.Reverse())
+                    edited.Insert(sample.Groups["end"].Index, ", gradient2d(s2a_atlas_dx, s2a_atlas_dy)");
+                string uv = $"float2({x.Groups[2].Value}, {y.Groups[2].Value}) * {x.Groups[3].Value}";
+                edited.Insert(branch, $"\n    float2 s2a_atlas_dx = dfdx({uv});\n    float2 s2a_atlas_dy = dfdy({uv});");
+                return src[..start] + edited.ToString() + src[end..];
+            }
+            return src;
+        }
+
         /// <summary>= fs_lb：片元 / 计算着色器 main0 里经单个采样器成员的每次采样加该采样器的偏置 b = spvDescriptorSet0.s2a_lb[成员 id]：level(l) → level((l) + b)、bias(x) → bias((x) + b)、
         /// gradient → 两个导数 × precise::exp2(b)、没写 LOD → 片元插 bias(b) / 计算插 level(b)（计算只带 min_lod_clamp(m) 的 → level(max(b, m))）；参数块末尾加 constant float* s2a_lb。没有可改的采样原样返回。
         /// 深度比较采样 sample_compare 同样改（缺口族 31：本机不吃采样器偏置时比较采样的偏置原来丢掉），LOD 参数排在参考值之后；

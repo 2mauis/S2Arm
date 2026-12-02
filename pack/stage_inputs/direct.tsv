@@ -29,6 +29,7 @@
 外	graphics/nvn/games/profile_guess.py	推导规则：只经推导档进产物，推导档内容键（direct_profile_stage.py --selected 的 profile_key，只算出库读的档文件）已进键；规则改了而推导结果没变的款不重出
 入	graphics/nvn/games/fps_l3_results.tsv
 入	graphics/nvn/games/zero_skip.tsv
+入	graphics/nvn/games/atlas_mask_gradients.tsv
 入	graphics/nvn/gfx/gl/gl_glsl_es.c	gl_shaders.py 编它的命令行入口（S2A_GLSL_ES_MAIN）做 GLSL 版本行 / ES 1.00 / 旧纹理函数改写，与宿主运行时兜底（gl_xlate.c）共用一份
 入	graphics/nvn/gfx/gl/gl_glsl_es.h	gl_glsl_es.c 包含的头文件
 入	graphics/nvn/gfx/nvn/dmsh_chain.h

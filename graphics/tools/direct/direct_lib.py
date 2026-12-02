@@ -314,6 +314,32 @@ TMP_SYSTEM = ('/var/folders/*', '/private/var/folders/*', '/tmp', '/tmp/*', '/pr
               '*/AppData/Local/Temp', '*/AppData/Local/Temp/*', '*\\AppData\\Local\\Temp*')
 
 
+def apply_atlas_mask_gradient_facts(registry, title_id, facts_path):
+    wanted = {}
+    for row in lines_of(registry) or []:
+        if not row.strip() or row.startswith('#'):
+            continue
+        gid, key, count = row.split()
+        if gid == title_id:
+            wanted[key] = int(count)
+    if not wanted:
+        return
+    # 保留已有查询答案，只给匹配的片元加上 Metal 图集遮罩采样约定。
+    rows = []
+    for row in lines_of(facts_path) or []:
+        key, _, data = row.partition('\t')
+        if key in wanted:
+            facts = json.loads(data)
+            facts['atlas_mask_gradient_samples'] = wanted[key]
+            row = f'{key}\t{json.dumps(facts, separators=(",", ":"))}'
+        rows.append(row)
+    existing = {row.partition('\t')[0] for row in rows}
+    for key, count in sorted(wanted.items()):
+        if key not in existing:
+            rows.append(f'{key}\t{{"atlas_mask_gradient_samples":{count}}}')
+    put(facts_path, ''.join(row + '\n' for row in rows))
+
+
 def build_env(py, tr, w, v):
     """出库前核工具 / 链号（translator/dmsh_chain.py --build-env）→ (链号, 程序号, 输入摘要)。stdout 只收这三样；编译器版本提示走 stderr（照转到本进程 stderr），
     合流会把 note: 误读成链号。工具退非 0 → 报红；链号与开头取的不一 → 报红"""
@@ -669,6 +695,8 @@ class Lib:
             add = [(l.split('\t')[3] if l.count('\t') >= 3 else ('' if '\t' in l else l)) for l in (lines_of(P + '/shader_map.tsv') or [])[n0:]]
             with open(W + '/merged/union_keys.tsv', 'a', encoding='utf-8', newline='\n') as f: f.write(''.join(k + '\n' for k in add))
             say(last_line(W + '/rt_dump.log'))
+        if not VK:
+            apply_atlas_mask_gradient_facts(NX + '/games/atlas_mask_gradients.tsv', TID, P + '/shader_facts.tsv')
         # 包内键别名表（第 1 代 → 第 2 代，translator/nvn_key.py）：表与包都定型（含真机转储）之后出
         if run([PY, R + '/graphics/tools/direct/merge_extract.py', '--alias', W + '/merged/pkg', P + '/shader_map.tsv', W + '/merged/key_alias.tsv'], log=W + '/alias.log') != 0:
             say(f'🟡 键别名表没出成，随包空表照常出包（只影响旧版本存档 / 管线记录换键；{last_line(W + "/alias.log")}；{W}/alias.log）'); open(W + '/merged/key_alias.tsv', 'w').close()
