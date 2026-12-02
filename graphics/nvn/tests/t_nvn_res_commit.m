@@ -59,6 +59,27 @@ int main(void) { @autoreleasepool {
         int in = 0; for (int k = 0; k < 2; k++) for (int i = 0; i < 100; i++) in += [g_res containsAllocation:bufs[k][i]];
         CHECK(in == 200, "⑤ 两线程各加 100 个、各自 commit：在集里 %d（期望 200）", in);
     }
+    {   // ⑥ 多个新池首次经 pool_res 入队不逐个 res_commit，一次 res_commit 统一落盘
+        uint8_t *pm[4] = {0}; void *pb[4] = {0};
+        for (int k = 0; k < 4; k++) {
+            REQUIRE(!posix_memalign((void **)&pm[k], 16384, 1u << 16));
+            memset(pm[k], 0, 1u << 16);
+            nvn_be_pool_add(pm[k], 1u << 16);
+        }
+        pthread_mutex_lock(&g_res_mu); uint64_t c0 = g_rs_commits; pthread_mutex_unlock(&g_res_mu);
+        for (int k = 0; k < 4; k++) {
+            uint64_t oo = 0;
+            REQUIRE(nvn_be_addr((uint64_t)(uintptr_t)pm[k], 1, &pb[k], &oo));
+        }
+        pthread_mutex_lock(&g_res_mu); uint64_t c_mid = g_rs_commits; pthread_mutex_unlock(&g_res_mu);
+        res_commit();
+        pthread_mutex_lock(&g_res_mu); uint64_t c1 = g_rs_commits; pthread_mutex_unlock(&g_res_mu);
+        int all_in = 1;
+        for (int k = 0; k < 4; k++) all_in &= [g_res containsAllocation:(__bridge id<MTLBuffer>)pb[k]];
+        CHECK(c_mid == c0 && c1 == c0 + 1 && all_in,
+              "⑥ 4 个新池取址排队未逐个 commit（%llu → %llu），单次 res_commit 全部生效（%llu，全在集里 %d）",
+              (unsigned long long)c0, (unsigned long long)c_mid, (unsigned long long)c1, all_in);
+    }
     printf("%s t_nvn_res_commit：%u 项，%u 项不符\n", failures ? "✗" : "✓", checks, failures);
     return failures != 0;
 } }

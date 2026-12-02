@@ -387,8 +387,9 @@ static void m3_commit(id<MTLCommandBuffer> cb, NSArray *fb, id<MTLSharedEvent> e
     [cb commit];
 }
 // 旧队列上「交了就等完」的几处（回读 / 截图 / 帧录放）：安全停后不交也不等（没交的命令缓冲 waitUntilCompleted 永远不返回），返回 0，调用方按没拿到结果处理
-static int cb_run(id<MTLCommandBuffer> cb) { if (!gpu_go()) return 0; [cb commit]; [cb waitUntilCompleted]; return 1; }
-static int cb_put(id<MTLCommandBuffer> cb) { if (!gpu_go()) return 0; [cb commit]; return 1; }
+static void res_commit(void);
+static int cb_run(id<MTLCommandBuffer> cb) { if (!gpu_go()) return 0; res_commit(); [cb commit]; [cb waitUntilCompleted]; return 1; }
+static int cb_put(id<MTLCommandBuffer> cb) { if (!gpu_go()) return 0; res_commit(); [cb commit]; return 1; }
 // Metal 3 encoders (#278 D3-2): the main command buffer's draw passes, compute and copy encoders are the old ones (MTLRenderCommandEncoder / MTLComputeCommandEncoder /
 // MTLBlitCommandEncoder, whose state setters have the Metal 4 selectors), ordered by g_fence3 (m3_wait, m4_end). Argument binding is D3-3 (#279):
 // enc_r_table / enc_c_table note each stage's DmTable3 and every draw and dispatch hands its slots to the encoder first (m3_bind_draw / m3_bind_dispatch)
@@ -1136,8 +1137,8 @@ void nvn_be_pool_addressed(const void *mem, uint64_t size) {
 }
 // On-demand residency of memory pools: putting a zero-copy buffer into the residency set makes iOS read the whole pool into memory and pin it as wired, even a pool the game never uses
 // (they measured on a 17 Pro Max a 512 MB render-target pool addressed 0 times in a run, with about 530 MB more device wired memory; a 4 GB A14 was ended by the system within seconds of launch because of it).
-// So a pool is not put into the residency set when created; it is put in, and the residency set committed on the spot, the first time the GPU gets its address through nvn_be_addr / mtl_gpu_addr -- these are the only two ways the GPU gets pool addresses,
-// and committing on the spot is earlier than any command buffer commit that uses it. CPU-side reads of pool contents through nvn_be_addr trigger it too (conservative, never misses). Caller holds g_mu
+// So a pool is not put into the residency set when created; it is queued via res_add the first time the GPU gets its address through nvn_be_addr / mtl_gpu_addr -- these are the only two ways the GPU gets pool addresses,
+// and the queued residency changes are committed together by res_commit() right before every command buffer submission (up_flush, sub_cut, mdi_wait, nvn_be_sub_commit, present, cb_run, cb_put) rather than once per pool. Caller holds g_mu
 static uint64_t g_gmem_rgen = 1;   // the raw pool table's residency generation (gmem_map rebuilds when it moves)
 uint64_t mtl_present_count(void);
 static void pool_res(int i) {
@@ -1145,7 +1146,7 @@ static void pool_res(int i) {
     if (!g_pools[i].reg) { g_pools[i].reg = 1; if (g_pools[i].gslot) g_gmem_rgen++; }   // the raw pool table does not take it out (gmem_scan); pool_age does, once no address of it went out for long;
                                                                                           //   a table that has its entry cold or tracked is rebuilt with it plainly usable
     if (g_pools[i].res) return;
-    res_add(g_pools[i].buf); res_commit(); g_pools[i].res = 1; g_pool_res_n++;
+    res_add(g_pools[i].buf); g_pools[i].res = 1; g_pool_res_n++;
 }
 // A texture built on a pool's buffer (tex_linear, a buffer texture in tex_mtl_, and the views made on their buffer since) is bound by its resource ID and never looks the pool up
 //   again: such a pool is never taken out by pool_age. Marked on the buffer, which every entry and view of it shares
@@ -14346,7 +14347,7 @@ static uint64_t ph_prewarm_limit(int id_, int rw) {
 //   base + index at each submission (pool_seen_fold). With one shared bitmap such a table's bits named the wrong IDs and the IDs it read were never made for the read —
 //   a table walk that made small textures up front hid it, and it walks none now (#2269)
 static uint64_t pool_seen_gpu(int base, int ti) {
-    if (!g_seen_buf) { g_seen_buf = [g_dev newBufferWithLength:(1 + POOL_TABS) * POOL_SEEN_WORDS * 4 options:MTLResourceStorageModeShared]; res_add(g_seen_buf); res_commit(); }
+    if (!g_seen_buf) { g_seen_buf = [g_dev newBufferWithLength:(1 + POOL_TABS) * POOL_SEEN_WORDS * 4 options:MTLResourceStorageModeShared]; res_add(g_seen_buf); }
     if (!base) return g_seen_buf.gpuAddress;
     memset((uint32_t *)g_seen_buf.contents + (size_t)(1 + ti) * POOL_SEEN_WORDS, 0, POOL_SEEN_WORDS * 4);   // a new table in this slot: nothing it read yet
     return g_seen_buf.gpuAddress + (uint64_t)(1 + ti) * POOL_SEEN_WORDS * 4;
@@ -14445,7 +14446,7 @@ static void pool_ent_put(int ti, uint32_t i, void *o, uint64_t rid) {
         for (int k = 0; k < PCOW_SLOTS; k++) if (g_pcow[k].buf && g_pcow[k].buf.length == len && g_pcow[k].fence <= done) { reuse = k; b = g_pcow[k].buf; break; }
         if (!b) {
             b = [g_dev newBufferWithLength:len options:MTLResourceStorageModeShared];
-            if (b) { res_add(b); res_commit(); }
+            if (b) res_add(b);
         }
         if (b) {
             memcpy(b.contents, t->buf.contents, DMSH_POOL_HEAD + 8 * ((size_t)t->n + 1));
@@ -14564,11 +14565,11 @@ static int ptba_alloc_copy(uint32_t n, uint32_t row, MTLPixelFormat pf, id<MTLBu
     size_t blen = ((size_t)row + 255) & ~(size_t)255; if (!blen) blen = 256;
     id<MTLBuffer> ab = [g_dev newBufferWithLength:blen options:MTLResourceStorageModeShared];
     if (!ab) return 0;
-    res_add(ab); res_commit();
+    res_add(ab);
     MTLTextureDescriptor *d = [MTLTextureDescriptor textureBufferDescriptorWithPixelFormat:pf width:n resourceOptions:ab.resourceOptions usage:MTLTextureUsageShaderRead];
     id<MTLTexture> av = [ab newTextureWithDescriptor:d offset:0 bytesPerRow:row];
     if (!av) { defer_obj_release(ab); return 0; }
-    res_add(av); res_commit();
+    res_add(av);
     *out_b = ab; *out_t = av;
     return 1;
 }
@@ -14939,7 +14940,7 @@ static void pool_tab_put_n(pool_tab *t, uint32_t n) {   // the IDs a table cover
         uint32_t cap = n + n / 4 + 1; size_t len = (DMSH_POOL_HEAD + 8 * (size_t)cap + 0xffff) & ~(size_t)0xffff;
         id<MTLBuffer> b = [g_dev newBufferWithLength:len options:MTLResourceStorageModeShared];
         if (!b) { RED_ONCE(173, "cannot grow a %s pool table to %u IDs: IDs past %u read the dummy", t->samp ? "sampler" : "texture", n, t->n); return; }
-        res_add(b); res_commit(); g_pool_made++;
+        res_add(b); g_pool_made++;
         memcpy(b.contents, t->buf.contents, DMSH_POOL_HEAD + 8 * (size_t)t->n);
         cap = (uint32_t)((len - DMSH_POOL_HEAD) / 8);   // obj holds as many entries as t->cap says (the buffer's room, rounded up to 64 KB), as pool_tab_new's calloc: sized to n + n/4 + 1 it
                                                         //   fell short of t->cap, a later growth within the room skipped the realloc and pool_ent_put read past it (11-06 第47版 SIGSEGV objc_retain 0x1f7)
@@ -14965,7 +14966,7 @@ static int pool_tab_new(int samp, int dtt, int dpf, int rw, int base) {   // the
     id<MTLBuffer> b = [g_dev newBufferWithLength:len options:MTLResourceStorageModeShared];
     void **obj = calloc((len - DMSH_POOL_HEAD) / 8, sizeof *obj);
     if (!b || !obj) { free(obj); RED_ONCE(172, "cannot allocate a %s pool table of %d IDs: its reads fault on the GPU", samp ? "sampler" : "texture", n); return -1; }
-    res_add(b); res_commit(); g_pool_made++; g_pool_walks++;
+    res_add(b); g_pool_made++; g_pool_walks++;
     atomic_store(&g_ptab_any, 1);
     pool_tab *t = &g_ptab[ti];
     *t = (pool_tab){.buf = b, .gpu = b.gpuAddress, .cap = (uint32_t)((len - DMSH_POOL_HEAD) / 8), .n = (uint32_t)n, .used = 1, .samp = samp, .dtt = dtt, .dpf = dpf, .rw = rw, .base = base, .obj = obj};
@@ -15369,7 +15370,7 @@ static id<MTLBuffer> gmem_map(void) {
     }
     if (over) { static int said; if (!said++) MLOG("【红】 raw global memory: %d more pool ranges than the %d entries of the pool table; addresses in them are not reached", over, GMEM_ENTRIES - 1); }
     if (nobit) { static int said; if (!said++) MLOG("【红】 raw global memory: the %d access bits are all taken: %d pools made resident without being reached", GSLOT_MAX, nobit); }
-    if (fresh) { res_add(b); res_commit(); }
+    if (fresh) res_add(b);
     if (slot >= 0) g_gmem_rec[slot].fence = g_fence + 1;
     if (g_gmem_buf && g_gmem_cur_slot < 0) defer_obj_release(g_gmem_buf);
     g_gmem_buf = b; g_gmem_cpu = cpu; g_gmem_gen = gen; g_gmem_cur_slot = slot; g_gmem_built_on = on;
@@ -15433,7 +15434,7 @@ static uint64_t gml_take(id<MTLBuffer> map, NSData *cpu) {
     if (predict) for (int i = 0; i < g_gml_n; i++) sbw_note(g_gml_lo[i], g_gml_hi[i] - g_gml_lo[i], SBW_GPU);
     pthread_mutex_unlock(&g_gml_mu);
     if (!predict) sbw_note(0, 0, SBW_GPU);
-    if (!b) { b = [g_dev newBufferWithLength:GML_BYTES options:MTLResourceStorageModeShared]; if (!b) MDIE("raw global memory: failed to create a write log"); res_add(b); res_commit(); }
+    if (!b) { b = [g_dev newBufferWithLength:GML_BYTES options:MTLResourceStorageModeShared]; if (!b) MDIE("raw global memory: failed to create a write log"); res_add(b); }
     memset(b.contents, 0, GML_BYTES);
     int slot = gmem_slot_of(map);
     if (slot >= 0) atomic_fetch_add(&g_gmem_rec[slot].busy, 1);
