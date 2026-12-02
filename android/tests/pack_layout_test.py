@@ -65,6 +65,12 @@ class PackLayoutTest(unittest.TestCase):
         _, table, _ = self.make()
         self.layout(table, 63, 3284, 1)   # 别名区未测：72 GiB − 固定 2146 MiB − 堆 3284 MiB = 68298 MiB → 66 GiB，封顶 63
 
+    def test_allocator_source_line_is_accepted(self):
+        # tools/addr_need.py 对静态大区经分配器初始化申请的款多写「大区来源\t分配器初始化」；安卓读表原先当未知字段拒，起局 FATAL
+        table = self.base / 'alloc-source.tsv'
+        table.write_text(self.table(38, 3284) + '大区来源\t分配器初始化\n')
+        self.layout(table, 38, 3284, 0)
+
     def test_unbounded_preserves_heap_and_full_alias(self):
         table = self.base / 'unbounded.tsv'
         table.write_text(self.table(38, 3284) + '别名区上限\t不定\n上限不定原因\t合成条件提交\n')
