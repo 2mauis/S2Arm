@@ -1045,14 +1045,12 @@ static int lp_stage_emit(struct s2a_libpack *lp, const uint8_t key[8], unsigned 
             if (!jf_u32(top, "resolution_scale_abi", &abi) && abi == 2) { if (*support_bytes < LP_SUPPORT_ABI2_BYTES) *support_bytes = LP_SUPPORT_ABI2_BYTES; }
             else if (abi && abi != 2) { lp_fail(why, why_size, "%s resolution_scale_abi %u unknown", khex, abi); goto done; }
         }
-        {   // 计算共享内存闸：_b.json 的 spill 是批翻链按 32K 阈值在 MSL 侧做的溢出标记（Dsh.cs SPILL_SLOT），
-            //   本库 _b.spv 里 Workgroup 声明原样保留——装不装得下一律按本设备 maxComputeSharedMemorySize 真值判，
+        {   // 计算共享内存闸：本库 _b.spv 里 Workgroup 声明原样保留——装不装得下一律按本设备 maxComputeSharedMemorySize 真值判，
             //   装不下的结果建不出计算管线（vkCreateComputePipelines 必败），出库前如实拒、退回现编
-            //   （现编路径 DirectSharedSpill.Rewrite 会把溢出数组改写进宿主绑定的设备缓冲）。
-            struct s2a_jv spf;
-            if (compute && !s2a_jv_obj_find(top, "spill", &spf)) {
-                uint32_t sps = 0; uint64_t wg = 0;
-                if (jf_u32(top, "spill", &sps) || !sps) { lp_fail(why, why_size, "%s %s spill field invalid", khex, jname); goto done; }
+            //   （现编路径 DirectSharedSpill.Rewrite 会把溢出数组改写进宿主绑定的设备缓冲）。每个计算着色器都核：安卓原生绑定约定（12-02）
+            //   的 _b.json 不再带 Metal 侧 32K 阈值的 spill 标记，原先只在带它时才核
+            if (compute) {
+                uint64_t wg = 0;
                 const char *werr = s2a_spv_workgroup_bytes(spv, sn, &wg);
                 if (werr) { lp_fail_reflect(why, why_size, "%s %s: %s", khex, sname, werr); goto done; }
                 if (wg > shared_limit) {

@@ -1386,16 +1386,17 @@ int main(void) {
         snprintf(g_dir, sizeof g_dir, "%s", tmpl);
     }
 
-    // ---- 计算共享内存闸：_b.json 带 spill 标记时核 .spv 的 Workgroup 字节 vs 设备 maxComputeSharedMemorySize ----
+    // ---- 计算共享内存闸：每个计算着色器都核 .spv 的 Workgroup 字节 vs 设备 maxComputeSharedMemorySize（安卓原生绑定约定 12-02：_b.json 不再带 Metal 侧的 spill 标记；
+    //      旧读法只在带 spill 时才核——本夹具不带它，旧读法会放行，判据不会绿着失效） ----
     {
         snprintf(g_dir, sizeof g_dir, "%s/wg", tmpl);
         CHECK(mkdir(g_dir, 0700) == 0, "create spill pack directory");
         static const char *CS_SPILL_JSON =
             "{\"key\":\"a0a1a2a3a4a5a6a7_b\",\"stage\":\"cs\",\"dm_ctl\":\"a0a1a2a3a4a5a6a7\","
-            "\"spill\":45056,\"spill_slot\":27,\"bindings\":["
+            "\"bindings\":["
             "{\"msl_name\":\"cp_c0\",\"kind\":\"drvcb\",\"bank\":0,\"arg_id\":0},"
             "{\"msl_name\":\"support_buffer\",\"kind\":\"support\",\"arg_id\":1}]}";
-        // 最小 SPV + 一个 Workgroup 数组（u32[11264] = 45056B，与 _b.json 的 spill 值对应）
+        // 最小 SPV + 一个 Workgroup 数组（u32[11264] = 45056B）
         static const uint32_t CS_WG_SPV[] = {
             0x07230203u, 0x00010000u, 0u, 7u, 0u,
             0x00020011u, 1u,                     // OpCapability Shader
@@ -1426,9 +1427,9 @@ int main(void) {
         why_code = -1;
         rc = sl_ ? s2a_libpack_compute_v1(sl_, ks, 1, "h", "c", 32768, NULL, &j, &jl, NULL, 0, &why_code) : -9;
         CHECK(rc == -1 && !j && why_code == S2A_LIBPACK_WHY_SHARED_LIMIT, "spill WG>limit with no text buffer at all → still SHARED_LIMIT");
-        // 上限 65536 ≥ 45056：同一份记录照常出库（spill 是批翻链 MSL 侧事实，.spv 原样可用）
+        // 上限 65536 ≥ 45056：同一份记录照常出库
         rc = sl_ ? s2a_libpack_compute_v1(sl_, ks, 1, "h", "c", 65536, NULL, &j, &jl, w, sizeof w, &why_code) : -9;
-        CHECK(rc == 0 && j && has(j, "\"kind\":\"compute\""), "WG≤limit → HIT（spill 标记不影响可用的 .spv）");
+        CHECK(rc == 0 && j && has(j, "\"kind\":\"compute\""), "WG≤limit → HIT");
         CHECK(why_code == S2A_LIBPACK_WHY_NONE, "a hit right after a refusal on the same thread carries reason NONE, no stale code");
         free(j);
         s2a_libpack_close(sl_);

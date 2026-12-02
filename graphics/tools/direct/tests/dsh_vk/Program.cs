@@ -7,7 +7,7 @@
 //   反证：④ 翻译器原样的 .spv（未改写）在本夹具上至少一个资源对不上 arg_id，判据不会绿着失效；
 //   ⑤ json 里删掉一个 .spv 有的成员 → BindToArgIds 报红，不静默（⑪ 字面量撞上变量 id 不算引用）；⑥ json 里改一个 arg_id → 改写结果跟着变，对原 json 判不一致；
 //   ⑦ 把 json 里没有的 support_buffer 经 OpCopyObject 在函数体里取用一次 → 判为「用到了却没有成员」报红，不挪到空号。
-//   ⑧ vs 与 ps 合在一个管线布局里不撞号：两阶段 arg_id 0 / 1 的绑定号手算为 vs 0 / 6、ps 4 / 10，两阶段全部绑定号互不相同（安卓 backend_vulkan.c 按 (set, binding) 合并）；
+//   ⑧ vs 与 ps 合在一个管线布局里不撞号：vs arg_id 0 / 1 的绑定号手算为 0 / 6，ps 取有变量的头两个 arg_id a / b 手算为 6a+4 / 6b+4，两阶段全部绑定号互不相同（安卓 backend_vulkan.c 按 (set, binding) 合并）；
 //   ⑨ 出包模式（DshCompiler.PackOut）：输出目录不建、json 取自 PackFiles、_b.spv 进 DshVk.PackSpv，且与落盘那份逐字节相同；
 //   ⑩ gs / hs / ds 调 CompileWithSpv 报 DshError（不出 .spv）；
 //   ⑫ 几何着色器走 DshVk.CompileGeometry（原生几何阶段，安卓离线库收几何）：手写 GS（读 c3、采样纹理槽 0、读输入位置、写位置与通用输出 0、发射一个顶点），
@@ -20,6 +20,7 @@
 // libdsx（--dsx，必给）：Finish 对片元调 NxgalSpvCross.ColorRound，Compile 对所有阶段交 SPIRV-Cross 前先调 NxgalSpvCross.Harden（main de14970a6，#1204 T1），
 //   两者都 DllImport("dsx")。t_dsh_vk.sh 在 Mac 给 build/dsx/libdsx.dylib，在 Linux 给 build/dsx/linux/libdsx.so（#783），
 //   三个键都走 CompileWithSpv。SPIRV-Cross 两边都用命令行版（CliSpvCross），--dsx 只改上面两个 DllImport 的去处。
+//   ⑮ 安卓原生绑定约定：不出 .metal、json 不带 Metal 字段、bindings 与 .spv 用到的资源变量一一对应（组合纹理多一个 …Smplr 半边）；反证删一个成员判不一致。
 //   ⑭ 存储缓冲窗口读回夹具料（可选 --emit <目录>）：同一份 VS（读 [基址+0x20]、写 [基址+0x40] 与 [基址+0]，基址取自 c0+0x110，写入值取自 c3[0]）
 //      走 CompileWithSpv 出 _b.json / _b.spv 放进给定目录，android/tests/vk/standalone/libpack-ssbo-window.sh 在 lavapipe 上用它读回字节。
 // 用法：dsh_vk_test <spirv-cross> <spirv-val> <工作目录> --dsx <libdsx> [--emit <目录>]
@@ -381,6 +382,34 @@ static class Program
         }
         Check($"④ 翻译器原样的 .spv 对不上 arg_id 的资源数 > 0（{rawDiff} 个）", rawDiff > 0);
 
+        // ⑮ 安卓原生绑定约定（12-02）：出 Vulkan 产物不经 Metal——输出目录里没有 .metal；_b.json 不带 Metal 专属字段；
+        //    bindings 的成员名 = .spv 入口用到的资源变量名，外加每个组合纹理变量的「名 + Smplr」采样器半边，一一对应（多一个少一个都不行）。
+        //    反证：从 json 删掉一个变量的成员，同一判据判不一致（判据不会绿着失效）
+        static List<string> NativeGap(Dictionary<string, (uint Set, uint Binding, bool Used)> res, JsonArray bindings)
+        {
+            var names = bindings.OfType<JsonObject>().Select(o => (string)o["msl_name"]).ToList();
+            var want = res.Where(r => r.Value.Used).Select(r => r.Key).ToHashSet();
+            var gap = new List<string>();
+            foreach (var n in want) if (!names.Contains(n)) gap.Add("少 " + n);
+            foreach (var n in names) if (!want.Contains(n) && !(n.EndsWith("Smplr", StringComparison.Ordinal) && want.Contains(n[..^5]))) gap.Add("多 " + n);
+            if (names.Distinct().Count() != names.Count) gap.Add("成员重名");
+            return gap;
+        }
+        Check($"⑮ 原生约定：输出目录里没有 .metal（{Directory.GetFiles(outDir, "*.metal").Length} 个）", Directory.GetFiles(outDir, "*.metal").Length == 0);
+        foreach (var (key, stage, _, _) in keys)
+        {
+            var meta = JsonNode.Parse(File.ReadAllText(Path.Combine(outDir, key + "_b.json"))).AsObject();
+            string[] metalOnly = { "entry", "msl_entry_kind", "c1", "drv_reads", "raster", "vs_pad", "user_out", "user_in" };
+            var leaked = metalOnly.Where(meta.ContainsKey).ToList();
+            var (res, bindings) = perStage[stage];
+            var gap = NativeGap(res, bindings);
+            Check($"⑮ {stage} 原生约定：bindings 与 .spv 用到的资源变量一一对应、不带 Metal 字段（{bindings.Count} 个成员）", gap.Count == 0 && leaked.Count == 0, string.Join("；", gap.Concat(leaked.Select(f => "带了 " + f))));
+            var cut = bindings.DeepClone().AsArray();
+            var victim = cut.OfType<JsonObject>().FirstOrDefault(o => res.ContainsKey((string)o["msl_name"]));
+            if (victim != null) cut.Remove(victim);
+            Check($"⑮ {stage} 反证：json 删掉成员 {(string)victim?["msl_name"]} → 判不一致", victim != null && NativeGap(res, cut).Count > 0);
+        }
+
         // ⑧ vs + ps 合进一个管线布局（安卓按 (set, binding) 合并）：期望值手算，arg_id 0 / 1 → vs 0 / 6、ps 4 / 10
         long BindOf(string st, long arg)
         {
@@ -388,9 +417,12 @@ static class Program
             var name = bindings.OfType<JsonObject>().Where(o => (long)o["arg_id"] == arg).Select(o => (string)o["msl_name"]).FirstOrDefault(res.ContainsKey);
             return name == null ? -1 : res[name].Binding;
         }
+        // 片元取「有 .spv 变量」的头两个 arg_id（原生绑定约定按变量先后编号：组合纹理拆出的 …Smplr 半边也占一个 arg_id、却没有变量），期望照公式手算 arg_id × 6 + 4
+        long[] psArgs = perStage["ps"].Bindings.OfType<JsonObject>().Where(o => perStage["ps"].Res.ContainsKey((string)o["msl_name"])).Select(o => (long)o["arg_id"]).OrderBy(v => v).Take(2).ToArray();
+        long pa0 = psArgs.Length > 0 ? psArgs[0] : -1, pa1 = psArgs.Length > 1 ? psArgs[1] : -1;
         var merged = perStage["vs"].Res.Values.Concat(perStage["ps"].Res.Values).ToList();
-        Check($"⑧ vs + ps 合并布局不撞号：vs arg_id 0 / 1 → {BindOf("vs", 0)} / {BindOf("vs", 1)}（期望 0 / 6），ps → {BindOf("ps", 0)} / {BindOf("ps", 1)}（期望 4 / 10），{merged.Count} 个绑定号互不相同",
-            BindOf("vs", 0) == 0 && BindOf("vs", 1) == 6 && BindOf("ps", 0) == 4 && BindOf("ps", 1) == 10
+        Check($"⑧ vs + ps 合并布局不撞号：vs arg_id 0 / 1 → {BindOf("vs", 0)} / {BindOf("vs", 1)}（期望 0 / 6），ps arg_id {pa0} / {pa1} → {BindOf("ps", pa0)} / {BindOf("ps", pa1)}（期望 {pa0 * 6 + 4} / {pa1 * 6 + 4}），{merged.Count} 个绑定号互不相同",
+            BindOf("vs", 0) == 0 && BindOf("vs", 1) == 6 && psArgs.Length == 2 && BindOf("ps", pa0) == pa0 * 6 + 4 && BindOf("ps", pa1) == pa1 * 6 + 4
             && merged.All(r => r.Set == 0) && merged.Select(r => r.Binding).Distinct().Count() == merged.Count
             && perStage["vs"].Res.Values.All(r => r.Binding % 6 == 0) && perStage["ps"].Res.Values.All(r => r.Binding % 6 == 4));
 

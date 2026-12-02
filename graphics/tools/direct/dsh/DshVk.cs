@@ -360,49 +360,59 @@ namespace S2A.Dsh
                 .Select(kv => x.Deco[kv.Key][30]).Distinct().OrderBy(v => v).ToArray();
         }
 
-        // ---------------- 出包的 Vulkan 产物（#783：契约 §4.1 / §11.4 方案 A，直连线 11-01 口径 (a)） ----------------
-        /// <summary>同一个键出 Metal 与 Vulkan 两份，共用 &lt;key&gt;_b.json：先照常 DshCompiler.Compile（写 _b.metal / _b.json），
-        /// 再用同一张答案表、同一 JobFor / 翻译器重出单线程改写之前的 .spv（VulkanSpv），按 json 改写绑定号（BindToArgIds），写 &lt;key&gt;_b.spv。
-        /// 出包（DshCompiler.PackOut）时 Compile 的产物留在 DshCompiler.PackFiles、不落盘：json 从那里取，_b.spv 进 PackSpv，同样不落盘。
-        /// 几何着色器走 CompileGeometry（按输入图元出几份，见那里）；曲面外壳 / 曲面域着色器不出 .spv（报红，不静默）。返回产物名。</summary>
+        // ---------------- 出包的 Vulkan 产物：安卓原生绑定约定（12-02，取代 #783 方案 A「借 Metal 的 _b.json」） ----------------
+        /// <summary>vs / ps / cs → &lt;key&gt;_b.json + &lt;key&gt;_b.spv，不经 Metal 编译：只做 Vulkan 那一遍翻译，绑定表直接从 .spv 出（顶点着色器探整数输入那一步照旧经 SPIRV-Cross 看 MSL，同原先 VulkanSpv）——
+        /// 入口用到的资源变量按（原绑定号, 变量 id）先后编参数号（SpvArgs，同几何阶段 CompileGeometry），交 DshCompiler.Reflect 按名字分类
+        /// （cbuf / c1 / sbuf / tex / samp…，名字是翻译器的 OpName），再按参数号改写绑定号（BindToArgIds：参数号 × 6 + 阶段号）。
+        /// json 只写安卓运行时（android/native/direct/libpack_vk.c）读的：stage / dm_ctl / bindings / vertex_inputs / 尺寸表 ABI / 存储窗口。
+        /// 原先先走整条 Metal 编译（翻译 + MSL + 苹果改写）只为借它参数缓冲的成员表，单路占整段约七成；苹果独有的成员（lb / uvx / ubolen / sbsize / 池指针）
+        /// 在 .spv 里本来就没有变量。存储窗口同几何：先带窗口翻，反射出非窗口类存储来源再不带窗口重翻。
+        /// 几何着色器走 CompileGeometry；曲面外壳 / 曲面域不出 .spv（报红，不静默）。返回产物名。</summary>
         /// <param name="imgLoadRaw">出库目标档案的 shaderStorageImageReadWithoutFormat：false = 最低档案（只读非缓冲图像声明具体格式，
         /// 任何设备都合法）；按真档案 true 才声明 Unknown。不配设备的库取件在绑定核被拒、退回现编（#1850）。</param>
         public static List<string> CompileWithSpv(string key, string stage, byte[] code, byte[] ctl, string outDir, ISpvCross xc, string tablesDir, bool imgLoadRaw, string workRoot = null)
         {
             if (stage is "gs" or "hs" or "ds") throw new DshError("export failed", $"{stage} 着色器不走 CompileWithSpv（vs / ps / cs 在这里，几何走 CompileGeometry，曲面不出）");
             PackSpv = DshCompiler.PackOut ? new Dictionary<string, byte[]>() : null;
-            // Keep reflection on the same binding contract as VulkanSpv. Only Metal uses
-            // the descriptor-pool pointer ABI for dynamic handles read from guest uniforms.
-            var written = DshCompiler.Compile(key, stage, code, ctl, outDir, xc, tablesDir, workRoot, bindlessUniformHandles: false);
-            string jsonName = key + "_b.json", spvName = key + "_b.spv";
-            string jsonText = !DshCompiler.PackOut ? File.ReadAllText(Path.Combine(outDir, jsonName))
-                : DshCompiler.PackFiles != null && DshCompiler.PackFiles.TryGetValue(jsonName, out var t) ? t
-                : throw new DshError("export failed", "出包模式下 PackFiles 里没有 " + jsonName);
-            var json = JsonNode.Parse(jsonText).AsObject();
-            var bindings = json["bindings"] as JsonArray ?? throw new DshError("export failed", jsonName + " 没有 bindings");
+            DshCompiler.PackFiles = DshCompiler.PackOut ? new Dictionary<string, string>() : null;
+            var (spv, res) = VulkanSpv(key, stage, code, ctl, xc, tablesDir, imgLoadRaw, workRoot, storageWindow: true);
+            var bindings = SpvBindings(stage, spv, res);
             bool storageWindow = HasWindowStorageSources(bindings);
-            byte[] spv = VulkanSpv(key, stage, code, ctl, xc, tablesDir, imgLoadRaw, workRoot, storageWindow);
-            if (storageWindow)
+            if (!storageWindow)
             {
-                StorageWindowContract(json, bindings, spv);
-                if (DshCompiler.PackOut) DshCompiler.PackFiles[jsonName] = json.ToJsonString();
-                else File.WriteAllText(Path.Combine(outDir, jsonName), json.ToJsonString());
+                (spv, res) = VulkanSpv(key, stage, code, ctl, xc, tablesDir, imgLoadRaw, workRoot, storageWindow: false);
+                bindings = SpvBindings(stage, spv, res);
             }
+            var json = new JsonObject
+            {
+                ["key"] = key + "_b", ["stage"] = stage, ["dm_ctl"] = key, ["notes"] = res["notes"]?.DeepClone(), ["bindings"] = bindings,
+                ["vertex_inputs"] = new JsonArray(Inputs(spv, stage).Select(l => (JsonNode)new JsonObject { ["location"] = l }).ToArray()),
+            };
+            foreach (var field in DshCompiler.ScaleMetadata(res)) json[field.Key] = JsonNode.Parse(Py.Dumps(field.Value));
+            if (storageWindow) StorageWindowContract(json, bindings, spv);
             spv = BindToArgIds(spv, bindings, stage);
-            if (DshCompiler.PackOut) PackSpv[spvName] = spv;
+            string jsonName = key + "_b.json", spvName = key + "_b.spv";
+            if (DshCompiler.PackOut) { DshCompiler.PackFiles[jsonName] = json.ToJsonString(); PackSpv[spvName] = spv; }
             else
             {
-                string p = Path.Combine(outDir, spvName), tmp = p + ".tmp-" + Environment.ProcessId + "-" + Environment.CurrentManagedThreadId;
-                File.WriteAllBytes(tmp, spv); File.Move(tmp, p, true);
+                Directory.CreateDirectory(outDir);
+                foreach (var (name, bytes) in new[] { (jsonName, System.Text.Encoding.UTF8.GetBytes(json.ToJsonString())), (spvName, spv) })
+                {
+                    string p = Path.Combine(outDir, name), tmp = p + ".tmp-" + Environment.ProcessId + "-" + Environment.CurrentManagedThreadId;
+                    File.WriteAllBytes(tmp, bytes); File.Move(tmp, p, true);
+                }
             }
-            written.Add(spvName);
-            return written;
+            return new List<string> { jsonName, spvName };
         }
+
+        /// <summary>.spv 入口用到的资源变量 → 绑定表（DshCompiler.Reflect 的成员表写法见 SpvArgs）</summary>
+        static JsonArray SpvBindings(string stage, byte[] spv, JsonObject res) =>
+            (JsonArray)JsonNode.Parse(Py.Dumps(DshCompiler.Reflect(stage, SpvArgs(spv), res)));
 
         /// <summary>json 对应的那一遍翻译的 .spv，取在单线程改写（SpvSingleLane，Metal 专用）之前。顶点着色器照 Finish 的判据：
         /// 单线程改写后的 MSL 里有答案表没给类型的整数输入，就补进 attr 再译一遍（json 记的是这一遍）；Dsh.cs 在 dmsh_chain 的 FILES 里，这里只调不改。
         /// 工作文件同 Compile 留在本线程的内存表（XIo），不落临时目录（出包时整条路都不碰盘）。</summary>
-        static byte[] VulkanSpv(string key, string stage, byte[] code, byte[] ctl, ISpvCross xc, string tablesDir, bool imgLoadRaw, string workRoot, bool storageWindow)
+        static (byte[] Spv, JsonObject Res) VulkanSpv(string key, string stage, byte[] code, byte[] ctl, ISpvCross xc, string tablesDir, bool imgLoadRaw, string workRoot, bool storageWindow)
         {
             string w = Path.Combine(workRoot ?? Path.GetTempPath(), "dshvkb_" + key + "_" + Guid.NewGuid().ToString("N")[..8]);
             var c = new DshCompiler.Ctx { Key = key, Out = w, W = w, Xc = xc, T = DshTables.Get(tablesDir), ImageLoadRaw = imgLoadRaw };
@@ -430,7 +440,7 @@ namespace S2A.Dsh
                         if (rc != 0 || !XIo.Exists(spv)) throw new DshError("translation failed", "integer-input retranslation: " + err.Trim());
                     }
                 }
-                return XIo.ReadAllBytes(spv);
+                return (XIo.ReadAllBytes(spv), JsonNode.Parse(XIo.ReadAllText(Path.Combine(w, key + ".res.json"))).AsObject());
             }
             finally { XIo.Mem = mem0; }
         }
@@ -575,12 +585,12 @@ namespace S2A.Dsh
             foreach (int t in GeometryTopologies)
             {
                 var (spv, res) = GeometryXlate(key, code, ctl, t, xc, tablesDir, imgLoadRaw, workRoot, storageWindow: true);
-                var bindings = (JsonArray)JsonNode.Parse(Py.Dumps(DshCompiler.Reflect("gs", GeometryArgs(spv), res)));
+                var bindings = (JsonArray)JsonNode.Parse(Py.Dumps(DshCompiler.Reflect("gs", SpvArgs(spv), res)));
                 bool storageWindow = HasWindowStorageSources(bindings);
                 if (!storageWindow)
                 {
                     (spv, res) = GeometryXlate(key, code, ctl, t, xc, tablesDir, imgLoadRaw, workRoot, storageWindow: false);
-                    bindings = (JsonArray)JsonNode.Parse(Py.Dumps(DshCompiler.Reflect("gs", GeometryArgs(spv), res)));
+                    bindings = (JsonArray)JsonNode.Parse(Py.Dumps(DshCompiler.Reflect("gs", SpvArgs(spv), res)));
                 }
                 var json = new JsonObject
                 {
@@ -613,7 +623,7 @@ namespace S2A.Dsh
 
         /// <summary>.spv 入口用到的资源变量 → Metal 参数缓冲成员表的写法（struct spvDescriptorSetBuffer0 { 类型 名 [[id(N)]]; … }，Reflect 只读这一段）。
         /// 组合纹理在 Metal 里是「名」+「名Smplr」两个成员（SPIRV-Cross 的拆法），这里同样拆；N 按 (原绑定号, 变量 id) 先后连续编</summary>
-        static string GeometryArgs(byte[] spv)
+        static string SpvArgs(byte[] spv)
         {
             uint[] w = Words(spv);
             Info x = ReadInfo(w);
@@ -624,7 +634,7 @@ namespace S2A.Dsh
                                              .OrderBy(v => x.Deco[v.Key][33]).ThenBy(v => v.Key))
             {
                 string name = x.Names.GetValueOrDefault(vid, "");
-                if (name.Length == 0) throw new DshError("export failed", $"geometry .spv resource %{vid} has no name");
+                if (name.Length == 0) throw new DshError("export failed", $".spv resource %{vid} has no name");
                 string ty = MslType(x, x.Ptr[vt.Type].Type, vt.Class, name, out bool combined, out uint count);
                 sb.Append($"    {ty} {name} [[id({id++})]];\n");
                 if (combined) sb.Append($"    {(count > 0 ? $"array<sampler, {count}>" : "sampler")} {name}Smplr [[id({id++})]];\n");
@@ -636,17 +646,17 @@ namespace S2A.Dsh
         static string MslType(Info x, uint tid, uint cls, string name, out bool combined, out uint count)
         {
             combined = false; count = 0;
-            if (!x.Types.TryGetValue(tid, out var t)) throw new DshError("export failed", $"geometry .spv resource {name}: type %{tid} not declared");
-            if (t.Op == 29) throw new DshError("export failed", $"geometry .spv resource {name} is a runtime descriptor array (pool): not emitted");
+            if (!x.Types.TryGetValue(tid, out var t)) throw new DshError("export failed", $".spv resource {name}: type %{tid} not declared");
+            if (t.Op == 29) throw new DshError("export failed", $".spv resource {name} is a runtime descriptor array (pool): not emitted");
             if (t.Op == 28)
             {
-                if (!x.Consts.TryGetValue(t.A[1], out count) || count == 0) throw new DshError("export failed", $"geometry .spv resource {name}: array length is not a constant");
+                if (!x.Consts.TryGetValue(t.A[1], out count) || count == 0) throw new DshError("export failed", $".spv resource {name}: array length is not a constant");
                 return $"array<{MslType(x, t.A[0], cls, name, out combined, out _)}, {count}>";
             }
             string Img(uint img, bool storage)
             {
                 var (op, a) = x.Types[img];
-                if (op != 25) throw new DshError("export failed", $"geometry .spv resource {name}: sampled image of a non-image type");
+                if (op != 25) throw new DshError("export failed", $".spv resource {name}: sampled image of a non-image type");
                 return (a[1] == 5 ? "texture_buffer<float" : "texture2d<float") + (storage ? ", access::read_write>" : ">");   // Dim 5 = Buffer
             }
             switch (t.Op)
@@ -655,7 +665,7 @@ namespace S2A.Dsh
                 case 25: return Img(tid, t.A[5] == 2);                                // OpTypeImage：Sampled 2 = 存储图像
                 case 26: return "sampler";
                 case 30: return (cls == 12 ? "device " : "constant ") + "S2AGsBlock_" + name + "&";   // 常量 / 存储块（Reflect 按名字分类）
-                default: throw new DshError("export failed", $"geometry .spv resource {name}: type op {t.Op} not mappable");
+                default: throw new DshError("export failed", $".spv resource {name}: type op {t.Op} not mappable");
             }
         }
 
