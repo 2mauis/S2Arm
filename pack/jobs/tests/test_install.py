@@ -966,6 +966,20 @@ class SaveBackupTests(unittest.TestCase):
         self.assertEqual(d.parent, self.c.library / "games/0100C2500FC20000/save_backup")
         self.assertEqual([x.name for x in d.parent.iterdir()], [d.name])   # 暂存目录已改名转正，不留 .pulling-*
 
+    def test_lock_appledouble_gone_with_lock_on_exfat(self):
+        # D-99EG：游戏库在 exfat 盘上，删 .lock 时系统顺带删掉它的 AppleDouble 伴生 ._.lock；轮到 ._.lock 时已不在，原先 FileNotFoundError 让整个更新停住。
+        #   替身：删 .lock 时同目录的 ._.lock 一起消失（exfat 的行为）。期望：备份照常完成，只留两份存档，两个点开头的文件都不在
+        real = Path.unlink
+        def unlink(p, missing_ok=False):
+            real(p, missing_ok=missing_ok)
+            if p.name == ".lock": (p.parent / "._.lock").unlink(missing_ok=True)
+        with um.patch.object(Path, "unlink", unlink):
+            d, _ = self._run([("0000000000000001", True), ("0000000000000001/0/save.dat", False), ("0000000000000001/1/save.dat", False),
+                              ("0000000000000001/.lock", False), ("0000000000000001/._.lock", False)])
+        self.assertIsNotNone(d)
+        self.assertEqual(sorted(p.relative_to(d).as_posix() for p in d.rglob("*") if p.is_file()),
+                         ["0000000000000001/0/save.dat", "0000000000000001/1/save.dat"])
+
     def test_update_backup_reports_completed_files(self):
         self.c.begin("备份这款的存档", 2, 4, key="phone_save_backup")
         with um.patch.object(self.c, "emit") as emit:

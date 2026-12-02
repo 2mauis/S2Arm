@@ -1124,9 +1124,9 @@ def backup_saves(c, ident, bid, gid, docs="Documents"):
                 shutil.rmtree(stage, ignore_errors=True)
                 return save_backup_stuck(c, gid, why, nospace=rc_sd == DEVICECTL_NOSPACE)
             for p in [p for p in stage_sd.rglob(".*") if p.is_file() or p.is_symlink()]:
-                p.unlink()
+                p.unlink(missing_ok=True)   # 非 APFS 卷（exfat 等）上删 .lock 时系统顺带删掉它的 AppleDouble 伴生 ._.lock，轮到它时已不在（D-99EG）
         for p in [p for p in stage.rglob(".*") if p.is_file() or p.is_symlink()]:
-            p.unlink()
+            p.unlink(missing_ok=True)   # 同上（D-99EG）
         os.replace(stage, dest)
     except OSError as e:
         shutil.rmtree(stage, ignore_errors=True)
