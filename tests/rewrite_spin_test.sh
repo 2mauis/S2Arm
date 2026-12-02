@@ -65,4 +65,5 @@ print('ok')
 PY
 )
 ck "③ 拷贝形状：$shape" '[ "$shape" = ok ]'
+if ! $PY "$H/tests/rewrite_spin_lock_test.py" "$REW"; then bad=1; fi
 [ $bad = 0 ] && echo "✅ 自旋区识别全通" || { echo "🔴 自旋区识别有不通项"; exit 1; }

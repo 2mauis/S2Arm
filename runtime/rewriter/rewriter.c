@@ -4742,10 +4742,12 @@ static void widen(void) {
   fclose(f);
   g->out = NULL;
 }
+enum { SPIN_NODE_WORDS = 6 };
 typedef struct {
   int kind, n, ns, base;
   A succ[2], k, copy;
-  Ins ins[4];
+  int pre;
+  Ins ins[SPIN_NODE_WORDS];
   Mask uses, defs, live;
   int back, keep, valid;
 } Node;
@@ -4850,6 +4852,100 @@ static int rmw(A a, Node* n) {
   n->ns = 1;
   return 1;
 }
+/* Shape rules adapted from nxnative spin_lock / spin_store.
+ * Copyright (c) 2026 seedds, MIT; see LICENSES/nxnative-MIT.txt.
+ * Source: seedds/nxnative@942c1453afeb921c57eec48052c44d0afb67c416,
+ * dm/tools/patch_nso.py (spin_lock, spin_store, spin_region1, spin_emit).
+ * Keep each exclusive sequence whole; a host call inside it loses its reservation. */
+static int spin_plain(const Ins* x, int k) {
+  return detail(x)->op_count > k && detail(x)->operands[k].type == ARM64_OP_MEM &&
+         !detail(x)->operands[k].mem.index && !detail(x)->operands[k].mem.disp;
+}
+static unsigned spin_reg(const Ins* x, int k) { return detail(x)->operands[k].reg; }
+static int spin_zero(unsigned r) { return r == ARM64_REG_WZR || r == ARM64_REG_XZR; }
+static int spin_store(const Ins* x, Mask* uses) {
+  if (!in(x->m, "str|strb|strh|stur|sturb|sturh") || detail(x)->writeback || detail(x)->op_count != 2)
+    return 0;
+  const cs_arm64_op* v = detail(x)->operands;
+  const cs_arm64_op* p = v + 1;
+  if (v->type != ARM64_OP_REG || p->type != ARM64_OP_MEM || p->mem.index ||
+      (!pre(cs_reg_name(g->cs, v->reg), "w") && v->reg != ARM64_REG_XZR)) return 0;
+  int base = regbit(p->mem.base), value = regbit(v->reg);
+  if (base < 0 || base >= 32) return 0;
+  *uses = BIT(base) | (value < 0 ? 0 : BIT(value));
+  return 1;
+}
+static int spin_lock(const Ins* first, Node* n) {
+  A a = first->at;
+  Ins l[SPIN_NODE_WORDS] = {*first}, p = {0};
+  int kind = 0, len = 0, prelude = 0;
+  Mask uses = 0, defs = 0;
+  if (eq(l[0].m, "clrex")) {
+    Ins after = {0};
+    if (a + 8 > (A)g->text || !decode(u32(g->orig + a + 4), a + 4, &after) ||
+        !in(after.m, "ldxr|ldaxr")) return 0;
+    Node next = {0};
+    if (!spin_lock(&after, &next) || next.kind != 6 || next.pre != 1) return 0;
+    *n = next; n->pre = 0;
+    return 1;
+  }
+  if (eq(l[0].m, "stlr") && detail(l)->op_count == 2 && spin_reg(l, 0) == ARM64_REG_WZR && spin_plain(l, 1)) {
+    kind = 6; len = 1;
+    n->base = regbit(detail(l)->operands[1].mem.base);
+  } else if (in(l[0].m, "ldxr|ldaxr") && spin_plain(l, 1) &&
+             !spin_zero(spin_reg(l, 0)) &&
+             pre(cs_reg_name(g->cs, spin_reg(l, 0)), "w")) {
+    for (int i = 1; i < SPIN_NODE_WORDS; i++)
+      if (a + 4LL * i >= (A)g->text || !decode(u32(g->orig + a + 4 * i), a + 4 * i, l + i)) return 0;
+    unsigned base = detail(l)->operands[1].mem.base, val = spin_reg(l, 0);
+    n->base = regbit(base);
+    if (eq(l[1].m, "cbnz") && spin_reg(l + 1, 0) == val && target(l + 1) == a &&
+        in(l[2].m, "stxr|stlxr") && spin_plain(l + 2, 2) && detail(l + 2)->operands[2].mem.base == base &&
+        pre(cs_reg_name(g->cs, spin_reg(l + 2, 1)), "w") &&
+        !spin_zero(spin_reg(l + 2, 1)) && !spin_zero(spin_reg(l + 2, 0)) && eq(l[3].m, "cbnz") &&
+        spin_reg(l + 3, 0) == spin_reg(l + 2, 0) && target(l + 3) == a) {
+      kind = 5; len = 4;
+      uses |= BIT(regbit(spin_reg(l + 2, 1))); defs |= BIT(regbit(spin_reg(l + 2, 0)));
+    } else if (eq(l[1].m, "cbz") && spin_reg(l + 1, 0) == val && target(l + 1) == a + 16 &&
+               eq(l[2].m, "clrex") && eq(l[3].m, "b") && target(l + 3) == a &&
+               in(l[4].m, "stxr|stlxr") && spin_plain(l + 4, 2) && detail(l + 4)->operands[2].mem.base == base &&
+               pre(cs_reg_name(g->cs, spin_reg(l + 4, 1)), "w") &&
+               !spin_zero(spin_reg(l + 4, 1)) && !spin_zero(spin_reg(l + 4, 0)) && eq(l[5].m, "cbnz") &&
+               spin_reg(l + 5, 0) == spin_reg(l + 4, 0) && target(l + 5) == a) {
+      kind = 5; len = 6;
+      uses |= BIT(regbit(spin_reg(l + 4, 1))); defs |= BIT(regbit(spin_reg(l + 4, 0)));
+    } else if (eq(l[1].m, "cmp") && detail(l + 1)->op_count == 2 && spin_reg(l + 1, 0) == val &&
+               detail(l + 1)->operands[1].type == ARM64_OP_IMM && eq(l[2].m, "b.ne") &&
+               in(l[3].m, "stxr|stlxr") && spin_plain(l + 3, 2) && detail(l + 3)->operands[2].mem.base == base &&
+               spin_reg(l + 3, 1) == ARM64_REG_WZR && !spin_zero(spin_reg(l + 3, 0)) && eq(l[4].m, "cbnz") &&
+               spin_reg(l + 4, 0) == spin_reg(l + 3, 0) && target(l + 4) == a) {
+      if (target(l + 2) == a) { kind = 6; len = 5; }
+      else if (a >= 4 && target(l + 2) == a - 4 && decode(u32(g->orig + a - 4), a - 4, &p) && eq(p.m, "clrex")) {
+        kind = 6; len = 6; prelude = 1;
+      }
+      defs |= BIT(regbit(spin_reg(l + 3, 0))) | BIT(32);
+    }
+    defs |= BIT(regbit(val));
+  } else if (in(l[0].m, "ldr|ldrb|ldrh") && detail(l)->op_count == 2 &&
+             detail(l)->operands[1].type == ARM64_OP_MEM && !detail(l)->operands[1].mem.index &&
+             !detail(l)->writeback && !spin_zero(spin_reg(l, 0)) && pre(cs_reg_name(g->cs, spin_reg(l, 0)), "w")) {
+    if (a + 12 > (A)g->text || !decode(u32(g->orig + a + 4), a + 4, l + 1) ||
+        !decode(u32(g->orig + a + 8), a + 8, l + 2)) return 0;
+    if (eq(l[1].m, "cmp") && detail(l + 1)->op_count == 2 && spin_reg(l + 1, 0) == spin_reg(l, 0) &&
+        detail(l + 1)->operands[1].type == ARM64_OP_IMM && in(l[2].m, "b.eq|b.ne") && target(l + 2) == a) {
+      kind = 7; len = 3; n->base = regbit(detail(l)->operands[1].mem.base);
+      defs = BIT(regbit(spin_reg(l, 0))) | BIT(32);
+    }
+  }
+  if (!kind || n->base < 0 || n->base >= 32) return 0;
+  n->kind = kind; n->n = len; n->pre = prelude;
+  n->uses = uses | BIT(n->base); n->defs = defs;
+  n->k = kind == 5 ? 1 : kind == 6 ? -1 : 0;
+  n->ns = 1; n->succ[0] = a + 4 * (len - prelude);
+  if (prelude) n->ins[0] = p;
+  for (int i = prelude; i < len; i++) n->ins[i] = l[i - prelude];
+  return 1;
+}
 static void prune(Node* n, int count, A T) {
   for (int i = 0; i < count; i++)
     n[i].keep = n[i].valid;
@@ -4869,7 +4965,7 @@ static void prune(Node* n, int count, A T) {
   }
 }
 typedef struct {
-  int base, version;
+  int base, version, lock;
   A delta;
 } Delta;
 static int spin_walk(Node* n, int count, A T, int idx, uint8_t* on, int* ver, Delta* d, int nd,
@@ -4882,16 +4978,18 @@ static int spin_walk(Node* n, int count, A T, int idx, uint8_t* on, int* ver, De
   Delta dd[256];
   REQUIRE(nd < 256);
   memcpy(dd, d, nd * sizeof(*d));
-  if (x->kind == 4) {
+  if (x->kind >= 4 && x->kind <= 6) {
+    int lock = x->kind != 4;
     int k = 0;
-    while (k < nd && (dd[k].base != x->base || dd[k].version != v[x->base]))
+    while (k < nd && (dd[k].base != x->base || dd[k].version != v[x->base] || dd[k].lock != lock))
       k++;
     if (k == nd) {
       if (nd == 255)
         return 0;
-      dd[nd++] = (Delta){x->base, v[x->base], 0};
+      dd[nd++] = (Delta){x->base, v[x->base], lock, 0};
     }
     dd[k].delta += x->k;
+    if (lock && (dd[k].delta < 0 || dd[k].delta > 1)) return 0;
   }
   for (int r = 0; r < 33; r++)
     if (x->defs & BIT(r))
@@ -4921,6 +5019,7 @@ typedef struct {
   int kind, n, ns, base;
   A succ[2], k, copy;
   Mask uses, defs, live;
+  int pre;
   int back, keep, valid;
   unsigned char nd; /* ins[0..nd) 是解码过的（valid 连续），其余为零 */
 } CNode;
@@ -4935,12 +5034,13 @@ static CNode* spin_pack(const Node* n, int count) {
     const Node* x = n + i;
     CNode* y = c + i;
     y->kind = x->kind, y->n = x->n, y->ns = x->ns, y->base = x->base;
+    y->pre = x->pre;
     y->succ[0] = x->succ[0], y->succ[1] = x->succ[1], y->k = x->k, y->copy = x->copy;
     y->uses = x->uses, y->defs = x->defs, y->live = x->live;
     y->back = x->back, y->keep = x->keep, y->valid = x->valid;
-    while (y->nd < 4 && x->ins[y->nd].valid)
+    while (y->nd < SPIN_NODE_WORDS && x->ins[y->nd].valid)
       y->nd++;
-    for (int z = y->nd; z < 4; z++) {   /* 约定成立才压：前 nd 份之后全是零（解码失败会清零、没解过的本来是零） */
+    for (int z = y->nd; z < SPIN_NODE_WORDS; z++) {   /* 只存实际解码的前缀 */
       static const Ins zero;
       REQUIRE(!memcmp(x->ins + z, &zero, sizeof(Ins)));
     }
@@ -4953,19 +5053,23 @@ static Node* spin_unpack(const SpinRegion* r) {
     const CNode* y = r->c + i;
     Node* x = n + i;
     x->kind = y->kind, x->n = y->n, x->ns = y->ns, x->base = y->base;
+    x->pre = y->pre;
     x->succ[0] = y->succ[0], x->succ[1] = y->succ[1], x->k = y->k, x->copy = y->copy;
     x->uses = y->uses, x->defs = y->defs, x->live = y->live;
     x->back = y->back, x->keep = y->keep, x->valid = y->valid;
     A a = r->T + 4LL * i;
     for (int z = 0; z < y->nd; z++)
-      REQUIRE(decode(u32(g->orig + a + 4LL * z), a + 4LL * z, x->ins + z));
+      REQUIRE(decode(u32(g->orig + a + 4LL * (z - y->pre)), a + 4LL * (z - y->pre), x->ins + z));
   }
   return n;
 }
 static int touched(A a) {
   return site_at(a) || memcmp(g->img + a, g->orig + a, 4);
 }
-static int spin_region(A T, A hi, SpinRegion* out) {
+typedef struct {
+  int fixed_store, grouped_head;
+} SpinShape;
+static int spin_region_try(A T, A hi, SpinRegion* out, int group_head, uint8_t* ban, SpinShape* shape) {
   int count = (hi - T) / 4 + 1;
   if (T < 0 || hi >= (A)g->text || count > 129)
     return 0;
@@ -4978,13 +5082,31 @@ static int spin_region(A T, A hi, SpinRegion* out) {
     if (idx < 0 || idx >= count || n[idx].kind)
       continue;
     Node* x = n + idx;
-    int isrmw = a + 12 <= hi && (u32(g->orig + a) & 0x3fe00000) == 0x08400000 && rmw(a, x);
-    if (!isrmw) {
-      if (!decode(u32(g->orig + a), a, x->ins)) {
+    if (ban && ban[idx]) { x->kind = -1; continue; }
+    uint32_t word = u32(g->orig + a);
+    int rmw_candidate = a + 12 <= hi && (word & 0x3fe00000) == 0x08400000;
+    int grouped = rmw_candidate && rmw(a, x);
+    if (!grouped) {
+      if (rmw_candidate)
+        memset(x->ins, 0, sizeof(x->ins));
+      if (!decode(word, a, x->ins)) {
         x->kind = -1;
         continue;
       }
-      x->kind = spin_kind(x->ins);
+      const char* mnemonic = x->ins[0].m;
+      int try_lock = (group_head || a != T) && in(mnemonic, "clrex|stlr|ldxr|ldaxr");
+      int try_test = a != T && in(mnemonic, "ldr|ldrb|ldrh");
+      grouped = (try_lock || try_test) && spin_lock(x->ins, x);
+      if (grouped && a == T)
+        shape->grouped_head = 1;
+    }
+    if (!grouped) {
+      if (ban && spin_store(x->ins, &x->uses)) {
+        x->kind = 8;
+        shape->fixed_store = 1;
+      } else {
+        x->kind = spin_kind(x->ins);
+      }
       x->n = 1;
       if (!x->kind) {
         x->kind = -1;
@@ -4994,11 +5116,11 @@ static int spin_region(A T, A hi, SpinRegion* out) {
       x->ns = x->kind == 2 && !eq(x->ins->m, "b") ? 2 : 1;
       if (x->ns == 2)
         x->succ[1] = a + 4;
-      spin_rw(x->ins, &x->uses, &x->defs);
+      if (x->kind != 8) spin_rw(x->ins, &x->uses, &x->defs);
     }
     int bad = 0;
     for (int k = 0; k < x->n; k++)
-      if (touched(a + 4 * k))
+      if (touched(a + 4 * (k - x->pre)))
         bad = 1;
     if (bad) {
       x->kind = -1;
@@ -5018,9 +5140,10 @@ static int spin_region(A T, A hi, SpinRegion* out) {
       n[i].kind = 0;
     if (n[i].back)
       back = 1;
-    if (n[i].kind == 4)
-      for (int k = 1; k < 4; k++) {
-        if (n[i + k].kind)
+    if (n[i].kind >= 4)
+      for (int k = -n[i].pre; k < n[i].n - n[i].pre; k++) {
+        if (!k) continue;
+        if (i + k >= 0 && i + k < count && n[i + k].kind > 0)
           { release(n); release(todo.v); return 0; }
         for (int j = 0; j < count; j++)
           if (n[j].kind > 0)
@@ -5070,12 +5193,49 @@ static int spin_region(A T, A hi, SpinRegion* out) {
   for (int i = 0; i < count; i++)
     if (n[i].keep)
       all |= n[i].defs;
+  /* Fixed stores can change only a finite set of words to fixed values. The
+   * spin gate polls for 2 ms before sleeping, so a self-ending pass stays fast.
+   * Reject changing values/addresses, more than four stores, or no memory poll. */
+  int nstore = 0, poll = 0, vary = 0;
+  for (int i = 0; i < count; i++) if (n[i].keep) {
+    if (n[i].kind == 8) {
+      nstore++;
+      if (n[i].uses & all) { ban[i] = 1; vary = 1; }
+    } else if (n[i].kind >= 4 || pre(n[i].ins[0].m, "ld")) poll = 1;
+  }
+  /* A cursor-update path may loop too, but is not part of the wait: prune it
+   * and rediscover the poll, leaving that path in the original code. */
+  if (vary) { release(n); release(todo.v); return -1; }
+  if (nstore > 4 || (nstore && !poll))
+    { release(n); release(todo.v); return 0; }
   if (n[0].live & all)
     { release(n); release(todo.v); return 0; }
   *out = (SpinRegion){T, spin_pack(n, count), count};   /* 只留紧凑节点；识别失败的各条出口也都放掉（原先候选区的节点数组一律不放） */
   release(n);
   release(todo.v);
   return 1;
+}
+static int spin_region(A T, A hi, SpinRegion* out) {
+  /* Keep all old backedges when adding stores; fall back to the original retry
+   * loop if a lock at the head belongs to no balanced outer poll. */
+  for (int head = 1; head >= 0; head--) {
+    SpinRegion old = {0}, wide = {0};
+    SpinShape shape = {0};
+    uint8_t ban[129] = {0};
+    int got = -1;
+    for (int attempt = 0; attempt < 8 && got < 0; attempt++)
+      got = spin_region_try(T, hi, &wide, head, ban, &shape);
+    if (got < 0) got = 0;
+    /* Without a fixed store both walks have the same successors. */
+    int had = shape.fixed_store && spin_region_try(T, hi, &old, head, NULL, &shape);
+    if (got && had)
+      for (int i = 0; i < old.count; i++)
+        if (old.c[i].valid && !wide.c[i].valid) { release(wide.c); got = 0; break; }
+    if (got) { if (had) release(old.c); *out = wide; return 1; }
+    if (had) { *out = old; return 1; }
+    if (!shape.grouped_head) break;
+  }
+  return 0;
 }
 typedef struct {
   size_t at;
@@ -5096,8 +5256,18 @@ static void spin_emit(SpinRegion* r) {
     int i = R.v[k];
     Node* x = n + i;
     A a = T + 4LL * i;
-    x->copy = here();
-    if (x->kind == 4) {
+    x->copy = here() + 4 * x->pre;
+    if (x->kind >= 5) {
+      A first = a - 4 * x->pre, copy = here();
+      for (int z = 0; z < x->n; z++) {
+        Ins* ins = x->ins + z;
+        if (eq(ins->m, "b") || conditional(ins)) {
+          A t = target(ins);
+          REQUIRE(t >= first && t < first + 4 * x->n);
+          emit(rebranch(ins, here(), copy + t - first));
+        } else emit(ins->w);
+      }
+    } else if (x->kind == 4) {
       for (int z = 0; z < 3; z++)
         emit(x->ins[z].w);
       Fix f = {g->patch.n, x->ins[3], 1, a, 1};
@@ -5116,7 +5286,7 @@ static void spin_emit(SpinRegion* r) {
     } else
       emit(x->ins[0].w);
     if (!(x->kind == 2 && eq(x->ins[0].m, "b"))) {
-      A ft = a + 4 * x->n;
+      A ft = a + 4 * (x->n - x->pre);
       if (!(k + 1 < R.n && T + 4 * R.v[k + 1] == ft)) {
         Fix f = {0};
         f.at = g->patch.n;
