@@ -160,6 +160,20 @@ public enum BackendText {
         }, uniquingKeysWith: { first, _ in first })
     }()
 
+    /// 确认页「继续」按钮的文案键 = errors 各码的 accept_label（12-01 下游旧包：「仍装旧版」）；没写的码用通用「仍然继续」install.drop_confirm
+    public static let confirmAcceptLabels: [String: String] = {
+        guard let data = try? Data(contentsOf: experienceURL()),
+              let spec = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let errors = spec["errors"] as? [String: Any],
+              let items = errors["items"] as? [[String: Any]] else { return [:] }
+        return Dictionary(items.compactMap { item in
+            guard let code = item["code"] as? String, let label = item["accept_label"] as? String else { return nil }
+            return (code, label)
+        }, uniquingKeysWith: { first, _ in first })
+    }()
+
+    public static func confirmAcceptLabel(_ code: String?) -> String { code.flatMap { confirmAcceptLabels[$0] } ?? "install.drop_confirm" }
+
     /// 「建议更新」原因 → 共享文案键 = update_reasons（不认识的原因不显示）
     public static let updateReasonKeys: [String: String] = {
         guard let data = try? Data(contentsOf: experienceURL()),

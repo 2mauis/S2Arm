@@ -1438,6 +1438,8 @@ public final class S2ArmLauncherModel: ObservableObject {
 
     /// 确认页上与「仍然继续」并列的另一条路（共享体验表 errors 的 alternate；自签走查结构 7：新建证书确认的「改用已有证书」）：码 → (动作, 文案键)
     static var confirmAlternates: [String: (action: String, labelKey: String)] { BackendText.confirmAlternates }
+    /// 确认页「继续」按钮文案键（共享体验表 accept_label；没写 → 通用「仍然继续」）
+    static func confirmAcceptLabel(_ code: String?) -> String { BackendText.confirmAcceptLabel(code) }
 
     /// 确认页点了并列的另一条路：不重发，收起这一单的结局页，按装机前清单动作的同一个派发去落点（devCertSettings = 设置里签名方式那一栏）
     func takeConfirmAlternate(_ d: DropConfirm) {

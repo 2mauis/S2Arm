@@ -404,6 +404,18 @@ def last_record(c, gid, scheme):
     return rec if isinstance(rec, dict) and Path(rec.get("ipa") or "").is_file() and Path(rec.get("pack") or "").is_dir() else None
 
 
+def need_record(c, gid, scheme):
+    """装机 / 导出用的出包记录。没出过 → 说先导出；是旧版包件出的（12-01 v2.3.4 → v2.3.6：iOS 壳和导入包新旧不通用）→ 不悄悄拿旧件，
+    以 downstream_old_package 停下问玩家：仍装旧版（带 acceptOldPackage 重发，照装这套旧 ipa + 旧资源包，它们是同一次出的、手机上照常能玩）或去导出新版。
+    认得出的风险让玩家确认后继续（11-11 原则），不替他拒"""
+    rec = last_record(c, gid, scheme)
+    if not rec:
+        raise Failure(f"这款还没用 {scheme['name']} 出过 iPhone 包：先导出 iPhone 包。", code="job_failed")
+    if rec.get("commit") != scheme["bundle"]["commit"] and c.r.get("acceptOldPackage") is not True:
+        raise Failure(f"这个 iPhone 包是 {scheme['name']} {rec.get('tag') or '?'} 出的，新版是 {scheme['bundle']['tag']}，旧包和新版不通用。", code="downstream_old_package")
+    return rec
+
+
 def bundle_id(scheme, team):
     return f"io.s2arm.ds.{scheme['id']}.{team.lower()}"
 
@@ -417,9 +429,7 @@ def install_ios(c, game, scheme):
     from diag import devicectl
     t = scheme["targets"]["ios"]
     gid = game["id"].upper()
-    rec = last_record(c, gid, scheme)
-    if not rec:
-        raise Failure(f"这款还没用 {scheme['name']} 出过 iPhone 包：先导出 iPhone 包。", code="job_failed")
+    rec = need_record(c, gid, scheme)
     c.begin("找签名账号与 iPhone", 1, 4)
     team = inst.pick_team(inst.xcode_teams(c.env()), c.r.get("teamId"))
     dev = inst.phone(c)
@@ -581,9 +591,7 @@ def export_ios(c, game, scheme):
     import app_folder
     import install as inst
     gid = game["id"].upper()
-    rec = last_record(c, gid, scheme)
-    if not rec:
-        raise Failure(f"这款还没用 {scheme['name']} 出过 iPhone 包：先导出 iPhone 包。", code="job_failed")
+    rec = need_record(c, gid, scheme)
     data = Path(rec["pack"]) / "data"
     if not data.is_dir() or not any(data.iterdir()):
         print(f"export_ios: {data} 不在或是空的", file=sys.stderr)
@@ -654,9 +662,7 @@ def install_ios_win(c, game, scheme):
     import install as inst
     t = scheme["targets"]["ios"]
     gid = game["id"].upper()
-    rec = last_record(c, gid, scheme)
-    if not rec:
-        raise Failure(f"这款还没用 {scheme['name']} 出过 iPhone 包：先导出 iPhone 包。", code="job_failed")
+    rec = need_record(c, gid, scheme)
     c.begin("找签名账号与 iPhone", 1, 4)
     W = inst.win_install_mod(c)
     b = W.impactor.bundled(c.r.get("resources")) or {}

@@ -1467,7 +1467,9 @@
   "layout.card.warn.freeStandalone": "Chaque jeu occupe sa propre app : un Apple ID gratuit en permet au plus 3 à la fois et 10 nouveaux App ID tous les 7 jours, et chaque app doit être renouvelée tous les 7 jours.",
   "layout.card.unknown": "Connectez-vous avec un Apple ID ou importez un certificat et nous vous en recommanderons une selon votre façon de signer.",
   "layout.card.whyLabel": "Pourquoi ?",
-  "app.export.noExtraSpace": "sans espace supplémentaire"
+  "app.export.noExtraSpace": "sans espace supplémentaire",
+  "confirm.accept.installOldPackage": "Installer l'ancienne version",
+  "confirm.alternate.exportNewPackage": "Exporter la nouvelle version"
  },
  "text": {
   "S2Arm 正在 {0} 上运行": "S2Arm est en cours d'exécution sur l'{0}",
@@ -3845,6 +3847,10 @@
   "{0} 没登记 iPhone / iPad。": "{0} n'est pas enregistré pour iPhone / iPad.",
   "{0} 做包结束了，但没写出安装包或资源包，请查看日志。": "{0} a terminé la construction mais n'a écrit aucun paquet d'installation ni pack de ressources. Consultez le journal.",
   "这款还没用 {0} 出过 iPhone 包：先导出 iPhone 包。": "Ce jeu n'a pas encore été construit comme paquet iPhone avec {0}. Exportez d'abord le paquet iPhone.",
+  "这个 iPhone 包是 {0} {1} 出的，新版是 {2}，旧包和新版不通用。": "Ce paquet iPhone a été construit avec {0} {1} ; la nouvelle version est {2} et l'ancien paquet n'est pas compatible avec elle.",
+  "可以仍装旧版（旧包自成一套，手机上照常能玩）；要用新版就去导出新版，重新出这款的 iPhone 包再装。": "Vous pouvez quand même installer l'ancienne version (elle est autonome et fonctionne normalement sur le téléphone) ; pour utiliser la nouvelle, exportez la nouvelle version : reconstruisez le paquet iPhone de ce jeu, puis installez-le.",
+  "这个 iPhone 包是旧版方案出的": "Ce paquet iPhone a été construit avec une version antérieure",
+  "这款的深度优化方案升级了，旧包和新版不通用。旧包自成一套，装上照常能玩；要用新版就重新导出。": "Le portage dédié de ce jeu a été mis à jour et l'ancien paquet n'est pas compatible avec la nouvelle version. L'ancien paquet est autonome et fonctionne normalement une fois installé ; pour avoir la nouvelle version, exportez à nouveau.",
   "这个 Xcode 认不出机型 {0} 的 GPU（没有记录）：请把 Xcode 更新到最新版。": "Ce Xcode ne reconnaît pas le GPU du modèle {0} (aucun enregistrement). Mettez à jour Xcode vers la dernière version.",
   "这个 Xcode 认不出机型 {0} 的 GPU（查到多个：{1}）：请把 Xcode 更新到最新版。": "Ce Xcode ne reconnaît pas le GPU du modèle {0} (plusieurs trouvés : {1}). Mettez à jour Xcode vers la dernière version.",
   "iOS SDK {0} 太旧，需要 iOS {1} 或更新的 SDK": "Le SDK iOS {0} est trop ancien ; le SDK iOS {1} ou plus récent est requis",

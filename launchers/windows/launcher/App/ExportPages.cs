@@ -2102,7 +2102,7 @@ public sealed partial class EnvironmentWindow
             other.Click += (_, _) => { alternate = alt.Action; dialog.Close(); };
             buttons.Children.Add(other);
         }
-        var confirm = new Button { Content = T(prefix + "_confirm"), Padding = new Thickness(16, 9),
+        var confirm = new Button { Content = T(text.ConfirmAcceptLabel(askCode) ?? prefix + "_confirm"), Padding = new Thickness(16, 9),
             Background = Accent, Foreground = Canvas, CornerRadius = new CornerRadius(8) };
         AutomationId(confirm, prefix + "_confirm");
         confirm.Click += (_, _) => { confirmed = true; dialog.Close(); };

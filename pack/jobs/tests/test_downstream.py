@@ -349,7 +349,7 @@ class WinInstallTest(unittest.TestCase):
             z.writestr("Payload/Demo.app/Info.plist", plistlib.dumps(dict(CFBundleIdentifier="org.demo")))
             z.writestr("Payload/Demo.app/Demo", b"bin")
         (out / "pack").mkdir(); (out / "pack" / "manifest.json").write_text("{}")
-        self.rec = dict(scheme="demo", ipa=str(ipa), pack=str(out / "pack"))
+        self.rec = dict(scheme="demo", commit=COMMIT, ipa=str(ipa), pack=str(out / "pack"))   # 出包记录带出它的包件提交号（build_ios 写入）
         self.out = out
         import install as inst
         self.inst = inst
@@ -433,7 +433,7 @@ class ExportTest(unittest.TestCase):
         with zipfile.ZipFile(ipa, "w") as z:
             z.writestr("Payload/D.app/Info.plist", plistlib.dumps(dict(CFBundleDisplayName="Demo App", CFBundleIdentifier="com.down.demo")))
             z.writestr("Payload/D.app/D", b"\xcf\xfa\xed\xfe")
-        return dict(ipa=str(ipa), pack=str(out / "pack"))
+        return dict(commit=COMMIT, ipa=str(ipa), pack=str(out / "pack"))   # 当前包件出的
 
     def test_export_ios_outputs(self):
         import install as inst
@@ -485,6 +485,59 @@ class ExportTest(unittest.TestCase):
                 with self.assertRaises(Failure) as e:
                     ds.export_ios(self.ctx(d), dict(id=TITLE), scheme(targets=dict(ios=dict())))
             self.assertEqual(e.exception.code, "job_failed")
+
+
+
+class OldPackageTest(unittest.TestCase):
+    """12-01 换包件 v2.3.4 → v2.3.6（iOS 壳和导入包新旧不通用）：旧包件出的包装机 / 导出不悄悄用，停在确认页 downstream_old_package；
+    玩家点「仍装旧版」（acceptOldPackage）照装那套旧包，点「去导出新版」走导出页。当前包件出的照用；没出过照旧说先导出。期望按构造手写"""
+    def go(self, d, rec):
+        p = Path(d) / "record.json"
+        if rec is not None:
+            out = Path(d) / "out"; (out / "pack").mkdir(parents=True, exist_ok=True); (out / "demo.ipa").write_bytes(b"ipa")
+            p.write_text(json.dumps(dict(rec, ipa=str(out / "demo.ipa"), pack=str(out / "pack"))), encoding="utf-8")
+        import layout
+        return unittest.mock.patch.object(layout, "path", lambda c, gid, *parts, create=True: p)
+
+    def test_old_package_asks_first(self):
+        with tempfile.TemporaryDirectory() as d, self.go(d, dict(tag="v2.3.4", commit="a" * 40)):
+            with self.assertRaises(Failure) as e:
+                ds.need_record(FakeContext(d), TITLE, scheme())
+            self.assertEqual(e.exception.code, "downstream_old_package")
+            self.assertEqual(str(e.exception), "这个 iPhone 包是 Demo v2.3.4 出的，新版是 v1，旧包和新版不通用。")
+
+    def test_old_package_installs_once_player_accepts(self):
+        with tempfile.TemporaryDirectory() as d, self.go(d, dict(tag="v2.3.4", commit="a" * 40)):
+            rec = ds.need_record(FakeContext(d, dict(acceptOldPackage=True)), TITLE, scheme())
+            self.assertEqual((rec["tag"], rec["commit"]), ("v2.3.4", "a" * 40))   # 照装玩家手里那套旧包，不替换成别的
+
+    def test_current_package_is_used_without_asking(self):
+        with tempfile.TemporaryDirectory() as d, self.go(d, dict(tag="v1", commit=COMMIT)):
+            self.assertEqual(ds.need_record(FakeContext(d), TITLE, scheme())["commit"], COMMIT)
+
+    def test_never_built_says_export_first(self):
+        with tempfile.TemporaryDirectory() as d, self.go(d, None):
+            with self.assertRaises(Failure) as e:
+                ds.need_record(FakeContext(d), TITLE, scheme())
+            self.assertEqual((e.exception.code, str(e.exception)), ("job_failed", "这款还没用 Demo 出过 iPhone 包：先导出 iPhone 包。"))
+
+    def test_export_with_old_package_asks_too(self):
+        with tempfile.TemporaryDirectory() as d, self.go(d, dict(tag="v2.3.4", commit="a" * 40)):
+            with self.assertRaises(Failure) as e:
+                ds.export_ios(FakeContext(d, dict(gameId=TITLE, mode="export")), dict(id=TITLE), scheme(targets=dict(ios=dict())))
+            self.assertEqual(e.exception.code, "downstream_old_package")
+
+    def test_confirm_page_entry(self):
+        """确认页靠共享体验表通用渲染：码带 accept / accept_label / alternate，按钮文案与导出落点都在表里"""
+        spec = json.loads((JOBS.parents[1] / "launchers/shared/experience.v1.json").read_text(encoding="utf-8"))
+        item = next(i for i in spec["errors"]["items"] if i["code"] == "downstream_old_package")
+        texts = {i["id"]: i for i in spec["launcher"]["items"]}
+        self.assertEqual((item["accept"], item["alternate"]["action"]), ("acceptOldPackage", "openExport"))
+        self.assertEqual(texts[item["accept_label"]]["zh-Hans"], "仍装旧版")
+        self.assertEqual(texts[item["alternate"]["label"]]["zh-Hans"], "去导出新版")
+        self.assertIn("openExport", spec["install_landing"]["actions"])
+        import errors
+        self.assertIn("downstream_old_package", errors.RECOVERY)   # 确认页上「下一步」那句
 
 
 class HostTest(unittest.TestCase):

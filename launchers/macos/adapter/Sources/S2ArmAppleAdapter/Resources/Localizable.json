@@ -9056,6 +9056,14 @@
   "en": "This game hasn't been built as an iPhone package with {0} yet. Export the iPhone package first."
  },
  {
+  "source": "这个 iPhone 包是 {0} {1} 出的，新版是 {2}，旧包和新版不通用。",
+  "en": "This iPhone package was built with {0} {1}; the new version is {2}, and the old package doesn't work with it."
+ },
+ {
+  "source": "可以仍装旧版（旧包自成一套，手机上照常能玩）；要用新版就去导出新版，重新出这款的 iPhone 包再装。",
+  "en": "You can still install the old version (it's self-contained and plays fine on the phone); to use the new version, export the new version: build this game's iPhone package again, then install."
+ },
+ {
   "source": "这个 Xcode 认不出机型 {0} 的 GPU（没有记录）：请把 Xcode 更新到最新版。",
   "en": "This Xcode doesn't recognize the GPU of model {0} (no record). Update Xcode to the latest version."
  },

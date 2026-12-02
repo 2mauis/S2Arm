@@ -1467,7 +1467,9 @@
   "layout.card.warn.freeStandalone": "每款遊戲單獨佔一個 App：免費 Apple ID 同時最多 3 個，每 7 天最多註冊 10 個 App ID，7 天到期要逐款續簽。",
   "layout.card.unknown": "登入 Apple ID 或匯入憑證後，會按你的簽名方式推薦一種。",
   "layout.card.whyLabel": "為什麼？",
-  "app.export.noExtraSpace": "不另佔空間"
+  "app.export.noExtraSpace": "不另佔空間",
+  "confirm.accept.installOldPackage": "仍裝舊版",
+  "confirm.alternate.exportNewPackage": "去匯出新版"
  },
  "text": {
   "会顶掉手机上的另一个 App": "會頂掉手機上的另一個 App",
@@ -4223,6 +4225,10 @@
   "{0} 没登记 iPhone / iPad。": "{0} 沒登記 iPhone / iPad。",
   "{0} 做包结束了，但没写出安装包或资源包，请查看日志。": "{0} 做包結束了，但沒寫出安裝包或資源包，請檢視日誌。",
   "这款还没用 {0} 出过 iPhone 包：先导出 iPhone 包。": "這款還沒用 {0} 出過 iPhone 包：先匯出 iPhone 包。",
+  "这个 iPhone 包是 {0} {1} 出的，新版是 {2}，旧包和新版不通用。": "這個 iPhone 包是 {0} {1} 出的，新版是 {2}，舊包和新版不通用。",
+  "可以仍装旧版（旧包自成一套，手机上照常能玩）；要用新版就去导出新版，重新出这款的 iPhone 包再装。": "可以仍裝舊版（舊包自成一套，手機上照常能玩）；要用新版就去匯出新版，重新出這款的 iPhone 包再裝。",
+  "这个 iPhone 包是旧版方案出的": "這個 iPhone 包是舊版方案出的",
+  "这款的深度优化方案升级了，旧包和新版不通用。旧包自成一套，装上照常能玩；要用新版就重新导出。": "這款的深度優化方案升級了，舊包和新版不通用。舊包自成一套，裝上照常能玩；要用新版就重新匯出。",
   "这个 Xcode 认不出机型 {0} 的 GPU（没有记录）：请把 Xcode 更新到最新版。": "這個 Xcode 認不出機型 {0} 的 GPU（沒有記錄）：請把 Xcode 更新到最新版。",
   "这个 Xcode 认不出机型 {0} 的 GPU（查到多个：{1}）：请把 Xcode 更新到最新版。": "這個 Xcode 認不出機型 {0} 的 GPU（查到多個：{1}）：請把 Xcode 更新到最新版。",
   "iOS SDK {0} 太旧，需要 iOS {1} 或更新的 SDK": "iOS SDK {0} 太舊，需要 iOS {1} 或更新的 SDK",
