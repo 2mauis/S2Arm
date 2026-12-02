@@ -326,6 +326,19 @@ int main(void) {
               CHECK(access(flag, F_OK) != 0, "没收小时申请地址区失败：不记");
               s2a_mem_test_alias_report(16 * MB); s2a_alias_alloc_failed(0x1803);
               CHECK(access(flag, F_OK) == 0, "收小着申请地址区失败：记下本款（%s）", flag); unlink(flag); }
+            // #1441 第四条：游戏模块导入 nn::os::GetRemoteMemoryUsage（带远端内存的新一代 sdk）→ 报给游戏的别名区改回原值（期望按 PAS 手算）；
+            //   ① 收小着、main 导入它 → GetInfo 3 = PAS ② 收小着、导入的是别的名字 / sdk 自己 → 仍 16 MB ③ 没收小 → 不改、回 0
+            { int s2a_alias_import_note(const char *, const char *);
+              s2a_mem_test_alias_report(16 * MB);
+              int o2 = s2a_alias_import_note("main", "_ZN2nn2os16SetThreadNameEPNS0_10ThreadTypeEPKc") + s2a_alias_import_note("sdk", "_ZN2nn2os20GetRemoteMemoryUsageEv");
+              memset(r, 0, sizeof r); r[1] = 3; r[2] = 0xFFFF8001; svc_mem(0x29, r, 0);
+              CHECK(o2 == 0 && r[1] == 16 * MB, "② 导入别的名字 / sdk 自己：不改，GetInfo 3 仍 16 MB：回 %d、实 %llu MB", o2, (unsigned long long)(r[1] >> 20));
+              int o1 = s2a_alias_import_note("main", "_ZN2nn2os20GetRemoteMemoryUsageEv");
+              memset(r, 0, sizeof r); r[1] = 3; r[2] = 0xFFFF8001; svc_mem(0x29, r, 0);
+              CHECK(o1 == 1 && r[1] == PAS, "① 收小着、main 导入 GetRemoteMemoryUsage：改回原值，GetInfo 3 = %llu MB：回 %d、实 %llu MB", (unsigned long long)(PAS >> 20), o1, (unsigned long long)(r[1] >> 20));
+              s2a_mem_test_alias_report(0);
+              int o3 = s2a_alias_import_note("main", "_ZN2nn2os20GetRemoteMemoryUsageEv");
+              CHECK(o3 == 0, "③ 没收小：不改，回 %d", o3); }
             unsetenv("S2A_ALIAS_FULL"); s2a_mem_test_alias_report(0);
             CHECK(PHYS(0x2D, b + 18 * MB, 1 * MB) == 0 && PHYS(0x2C, b + 12 * MB, 4 * MB) == 0 && s2a_mem_test_phys() == 9 * MB, "还原：池子回到占满 9 MB（后面的用例要）");
         }
