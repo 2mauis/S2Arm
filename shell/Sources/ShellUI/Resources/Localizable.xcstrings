@@ -25519,12 +25519,12 @@
         }
       }
     },
-    "Shader library failed; it'll stutter. Computer: “Update this game” → “Export…” to this device.": {
+    "Shader build failed—expect stutter. On your computer: “Update this game” → “Export…” to this device.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Shader library failed; it'll stutter. Computer: “Update this game” → “Export…” to this device."
+            "value": "Shader build failed—expect stutter. On your computer: “Update this game” → “Export…” to this device."
           }
         },
         "es": {
