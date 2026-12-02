@@ -13360,6 +13360,19 @@ static NSArray<WarmTask *> *warm_parse(NSArray<NSString *> *paths, long *lines) 
       } }
     // 顺序照清单（M 行由种子生成时放在头一千条图形 / 计算行之后，graphics/tools/direct/pso_seed.py M_AFTER），这里不再把 M 行提到队头：
     //   提到队头时网格行占满头几十秒、开机即发热（测试设备一局：42 条两路 32 秒、热到 2）
+    // 但 1cacd6b1a 之前出的包清单里没有 M 行：网格行全来自本机录的 pso_user.tsv，排在包内几万条行后面，读档时还没编到，网格绘制当场等后台建
+    //   （12-02 一款动作冒险游戏 M1 Pro：读档那一帧 14.6 s、32 次等待共 15 s；1cacd6b1a 之前 0.7 s、0 次）。所以照种子同一条规则补一次：
+    //   排在第 WARM_M_AFTER 条图形 / 计算行之后的 M 行挪到那一处（保持相对次序）；新包的 M 行本来就在那里，不动；不足这么多行时不动
+    enum { WARM_M_AFTER = 1000 };   // 同 pso_seed.py M_AFTER
+    { NSUInteger at = NSNotFound, rc = 0;
+      for (NSUInteger i = 0; i < tasks.count; i++) if ((tasks[i]->kind == 1 || tasks[i]->kind == 2) && ++rc == WARM_M_AFTER) { at = i + 1; break; }
+      if (at != NSNotFound) {
+          NSIndexSet *late = [tasks indexesOfObjectsPassingTest:^BOOL(WarmTask *t, NSUInteger i, BOOL *stop) { (void)stop; return i >= at && t->kind == 4; }];
+          if (late.count) {
+              NSArray<WarmTask *> *ms = [tasks objectsAtIndexes:late]; [tasks removeObjectsAtIndexes:late];
+              [tasks insertObjects:ms atIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(at, ms.count)]];
+              MLOG("pipeline prewarm: %lu task / mesh lines after the first %d graphics / compute lines moved up to there (the list predates mesh rows in the package seed)", (unsigned long)ms.count, (int)WARM_M_AFTER);
+          } } }
     *lines = n; return tasks;
 }
 // 预热插队（11-06 卡顿线，异度3 测试设备1 冷装读档）：清单按录制局「首次用到的先后」排，读档直接进的场景，它的管线在 12796 行的清单里排第 12679–12744 行；
