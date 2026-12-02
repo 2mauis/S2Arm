@@ -222,6 +222,38 @@ static int rp_fu_storage_write(void) {
                 if (rp_prog_ent(g_prog, st)[i].src_kind == NVN_RB_IMG) return 1;
     return 0;
 }
+// 本笔访问的存储缓冲 / 顶点流地址段，以及前光栅阶段（顶点 / 几何 / 细分）会写哪些段（rp_pass.c rp_pass_sb_hit 的说明）。
+//   地址段说不清的前光栅写（全局内存指针、存储图像）记 g_sbo_wany：与本通道已有的任何绘制都算相交。
+//   开通道之前取（pass_store_order），开通道之后记账（rp_pass_sb_note）：账在开通道时清空。
+enum { SBO_MAX = 48 };
+static uint64_t g_sbo_lo[SBO_MAX], g_sbo_hi[SBO_MAX]; static uint8_t g_sbo_w[SBO_MAX]; static int g_sbo_n, g_sbo_wany;
+static uint64_t sb_len(const p_bind_buf *sb, int ssbo);
+static void sbo_add(uint64_t lo, uint64_t n, int w) {
+    if (!n) return;
+    if (g_sbo_n == SBO_MAX) { if (w) g_sbo_wany = 1; return; }   // 记不下的写按「说不清」算，宁可多拆一次
+    g_sbo_lo[g_sbo_n] = lo; g_sbo_hi[g_sbo_n] = lo + n; g_sbo_w[g_sbo_n] = (uint8_t)(w != 0); g_sbo_n++;
+}
+static void pass_store_order(nvn_gpu_cmd c, uint32_t streams) {
+    g_sbo_n = 0; g_sbo_wany = 0; int any_w = 0;
+    for (int st = 0; st < RP_PROG_STAGES; st++) for (uint32_t i = 0; i < g_prog->nent[st] && i < RP_PROG_ENT_MAX; i++) {
+        const nvn_gpu_layout_ent *e = &rp_prog_ent(g_prog, st)[i];
+        const int pre_w = st != NVN_GPU_SH_FS && (e->access & NVN_GPU_ACC_W);
+        if (e->src_kind == NVN_RB_SBUFP) {
+            const p_bind_buf *sb = e->src_reg < 16 ? &rp_S.ssbo[st][e->src_reg] : NULL;
+            const uint64_t n = sb ? sb_len(sb, 1) : 0;   // 游戏绑的那一段（不是对齐后的宿主窗口：对齐补出来的余数不是这块缓冲的）
+            if (!n) continue;   // 没绑真实内存（空缓冲照画，见 sb_unmapped）：不碰游戏内存
+            sbo_add(sb->addr, n, pre_w); any_w |= pre_w;
+        } else if (pre_w && (e->src_kind == NVN_RB_GMEM || e->src_kind == NVN_RB_IMG || e->src_kind == NVN_RB_IMGU || e->src_kind == NVN_RB_IMGA)) {
+            g_sbo_wany = 1;
+        }
+    }
+    for (int i = 0; i < 16; i++) if (streams >> i & 1) sbo_add(nvn_ga2ca(rp_S.vbuf[i].address), rp_S.vbuf[i].size, 0);
+    if (!(any_w || g_sbo_wany) || !rp_pass_has_draws()) return;
+    int hit = g_sbo_wany;
+    for (int k = 0; k < g_sbo_n && !hit; k++) if (g_sbo_w[k]) hit = rp_pass_sb_hit(g_sbo_lo[k], g_sbo_hi[k]);
+    if (hit) rp_pass_order_split(c);
+}
+static void pass_store_note(void) { for (int k = 0; k < g_sbo_n; k++) rp_pass_sb_note(g_sbo_lo[k], g_sbo_hi[k]); }
 // 程序的着色器会不会写存储缓冲 / 存储图像（布局项的写访问位；同 iOS nvn_mtl.m swrite_note 的判据）。回放层按它记「通道里有着色器写」（rp_pass_note_draw），
 // 游戏随后发顺序屏障时据此在下一笔绘制前拆通道（rp_pass.c rp_pass_barrier）。
 static int prog_shader_writes(const struct rp_prog *pg) {
@@ -2358,6 +2390,7 @@ afbc_draw_rebind:;
     { static int fm = -1; if (fm < 0) fm = nvn_plat_flag("nvk_fullmask", 0); if (fm) color_write_mask = 0xffffffffu; }   // 既有诊断：管线与附件选择必须用同一掩码
     rp_pass_want_layered(c, g_prog->layer_out);   // 写层号的程序按分层通道画（八方旅人 32x32x32 调色 LUT：每个实例写一层）
     if (g_prog->adv_blend) rp_pass_force_feedback();   // 高级混合：片元读本笔之前的颜色附件，快照每笔重拍（不等游戏屏障）
+    pass_store_order(c, streams);   // 前光栅阶段写与本通道已有访问同址：先结束通道（rp_pass.c rp_pass_sb_hit）
     rp_pass_prepare_draw(c, color_write_mask);   // 有效写掩码与像素区域共同决定这一笔的通道
     int cold_active = 0;
     if (g_prog->cold && dr && !di && !ind && !quads && !a.ibuf && count &&
@@ -2372,6 +2405,7 @@ afbc_draw_rebind:;
         cold_active = cold_prepare(c, &recipe, &direct);
     }
     if (!rp_pass_begin(c)) { skip("pass_begin_failed", rec); goto draw_done; }
+    pass_store_note();
     if (afbc_before != afbc_generation()) goto afbc_draw_retry;
     DT(RP_PERF_D_PASS);   // 开通道单独记；打印时与取管线合成原来那一项，另出一行细分
     for (int st = 0; st < RP_PROG_STAGES; st++) g_bind_keep[st] = !rp_args_dirty[st];

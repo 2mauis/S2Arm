@@ -51,6 +51,7 @@ int rp_pass_slot_attached(int i) { return i == 0 && g_open; }
 void rp_pass_slot_size(int i, uint32_t *w, uint32_t *h) { (void)i; *w = TW; *h = TH; }
 void rp_occl_draw(nvn_gpu_cmd c) { (void)c; }
 void rp_pass_note_draw(int uses_ds) { (void)uses_ds; }
+int rp_pass_sb_hit(uint64_t lo, uint64_t hi) { (void)lo; (void)hi; return 0; } void rp_pass_sb_note(uint64_t lo, uint64_t hi) { (void)lo; (void)hi; } int rp_pass_has_draws(void) { return 0; } void rp_pass_order_split(nvn_gpu_cmd c) { (void)c; }   // 前光栅写同址的通道账：本用例不测，不相交、不拆
 void rp_dirty_all(void) {}
 
 static const uint8_t BG[4] = {16, 32, 48, 255};

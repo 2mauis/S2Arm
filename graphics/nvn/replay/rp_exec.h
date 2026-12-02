@@ -57,6 +57,13 @@ void rp_pass_set_rt(nvn_gpu_cmd c, const p_set_rt *r);
 void rp_pass_clear_color(nvn_gpu_cmd c, const p_clear_color *cc, const void *rec);
 void rp_pass_clear_ds(nvn_gpu_cmd c, const p_clear_ds *cd, const void *rec);
 void rp_pass_barrier(uint32_t bits);   // 游戏的屏障：记下位，下一个通道前交给后端；带「顺序」位、且开着的通道里已有着色器写的，下一笔绘制前结束该通道（见 rp_pass.c）
+// 通道内的存储访问账（分块渲染的 GPU 上前光栅阶段写的先后，见 rp_pass.c rp_pass_sb_hit）：
+//   rp_pass_sb_hit：开着的通道里已有绘制访问过与 [lo, hi) 相交的地址（账记满了按相交算）；rp_pass_sb_note：本笔进了通道，记下它访问的一段；
+//   rp_pass_order_split：结束当前通道，下一个通道开头补顺序屏障
+int rp_pass_sb_hit(uint64_t lo, uint64_t hi);
+void rp_pass_sb_note(uint64_t lo, uint64_t hi);
+int rp_pass_has_draws(void);
+void rp_pass_order_split(nvn_gpu_cmd c);
 uint32_t rp_pass_take_barrier(void);   // 通道外的计算派发前调：取走待发的游戏屏障位（取完清零），由调用方交给后端
 void rp_pass_prepare_draw(nvn_gpu_cmd c, uint32_t color_write_mask);   // 有效颜色写掩码（含片元输出映射）与像素区域；附件集合变了或区域超出时重开
 void rp_pass_force_feedback(void);   // 下一笔的反馈快照必须重拍（高级混合每笔读本笔之前的附件，rp_pass_prepare_draw 告诉后端）
@@ -173,6 +180,7 @@ enum { RP_PERF_SUBMIT_NS, RP_PERF_COMMIT_NS, RP_PERF_SUBS, RP_PERF_WAIT_NS, RP_P
        RP_PERF_BINST_HZ, RP_PERF_BINST_ONE, RP_PERF_BINST_CUT, RP_PERF_BINST_SCAN, RP_PERF_BINST_WASTE,   // 间接绘制 base instance 拷贝：批量前移供上的笔数 / 逐笔拷的笔数 / 其中为它收了开着的通道 / 前移扫描次数 / 前移了没用上的笔数（rp_draw.c 通道级批量拷）
        RP_PERF_TM_FRAMES,      // 分时抽样：窗口里逐步计时过的帧数（#1103）；绘制各步 / 开通道细分 / 贴图解析等锁持锁按它求每帧值
        RP_PERF_GW_REG_N, RP_PERF_GW_REG_KB, RP_PERF_GW_MERGED_N, RP_PERF_GW_MERGED_KB,   // 显卡写登记：收到的登记条数 / 千字节；同段合并掉的条数 / 因重叠省下的千字节（落地拷贝按合并后的条数算，见 rp_buf.c rp_buf_gpu_write_note2）
+       RP_PERF_P_CUT_VSW,      // 前光栅阶段写存储的一笔与本通道已有绘制的访问同址，因此在它之前结束的通道数（见 rp_pass.c rp_pass_sb_hit）
        RP_PERF_P_CUT_BAR,      // 通道里有着色器写、其后游戏发了带顺序位的屏障，因此在下一笔绘制前结束的通道数（见 rp_pass.c rp_pass_barrier）
        RP_PERF_BUF_SYNC_GW_KB,   // 已登记 GPU 写覆盖整页，在途免同步的 KB
        RP_PERF_WAIT_EFX_TS, RP_PERF_WAIT_EFX_FX, RP_PERF_WAIT_EFX_GW, RP_PERF_WAIT_EFX_LATER,   // 本可放行、因待落地回写改成真等的 SyncWait：所等区间里带时间戳 / 带事件·别的计数器·遮挡 / 带显卡写缓冲的次数（一次可记多类）；所等区间里没有、只有之后的提交带回写的次数
