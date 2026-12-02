@@ -338,6 +338,7 @@
 "controller.scanning" = "Buscando, toca para cancelar";
 "controller.turnOnBluetooth" = "Activa el Bluetooth y vuelve a intentar";
 "error.sentence" = "%@. %@";
+"error.space.left" = "Al iPhone le quedan %@. ";
 "img.importFolder" = "Import Here";
 "img.scanFailed.title" = "No se pudo importar el archivo del juego";
 "img.noShaders.title" = "Este archivo del juego está incompleto";

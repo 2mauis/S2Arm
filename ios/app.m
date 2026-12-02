@@ -1267,14 +1267,25 @@ unsigned s2a_pack_repair_tree(const char *dir); int s2a_pack_apply(const char *d
 // 装机 / 导入失败按码说人话（11-11 维护者：原文和码只进诊断，不上屏）：码表 launchers/shared/experience.v1.json errors.items，
 //   「标题 + 下一步」由 launchers/shared/experience_strings.py 出包时生成进包里的 S2ArmHost.strings（键 error.<码>.title / .next，仓库表里不放）。
 //   规格里查不到的码一律按 ios_install_unknown（键是拼出来的，不走 S2AL 字面量）
-static NSString *install_error_text(const char *code) {
+//   alert = 1：手机上只有「好」的提示框（.s2arm 导入、「放这里导入」认领）——下一步先取 error.<码>.nextAlert（不叫玩家点没有的「重试」，
+//     errors.py PHONE_ALERT_RECOVERY），没有再取 .next；游戏库卡片「安装没完成」下面有「重试」按钮，用 .next（12-01 D-Y2GA）。
+//   空间不够（ios_install_no_space）时在下一步前写手机现在剩多少（s2a_ios_free_important：「重要用途」口径，电视上按 statfs；读不到 = 0 就不写）。
+//   不写「这款要多少」：.s2arm 是 zstd 压缩的，导入时先解成临时 tar 再拆开，峰值要的空间是解压后大小的约两倍、文件大小说明不了，写了会错
+static NSString *space_left_text(void) {
+    char d[1024]; if (s2a_container_docs(d, sizeof d) <= 0) return nil;
+    uint64_t left = s2a_ios_free_important(d);
+    return left ? [NSString stringWithFormat:S2AL(@"error.space.left"), [NSByteCountFormatter stringFromByteCount:(long long)left countStyle:NSByteCountFormatterCountStyleFile]] : nil;
+}
+static NSString *install_error_text_ex(const char *code, int alert) {
     NSString *(^get)(NSString *, NSString *) = ^NSString *(NSString *c, NSString *part) {
         NSString *k = [NSString stringWithFormat:@"error.%@.%@", c, part], *v = [NSBundle.mainBundle localizedStringForKey:k value:@"" table:@"S2ArmHost"];
         return v.length && ![v isEqualToString:k] ? v : nil; };
-    NSString *c = code && *code ? @(code) : @"ios_install_unknown", *title = get(c, @"title"), *next = get(c, @"next");
+    NSString *c = code && *code ? @(code) : @"ios_install_unknown", *title = get(c, @"title"), *next = (alert ? get(c, @"nextAlert") : nil) ?: get(c, @"next");
     if (!title || !next) { c = @"ios_install_unknown"; title = get(c, @"title"); next = get(c, @"next"); }
-    return [NSString stringWithFormat:S2AL(@"error.sentence"), title ?: c, next ?: @""];
+    NSString *nums = [c isEqualToString:@"ios_install_no_space"] ? space_left_text() : nil;
+    return [NSString stringWithFormat:S2AL(@"error.sentence"), title ?: c, nums ? [nums stringByAppendingString:next ?: @""] : next ?: @""];
 }
+static NSString *install_error_text(const char *code) { return install_error_text_ex(code, 0); }   // 游戏库卡片（有「重试」）
 static char g_inst_gid[32]; static atomic_int g_inst_busy, g_inst_done, g_inst_total;
 static void inst_progress(int done, int total) { atomic_store(&g_inst_done, done); atomic_store(&g_inst_total, total); }
 // 单一 IMG 的分段进度（pack_apply.c s2a_pack_apply_phase，v0.3.0）：1 解开推送包（包数）/ 2 从 game.img 解小文件（字节）/ 3 核对机上文件（文件数）。
@@ -1423,7 +1434,7 @@ static void img_scan_report(void) {   // 主线程
     static char shown[600]; const char *why = s2a_img_scan_failure();
     if (!why || !*why || !strcmp(why, shown) || !g_lib_window) return;
     strlcpy(shown, why, sizeof shown);
-    UIAlertController *a = [UIAlertController alertControllerWithTitle:S2AL(@"img.scanFailed.title") message:install_error_text(s2a_img_scan_code()) preferredStyle:UIAlertControllerStyleAlert];   // 原文已进日志（img_scan_dir）
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:S2AL(@"img.scanFailed.title") message:install_error_text_ex(s2a_img_scan_code(), 1) preferredStyle:UIAlertControllerStyleAlert];   // 原文已进日志（img_scan_dir）
     [a addAction:[UIAlertAction actionWithTitle:S2AL(@"common.gotIt") style:UIAlertActionStyleCancel handler:nil]];
     [lib_top() presentViewController:a animated:YES completion:nil];
 }
@@ -1585,7 +1596,7 @@ static void s2arm_open(NSURL *url) {
         if (!r) s2a_cloud_seed_fetch(d, gid, 1);   // 手机直导不经电脑出包：补取云端管线种子（ios/cloud_seed.m）
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!r) { if (s2a_shell_refresh) s2a_shell_refresh(); return; }
-            if (r < 0 && g_lib_window) top_alert(g_lib_window, S2AL(@"img.scanFailed.title"), install_error_text(code.UTF8String));
+            if (r < 0 && g_lib_window) top_alert(g_lib_window, S2AL(@"img.scanFailed.title"), install_error_text_ex(code.UTF8String, 1));
         });
     });
 }

@@ -230,6 +230,14 @@ RECOVERY = {
                            "公司电脑请让管理员放行。",
 }
 
+# 手机上只有「好」的提示框（.s2arm 导入失败、「放这里导入」认领失败）用的下一步：RECOVERY 里这几句叫玩家点「重试」，
+#   那是电脑作业页和游戏库卡片「安装没完成」才有的按钮，提示框里没有（12-01 D-Y2GA：写满时弹框叫点「重试」，点不到）。
+#   launchers/shared/experience_strings.py 生成成 error.<码>.nextAlert；手机端只在提示框里用它，卡片照旧用 .next
+PHONE_ALERT_RECOVERY = {
+    "ios_install_no_space": "清出空间后，重新打开 S2Arm 再导入一次。",
+    "ios_install_write_failed": "重新打开 S2Arm 后再导入一次；还不行就导出诊断包发给我们。",
+}
+
 
 DEVELOPMENT_RECOVERY = {
     "impactor_missing": "先装 Impactor：在 S2Arm 里点「打开官方页面」打开官方发布页（https://github.com/claration/impactor/releases/tag/v2.7.3），下载免安装版放到桌面，再点「重新检查」。",   # 源码树 / 命令行：没有随包件，照旧让开发者自己放 Impactor（11-04 引导）
