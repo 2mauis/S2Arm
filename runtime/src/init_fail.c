@@ -31,6 +31,10 @@ int s2a_init_fail_service_code(const char *game_data) {
     return S2A_INIT_FAIL_E_SERVICE_INIT;
 }
 
+int s2a_init_fail_refine(int code, int iml_lost) {
+    return code == S2A_INIT_FAIL_E_DEVICE_ADDRESS && iml_lost == 1 ? S2A_INIT_FAIL_E_DEVICE_ADDRESS_IML : code;
+}
+
 // 码表（头文件 S2A_INIT_FAIL_CODES 展开）：下标 = 错误码，0 = 码表外
 static const struct { const char *id, *summary, *msg; } g_codes[S2A_INIT_FAIL_E_COUNT] = {
     [S2A_INIT_FAIL_E_UNKNOWN] = {"unknown", "未登记的初启失败", S2A_INIT_FAIL_MSG_GENERIC},

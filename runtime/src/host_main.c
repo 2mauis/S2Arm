@@ -212,8 +212,13 @@ static void failed_session(int code) {
     _exit(EXIT_FAILURE);
 }
 
-// 宿主别处（svc_mem.c 布局判出设备放不下，#446）走同一个初启失败出口：iOS 人手局停提示页，Mac / 自动化局失败退出
-void s2a_init_failed(int code) { failed_session(code); }
+// 宿主别处（svc_mem.c 布局判出设备放不下，#446）走同一个初启失败出口：iOS 人手局停提示页，Mac / 自动化局失败退出。
+//   地址空间不够时按首启复核细分（s2a_init_fail_refine）：确定丢了「提高内存上限」权限就让玩家先补权限，而不是一律换设备（D-437J）
+//   s2a_iml_lost 在 ios/iml_probe.m：按名字取（同 svc_mem.c 取 vawin.c 的做法），Mac / 电视没有就按「不判」
+void s2a_init_failed(int code) {
+    int (*iml_lost)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, "s2a_iml_lost");
+    failed_session(s2a_init_fail_refine(code, iml_lost ? iml_lost() : 0));
+}
 
 // 只由 session.c 在上一局 guest / 服务 / GPU 完整退休后调用。
 int s2a_host_rebuild(void) {

@@ -46,6 +46,9 @@ enum { S2A_INIT_FAIL_EXIT = 1, S2A_INIT_FAIL_PAGE = 2 };
 #define S2A_INIT_FAIL_MSG_EXEC_CERT_EN "The certificate used to install this S2Arm is missing the debugging entitlement (get-task-allow), and without it iOS won't let games run. Ask whoever issued the certificate for an Apple Development certificate and development provisioning profile that include it (importing the certificate in S2Arm on your computer lists everything that's missing and gives you a message to send them), or sign in with an Apple ID in S2Arm on your computer and install again."
 #define S2A_INIT_FAIL_MSG_DEVICE  "这台设备的内存和系统能给 App 的地址范围不够运行这款游戏（和存储空间无关），换一台内存更大的 iPhone / iPad 再试；诊断里有它要多少、这台设备有多少。"
 #define S2A_INIT_FAIL_MSG_DEVICE_EN "This device doesn't have enough memory and app address range to run this game (this has nothing to do with storage space). Try an iPhone or iPad with more memory; the diagnostics show how much it needs and how much this device has."
+// device_address_space 且首启复核确定这次安装丢了「提高内存上限」权限（ios/iml_probe.m s2a_iml_lost）：先让玩家补权限，带了权限仍装不下才说换设备（D-437J 11 分钟连交 11 单，旧句一律叫换设备）
+#define S2A_INIT_FAIL_MSG_DEVICE_IML    "这次安装缺少「提高内存上限」权限，系统给 App 的地址范围被压小了，装不下这款游戏（和存储空间无关，换设备之前先补上这项权限）。请用电脑上的 S2Arm 点游戏库第一格「S2Arm」里的「续签 S2Arm」重新装一次（会自动带上），或用 AltStore Classic 2.2 以上 / Xcode 个人团队重新安装、用 GetMoreRam 补开这项权限，再打开；诊断里有它要多少、这次给了多少。"
+#define S2A_INIT_FAIL_MSG_DEVICE_IML_EN "This install of S2Arm is missing the \"Increased Memory Limit\" permission, so the system gives the app a smaller address range and this game doesn't fit (this has nothing to do with storage space; add the permission before trying another device). In S2Arm on your computer, click \"Renew S2Arm\" on the S2Arm card first in the library to reinstall it (the permission is included automatically), or reinstall with AltStore Classic 2.2 or later / an Xcode personal team, or turn it on with GetMoreRam, then open it again. The diagnostics show how much the game needs and how much this install got."
 // 错误码：由失败出口显式指定（host_main.c failed_session 的调用点一处一个），不从摘要文本猜。
 //   X(枚举名, 码 id, 内部摘要（只进诊断）, 玩家话术宏)；码 id 与话术归类同样登记在 experience.v1.json 的 init_fail_page.codes。
 //   码表外的值按 S2A_INIT_FAIL_E_UNKNOWN（码 id unknown、通用句）处理
@@ -58,6 +61,7 @@ enum { S2A_INIT_FAIL_EXIT = 1, S2A_INIT_FAIL_PAGE = 2 };
     X(S2A_INIT_FAIL_E_GAME_FILES,    "game_files_missing", "服务会话初始化失败：资源包里没有 exefs/main.npdm（游戏文件不在机上 / 没导完）", S2A_INIT_FAIL_MSG_FILES) \
     X(S2A_INIT_FAIL_E_DIRECT_LIB,    "direct_lib_missing", "设备跑不了直连（无 Metal 4 / Metal 3 路径）；包里没带直连库不再停在这里（11-13 起现编）", S2A_INIT_FAIL_MSG_SHADERS) \
     X(S2A_INIT_FAIL_E_DEVICE_ADDRESS, "device_address_space", "设备地址空间不够跑这款：地址窗口连模块段、栈、堆前段都放不下（#446，原先 abort 静默闪退），或游戏要的堆超出本机给得出的窗口（#01b36b，原先写进宿主映像 SIGBUS）", S2A_INIT_FAIL_MSG_DEVICE) \
+    X(S2A_INIT_FAIL_E_DEVICE_ADDRESS_IML, "device_address_space_iml", "设备地址空间不够跑这款，且首启复核确定这次安装没带「提高内存上限」权限（系统只给小地址档）：先补权限再判设备", S2A_INIT_FAIL_MSG_DEVICE_IML) \
     X(S2A_INIT_FAIL_E_HEAP_LEARNED, "heap_learned", "普通堆超出堆区、游戏随后中止：已记下本款要的堆（wire/<程序号>/heap_need），下一局堆区按它给（D-NGH9）", S2A_INIT_FAIL_MSG_HEAP) \
     X(S2A_INIT_FAIL_E_IMAGE_EXEC,   "image_exec_denied", "外置镜像代码段映射被系统拒（errno=EPERM）：签名已注册但不许可执行映射（本进程带 get-task-allow、不在 LiveContainer 里）", S2A_INIT_FAIL_MSG_EXEC) \
     X(S2A_INIT_FAIL_E_IMAGE_EXEC_CERT, "image_exec_cert", "外置镜像代码段映射被系统拒（errno=EPERM），且本进程签名没有 get-task-allow（分发 / ad hoc / 企业证书签的 App）：iOS 只给带它的进程映射 App 外的代码（#1760 单变量复现）", S2A_INIT_FAIL_MSG_EXEC_CERT) \
@@ -68,6 +72,9 @@ enum { S2A_INIT_FAIL_E_UNKNOWN = 0, S2A_INIT_FAIL_CODES(S2A_INIT_FAIL_ENUM_) S2A
 // 服务会话初始化失败时归哪个码（11-07 Duo：资源包不在机上，服务层读 资源包/exefs/main.npdm 抛 DirectoryNotFound，原先一律 service_init「系统功能没能准备好」，
 //   玩家不知道该重新导入）：按事实判、不解析异常文本——game_data/exefs/main.npdm 不在 → S2A_INIT_FAIL_E_GAME_FILES，否则 S2A_INIT_FAIL_E_SERVICE_INIT
 int s2a_init_fail_service_code(const char *game_data);
+// 地址空间不够停局时按首启复核细分：code 是 device_address_space 且 iml_lost = 1（确定丢了权限）→ device_address_space_iml；
+//   iml_lost 0（带着）/ -1（读不到，不判）或别的码原样返回。host_main.c s2a_init_failed 调，iml_lost 取 ios/iml_probe.m s2a_iml_lost（Mac / 单测没有按 0）
+int s2a_init_fail_refine(int code, int iml_lost);
 // 失败后怎么收：is_ios = 本构建是 iOS；unattended = s2a_unattended()
 int s2a_init_fail_action(int is_ios, int unattended);
 // 错误码 → 码 id / 内部摘要（码表外 → "unknown" / "未登记的初启失败"）
