@@ -25519,42 +25519,42 @@
         }
       }
     },
-    "This game's shader library didn't build, so it will stutter. On your computer, click “Update this game” for it once.": {
+    "This game's shader library didn't build, so it will stutter. On your computer, click “Update this game” for it, then click “Export…” and tick this device.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This game's shader library didn't build, so it will stutter. On your computer, click “Update this game” for it once."
+            "value": "This game's shader library didn't build, so it will stutter. On your computer, click “Update this game” for it, then click “Export…” and tick this device."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "La biblioteca de sombreadores de este juego no se generó bien y va a ir a tirones. En el ordenador, haz clic una vez en «Actualizar este juego»."
+            "value": "La biblioteca de sombreadores de este juego no se generó bien y va a ir a tirones. En el ordenador, haz clic una vez en «Actualizar este juego» y luego en «Exportar…» y marca este dispositivo."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "La bibliothèque de shaders de ce jeu n'a pas été générée correctement : il va saccader. Sur l'ordinateur, cliquez une fois sur « Mettre à jour ce jeu »."
+            "value": "La bibliothèque de shaders de ce jeu n'a pas été générée correctement : il va saccader. Sur l'ordinateur, cliquez une fois sur « Mettre à jour ce jeu », puis sur « Exporter… » et cochez cet appareil."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "このゲームのシェーダーライブラリの作成に失敗したため、動作が重くなります。コンピュータで「このゲームを更新」を一度クリックしてください。"
+            "value": "このゲームのシェーダーライブラリの作成に失敗したため、動作が重くなります。コンピュータで「このゲームを更新」を一度クリックし、「書き出し…」でこのデバイスにチェックを入れてください。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这款的着色器库没出成功，会比较卡；回电脑上点一次「更新这款」"
+            "value": "这款的着色器库没出成功，会比较卡；回电脑上对这款点一次「更新这款」，再点「导出…」勾上这台设备"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "這款的著色器庫沒出成功，會比較卡；回電腦上點一次「更新這款」"
+            "value": "這款的著色器庫沒出成功，會比較卡；回電腦上對這款點一次「更新這款」，再點「匯出…」勾上這臺裝置"
           }
         }
       }

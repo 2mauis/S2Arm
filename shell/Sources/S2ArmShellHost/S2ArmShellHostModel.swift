@@ -267,9 +267,10 @@ public final class S2ArmShellHostModel {
             if allGames[i].game.recentlyPlayed != played { allGames[i].game.recentlyPlayed = played }
             let moment = savedMoment(id)   // 快照（0.6.0）：游戏库「从这一刻继续」那一条读它
             if allGames[i].game.moment != moment { allGames[i].game.moment = moment }
-            // 直连着色器库是空的（D-P744：一次更新后 b-<链>/lib.idx 记录数 0，整局现编、更卡更费电）：可玩照旧，库里这款说一句回电脑更新
+            // 直连着色器库是空的（D-P744：一次更新后 b-<链>/lib.idx 记录数 0，整局现编、更卡更费电）：可玩照旧，库里这款说一句回电脑更新、再导出到这台设备
+            //   （电脑上「更新这款」只重做电脑上那份，要到手机还得「导出…」勾上这台：启动器 update.hint.sendAgain 同一流程）
             let notice = want == .playable && Self.emptyDirectLibrary(packDir(id))
-                ? shellText("This game's shader library didn't build, so it will stutter. On your computer, click “Update this game” for it once.") : nil
+                ? shellText("This game's shader library didn't build, so it will stutter. On your computer, click “Update this game” for it, then click “Export…” and tick this device.") : nil
             if allGames[i].game.libraryNotice != notice { allGames[i].game.libraryNotice = notice }
             if allGames[i].game.state != want {
                 if want.installPhase != allGames[i].game.state.installPhase { NSLog("S2Arm 游戏库：%@ → %@", id, String(describing: want)) }
