@@ -222,7 +222,8 @@ int s2a_screen_w_after_load(void) {
 int s2a_screen_h(void) {
 #if (defined(__ANDROID__) || defined(__OHOS__))
     if (!getenv("S2A_SCREEN_H")) { int w, h; if (!s2a_android_screen_metrics(&w, &h)) return 0;
-        if (h > 1080) { int ok = widen_gate("屏幕高", h); if (ok < 0) return 1080; if (!ok) h = 1080; }   // F1 #1574：真屏高也过名单门（窄屏 Vert+ 名单外回 16:9）；不缓存
+        if (h > 1080 && ws_yield()) { if (gate_log_new("屏幕高", h, 1)) LOG("宽屏：开着社区宽屏补丁，屏幕高 %d 照报给游戏（补丁按窄屏模板出图，不过名单门）", h); }   // D-THHS，同下面苹果那支
+        else if (h > 1080) { int ok = widen_gate("屏幕高", h); if (ok < 0) return 1080; if (!ok) h = 1080; }   // F1 #1574：真屏高也过名单门（窄屏 Vert+ 名单外回 16:9）；不缓存
         return h; }
 #endif
     int h = g_sh;
@@ -232,7 +233,10 @@ int s2a_screen_h(void) {
 #endif
         if (v < 1080 || v > 8192) { if (v > 1080) LOG("宽屏：屏幕高 %d 不在 1080–8192，按 1080（不加高）", v); v = 1080; }
         if (v > 1080 && s2a_screen_w() > 1920) { LOG("【红】宽屏：屏幕宽 %d、高 %d 同时超出 16:9，按高 1080", s2a_screen_w(), v); v = 1080; }   // 只会有一边多出
-        if (v > 1080) { int ok = widen_gate("屏幕高", v); if (ok < 0) return 1080; if (!ok) v = 1080; }
+        // 社区宽屏补丁开着（ws_yield）：满屏来源顺序 社区补丁 → 移植补丁 → 我方通用满屏 → 16:9（维护者定），补丁按窄屏模板要的屏高不过我方名单门（D-THHS）；
+        //   只放屏高（比 16:9 窄的屏），屏宽（21:9 等）照旧
+        if (v > 1080 && ws_yield()) LOG("宽屏：开着社区宽屏补丁，屏幕高 %d 照报给游戏（补丁按窄屏模板出图，不过名单门）", v);
+        else if (v > 1080) { int ok = widen_gate("屏幕高", v); if (ok < 0) return 1080; if (!ok) v = 1080; }
         if (!known) return v;
         g_sh = h = v; }
     return h;

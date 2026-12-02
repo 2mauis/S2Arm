@@ -58,7 +58,23 @@ int s2a_cpatch_ws_enabled(const char *dir) { (void)dir; const char *e = getenv("
 int main(void) {
     char T[] = "/tmp/s2a_t_widen_XXXXXX"; if (!mkdtemp(T)) return 1;
     snprintf(g_tmd, sizeof g_tmd, "%s", T);
-    setenv("S2A_CAPS_OWN", "1", 1);   // 以下测我方满屏机制本身（留给内部对照，S2A_CAPS_OWN=1 才按能力清单 / 已验证名单）
+    setenv("S2A_CAPS_OWN", "1", 1);
+    // 下面这段要在本进程第一次算屏宽 / 屏高之前跑（值只算一次、fork 出去会继承）
+    // D-THHS（近方屏 1920×1814，画幅 1.058）：开着社区宽屏补丁时屏高照报给游戏（补丁按窄屏模板出图，满屏来源顺序补丁优先，维护者定），不过我方名单门；
+    //   没开补丁且不在名单 → 1080（不变）；开着补丁、比 16:9 宽的屏（21:9）屏宽照旧过名单门 → 1920（不变）。期望手写，每例 fork（屏宽 / 高只算一次）
+    { char vt[700]; snprintf(vt, sizeof vt, "%s/widen_verified.tsv", T); unlink(vt);
+      struct { const char *ws, *w, *h; int want_w, want_h; const char *what; } K[] = {
+          {"1", "1920", "1814", 1920, 1814, "补丁开、近方屏：屏高 1814 照报"},
+          {"0", "1920", "1814", 1920, 1080, "补丁关、不在名单：屏高回 1080"},
+          {"1", "2346", "1080", 1920, 1080, "补丁开、21:9 屏：屏宽照旧过名单门回 1920"}};   // 宽高都显式给：安卓编法下没给就读真屏（宿主单测没有设备）
+      for (int k = 0; k < 3; k++) { pid_t ch = fork();
+          if (ch == 0) { setenv("T_WS", K[k].ws, 1); unsetenv("S2A_WIDEN_VERIFIED"); unsetenv("S2A_WIDEN_CAPS");
+              if (K[k].w) setenv("S2A_SCREEN_W", K[k].w, 1); else unsetenv("S2A_SCREEN_W");
+              if (K[k].h) setenv("S2A_SCREEN_H", K[k].h, 1); else unsetenv("S2A_SCREEN_H");
+              int w = s2a_screen_w(), h = s2a_screen_h();
+              printf("%s：期望 %d×%d → 真结果 %d×%d\n", K[k].what, K[k].want_w, K[k].want_h, w, h); fflush(stdout);
+              _exit(w == K[k].want_w && h == K[k].want_h ? 0 : 1); }
+          int st = 0; waitpid(ch, &st, 0); CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0, "D-THHS %s 不对", K[k].what); } }   // 以下测我方满屏机制本身（留给内部对照，S2A_CAPS_OWN=1 才按能力清单 / 已验证名单）
 #if defined(__ANDROID__)
     // Real Android loader path（F1 #1574：安卓撤 opt-in 缺省关、走苹果同一份名单门）：
     // 有 widen_verified.tsv 标记 → 缺省开与显式开等价，2400 屏 1280 × 2400 ÷ 1920 = 1600。
