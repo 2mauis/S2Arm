@@ -79,6 +79,16 @@ int main(void) {
     }
     g_refused = 0; if (!sigsetjmp(g_jb, 1)) { (void)*(volatile uint64_t *)(G + 4 * MB); }
     EQ("碰没映射的远端地址：拒绝代执行（走崩溃老路）", 1, g_refused);
+    {   // 影子页不可访问时不代执行（far.c g_pa）：原先代执行在信号处理里再缺页、同号信号被屏蔽，线程挂死。期望：被拒（走崩溃老路），不挂
+        //   ① 已分块里从没给过的页（[G, +32K) 给过，碰 G+32K）  ② 给过又还掉的页（还 G+16K 那页后碰它）；反证：去掉 far.c 缺页里的页查验，两例都挂死
+        g_refused = 0; if (!sigsetjmp(g_jb, 1)) { (void)*(volatile uint64_t *)(G + 0x8000); }
+        EQ("已分块里没给过的页：拒绝代执行（不挂）", 1, g_refused);
+        s2a_far_release(G + 0x4000, 0x4000);
+        g_refused = 0; if (!sigsetjmp(g_jb, 1)) { (void)*(volatile uint64_t *)(G + 0x4000 + 8); }
+        EQ("还掉的页：拒绝代执行（不挂）", 1, g_refused);
+        g_refused = 0; uint64_t v = 0; if (!sigsetjmp(g_jb, 1)) { v = *(volatile uint64_t *)(G + 8); }
+        EQ("同块里仍给着的页照常代执行（G+8 前面写的 0x1122334455667788）", 0x1122334455667788ull, g_refused ? 0 : v);
+        EQ("给回 G+16K", 0, s2a_far_map(G + 0x4000, 0x4000)); }
     { EQ("给页 [G+2M−16K, +16K)：与 [G+2M, …) 相邻", 0, s2a_far_map(G + 2 * MB - 0x4000, 0x4000));   // 第一块已分，只放开影子页
       uint64_t a = 0x0303030303030303ull, b = 0x0404040404040404ull; __asm__ volatile("stp %0, %1, [%2]" :: "r"(a), "r"(b), "r"(G + 2 * MB - 8) : "memory");
       EQ("跨 2 MiB 块（影子不相邻）的寄存器对写 前半（落第一块）", a, *(uint64_t *)(h0 + 2 * MB - 8)); EQ("跨块 后半（落第二块）", b, *(uint64_t *)h2);
@@ -278,6 +288,12 @@ int main(void) {
         { vm_address_t ra = (vm_address_t)(uintptr_t)c2; vm_size_t rs = 0; vm_region_basic_info_data_64_t bi; mach_msg_type_number_t ct = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t ob;
           int ro = c2 && vm_region_64(mach_task_self(), &ra, &rs, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&bi, &ct, &ob) == KERN_SUCCESS && (bi.protection & VM_PROT_READ) && !(bi.protection & VM_PROT_WRITE);
           EQ("快照：只读页取回后仍只读", 1, ro); }
+        {   // 只读页（快照按原权限取回）：读照常代执行，写被拒（不挂）。期望：读回 c2[8..16) 的 8 字节，写拒绝
+            uint64_t want; memcpy(&want, c2 + 8, 8); uint64_t v = 0; g_refused = 0;
+            if (!sigsetjmp(g_jb, 1)) { v = *(volatile uint64_t *)(G + 6 * MB + 8); }
+            EQ("只读页：读照常代执行", want, g_refused ? 0 : v);
+            g_refused = 0; if (!sigsetjmp(g_jb, 1)) { *(volatile uint64_t *)(G + 6 * MB + 8) = 1; }
+            EQ("只读页：写拒绝（不挂）", 1, g_refused); }
         EQ("快照：没给过的页（G+8M）取回后仍没分块", 0, (uint64_t)(uintptr_t)s2a_far_g2h(G + 8 * MB));
         EQ("快照：收尾复位", 0, s2a_far_session_reset()); }
     printf("%s t_far：%d / %d 项通过\n", bad ? "✗" : "✓", cnt - bad, cnt);
