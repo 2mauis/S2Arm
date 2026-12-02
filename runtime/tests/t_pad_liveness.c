@@ -30,6 +30,17 @@ static int count_in(const char *text, const char *needle) {
     return n;
 }
 
+// #2244 D-R83Q：拆开判定。期望手写：只有「玩家 1 是合并那只 + 它已不在快照 + 左右两只都在」才算拆开
+static void split_cases(const char *source) {
+    check(s2a_joycon_split_seen(true, false, true, true), "合并那只不在快照、左右两只都在：拆开，马上重排");
+    check(!s2a_joycon_split_seen(true, true, true, true), "合并那只还在快照里：不是拆开");
+    check(!s2a_joycon_split_seen(true, false, true, false) && !s2a_joycon_split_seen(true, false, false, true), "只来了一只：照旧延迟复查（抖动保护）");
+    check(!s2a_joycon_split_seen(false, false, true, true), "玩家 1 不是合并的 Joy-Con：照旧延迟复查");
+    check(count_in(source, "if (s2a_joycon_split_seen([current.productCategory hasPrefix:@\"Nintendo Switch Joy-Con (L/R)\"], NO, left, right)) {") == 1 &&
+          count_in(source, "            mayClear = YES;\n") == 1,
+          "controller.m：selectSystemLocked 拆开时把本次改成复查口径（mayClear = YES）");
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) { fprintf(stderr, "用法：t_pad_liveness <controller.m 路径>\n"); return 2; }
     FILE *file = fopen(argv[1], "rb");
@@ -38,6 +49,7 @@ int main(int argc, char **argv) {
     size_t size = fread(source, 1, sizeof source - 1, file);
     fclose(file);
     source[size] = 0;
+    split_cases(source);
 
     // ---- 行为：核心回归。对象自身 extendedGamepad 非 nil、快照里没有别的候选 ----
     check(s2a_system_action(state(true, true, true, false, false)) == S2A_SYS_PUBLISH,
@@ -70,8 +82,9 @@ int main(int argc, char **argv) {
           "#1952：复查时回到快照里 → 已恢复，不清零");
     check(s2a_system_action(state_l(true, true, true, false, true, true)) == S2A_SYS_ATTACH,
           "#1952：复查时仍不在快照里、快照里有另一只占槽 0 的 → 换对象");
-    check(count_in(source, ".current_listed = current && [controllers containsObject:current]") == 1,
-          "#1952 接线：判活带上「在快照里」");
+    check(count_in(source, "BOOL listed = current && [controllers containsObject:current];") == 1 &&
+          count_in(source, ".current_listed = listed,") == 1,
+          "#1952 接线：判活带上「在快照里」（#2244 起先取进 listed、拆开判定与决策共用这一份）");
     check(count_in(source, "if (pad_usable(current) && (!mayClear || [GCController.controllers containsObject:current]))") == 1,
           "#1952 接线：延迟复查时不在快照里的旧对象不再占槽 0（再连上的新对象回玩家 1）");
     // ---- #1428 接线：NS2 Pro 和系统手柄一视同仁分槽，系统手柄不再挡 NS2 Pro ----
