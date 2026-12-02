@@ -8,6 +8,9 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <AssemblyName>dsh_vklib</AssemblyName>
     <RootNamespace>S2A.DshVkLib</RootNamespace>
+    <!-- 逐键并行翻译（Parallel.For）分配极密：缺省工作站回收让各路互相停等，4 路只当 1.9 核用。服务器回收 + 省内存档 5（运行时配置 System.GC.ConserveMemory）
+         大款抽 2378 键实测（Mac 实机 8 核 16 GB，产物与缺省逐字节相同）：4 路 71.4–78.4 → 34.1 秒，单路 99.3 → 67.8 秒；内存峰值 4 路 3.3 → 2.8 GB（不加省内存档是 4.8–5.0 GB） -->
+    <ServerGarbageCollection>true</ServerGarbageCollection>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../dsh/S2A.Dsh.csproj" />
@@ -17,6 +20,9 @@
     <Compile Include="../dsh/batch/LibPack.cs" Link="LibPack.cs" />
     <!-- 跨次复用（11-24）：与 dsh_batch 同一个内容寻址仓与原生工具身份算法（Store / ToolLib），只引这一个文件；它只管存取，不进 VkFp -->
     <Compile Include="../dsh/batch/Store.cs" Link="Store.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="5" />
   </ItemGroup>
   <!-- Vulkan 侧指纹（DshVk.cs + 本目录），生成 VkFp.V -->
   <Import Project="VkFp.targets" />
