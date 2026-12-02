@@ -51,6 +51,10 @@ int s2a_snap_reenable(int why) {
 int s2a_snap_restore_offered(int exists) { snap_sw(); return exists && ((g_snap_sw & 1) || g_snap_off == 1 || g_snap_off == 2); }   // 1 = S2A_SNAP_OFF_ADDRESS、2 = S2A_SNAP_OFF_LOGCAP（native.h）：日志超限只停这一局的记录，已有快照照样能回
 const char *s2a_snap_source(void) { snap_sw(); return g_snap_off == 2 ? "本局请求日志超过上限" : g_snap_off ? "本局放不下快照区" : g_snap_src; }   // 原因码现在只有 S2A_SNAP_OFF_ADDRESS（native.h）
 int s2a_snap_saving(void) { return snap_sw() & 1; }
+// 恢复重放时直连层池里缓存的 nvmap 句柄（服务层 SnapLog.BeginNvGuestFromPools，旧快照没有 nvmap.bin 时用）：snapshot.c 在重放期间登记取法，
+//   不链 snapshot.c 的（安卓）没登记 = -1，服务层记黄。入口放这里是因为服务层直绑它，各端都链本文件
+int (*s2a_snap_guest_nvmaps_fn)(int32_t *ids, uint64_t *addrs, uint64_t *sizes, int cap);
+int s2a_snap_guest_nvmaps(int32_t *ids, uint64_t *addrs, uint64_t *sizes, int cap) { return s2a_snap_guest_nvmaps_fn ? s2a_snap_guest_nvmaps_fn(ids, addrs, sizes, cap) : -1; }
 // 恢复中：每次现读 S2A_SNAP_RESTORE。进程内「回到这一刻」在宿主重启前才设它、恢复完 unsetenv，开局缓存的那一位跟不上——
 //   iPhone 上重建时把这一局当成不在恢复，按本款学到的跨度收了窗口（59392 → 8192 MB），快照核对「窗口不符」拒绝恢复
 int s2a_snap_restoring(void) { const char *r = getenv("S2A_SNAP_RESTORE"); return r && *r; }

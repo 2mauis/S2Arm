@@ -74,8 +74,10 @@ int nvn_snap_restore(const char *dir) __attribute__((weak_import));
 // 弱链接[host,ios,touchtest]：nvn_snap_guest_nvmaps（直连图形层 graphics/nvn/gfx/nvn 提供；不链图形库的宿主构建没有，没有就回 -1，服务层记黄）
 int nvn_snap_guest_nvmaps(const char *dir, int32_t *ids, uint64_t *addrs, uint64_t *sizes, int cap) __attribute__((weak_import));
 static const char *g_replay_dir;   // 正在重放的快照目录（只在 S2A_SnapReplay 调用期间非空）
-// 服务层重放开始时调（SnapLog.BeginNvGuest，快照没有 nvmap.bin 时）：直连层池里缓存的 nvmap 句柄号 / 地址 / 尺寸，见 nvn_snap_guest_nvmaps。-1 = 取不到
-int s2a_snap_guest_nvmaps(int32_t *ids, uint64_t *addrs, uint64_t *sizes, int cap) {
+// 服务层重放开始时经 snapsw.c s2a_snap_guest_nvmaps 调（SnapLog.BeginNvGuest，快照没有 nvmap.bin 时）：直连层池里缓存的 nvmap 句柄号 / 地址 / 尺寸，
+//   见 nvn_snap_guest_nvmaps。只在重放期间登记（s2a_snap_guest_nvmaps_fn），-1 = 取不到
+extern int (*s2a_snap_guest_nvmaps_fn)(int32_t *ids, uint64_t *addrs, uint64_t *sizes, int cap);
+static int snap_guest_nvmaps(int32_t *ids, uint64_t *addrs, uint64_t *sizes, int cap) {
     return g_replay_dir && nvn_snap_guest_nvmaps ? nvn_snap_guest_nvmaps(g_replay_dir, ids, addrs, sizes, cap) : -1;
 }
 int s2a_snap_hostslots_save(FILE *f);
@@ -1166,7 +1168,7 @@ static int restore_body(const char *dir) {
     s2a_snap_replay_prelude();
     uint64_t sc = scratch_pick(64ull << 20); if (!sc) { LOG("【红】即时存档恢复：窗口里找不到重放暂存区"); return -1; }
     char ip[2048]; snprintf(ip, sizeof ip, "%s/ipc.bin", dir);
-    g_replay_dir = dir; int rbad = S2A_SnapReplay ? S2A_SnapReplay(ip, sc, 64ull << 20) : -1; g_replay_dir = NULL;
+    g_replay_dir = dir; s2a_snap_guest_nvmaps_fn = snap_guest_nvmaps; int rbad = S2A_SnapReplay ? S2A_SnapReplay(ip, sc, 64ull << 20) : -1; s2a_snap_guest_nvmaps_fn = NULL; g_replay_dir = NULL;
     scratch_done(sc, 64ull << 20);
     if (rbad < 0) return -1;
     double t4 = now_s();
