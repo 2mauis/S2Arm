@@ -50,6 +50,19 @@ final class GameLibrary {
     private final String selectedTitle;
     private boolean selectedRequested;
 
+    /** 电脑发起的导入 / 原地登记把这次的进度与结论回给发起方（LibraryActivity 的导入连接，android/tools/deploy_game.py 读）：
+     *  每行与打进 logcat 的那行逐字相同，做完调 done()。手机会按应用限流丢日志（12-02 vivo persist.log.ratelimit=1：大导入的 App 进程
+     *  一行 S2Arm 日志都没进 logcat，部署端只读 logcat 于是误判超时），结论不能只靠 logcat。两个方法都不得抛异常（连接断了由实现吞掉）。 */
+    interface Report { void line(String text); void done(); }
+    private Report report;   // 只在 worker 线程读写：这一单的回报口，null = 不是电脑发起的
+
+    /** 打进 logcat，同时回给这一单的发起方（有的话） */
+    private void tell(String text) {
+        Log.i("S2Arm", text);
+        Report r = report;
+        if (r != null) r.line(text);
+    }
+
     GameLibrary(Context context, Listener listener) { this(context, listener, null); }
 
     GameLibrary(Context context, Listener listener, String selectedTitle) {
@@ -76,13 +89,13 @@ final class GameLibrary {
     }
 
     private void status(String text) {
-        Log.i("S2Arm", text);
+        tell(text);
         listener.onStatus(text);
     }
 
     /** 失败：日志照旧记原始英文串（工具按它认），界面给玩家文案（原因 + 下一步 + 细节）。 */
     private void failure(String logText, int what, Throwable error) {
-        Log.i("S2Arm", logText);
+        tell(logText);
         listener.onStatus(PlayerError.text(context, what, error));
     }
 
@@ -90,7 +103,10 @@ final class GameLibrary {
     void scanImports() { scanImports(null); }
 
     /** Import only the explicitly selected absolute staging path, then report the library. */
-    void scanImports(String stagingName) {
+    void scanImports(String stagingName) { scanImports(stagingName, null); }
+
+    /** 同上；out 非空 = 电脑发起的直传导入：进度与结论回给它（见 Report），做完调 done() */
+    void scanImports(String stagingName, Report out) {
         if (selectedTitle != null) {
             if (selectedRequested) return;
             selectedRequested = true;
@@ -131,6 +147,7 @@ final class GameLibrary {
             return;
         }
         worker.execute(() -> {
+            report = out;
             try {
                 GameInstall.importDirectory(context.getFilesDir(), importDirs, stagingName,
                     source -> checkedImportSource(source, context.getPackageName(),
@@ -143,11 +160,11 @@ final class GameLibrary {
                             // A failed receipt read must not turn a committed import into a refusal.
                             try {
                                 BootContract.Current now = BootContract.readCurrent(new File(gamesDir, result.titleId));
-                                Log.i("S2Arm", "Game import receipt: " + result.titleId + " contentRoot=" + now.contentRoot
+                                tell("Game import receipt: " + result.titleId + " contentRoot=" + now.contentRoot
                                     + " artifactSha256=" + now.artifactSha256
                                     + (result.resourceDelta ? " resourceDelta=1" : "") + " from import/" + source.getName());
                             } catch (BootContract.BadGame | IOException receipt) {
-                                Log.i("S2Arm", "Game import receipt unavailable: " + result.titleId + " from import/" + source.getName());
+                                tell("Game import receipt unavailable: " + result.titleId + " from import/" + source.getName());
                             }
                         }
                         @Override public void refused(File source, Exception error) {
@@ -159,8 +176,11 @@ final class GameLibrary {
                     });
             } catch (IOException error) {
                 failure("Game import deferred: " + error.getMessage(), R.string.player_err_import, error);
+            } finally {
+                logLibrary();
+                if (out != null) out.done();
+                report = null;
             }
-            logLibrary();
         });
     }
 
@@ -169,45 +189,57 @@ final class GameLibrary {
      * 一个失败不影响其他）。内容文件不复制，只登记元数据（GameInstall.installInPlace）。
      * origin 进日志行（deploy_game.py --in-place 按它认这次登记的结论）。
      */
-    void registerInPlace(File root) {
+    void registerInPlace(File root) { registerInPlace(root, null); }
+
+    /** 同上；out 非空 = 电脑发起的原地登记：结论回给它（见 Report），做完调 done() */
+    void registerInPlace(File root, Report out) {
         worker.execute(() -> {
-            List<File> packages = new ArrayList<>();
-            try {
-                if (new File(root, "manifest.json").isFile()) packages.add(root);
-                else {
-                    File[] children = root.listFiles(File::isDirectory);
-                    if (children == null) throw new IOException("cannot list the folder " + root);
-                    java.util.Arrays.sort(children);
-                    for (File child : children) if (new File(child, "manifest.json").isFile()) packages.add(child);
-                }
-                if (packages.isEmpty())
-                    throw new GamePack.BadPack("no game package (a folder with manifest.json) in " + root
-                        + " or its direct subfolders; pick the folder you copied the package into");
-            } catch (GamePack.BadPack | IOException | RuntimeException e) {
-                failure("Game in-place registration refused: " + e.getMessage(), R.string.player_err_import, inPlaceAccess(e, true));
-                logLibrary();
-                return;
+            report = out;
+            try { registerInPlaceNow(root); }
+            finally {
+                if (out != null) out.done();
+                report = null;
             }
-            for (File dir : packages) {
-                try {
-                    GameInstall.Result r = GameInstall.installInPlace(gamesDir, dir,
-                        source -> checkedImportSource(source, context.getPackageName(),
-                            (context.getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0,
-                            DebugGate.open()), inPlaceProgress());
-                    status("Game " + outcome(r) + " from in-place " + r.inPlaceRoot);
-                    try {
-                        BootContract.Current now = BootContract.readCurrent(new File(gamesDir, r.titleId));
-                        Log.i("S2Arm", "Game import receipt: " + r.titleId + " contentRoot=" + now.contentRoot
-                            + " artifactSha256=" + now.artifactSha256 + " from in-place " + r.inPlaceRoot);
-                    } catch (BootContract.BadGame | IOException receipt) {
-                        Log.i("S2Arm", "Game import receipt unavailable: " + r.titleId + " from in-place " + r.inPlaceRoot);
-                    }
-                } catch (GamePack.BadPack | BootContract.BadGame | IOException | RuntimeException e) {
-                    failure("Game in-place registration of " + dir + " refused: " + e.getMessage(), R.string.player_err_import, inPlaceAccess(e, true));
-                }
-            }
-            logLibrary();
         });
+    }
+
+    private void registerInPlaceNow(File root) {
+        List<File> packages = new ArrayList<>();
+        try {
+            if (new File(root, "manifest.json").isFile()) packages.add(root);
+            else {
+                File[] children = root.listFiles(File::isDirectory);
+                if (children == null) throw new IOException("cannot list the folder " + root);
+                java.util.Arrays.sort(children);
+                for (File child : children) if (new File(child, "manifest.json").isFile()) packages.add(child);
+            }
+            if (packages.isEmpty())
+                throw new GamePack.BadPack("no game package (a folder with manifest.json) in " + root
+                    + " or its direct subfolders; pick the folder you copied the package into");
+        } catch (GamePack.BadPack | IOException | RuntimeException e) {
+            failure("Game in-place registration refused: " + e.getMessage(), R.string.player_err_import, inPlaceAccess(e, true));
+            logLibrary();
+            return;
+        }
+        for (File dir : packages) {
+            try {
+                GameInstall.Result r = GameInstall.installInPlace(gamesDir, dir,
+                    source -> checkedImportSource(source, context.getPackageName(),
+                        (context.getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0,
+                        DebugGate.open()), inPlaceProgress());
+                status("Game " + outcome(r) + " from in-place " + r.inPlaceRoot);
+                try {
+                    BootContract.Current now = BootContract.readCurrent(new File(gamesDir, r.titleId));
+                    tell("Game import receipt: " + r.titleId + " contentRoot=" + now.contentRoot
+                        + " artifactSha256=" + now.artifactSha256 + " from in-place " + r.inPlaceRoot);
+                } catch (BootContract.BadGame | IOException receipt) {
+                    tell("Game import receipt unavailable: " + r.titleId + " from in-place " + r.inPlaceRoot);
+                }
+            } catch (GamePack.BadPack | BootContract.BadGame | IOException | RuntimeException e) {
+                failure("Game in-place registration of " + dir + " refused: " + e.getMessage(), R.string.player_err_import, inPlaceAccess(e, true));
+            }
+        }
+        logLibrary();
     }
 
     /**
@@ -325,7 +357,7 @@ final class GameLibrary {
         return (done, total) -> {
             if (done - last[0] > (64L << 20)) { last[0] = done; listener.onStatus(context.getString(R.string.import_progress, done >> 20, total >> 20)); }
             // 部署工具（deploy_game）按这一行判导入还在推进：进度在涨就继续等，停住才算超时（大包在机上校验 + 复制可远慢于直传）
-            if (done - last[1] > (512L << 20)) { last[1] = done; Log.i("S2Arm", "Game import progress: " + (done >> 20) + " / " + (total >> 20) + " MiB"); }
+            if (done - last[1] > (512L << 20)) { last[1] = done; tell("Game import progress: " + (done >> 20) + " / " + (total >> 20) + " MiB"); }
         };
     }
 

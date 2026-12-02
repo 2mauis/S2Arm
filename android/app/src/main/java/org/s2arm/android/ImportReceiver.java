@@ -24,6 +24,9 @@ import java.nio.file.Path;
  * 回一行：OK &lt;文件数&gt; &lt;字节数&gt; 或 ERR &lt;原因&gt;。
  * 原地登记（资源目录电脑已 adb push 到共享存储，不传字节）：电脑发一行 S2A-INPLACE 1 &lt;绝对路径&gt;，回 OK in-place，
  * 之后由 GameLibrary.registerInPlace 原地登记（GameInstall.installInPlace）。
+ * 导入 / 原地登记的结论在同一连接上接着回（LibraryActivity.relayReport）：每行 S &lt;文本&gt;（与 App 打进 logcat 的那行逐字相同：
+ *   进度 Game import progress、Game installed / already installed / refused、Game import receipt 回执），最后一行 DONE 后才关连接。
+ *   部署端（deploy_game.read_report）只认这条连接上的结论，不读 logcat：手机会按应用限流丢日志（12-02 vivo）。
  * 存档恢复：S2A-SAVE 1 &lt;程序号&gt; &lt;字节数&gt;，紧跟 .s2asave 字节和 END 行。
  * 暂存完由调用方交给共用存档服务，恢复提交后才回 OK 和回执。
  * 收进 parent/.&lt;名字&gt;.part，收完整才改名成 parent/&lt;名字&gt;（parent = 私有 files/import），
