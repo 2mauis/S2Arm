@@ -618,9 +618,18 @@ namespace Ryujinx.HLE.HOS.Services.Ro
             ulong nrrAddress = context.RequestData.ReadUInt64();
             ulong nrrSize = context.RequestData.ReadUInt64();
 
+            // S2Arm：即时存档重放时消息里的地址是暂存区里那份拷贝，登记要按存档时游戏给的地址（游戏之后按它 UnloadNrr），见 S2AHooks.SnapNrrAddress
+            ulong snapAddress = S2AHooks.SnapNrrAddress;
+            S2AHooks.SnapNrrAddress = 0;
+
             if (result == ResultCode.Success)
             {
                 result = ParseNrr(out NrrInfo info, context, nrrAddress, nrrSize);
+
+                if (result == ResultCode.Success && snapAddress != 0)
+                {
+                    info = new NrrInfo(snapAddress, info.Header, info.Hashes);
+                }
 
                 if (result == ResultCode.Success)
                 {
