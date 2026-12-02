@@ -4,6 +4,7 @@
 //   ① 设备没建好时开归档：k1 文件还在、identity.json 字节不变、归档不算打开（g_par_on 0）
 //   ② 同一进程设备建好后再开：k1 还在、身份不变、归档打开且认得 k1
 //   ③ 下一次起局（另起子进程，一开始就有设备）：k1 还在、认得 k1——连续两次起局归档被复用
+//   ④ 手机上存着旧版本写的「gpu: ?」戳（12-02 玩家诊断 7 次因此整档删）：另起子进程开归档 → k1 还在、认得 k1、戳里 GPU 改写成本机名字
 #include "../gfx/nvn/nvn_mtl.m"
 #include <spawn.h>
 #include <sys/wait.h>
@@ -17,6 +18,12 @@ static BOOL has(NSString *dir, NSString *name) { return [NSFileManager.defaultMa
 
 int main(int argc, char **argv) { @autoreleasepool {
     id<MTLDevice> dev = MTLCreateSystemDefaultDevice(); REQUIRE(dev);
+    if (argc == 3 && !strcmp(argv[1], "--old-stamp")) {   // ④ 子进程：存着的戳 GPU 是「?」
+        g_dev = dev; g_par_harvest = argv[2]; par_open_dir();
+        NSString *dir = @(argv[2]);
+        NSDictionary *st = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:@"identity.json"]] options:0 error:nil];
+        return has(dir, @"k1.metalarchive") && g_par_on && [g_par_have containsObject:@"k1"] && [st[@"gpu"] isEqual:dev.name] ? 0 : 1;
+    }
     if (argc == 3 && !strcmp(argv[1], "--next-run")) {   // ③ 子进程：下一次起局，一开始就有设备
         g_dev = dev; g_par_harvest = argv[2]; par_open_dir();
         NSString *dir = @(argv[2]);
@@ -42,6 +49,16 @@ int main(int argc, char **argv) { @autoreleasepool {
     pid_t pid; char *cargv[] = {argv[0], "--next-run", tmpl, NULL}; int st = -1;
     REQUIRE(posix_spawn(&pid, argv[0], NULL, NULL, cargv, environ) == 0); REQUIRE(waitpid(pid, &st, 0) == pid);
     VERIFY(WIFEXITED(st) && WEXITSTATUS(st) == 0, "③ 下一次起局（子进程，有设备）：期望 归档被复用（k1 在且认得）→ 真结果 子进程退出 %d", WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+
+    char tmpl2[] = "/tmp/t_pso_identity_old.XXXXXX"; REQUIRE(mkdtemp(tmpl2));
+    NSString *dir2 = @(tmpl2);
+    NSMutableDictionary *old = [par_identity(dev) mutableCopy]; old[@"gpu"] = @"?";
+    REQUIRE([[NSJSONSerialization dataWithJSONObject:old options:NSJSONWritingSortedKeys error:nil] writeToFile:[dir2 stringByAppendingPathComponent:@"identity.json"] atomically:YES]);
+    REQUIRE([[NSData dataWithBytes:"k1" length:2] writeToFile:[dir2 stringByAppendingPathComponent:@"k1.metalarchive"] atomically:YES]);
+    char *cargv2[] = {argv[0], "--old-stamp", tmpl2, NULL}; st = -1;
+    REQUIRE(posix_spawn(&pid, argv[0], NULL, NULL, cargv2, environ) == 0); REQUIRE(waitpid(pid, &st, 0) == pid);
+    VERIFY(WIFEXITED(st) && WEXITSTATUS(st) == 0, "④ 存着旧版本的「gpu: ?」戳：期望 k1 在、认得 k1、戳改成本机 GPU 名 → 真结果 子进程退出 %d", WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+    [NSFileManager.defaultManager removeItemAtPath:dir2 error:nil];
 
     [NSFileManager.defaultManager removeItemAtPath:dir error:nil];
     printf("%s t_nvn_pso_identity：%u 项，%u 项不符\n", failures ? "✗" : "✓", checks, failures);
