@@ -3866,6 +3866,37 @@ static void sdk_sainit(void) {
   }
   g->guarding = 0;
 }
+/* nn::hid::GetVibrationDeviceHandles（外层）先把个数清零（D-4Q6P）：外层把个数放在没初始化的栈格 [x29, #-4]，传给 detail 版；
+ *   detail 版在手柄编号不合法、个数 <= 0 或风格位全不认时直接回错误码、不写个数，外层不看错误码、照样返回栈上残留。
+ *   游戏拿返回值当循环次数逐个写句柄，残留一大就走出栈顶崩（样本：一款 SDK 的游戏传编号 -1，三局都残留 114，起局即崩）。
+ *   只认代码形状：入口 14 条除 bl 目标外逐字相同才改，把
+ *     +0x10 mov w8, w1 / +0x18 sub x1, x29, #4 / +0x1c mov w2, w8
+ *   换成
+ *     stur wzr, [x29, #-4] / mov w2, w1 / sub x1, x29, #4
+ *   同长、不加指令、不改调用与返回；detail 版写了个数照旧返回它。形状不同（别的 SDK 版本）记一行黄、不改，不算缺口 */
+static const char VIB_HANDLES[] = "_ZN2nn3hid25GetVibrationDeviceHandlesEPNS0_21VibrationDeviceHandleEiRKjNS_4util10BitFlagSetILi32ENS0_12NpadStyleTagEEE";
+static const uint32_t VIB_SHAPE[14] = {0xa9bf7bfd, 0x910003fd, 0xd10043ff, 0xb9400049, 0x2a0103e8, 0x92407c64, 0xd10013a1,
+                                       0x2a0803e2, 0x2a0903e3, 0 /* bl detail */, 0xb85fc3a0, 0x910003bf, 0xa8c17bfd, 0xd65f03c0};
+static void sdk_vib_count(void) {
+  A at, size;
+  if (!dynsym(VIB_HANDLES, &at, &size))
+    return;
+  int ok = size >= (A)sizeof VIB_SHAPE && (uint64_t)at + sizeof VIB_SHAPE <= g->len;
+  for (int k = 0; ok && k < 14; k++)
+    ok = !consumed(at + 4 * k) && (k == 9 ? iw(at + 4 * k) >> 26 == 0x25 : iw(at + 4 * k) == VIB_SHAPE[k]);
+  if (!ok) {
+    msg("【黄】%s 震动句柄个数清零 0x%" PRIx64 " 跳过（不计缺口）：入口形状和已知的不同\n", g->r.module, (uint64_t)at);
+    bump("sdk_vib_skip");
+    return;
+  }
+  put(at + 0x10, 0xb81fc3bf);   /* stur wzr, [x29, #-4] */
+  put(at + 0x18, 0x2a0103e2);   /* mov w2, w1 */
+  put(at + 0x1c, 0xd10013a1);   /* sub x1, x29, #4 */
+  done(at + 0x10);
+  done(at + 0x18);
+  done(at + 0x1c);
+  bump("sdk_vib_count");
+}
 static void sdk_as36_ranges(void) {
   typedef struct {
     A at[2], call;
@@ -6004,6 +6035,7 @@ static int attempt(const s2a_rewrite_request* r, const s2a_rewrite_options* opti
     generate();
     sdk_aregion();
     sdk_sainit();
+    sdk_vib_count();
     sdk_as36_ranges();
     widen();
     fix_rows(1);
