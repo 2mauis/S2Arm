@@ -65,6 +65,34 @@ class UpdateHints(unittest.TestCase):
         self.assertEqual([p for p in opened if "game.img" in p or "/.pack/" in p], [])
         self.assertTrue(any(p.endswith("game.json") for p in opened), "读的是 game.json")
 
+    def test_new_game_fix_table_is_a_reason(self):
+        # 逐款表变了、改写器没变（只加了一张游戏缺陷修补表的版本）：记录里的 tablesId 和引擎当前的对不上 → 原因 tables（「这款游戏有新的修复」）。
+        #   引擎用仓库本身：runtime/fix/2094f152836683a3.tsv 是仓库里真有的一张修补表（一款开放世界游戏 1.0.0），构建号 0000000000000001 引擎里没有表。
+        #   期望按记录手写：没记过 tablesId（老包）+ 引擎有表 → 标；记的就是当前值 → 不标；引擎没表、没记过 → 不标（'' == ''）；记录没构建号 → 这一项不判
+        ok = dict(rewriterId="RIDNOW", hostAbi=2, dmshChain="chainNOW", libGen=host_update.LIB_GEN)
+        fix_bid, none_bid = "2094F152836683A3", "0000000000000001"
+        self.assertTrue((Path(self.c.engine) / "runtime/fix/2094f152836683a3.tsv").is_file(), "夹具前提：仓库里有这张修补表")
+        current = rewrite_refresh.tables_id(self.c, fix_bid, self.A)
+        self.assertNotEqual(current, "", "夹具前提：这张表算得出指纹")
+        ios_fixture(self.c, self.A, compat=dict(ok, mainBid=fix_bid))                       # 老包：没记过 tablesId，引擎里有表
+        ios_fixture(self.c, self.B, compat=dict(ok, mainBid=fix_bid, tablesId=current))     # 按当前表改写过
+        ios_fixture(self.c, self.C, compat=dict(ok, mainBid=none_bid))                      # 引擎里没有这款的表
+        ios_fixture(self.c, self.D, compat=dict(ok, tablesId="stale"))                      # 记录里没有构建号：不判这一项
+        for g in (self.A, self.B, self.C, self.D):
+            (layout.image_ios(self.c, g) / ".pack/game.img").write_bytes(b"\0" * 4096)
+            lib = layout.image_ios(self.c, g) / ".pack/shaders/direct/b-chain"
+            lib.mkdir(parents=True, exist_ok=True); (lib / "lib.idx").write_bytes(b"")
+        self.c.catalog = lambda: {"games": [{"id": g, "name": g} for g in (self.A, self.B, self.C, self.D)]}
+        opened, real_open, real_io = [], builtins.open, io.open
+        def spy(f, *a, **k):
+            opened.append(str(f)); return real_open(f, *a, **k)
+        def spy_io(f, *a, **k):
+            opened.append(str(f)); return real_io(f, *a, **k)
+        with patch.object(builtins, "open", spy), patch.object(io, "open", spy_io):
+            r = self.hints()
+        self.assertEqual(r, dict(games=[dict(gameId=self.A, reasons=["tables"])]))
+        self.assertEqual([p for p in opened if "game.img" in p or "/.pack/" in p], [], "判逐款表也不读游戏文件（秒判）")
+
     def test_rewriter_id_unavailable_is_not_a_reason(self):
         # 取不到改写器指纹：这一项不判（不因此给所有款标「建议更新」），约定号 / 着色器链照判
         self.fixture()

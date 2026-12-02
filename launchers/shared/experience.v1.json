@@ -876,7 +876,7 @@
   },
   "update_reasons": {
     "note": "「建议更新」原因 → 文案键的唯一来源（11-19 结构 9：Mac / Windows 原先各写一份，Windows 缺 libGen、两端都缺 shaderMiss）。后端原因见 pack/jobs/host_update.py；pack/jobs/tests/test_shared_tables.py 核后端会发的原因都在这里。可确认停装码的续跑参数写在 errors 各码的 accept 字段（同一处）",
-    "rewriter": "update.hint.reason.rewriter", "hostAbi": "update.hint.reason.hostAbi", "shader": "update.hint.reason.shader",
+    "rewriter": "update.hint.reason.rewriter", "tables": "update.hint.reason.tables", "hostAbi": "update.hint.reason.hostAbi", "shader": "update.hint.reason.shader",
     "libGen": "update.hint.reason.shader", "shaderMiss": "update.hint.reason.shader", "shaderGap": "update.hint.reason.shader", "xlateFix": "update.hint.reason.shader"
   },
   "launcher": {
@@ -1396,6 +1396,7 @@
       {"id": "update.hint.badge", "zh-Hans": "建议更新", "en": "Update suggested"},
       {"id": "update.hint.button", "zh-Hans": "更新这款", "en": "Update this game"},
       {"id": "update.hint.reason.rewriter", "zh-Hans": "游戏程序的翻译有改进，这款还是旧版翻译的。", "en": "Game code translation has improved; this game still uses the older translation."},
+      {"id": "update.hint.reason.tables", "zh-Hans": "这款游戏有新的修复，手机上这一款还没带上。", "en": "There is a new fix for this game; the copy on your iPhone doesn't have it yet."},
       {"id": "update.hint.reason.hostAbi", "zh-Hans": "新版 S2Arm 和这款的程序对不上了，不更新的话手机上这款打不开。", "en": "The new S2Arm no longer matches this game's code; without an update it won't open on iPhone."},
       {"id": "update.hint.reason.shader", "zh-Hans": "着色器（画面程序）的翻译有改进，这款的着色器库还是旧版做的。", "en": "Shader (graphics code) translation has improved; this game's shader library was built with the older version."},
       {"id": "update.hint.tail", "zh-Hans": "只在电脑上重新做这一款，不连设备、不动存档；做完想装到设备上，点「导出…」勾上那台。", "en": "Redoes only this game, on this computer — no device needed and saves stay as they are. To put it on a device afterwards, click \"Export…\" and tick that device."},

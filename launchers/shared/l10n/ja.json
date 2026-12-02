@@ -500,6 +500,7 @@
   "update.hint.badge": "更新をおすすめ",
   "update.hint.button": "このゲームを更新",
   "update.hint.reason.rewriter": "ゲームプログラムの変換が改良されました。このゲームは旧版の変換のままです。",
+  "update.hint.reason.tables": "このゲームに新しい修正があります。iPhone のこのゲームにはまだ入っていません。",
   "update.hint.reason.hostAbi": "新しい S2Arm とこのゲームのプログラムが合わなくなりました。更新しないと iPhone で開けません。",
   "update.hint.reason.shader": "シェーダー（描画プログラム）の変換が改良されました。このゲームのシェーダーライブラリは旧版で作られています。",
   "update.hint.tail": "このパソコン上でこのゲームだけを作り直します。デバイスは不要で、セーブデータはそのままです。あとでデバイスに入れるときは「エクスポート…」でそのデバイスにチェックを入れてください。",
