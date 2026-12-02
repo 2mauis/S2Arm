@@ -17,6 +17,11 @@ class Ticker:
         self.done = min(self.total, self.done + n)
         self._write(force=self.done >= self.total)
 
+    def update(self, done):   # 按绝对数报（只增不减）：进程池里按文件计数的那种
+        done = min(self.total, max(self.done, int(done)))
+        if done == self.done: return
+        self.done = done; self._write(force=self.done >= self.total)
+
     def _write(self, force=False):
         now = time.time()
         if not self.path or not self.total or (not force and now - self.last < self.every):

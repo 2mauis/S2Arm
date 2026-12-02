@@ -988,9 +988,29 @@ def mdb1_visit(path, arc, rows, blobs, stat, depth=0):
         stat['【红】MDB1 条目解不出'] += 1
         print(f'【红】MDB1 归档条目解不出：{path}（{type(e).__name__}：{e}）', file=sys.stderr, flush=True); return
     stat['MDB1 归档'] += 1; stat['MDB1 着色器条目'] += len(rows) - n0
+# 按文件计的进度（12-02：一款大型赛车游戏 Windows 出包「抽取着色器 4/4」两小时以上进度不动、看着像卡住）：最后那段普通文件按 8 × J 份分给进程池，
+#   原先完成一份才进一格，一份要几分钟。工作进程每开始扫一个文件给共享计数加一（进程池初始化时交进来），主进程每 PROG_POLL 秒按「已开始的文件 + 已完成的
+#   大文件分段」写进度（wait_progress）。只改进度粒度，任务怎么分、结果按什么次序收都不变（次序决定 index.tsv 的「首个来源」）
+_PROG, PROG_POLL = None, 2.0
+def _pool_init(counter):
+    global _PROG; _PROG = counter
+def _tick():
+    if _PROG is not None:
+        with _PROG.get_lock(): _PROG.value += 1
+def wait_progress(fw, fz, counter, nfiles, tk, poll=PROG_POLL):
+    """等 fw（普通文件各份）与 fz（大文件分段）全部做完：每 poll 秒按 已开始的文件数（counter，封顶 nfiles）+ 已完成的分段数 报 tk.update，最后报满"""
+    pending, zs, zdone = set(fw) | set(fz), set(fz), 0
+    while pending:
+        done, pending = cf.wait(pending, timeout=poll)
+        zdone += len(done & zs)
+        tk.update(min(counter.value, nfiles) + zdone)
+    tk.update(tk.total)
+
+
 def work(args):
     root, files, outdir = args; rows, blobs, stat = [], {}, collections.Counter()
     for p in files:
+        _tick()
         if skip_wwise(root, p, stat): continue
         try:
             # 读内容按路径经 romfs_list（目录形态同 open / mmap；RomFS 不落散文件、只有镜像时从镜像读）
@@ -1198,7 +1218,9 @@ if __name__ == '__main__':
     zd = os.environ.get('NXSH_ZSDICT') or os.path.join(outdir, 'zsdict'); stat['zstd 字典'] = find_zsdicts(roots, zd); os.environ['NXSH_ZSDICT'] = zd
     import casc_flat
     # 进程池整次抽取只建一个（原先每个资源目录建 5 个：macOS 起进程是 spawn，怪猎崛起 273 个追加内容目录 / 门禁 list_arg 300 个目录 → 上千次新起解释器）
-    pool = cf.ProcessPoolExecutor(J)
+    import multiprocessing as mp
+    ctx = mp.get_context(); prog = ctx.Value('q', 0)   # 按文件计的进度（见 wait_progress）
+    pool = cf.ProcessPoolExecutor(J, mp_context=ctx, initializer=_pool_init, initargs=(prog,))
     for root in roots:
         # 同一次盘点走两遍（原先两次 os.walk 各盘点一次）
         tree = romfs_list.scan(root)
@@ -1250,10 +1272,10 @@ if __name__ == '__main__':
             for r, s in pmap(pool, work_casc, T, Ticker('抽取·S2Arm', len(T))): rows += r; stat.update(s)
         zt = [(root, p, lo, min(lo + BIG, romfs_list.file_size(p)), outdir) for p in files if big_split(p) and not (top_wwise(p) and not WWISE_AUDIT) for lo in range(0, romfs_list.file_size(p), BIG)]
         # 进度（11-20 丝之歌：抽取段里直连抽取先完、这一路还在跑时进度停住）：完成一个计一个；结果仍按原次序收（普通文件各批在前、大文件分段在后）
+        with prog.get_lock(): prog.value = 0
         fz = [pool.submit(work_zlib, t) for t in sorted(zt, key=lambda t: t[1])]
         fw = [pool.submit(work, (root, files[i::J * 8], outdir)) for i in range(J * 8)]
-        tk = Ticker('抽取·S2Arm', len(fz) + len(fw))
-        for _ in cf.as_completed(fz + fw): tk.step()
+        wait_progress(fw, fz, prog, len(files), Ticker('抽取·S2Arm', len(files) + len(fz)))   # 按文件进一格（原先按份，一份几分钟）
         for x in fw + fz: r, s = x.result(); rows += r; stat.update(s)
     pool.shutdown()
     for p in nsos:
