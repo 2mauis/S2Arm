@@ -717,3 +717,4 @@
 20261201-1432-snap-stale-writable-open.patch
 20261201-1453-snap-stale-writable-log.patch
 20261202-0407-snap-nvmap-guest-handles.patch
+20261202-0432-snap-nvmap-guest-from-pools.patch

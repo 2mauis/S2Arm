@@ -774,11 +774,26 @@ namespace S2A.Services
         }
         private static void BeginNvGuest(string file)
         {
-            if (!File.Exists(file)) { Console.Error.WriteLine("[s2a] 【黄】即时存档恢复：快照没有直连层 nvmap 句柄表（旧快照），直连模式下开过影片的游戏恢复后 nvmap 句柄号可能错位"); return; }
+            if (!File.Exists(file)) { BeginNvGuestFromPools(); return; }
             using var r = new BinaryReader(File.OpenRead(file));
             int n = Ryujinx.HLE.HOS.Services.Nv.NvDrvServices.NvMap.NvMapDeviceFile.S2AGuestBegin(r);
             if (n < 0) Console.Error.WriteLine("[s2a] 【红】即时存档恢复：直连层 nvmap 句柄表格式不对，没接上");
             else if (n > 0) Console.Error.WriteLine($"[s2a] 即时存档恢复：直连层 nvmap 句柄 {n} 个，重放时按原号放回");
+        }
+        // 修复之前存的快照没有 nvmap.bin：直连层池对象随游戏内存一起恢复，池里缓存着当时开的句柄号、存储地址、尺寸（runtime s2a_snap_guest_nvmaps）。
+        //   只找得到还有活贴图的池；读不了（没链图形层 / 不是直连模式的快照）记黄照旧恢复
+        [DllImport("s2a_native")] private static extern int s2a_snap_guest_nvmaps(int* ids, ulong* addrs, ulong* sizes, int cap);
+        private static void BeginNvGuestFromPools()
+        {
+            const int Cap = 256; int* ids = stackalloc int[Cap]; ulong* addrs = stackalloc ulong[Cap]; ulong* sizes = stackalloc ulong[Cap]; int n;
+            try { n = s2a_snap_guest_nvmaps(ids, addrs, sizes, Cap); }
+            catch (DllNotFoundException) { n = -1; }
+            catch (EntryPointNotFoundException) { n = -1; }
+            if (n < 0) { Console.Error.WriteLine("[s2a] 【黄】即时存档恢复：快照没有直连层 nvmap 句柄表（修复之前存的），也读不到直连层池里的句柄，直连模式下开过影片的游戏恢复后 nvmap 句柄号可能错位"); return; }
+            var list = new List<(int, ulong, uint)>(n);
+            for (int i = 0; i < n; i++) if (sizes[i] <= uint.MaxValue) list.Add((ids[i], addrs[i], (uint)sizes[i]));
+            Ryujinx.HLE.HOS.Services.Nv.NvDrvServices.NvMap.NvMapDeviceFile.S2AGuestBegin(list);
+            Console.Error.WriteLine($"[s2a] 即时存档恢复：快照没有直连层 nvmap 句柄表（修复之前存的），从直连层池里读到 {list.Count} 个，重放时按原号放回");
         }
         private static void EndNvGuest()
         {

@@ -2,6 +2,7 @@
 // Copyright 2026 S2Arm contributors
 using Ryujinx.HLE.HOS.Services.Nv.NvDrvServices.NvMap;
 using System;
+using System.Collections.Generic;
 using System.IO;
 
 namespace S2A.Services.Tests
@@ -13,6 +14,7 @@ namespace S2A.Services.Tests
         //   恢复局：会话重置 → 读表 → 按序重放 3 个 Create 和 Free 8（直连层不重放，它在请求日志之外）
         //   ① 三个 Create 得到 4 / 12 / 16（与存档局相同） ② 20 在、地址 B ③ 8 被重放的 Free 删掉（与存档局相同）
         //   ④ 恢复后直连层再开一个得到 24（不撞号） ⑤ 恢复局再存档，表里仍是 8、20 两个（接着存不丢）
+        //   ⑥ 旧快照（没有号表）按直连层池里读到的号表放回，结果同 ①②③
         //   负对照：恢复局不读表（旧行为）→ 三个 Create 得到 4 / 8 / 12，红
         [SoloTest("--nvmap-snap-guest")]
         private static int NvMapSnapGuest()
@@ -45,6 +47,14 @@ namespace S2A.Services.Tests
             Ck(h == 24, $"④ 恢复后直连层再开 24 → {h}");
             var ms2 = new MemoryStream(); int n2 = NvMapDeviceFile.S2AGuestSave(new BinaryWriter(ms2));
             Ck(n2 == 3, $"⑤ 恢复局再存档：8、20 加新开的 24 共 3 个 → {n2}");
+            // ⑥ 修复之前存的快照没有号表：从直连层池里读到同样的 {8: A, 20: B}（按列表放回，尺寸未对齐也按页对齐），结果与 ① ② ③ 相同
+            NvMapDeviceFile.S2AReset();
+            NvMapDeviceFile.S2AGuestBegin(new List<(int, ulong, uint)> { (20, B, Size), (8, A, Size) });
+            int[] o = { Create(), Create(), Create() };
+            NvMapDeviceFile.DecrementMapRefCount(0, 8);
+            NvMapDeviceFile.S2AGuestEnd();
+            Ck(string.Join(",", o) == "4,12,16" && NvMapDeviceFile.GetMapFromHandle(0, 20) is NvMapHandle o20 && o20.Address == B && o20.Size == 0x13000 && NvMapDeviceFile.GetMapFromHandle(0, 8) == null,
+                $"⑥ 旧快照按池里读到的号放回：Create 4,12,16、20 地址 B 尺寸 0x13000、8 已删 → {string.Join(",", o)}");
             int[] neg = Restore(false);
             Ck(string.Join(",", neg) == "4,8,12", $"负对照：不读表 → 4,8,12（错位）→ {string.Join(",", neg)}");
             NvMapDeviceFile.S2AReset();
