@@ -19,6 +19,11 @@ graphics/nvn/gfx/nvn/nvn_stex.inc 移植自 nxnative 的分支 kartnative，http
 Copyright (c) 2026 seedds
 MIT License. 许可全文：graphics/nvn/LICENSE
 
+C 改写器的自旋锁 / 固定写入轮询识别规则（runtime/rewriter/rewriter.c）
+Adapted from nxnative, https://github.com/seedds/nxnative
+Copyright (c) 2026 seedds
+MIT License. 许可全文：runtime/rewriter/LICENSES/nxnative-MIT.txt
+
 ns2pro-bridge（runtime/ns2pro）
 Copyright 见 runtime/ns2pro/LICENSE（DanielZhangyc 等）
 MIT License.
