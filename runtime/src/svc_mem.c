@@ -462,6 +462,7 @@ static int alias_first_hint(const char *npdm, uint64_t pid) {
     return unbounded ? -gb : gb;             // 负数 = 上限不定（layout.c 不收窗口）
 }
 __attribute__((weak)) void s2a_init_failed(int code) { (void)code; }   // 弱定义：宿主里 host_main.c 的强定义顶替（走初启失败出口、不返回）；只链本文件的单测用这份空的，返回后照旧 die
+__attribute__((weak)) void s2a_init_failed_mem(int code, unsigned long long need_mb, unsigned long long have_mb) { (void)need_mb; (void)have_mb; s2a_init_failed(code); }   // 同上：宿主里 host_main.c 的强定义带着两个数上提示页
 // 布局只算一次：模块装载（loader.c 要模块段起点）早于 s2a_mem_init，两处都经这里。只看 NPDM 与宿主占到的窗口（layout.c）
 static int g_lay_ok; static uint64_t g_mod_base, g_shadow_base, g_lay_need;
 // 报给游戏的别名区大小（GetInfo AliasSize，#1441）：0 = 照 L.alias_size。内部布局与映射检查仍按 L.alias_size，只有告诉游戏的值可能收小（layout.c s2a_alias_report_size）
@@ -641,7 +642,7 @@ static void layout_prepare(const char *npdm) {
     if (rc == -2) {   // #446：设备地址空间 / App 内存上限不够（iPad mini 6：2^39 以下只有 6 GB）。原先 die → abort，玩家只看到加载页后闪退；改走初启失败出口，iOS 停在提示页说清原因
         LOG("【红】窗口 %#llx +%llu MB 连模块段（%llu MB）、栈、堆前段都放不下（SystemResourceSize %#llx，标准布局要 %llu MB）：这台设备的地址空间 / 内存不够跑这款", (unsigned long long)wb, (unsigned long long)(ws >> 20),
             (unsigned long long)(mod >> 20), (unsigned long long)sr, (unsigned long long)(g_lay_need >> 20));
-        s2a_init_failed(S2A_INIT_FAIL_E_DEVICE_ADDRESS);   // 宿主里不返回
+        s2a_init_failed_mem(S2A_INIT_FAIL_E_DEVICE_ADDRESS, g_lay_need >> 20, ws >> 20);   // 宿主里不返回；提示页带「这款要多少（标准布局）、这次给了多少（窗口）」
         die("窗口放不下（没链宿主的失败出口）");
     }
     // Mac：别名区伸出窗口（乙）时先试把伸出段并进窗口（vawin.c s2a_window_extend_up）：成了就没有远端，游戏在那段的访存是真内存、不缺页代执行。
@@ -1762,7 +1763,8 @@ static int svc_mem_impl(int num, uint64_t *regs, uint64_t orig) {
             //   同族 #1eefc4 小地址设备上的一款 Switch 2 游戏、D-ASK2）。看结果码的游戏原本也是拿到它就中止，结果一样，原因说清了
             LOG("【红】本机地址空间装不下：游戏要 %llu MB 的堆，堆区起点到地址窗口末端只有 %llu MB（窗口 %llu MB 已是本机给得出的最大一块）——物理上放不下，停局报原因",
                 (unsigned long long)(size >> 20), (unsigned long long)((L.win_base + L.win_size - (uint64_t)g_heap) >> 20), (unsigned long long)(L.win_size >> 20));
-            s2a_init_failed(S2A_INIT_FAIL_E_DEVICE_ADDRESS);   // 宿主里不返回；只链本文件的单测回到这里，照旧回 0xD001
+            s2a_init_failed_mem(S2A_INIT_FAIL_E_DEVICE_ADDRESS, ((uint64_t)g_heap - L.win_base + size) >> 20, L.win_size >> 20);   // 宿主里不返回；只链本文件的单测回到这里，照旧回 0xD001。
+            //   提示页的两个数：这款要的 = 窗口起点到堆末（堆区起点 + 要的堆），给了的 = 本机窗口
             return 1;
         }
         uint64_t lo = (uint64_t)g_heap + (size < g_heap_cur ? size : g_heap_cur), n = size > g_heap_cur ? size - g_heap_cur : g_heap_cur - size;

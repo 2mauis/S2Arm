@@ -18,7 +18,6 @@
 #import "notice.h"
 #include "s2a_session.h"
 #include "s2a_dguard.h"
-#include "s2a_init_fail.h"   // 初启失败页的标题 / 按钮文案（与 launchers/shared/experience.v1.json init_fail_page 逐字一致；中英按 App 语言取，S2APICK）
 #include "s2a_ui_text.h"   // GPU 卡住暂停页文案（S2A_GPU_STUCK_*，与 macos/front_mac.m 同一套）
 #include "s2a_direct_prompt.h"   // 「切换游戏」确认框文案（规格 prompts，S2APICK）
 #include "s2a_selfcheck_page.h"   // 起局自检提示页文案：C 层（selfcheck.c）递中文原宏，这里按 App 语言换成 <宏>_EN（host_text）
@@ -330,7 +329,7 @@ static void note_build(void) {
     [g_root addSubview:g_note_view];
     { void s2a_report_gear_attach(UIView *); s2a_report_gear_attach(g_note_view); }   // 左上角「故障报修」按钮
 }
-// C 层递来的规格文案（起局自检提示页 host_main.c → s2a_selfcheck_page、初启失败页正文 init_fail.c）是 runtime/include 里的中文原宏；
+// C 层递来的规格文案（起局自检提示页 host_main.c → s2a_selfcheck_page）是 runtime/include 里的中文原宏；
 //   英文 App 按逐字相等换成同名 <宏>_EN（#316）。不在表里的原样显示
 static const char *host_text(const char *s) {
     static const char *const k[][2] = {
@@ -341,16 +340,6 @@ static const char *host_text(const char *s) {
         {S2A_SELFCHECK_MEM_BODY, S2A_SELFCHECK_MEM_BODY_EN}, {S2A_SELFCHECK_GO, S2A_SELFCHECK_GO_EN},
         {S2A_SELFCHECK_ADDR_TITLE, S2A_SELFCHECK_ADDR_TITLE_EN}, {S2A_SELFCHECK_ADDR_BODY, S2A_SELFCHECK_ADDR_BODY_EN},   // 地址空间不够这款（svc_mem.c addr_short_note）
         {S2A_SELFCHECK_ENT_BODY_APP, S2A_SELFCHECK_ENT_BODY_APP_EN}, {S2A_SELFCHECK_MEM_BODY_APP, S2A_SELFCHECK_MEM_BODY_APP_EN},   // 独立 App 的说法
-        {S2A_INIT_FAIL_MSG_SERVICE, S2A_INIT_FAIL_MSG_SERVICE_EN}, {S2A_INIT_FAIL_MSG_RUNTIME, S2A_INIT_FAIL_MSG_RUNTIME_EN},
-        {S2A_INIT_FAIL_MSG_GAME, S2A_INIT_FAIL_MSG_GAME_EN}, {S2A_INIT_FAIL_MSG_GENERIC, S2A_INIT_FAIL_MSG_GENERIC_EN},
-        {S2A_INIT_FAIL_MSG_FILES, S2A_INIT_FAIL_MSG_FILES_EN}, {S2A_INIT_FAIL_NEXT, S2A_INIT_FAIL_NEXT_EN},
-        {S2A_INIT_FAIL_MSG_DEVICE, S2A_INIT_FAIL_MSG_DEVICE_EN},   // #446 设备地址空间 / 内存不够
-        {S2A_INIT_FAIL_MSG_DEVICE_IML, S2A_INIT_FAIL_MSG_DEVICE_IML_EN},   // D-437J 地址空间不够且丢了「提高内存上限」权限：先补权限
-        {S2A_INIT_FAIL_MSG_HEAP, S2A_INIT_FAIL_MSG_HEAP_EN},       // D-NGH9 普通堆不够、已记下，再点一次开始
-        {S2A_INIT_FAIL_MSG_EXEC, S2A_INIT_FAIL_MSG_EXEC_EN},       // 外置镜像不许可执行映射（签名不被认可）
-        {S2A_INIT_FAIL_MSG_EXEC_LC, S2A_INIT_FAIL_MSG_EXEC_LC_EN},   // #63639b LiveContainer 里没取到可用的证书
-        {S2A_INIT_FAIL_MSG_EXEC_CERT, S2A_INIT_FAIL_MSG_EXEC_CERT_EN},   // #1760 分发证书签的 App 没有 get-task-allow
-        {S2A_INIT_FAIL_MSG_SHADERS, S2A_INIT_FAIL_MSG_SHADERS_EN},   // direct_lib_missing：电脑装 / 自签导入两条路各说一句
     };
     if (!s || s2a_l10n_zh()) return s;
     for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) if (!strcmp(s, k[i][0])) return k[i][1];
@@ -587,16 +576,35 @@ void s2a_ios_game_data_lost(const char *why) {
     });
     s2a_logcon_flush();
 }
+// 初启失败页的原因句（12-02 起改走字符串表 initFail.*，六种界面语言；原先 C 层递中文原宏、只有中英两份）：按 C 层给的码 id 取句。
+//   码 id → 键的归类登记在 launchers/shared/experience.v1.json init_fail_page.codes，check_experience.py 核这里每个码 id 与键都在。
+//   地址空间不够那两类带两个数（have = 这次给了多少、need = 这款要多少，MB）：两个都有就用带数字的句子（「只有 X MB、这款要 Y MB」），否则用不带数字的
+static NSString *init_fail_reason(NSString *cid, unsigned long long need_mb, unsigned long long have_mb) {
+    NSString *have = [NSString stringWithFormat:@"%llu", have_mb], *need = [NSString stringWithFormat:@"%llu", need_mb];
+    BOOL nums = need_mb && have_mb;
+    if ([cid isEqualToString:@"device_address_space_iml"])
+        return nums ? [NSString stringWithFormat:S2AL(@"initFail.reason.deviceIml.numbers"), have, need] : S2AL(@"initFail.reason.deviceIml");
+    if ([cid isEqualToString:@"device_address_space"])
+        return nums ? [NSString stringWithFormat:S2AL(@"initFail.reason.device.numbers"), have, need] : S2AL(@"initFail.reason.device");
+    if ([cid isEqualToString:@"session_ctrl"]) return S2AL(@"initFail.reason.runtime");
+    if ([cid isEqualToString:@"service_init"] || [cid isEqualToString:@"service_early"]) return S2AL(@"initFail.reason.service");
+    if ([cid isEqualToString:@"game_thread"]) return S2AL(@"initFail.reason.game");
+    if ([cid isEqualToString:@"game_files_missing"]) return S2AL(@"initFail.reason.files");
+    if ([cid isEqualToString:@"direct_lib_missing"]) return S2AL(@"initFail.reason.shaders");
+    if ([cid isEqualToString:@"heap_learned"]) return S2AL(@"initFail.reason.heap");
+    if ([cid isEqualToString:@"image_exec_denied"]) return S2AL(@"initFail.reason.exec");
+    if ([cid isEqualToString:@"image_exec_cert"]) return S2AL(@"initFail.reason.execCert");
+    if ([cid isEqualToString:@"image_exec_lc"]) return S2AL(@"initFail.reason.execLc");
+    return S2AL(@"initFail.reason.generic");   // dguard_limit、unknown 与码表外
+}
 // 初启失败页（host_main.c failed_session，宿主线程；审计 #1534 P1-4）：初启失败 = 本进程终局，不在本进程重试。
 //   原先直接 _exit，玩家只看到 App 自己消失；现在停在提示页：玩家话术一句 +「故障报修」，请玩家从后台划掉再打开（新进程是唯一干净的重置）。
-//   body 由 s2a_init_fail_screen 按错误码给（只含玩家话术），这里只负责显示；内部摘要只在 diag 里（11-02 维护者：内部词不上屏）。
+//   上屏只有玩家话术（标题 + 按码的一句原因 + 下一步）；内部摘要只在诊断里（11-02 维护者：内部词不上屏），诊断文字 host_main.c 已写进 host.log、随「故障报修」的诊断包带走。
 //   复用渲染失败的终局标记：回前台不恢复游戏、不再碰服务层焦点 / GPU 闸门（s2a_ios_suspend）
-void s2a_ios_init_failed(const char *body, const char *diag) {
-    // 正文是 s2a_init_fail_screen 拼的「<原因>\n<下一步>」两句原宏：英文 App 逐句换 <宏>_EN（host_text），拼法不变
-    NSMutableArray *lines = [NSMutableArray array];
-    for (NSString *s in [@(body ?: S2APICKC(S2A_INIT_FAIL_MSG_GENERIC)) componentsSeparatedByString:@"\n"]) [lines addObject:@(host_text(s.UTF8String))];
-    NSString *t = S2APICK(S2A_INIT_FAIL_TITLE), *b = [lines componentsJoinedByString:@"\n"];
-    (void)diag;   // 诊断文字 host_main.c 已写进 host.log，随「故障报修」的诊断包一起传，不上屏
+void s2a_ios_init_failed(const char *code_id, unsigned long long need_mb, unsigned long long have_mb) {
+    NSString *t = S2AL(@"initFail.title");
+    NSString *b = [NSString stringWithFormat:@"%@\n%@", init_fail_reason(@(code_id ?: "unknown"), need_mb, have_mb),
+                   [NSString stringWithFormat:S2AL(@"initFail.next"), S2AL(@"diag.report.title")]];
     NSString *key = [NSString stringWithFormat:@"%@\n\n%@", t, b];
     dispatch_async(dispatch_get_main_queue(), ^{
         atomic_store(&g_render_failed, 1);
@@ -604,7 +612,7 @@ void s2a_ios_init_failed(const char *body, const char *diag) {
         g_msg = key; g_note = @[@"exclamationmark.triangle.fill", t, b, @(-1.0f), @"", @YES, @YES];
         [g_help removeFromSuperview]; g_help = nil; g_help_args = nil; note_build();
         if (g_note_view) [g_root bringSubviewToFront:g_note_view];
-        LOG("初启失败页：%s", g_note_view ? "已显示" : "窗口还没建，建好窗口再画");
+        LOG("初启失败页（码 %s）：%s", code_id ?: "unknown", g_note_view ? "已显示" : "窗口还没建，建好窗口再画");
     });
 }
 UIView *s2a_ios_root_view(void) { return g_root; }

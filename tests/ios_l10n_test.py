@@ -12,7 +12,7 @@ iOS「设置」App 的 S2Arm 页 Root.plist 原文英文、zh-Hans.lproj/Root.st
   ⑥ SRCS 里含中文的 C 字面量 "…"（不带 @）只许出现在日志调用或本文件登记的「只进日志 / 诊断」的函数参数里（C_SINKS，按文件逐个写理由），
      或逐条登记在 IDENT_C；其余一律算漏翻（例如直接递给 s2a_ios_show_notice 的中文）
   ⑦ runtime/include 四个头文件（横幅 / 初启失败页 / 自检提示页 / 直连安全网）的每个文案宏都有 <宏>_EN；SRCS 里用到这些宏的地方只许经 S2APICK / S2APICKC
-     或 app.m host_text 的 {宏, 宏_EN} 对照表；C 层递字符串上来的那几组（自检提示页全部、初启失败页的原因句与下一步）必须都在对照表里
+     或 app.m host_text 的 {宏, 宏_EN} 对照表；C 层递字符串上来的那组（自检提示页全部）必须都在对照表里（初启失败页 12-02 起无文案宏，走字符串表 initFail.*）
   ⑧ en 表的值不含中文，除了 EN_CJK 登记的键（照写真实的「<游戏名>资源包」文件夹名）与 ENDONYM（界面语言选项里的语言自称，各表同值）
   ⑨ InfoPlist.strings 两表键集合相同、都非空，且每个键都是 runtime/build.mk 写进 Info.plist 的键（主值英文、不含中文）
   ⑩ 跨平台 C 层递给宿主显示的文字（runtime/include/s2a_ui_text.h）：每个 S2A_UI_* 文案宏都有 _EN、_EN 不含中文（照写的「资源包」除外）、
@@ -279,8 +279,8 @@ for rel in SRCS:
         mbad.append(f'{rel}:{src.count(chr(10), 0, m.start()) + 1} {name}')
 ck(f'⑦ 宿主用到文案宏的 {nuse} 处都经 S2APICK / S2APICKC / 对照表', not mbad and nuse > 0, '；'.join(mbad[:8]))
 pairs_ht = set(re.findall(r'\{(S2A_[A-Z0-9_]+),\s*\1_EN\}', (H / HOST_TEXT_FILE).read_text(encoding='utf-8')))
-need_ht = {n for n in texts_m if n.startswith('S2A_SELFCHECK_') or n.startswith('S2A_INIT_FAIL_MSG_') or n == 'S2A_INIT_FAIL_NEXT'}
-ck(f'⑦ C 层递上来的 {len(need_ht)} 句（自检提示页、初启失败页原因与下一步）都在 host_text 对照表', need_ht <= pairs_ht, ' '.join(sorted(need_ht - pairs_ht)))
+need_ht = {n for n in texts_m if n.startswith('S2A_SELFCHECK_')}   # 初启失败页 12-02 起改走字符串表 initFail.*（C 层只递码 id），不再经对照表
+ck(f'⑦ C 层递上来的 {len(need_ht)} 句（自检提示页）都在 host_text 对照表', need_ht <= pairs_ht, ' '.join(sorted(need_ht - pairs_ht)))
 
 # ⑧ en 表不含中文（真实文件夹名除外）
 encjk = sorted(k for k, v in en.items() if k not in ENDONYM and CJK.search(v.replace('资源包', '') if k in EN_CJK else v))
