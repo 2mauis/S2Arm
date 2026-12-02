@@ -35,6 +35,26 @@ S2APlayOrientation S2APlayReadOrientation(NSUserDefaults *d) {
     NSString *v=play_choice(d,S2APlayOrientationKey,@"S2AScreenOrientation",@[@"auto",@"landscape",@"portrait"]);
     return [v isEqual:@"portrait"] ? S2APlayOrientationPortrait : [v isEqual:@"landscape"] ? S2APlayOrientationLandscape : S2APlayOrientationAuto;
 }
+// 测试用方向开关（12-01）：只认环境变量 S2A_TEST_ORIENT，没设就什么都不做。值是「秒:方向,…」，方向取 auto / landscape / portrait，
+//   到点往 screenOrientation 写这个值——和玩家在设置里切方向同一条路（NSUserDefaultsDidChangeNotification → updatePlayPreferences）。
+//   真机上自动验「竖着起局再转横屏」这类问题用（D-6NJ9），dev_run 只能给环境变量、设不了偏好、局中转不了屏。不合法的项跳过；返回排上的条数
+int S2APlayTestOrientSchedule(NSUserDefaults *d, const char *spec) {
+    if (!d || !spec || !*spec) return 0;
+    int n=0;
+    for (NSString *item in [@(spec) componentsSeparatedByString:@","]) {
+        NSArray<NSString *> *kv=[item componentsSeparatedByString:@":"]; if (kv.count!=2) continue;
+        NSScanner *sc=[NSScanner scannerWithString:kv[0]]; double s=-1;
+        if (![sc scanDouble:&s] || !sc.isAtEnd || !(s>=0 && s<=86400)) continue;
+        NSString *v=kv[1]; if (![@[@"auto",@"landscape",@"portrait"] containsObject:v]) continue;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(s*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+            fprintf(stderr,"[S2A 布局] 测试方向开关：第 %.1f 秒把方向设成 %s\n",s,v.UTF8String);
+            [d setObject:v forKey:S2APlayOrientationKey];
+        });
+        n++;
+    }
+    if (n) fprintf(stderr,"[S2A 布局] 测试方向开关 S2A_TEST_ORIENT=%s：排上 %d 条\n",spec,n);
+    return n;
+}
 BOOL S2APlaySplitEnabled(S2APlaySplitMode mode, BOOL partiallyOpen) { return mode==S2APlaySplitOn || (mode==S2APlaySplitAuto && partiallyOpen); }
 BOOL S2APlayPortrait(S2APlayOrientation orientation, BOOL split) { return orientation==S2APlayOrientationPortrait || (orientation==S2APlayOrientationAuto && split); }
 static BOOL finite_rect(CGRect r) {
@@ -310,6 +330,9 @@ void S2APlayFollowHold(UIWindow *w) {
     NSNotificationCenter *nc=NSNotificationCenter.defaultCenter;
     [nc addObserver:self selector:@selector(updatePlayPreferences) name:NSUserDefaultsDidChangeNotification object:nil];
     [nc addObserver:self selector:@selector(updatePlayPreferences) name:UIApplicationDidBecomeActiveNotification object:nil];
+#if !TARGET_OS_TV
+    S2APlayTestOrientSchedule(NSUserDefaults.standardUserDefaults, getenv("S2A_TEST_ORIENT"));   // 测试用方向开关，没设不起作用
+#endif
     [self updatePlayPreferences];
 }
 - (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
