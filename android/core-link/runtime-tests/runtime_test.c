@@ -41,7 +41,9 @@ int s2a_npdm_ounce(const char *path) { (void)path; return 0; }
 unsigned s2a_session_generation(void) { return 1; }
 int s2a_session_running(unsigned generation) { (void)generation; return 0; }
 int s2a_session_stop_requested(void) { return 0; }
-uint32_t s2a_thread_current(void) { return 1; }   // 主线程已登记（guest_main 只核非 0）
+#if !defined(__ANDROID__) && !defined(S2A_ENTRY_FIXTURE)   // 安卓分支与引入本文件的线程门夹具各有自己的定义（见文件尾）
+uint32_t s2a_thread_current(void) { return 71; }   // 主线程已登记：句柄同 s2a_thread_main_init，guest_main 把它作 nnosInitialize 的 x0
+#endif
 
 static const char *mode;
 static char trace[2048];
@@ -195,8 +197,10 @@ static void build_descriptor(void) {
         "\"gameContentRoot\":\"sha256-%s\",\"moduleSetDigest\":\"sha256-%s\","
         "\"frontend\":\"nvn\",\"backend\":\"vulkan-direct\",\"directABI\":1,"
         "\"translatorClosure\":\"ryujinx-2026.10-dsh1\",\"sourceParserVersion\":1,"
-        "\"profiles\":[{\"profileHash\":\"sha256-%s\"}],\"files\":[],"
-        "\"runtimeCompilerABI\":\"s2a-direct-compile-v1\"}", hash, hash, hash);
+        "\"profiles\":[{\"profileHash\":\"sha256-%s\"}],"
+        // 声明了设备档就必须有该档的离线文件（graphics.c：files / profiles 同空同非空、每档都有文件）
+        "\"files\":[{\"path\":\"shaders/vulkan/direct/1/sha256-%s/library.bin\",\"sha256\":\"%s\",\"size\":1}],"
+        "\"runtimeCompilerABI\":\"s2a-direct-compile-v1\"}", hash, hash, hash, hash, hash);
     descriptor_bytes = strlen(descriptor_json);
 }
 
@@ -209,7 +213,7 @@ int main(int argc,char **argv) {
     if (is("args")) {
         char *v[]={"one","two"}; struct s2a_guest_main_args args={0x10000,2,v}; s2a_guest_main(&args);
         assert(argc_calls==1 && guest_calls==1);
-        assert(!strcmp(trace,"xstack ordinal acquire switch thread libc0 nnos libc1 sdk startup libc2 inits argc argv nnMain shutdown "));
+        assert(!strcmp(trace,"thread xstack ordinal acquire switch libc0 nnos libc1 sdk startup libc2 inits argc argv nnMain shutdown "));
     } else if (!strncmp(mode, "v2-", 3)) {
         const char *names[]={"main","sdk"};
         struct s2a_android_runtime_request r={
@@ -341,6 +345,11 @@ int main(int argc,char **argv) {
                 // 正常收局必须清掉 attempt 锁（方案 §10：正常 Stop 才可清，异常清理不能清）。
                 // `63ec50c7` 把清理移到 guest join 之后、shutdown 收尾之前；返回时锁已经不在了。
                 // 这里同时验证“已经清过再清一次”是幂等的，不把正常收局误报成遗留锁。
+                // 过期例的 attempt 锁按校正后的本引擎身份分目录：键用手写的新 closure 重算，旧键目录从未建过。
+                if (is("v2-closure-stale")) {
+                    snprintf(parsed.translator_closure, sizeof parsed.translator_closure, "%s", "s2a-dc1-engine-new");
+                    assert(!s2a_direct_implementation_key(&parsed, parsed.profile_hashes[0], key, why, sizeof why));
+                }
                 assert(!s2a_direct_attempt_pending(g_v2_state, key));
                 assert(s2a_direct_attempt_clear(g_v2_state, key) == S2A_ATTEMPT_OK);
             }
@@ -371,7 +380,7 @@ int main(int argc,char **argv) {
                 #ifdef S2A_ENTRY_FIXTURE
                 assert(!strcmp(trace,"window selfcheck signals crash term det load memory writers-init track-prepare vm-prepare services thread xstack ordinal acquire switch libc0 nnos libc1 sdk startup libc2 inits nnMain shutdown "));
 #else
-                assert(!strcmp(trace,"window selfcheck signals crash term det load memory writers-init track-prepare vm-prepare services xstack ordinal acquire switch thread libc0 nnos libc1 sdk startup libc2 inits nnMain shutdown "));
+                assert(!strcmp(trace,"window selfcheck signals crash term det load memory writers-init track-prepare vm-prepare services thread xstack ordinal acquire switch libc0 nnos libc1 sdk startup libc2 inits nnMain shutdown "));
 #endif
             } else {
                 assert(!guest_calls && !strstr(trace,"xstack") && !argc_calls);

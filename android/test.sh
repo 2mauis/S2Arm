@@ -636,8 +636,15 @@ s2a_gate_step "$PY" "$android_dir/core-link/runtime-tests/run_guest_entry.py" --
 if [ "$(uname -s)" = Linux ]; then
     s2a_gate_step "$PY" "$android_dir/core-link/runtime-tests/run_save_running.py" --out "$out/save-running" \
         --ndk-include "${ndk_cc%/bin/*}/sysroot/usr/include"
+    # 组合层顺序 / 停止准入 / 收尾结果 / 线程门（12-02 接线：原先门禁手动，main 上编链红了没人发现，替身缺口遮住真缺口）。
+    #   都直接编生产 runtime.c + guest_main.c，只有 core/SDK/服务端点是合成夹具；runtime_test 带「删 closure 桩」负对照。
+    s2a_gate_step "$PY" "$android_dir/core-link/runtime-tests/run.py" --out "$out/runtime-seq"
+    s2a_gate_step "$PY" "$android_dir/core-link/runtime-tests/run_stop_admission.py" --out "$out/stop-admission"
+    s2a_gate_step "$PY" "$android_dir/core-link/runtime-tests/run_shutdown_result.py" --out "$out/shutdown-result"
+    s2a_gate_step "$PY" "$android_dir/core-link/runtime-tests/run_thread_gate.py" --out "$out/thread-gate" \
+        --ndk-include "${ndk_cc%/bin/*}/sysroot/usr/include"
 else
-    s2a_gate_note "未测：run_save_running.py（主 guest 运行态发布）需 Linux（GNU ld --wrap、eventfd）"
+    s2a_gate_note "未测：run_save_running.py / run.py / run_stop_admission.py / run_shutdown_result.py / run_thread_gate.py（安卓组合层）需 Linux（GNU ld --wrap、eventfd、glibc 声明）"
 fi
 # Q19/#530：C# 绑定入口 vs Android 单库实际链接定义（fixture + 当前树正例）。
 s2a_gate_step python3 "$android_dir/core-link/link_symbols.py"
