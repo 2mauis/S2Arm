@@ -649,6 +649,69 @@ int main(void) { @autoreleasepool {
                    "㉓ 热贴图指纹预建：首轮冷图 %d/%d（期望 0/0）；次轮仅预建命中热图 402=%d（非哑 %d）、冷图 403=%d（期望 1、1、0）；余量低于门槛跳过 404=%d（期望 0）",
                    m400_1, m401_1, m402, e402 != hdum, m403, m404_lo);
         }
+        // ㉔ 同一开放提交（g_cb != nil && g_pkg_epoch 未变）内客体脏代号递增时，pool_gpu_settled 保持 1、pool_seen_scan 不反复重查；跨 epoch（WaitSync / 下一提交）才重查
+        {
+            nvn_be_sub_begin();
+            os_unfair_lock_lock(&g_rmu);
+            g_seen_dirty = nvn_dirty_now();
+            g_seen_ep = g_pkg_epoch;
+            g_seen_sub = g_sub_serial;
+            g_seen_ser = g_ser_gen;
+            pool_dset_clear(&g_pdirty[0]); pool_dset_clear(&g_pdirty[1]);
+            atomic_store_explicit(&g_pin_has_new, 0, memory_order_relaxed);
+            pool_dset_clear(&g_pleft);
+            int s_before = pool_gpu_settled();
+            // 模拟同一提交内客体写脏页（g_seen_dirty != nvn_dirty_now，但 g_seen_ep == g_pkg_epoch）
+            g_seen_dirty--;
+            uint64_t u0 = g_pool_upd_seen;
+            int s_mid = pool_gpu_settled();
+            pool_seen_scan();
+            uint64_t du_mid = g_pool_upd_seen - u0;
+            // 模拟切到下一 epoch（WaitSync 或下一提交），应变为 unsettled 并触发一次重查（至少覆盖 view_pkg 项）
+            g_pkg_epoch++;
+            int s_next = pool_gpu_settled();
+            pool_seen_scan();
+            uint64_t du_next = g_pool_upd_seen - u0;
+            int s_after = pool_gpu_settled();
+            uint64_t ep_after = g_seen_ep, ep_cur = g_pkg_epoch;
+            os_unfair_lock_unlock(&g_rmu);
+            uint64_t f = nvn_be_sub_commit(); REQUIRE(nvn_be_wait(f, 10000000000ull));
+            VERIFY(s_before == 1 && s_mid == 1 && du_mid == 0 && s_next == 0 && du_next > 0 && s_after == 1 && ep_after == ep_cur,
+                   "㉔ 同 epoch 脏代号推进保持 settled(%d) 且重查 %llu（期望 1、0）；跨 epoch 变为未稳定(%d) 并触发重查 %llu（期望 0、>0），查后稳定(%d)",
+                   s_mid, (unsigned long long)du_mid, s_next, (unsigned long long)du_next, s_after);
+        }
+        // ㉔b 直连槽先刷新 r->view / view_ser / view_ep 后，pool_seen_scan 仍须更新滞后的池表项
+        if (cs) {
+            atomic_fetch_add(&g_cur_frame, 1); pool_walk_frame(); g_walk_spent = 0;
+            texture_ex(393, 4, 4, 0, 393.5f);
+            read4(cs, 393u | 1u << 20, 3u | 1u << 20, 3u | 1u << 20, 3u | 1u << 20);
+            read4(cs, 393u | 1u << 20, 3u | 1u << 20, 3u | 1u << 20, 3u | 1u << 20);
+            uint64_t e_old = table_entry(393, 0, NULL);
+            // 替换同 serial 底层贴图（模拟上传/重用新 MTLTexture 触发 g_ser_gen++），并先经直连贴图查找刷新 r->view
+            tex_t tnew = texs[393];
+            size_t off2 = (mem_next + 0xffff) & ~(size_t)0xffff; REQUIRE(off2 + tnew.L.size <= MEM); mem_next = off2 + tnew.L.size;
+            tnew.off = (int64_t)off2; tnew.mem = pool->mem + off2;
+            float *p2 = (float *)(memory + off2); for (size_t q = 0; q < tnew.L.size / 4; q++) p2[q] = 777.5f;
+            id<MTLTexture> mt2 = [g_dev newTextureWithDescriptor:tex_desc(&tnew, 1)]; REQUIRE(mt2 != nil);
+            [mt2 replaceRegion:MTLRegionMake2D(0, 0, 4, 4) mipmapLevel:0 withBytes:p2 bytesPerRow:16];
+            res_add(mt2);
+            tex_put(tnew.serial, mt2);
+            nvn_be_sub_begin();
+            os_unfair_lock_lock(&g_rmu);
+            void *rv = tex_by_id_ptr(393);
+            uint64_t r_rid = g_treg[393].view_rid;
+            REQUIRE(rv == (__bridge void *)mt2 && r_rid == mt2.gpuResourceID._impl);
+            // 同 epoch 再进入 pool_seen_scan 前，池表仍指旧图；pool_seen_scan 必须看出池表未同步并更新为 mt2
+            uint64_t e_before = ((uint64_t *)((uint8_t *)g_ptab[0].buf.contents + DMSH_POOL_HEAD))[393];
+            pool_seen_scan();
+            uint64_t e_after = ((uint64_t *)((uint8_t *)g_ptab[0].buf.contents + DMSH_POOL_HEAD))[393];
+            os_unfair_lock_unlock(&g_rmu);
+            uint64_t f = nvn_be_sub_commit(); REQUIRE(nvn_be_wait(f, 10000000000ull));
+            read4(cs, 393u | 1u << 20, 3u | 1u << 20, 3u | 1u << 20, 3u | 1u << 20);
+            VERIFY(e_old != 0 && e_before == e_old && e_after == r_rid && e_after != e_old && near(out4[0], 777.5f),
+                   "㉔b 直连先刷新视图后池表仍更新：旧=%#llx、扫前=%#llx、扫后=%#llx（期望=%#llx）、读=%.2f（期望 777.50）",
+                   (unsigned long long)e_old, (unsigned long long)e_before, (unsigned long long)e_after, (unsigned long long)r_rid, out4[0]);
+        }
     printf("%s t_nvn_pool_tex：%u 项，%u 项失败（追不到槽的句柄按编号读池：池表 + 已读位图 + 未写渲染目标不建 + 小贴图预建 + 表复用）\n", fails ? "✗" : "✓", checks, fails);
     return fails != 0;
 } }

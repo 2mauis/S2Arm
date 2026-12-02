@@ -14781,8 +14781,26 @@ static void pool_dirty(int samp, int id_) { if (atomic_load_explicit(&g_ptab_any
 // g_seen_todo) and put into the tables. The IDs shaders read are looked up again when a texture changed somewhere (g_ser_gen: storage swapped or taken over, a shared texture replaced
 // while its old one stays alive elsewhere, a target first written) or guest memory did (a CPU-written texture is checked against guest writes only when it is looked up, tex_by_id
 // view_pkg): what nothing retires or registers still reaches what shaders read within a submission. Shaders read a few hundred of the tens of thousands of IDs
-static uint64_t g_seen_dirty = ~0ull, g_seen_ser = ~0ull;
-static void pool_seen_word(unsigned i, int recheck, int sg_chg, uint64_t sg) {
+static uint64_t g_seen_dirty = ~0ull, g_seen_ser = ~0ull, g_seen_ep = ~0ull;
+static inline int pool_seen_dg_due(uint64_t dg, uint64_t ep) {
+    return (g_cb && ep) ? (ep != g_seen_ep && dg != g_seen_dirty) : (dg != g_seen_dirty);
+}
+static inline int pool_tabs_match(int id_, void *tv, uint64_t tr) {
+    if (!tv || !tr) return 0;
+    uint8_t tt1 = g_treg[id_].tt1;
+    for (int k = 0; k < POOL_TABS; k++) {
+        const pool_tab *t = &g_ptab[k];
+        if (t->samp || !pool_covers(t, id_)) continue;
+        if (t->rw) return 0;
+        if (tt1 && tt1 - 1 != t->dtt) continue;
+        uint32_t idx = (uint32_t)(id_ - t->base);
+        if (t->obj[idx] != tv) return 0;
+        const uint64_t *slot = (const uint64_t *)((const uint8_t *)t->buf.contents + DMSH_POOL_HEAD);
+        if (slot[idx] != tr) return 0;
+    }
+    return 1;
+}
+static void pool_seen_word(unsigned i, int recheck, int sg_chg, uint64_t sg, uint64_t ep) {
     for (uint32_t bits = g_seen_todo[i]; bits; bits &= bits - 1) {
         int b = __builtin_ctz(bits), id_ = (int)i * 32 + b;
         if (id_ <= 0 || id_ >= g_ntreg || !g_treg[id_].ok || (!g_treg[id_].view && !tex_storage_live(&g_treg[id_]))) { g_seen_todo[i] &= ~(1u << b); continue; }
@@ -14819,19 +14837,26 @@ static void pool_seen_word(unsigned i, int recheck, int sg_chg, uint64_t sg) {
         int id_ = (int)i * 32 + __builtin_ctz(bits);
         if (id_ < g_ntreg && g_treg[id_].ok) {
             const treg_t *r = &g_treg[id_];
-            if (!sg_chg && r->view && r->view_ser == sg && !r->view_pkg) continue;   // guest-memory dirty bumps only affect CPU-written (view_pkg) textures
-            { int lr = pool_tex_update(id_, 0); if (pool_dset_has(&g_punwritten, id_)) pu_settle(id_, lr); } g_pool_upd_seen++;
+            if (!sg_chg && r->view && r->view_ser == sg && (!r->view_pkg || (g_cb && ep && r->view_ep == ep)) && pool_tabs_match(id_, r->view, r->view_rid)) continue;   // guest-memory dirty bumps only affect CPU-written textures not yet checked this epoch
+            g_pool_upd_seen++;
+            if (r->view && !pool_rw_covers(id_)) {
+                void *tv = NULL; uint64_t tr = tex_fast_rid(id_, &tv);
+                if (pool_tabs_match(id_, tv, tr)) continue;
+            }
+            { int lr = pool_tex_update(id_, 0); if (pool_dset_has(&g_punwritten, id_)) pu_settle(id_, lr); }
         }
     }
 }
 static void pool_seen_scan(void) {
     if (!g_seen_buf) return;
-    uint64_t dg = nvn_dirty_now(), sg = g_ser_gen;
+    uint64_t dg = nvn_dirty_now(), sg = g_ser_gen, ep = g_pkg_epoch;
     int new_sub = (g_seen_sub != g_sub_serial);
-    int dg_chg = (dg != g_seen_dirty), sg_chg = (sg != g_seen_ser);
+    int dg_chg = pool_seen_dg_due(dg, ep), sg_chg = (sg != g_seen_ser);
     int recheck = (dg_chg || sg_chg);
     if (!new_sub && !recheck) return;
-    g_seen_sub = g_sub_serial; g_seen_dirty = dg; g_seen_ser = sg;
+    g_seen_sub = g_sub_serial;
+    if (dg_chg) { g_seen_dirty = dg; g_seen_ep = ep; }
+    g_seen_ser = sg;
     if (new_sub) {
         pool_walk_frame();
         pool_seen_fold();
@@ -14842,14 +14867,14 @@ static void pool_seen_scan(void) {
                 g_seen_done[i] |= fresh; g_seen_todo[i] |= fresh;
                 if (!(g_seen_listed[i >> 5] & (1u << (i & 31)))) { g_seen_listed[i >> 5] |= 1u << (i & 31); g_seen_words[g_nseen_words++] = (uint16_t)i; }
             }
-            if (g_seen_todo[i] || (recheck && g_seen_done[i])) pool_seen_word(i, recheck, sg_chg, sg);
+            if (g_seen_todo[i] || (recheck && g_seen_done[i])) pool_seen_word(i, recheck, sg_chg, sg, ep);
         }
     } else {
         for (uint32_t k = 0; k < g_nseen_words; ) {
             unsigned i = g_seen_words[k];
             if (!g_seen_done[i]) { g_seen_listed[i >> 5] &= ~(1u << (i & 31)); g_seen_words[k] = g_seen_words[--g_nseen_words]; continue; }
             k++;
-            pool_seen_word(i, 1, sg_chg, sg);
+            pool_seen_word(i, 1, sg_chg, sg, ep);
         }
     }
     if (g_ph_dirty) ph_save_maybe(0, 0);
@@ -15073,7 +15098,7 @@ static int pool_gpu_settled(void) {
     if (atomic_load_explicit(&g_pin_has_new, memory_order_acquire)) return 0;
     if (g_pdirty[0].n || g_pdirty[1].n) return 0;
     if (atomic_load_explicit(&g_pu_nwoken, memory_order_acquire)) return 0;   // pool_unwritten_scan
-    if (g_seen_buf && (g_seen_sub != g_sub_serial || nvn_dirty_now() != g_seen_dirty || g_ser_gen != g_seen_ser)) return 0;   // pool_seen_scan
+    if (g_seen_buf && (g_seen_sub != g_sub_serial || pool_seen_dg_due(nvn_dirty_now(), g_pkg_epoch) || g_ser_gen != g_seen_ser)) return 0;   // pool_seen_scan
     if (g_pleft.n && atomic_load(&g_cur_frame) != g_left_frame) return 0;   // pool_left_scan
     return 1;
 }
@@ -15090,7 +15115,7 @@ static void pool_session_reset(void) {
     for (int s = 0; s < 2; s++) pool_dset_clear(&g_pdirty[s]);
     pool_dset_clear(&g_pleft);
     pool_dset_clear(&g_punwritten); pthread_mutex_lock(&g_smu); pu_index_clear_locked(); pthread_mutex_unlock(&g_smu);
-    memset(g_seen_done, 0, sizeof g_seen_done); memset(g_seen_todo, 0, sizeof g_seen_todo); memset(g_seen_listed, 0, sizeof g_seen_listed); g_nseen_words = 0; g_seen_sub = ~0ull;
+    memset(g_seen_done, 0, sizeof g_seen_done); memset(g_seen_todo, 0, sizeof g_seen_todo); memset(g_seen_listed, 0, sizeof g_seen_listed); g_nseen_words = 0; g_seen_sub = ~0ull; g_seen_dirty = ~0ull; g_seen_ser = ~0ull; g_seen_ep = ~0ull;
     if (g_seen_buf) memset(g_seen_buf.contents, 0, (1 + POOL_TABS) * POOL_SEEN_WORDS * 4);
     g_psnap_gen++;
 }
