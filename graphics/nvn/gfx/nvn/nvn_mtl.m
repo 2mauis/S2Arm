@@ -4423,6 +4423,20 @@ static void rev_pkg_rebind_locked(id pkg, id<MTLTexture> old_t, id<MTLTexture> n
     }
 }
 static int g_pkg_rebind_on = 1;   // 单测负对照用：关掉 = 换打包贴图时不挪幽灵表的反向项（原先的漏洞）
+static int g_swap_drop_views_on = 1;   // 单测负对照用：关掉 = 换存储时不清这些序号的缓存视图（原先的漏洞）
+static uint64_t g_swap_views_dropped;   // 换存储后丢过旧视图的序号数（swap_dead_views）
+// 换存储（tex_swap_locked）后，这个活序号按贴图 ID / 视图参数缓存的视图（g_vc 与 g_treg 的 view / alt / ar / im）还是从旧存储做的，每个都拉住旧存储。
+//   vc_get 只在同一组视图参数再查时才发现底层换了、丢掉旧视图；游戏每帧新建、之后不再用的贴图对象（一直活着）就一直拉住换下的旧存储。
+//   诊断 D-P64B（0.6.13，iPhone，渲染倍率 1.5x）：每帧放大一份新渲染目标，换下的原尺寸存储被这些视图拉住、出了驻留集却没放，约每 300 帧多 1.1 GB，25 秒被系统杀。
+//   1x 时不换存储所以不涨；加宽（tex_widen）、换格式 / 用途（tex_upgrade）同一条路。记下（序号, 旧存储），提交末尾 swap_dead_views 只丢根存储是旧存储的视图：
+//   换完之后从新存储做的视图留着（图像原子升级后同槽位的有符号视图就是这种，t_nvn_image_atomic alias-view-only），下次用时按新存储再做
+typedef struct { uint64_t ser; const void *old; } swap_dead_t;
+static swap_dead_t *g_swap_dead; static uint32_t g_swap_dead_n, g_swap_dead_cap;   // 换存储后待清的（序号, 旧存储），g_smu 下，提交末尾 swap_dead_views 清
+static void swap_drop_views_locked(uint64_t ser, const void *old) {   // caller holds g_smu
+    if (!g_swap_drop_views_on) return;
+    if (g_swap_dead_n == g_swap_dead_cap) { uint32_t c = g_swap_dead_cap ? 2 * g_swap_dead_cap : 64; swap_dead_t *q = realloc(g_swap_dead, c * sizeof *q); if (q) { g_swap_dead = q; g_swap_dead_cap = c; } }
+    if (g_swap_dead_n < g_swap_dead_cap) g_swap_dead[g_swap_dead_n++] = (swap_dead_t){ser, old};
+}
 static int tex_swap_locked(id<MTLTexture> base, id<MTLTexture> w, int do_pkg, uint64_t check_ser, int *named_out) {
     nvn_hmap *ms[] = {&g_by_serial, &g_ghost, &g_ghost_active};
     void *bp = (__bridge void *)base, *wp = (__bridge void *)w;
@@ -4446,6 +4460,7 @@ static int tex_swap_locked(id<MTLTexture> base, id<MTLTexture> w, int do_pkg, ui
             if (!kind[i]) continue;
             if (kind[i] == 1) { hm_put_id(ms[m], &sers[i], w); if (named_out && sers[i] == check_ser) *named_out = 1; }
             rev_del_ptr_locked(m, sers[i], bp); rev_add_ptr_locked(m, sers[i], wp);
+            if (m == SR_LIVE) swap_drop_views_locked(sers[i], bp);   // 它缓存的视图还是旧存储做的（见 swap_drop_views_locked）
             // 打包贴图：同一个 NvPkg 也可能挂在幽灵表 / 本次提交表里（定稿后一序号同时在活表与幽灵表），换了 tex 就要把那几张表里按旧贴图记的反向项一起挪到新贴图，
             //   否则 serial_holds(幽灵表, 新贴图) 漏判 → defer_obj_release 把还被持有的贴图提前放出驻留集（#1220 类）
             if (kind[i] == 2) { NvPkg *pk = (__bridge NvPkg *)nvn_hm_get(ms[m], &sers[i]); pk->tex = w; if (g_pkg_rebind_on) rev_pkg_rebind_locked(pk, base, w); }
@@ -10371,7 +10386,32 @@ void mtl_tb2_stats(uint64_t *binds, uint64_t *made, uint64_t *fail, uint64_t *ta
 //   view-cache set, so the memory goes once the GPU is done (11-05 Ocarina of Time Mac run: without this 597 MB of evicted depth textures stayed alive through views alone).
 //   The IDs resolve again on their next use (g_ser_gen moved at the eviction). Submit thread, at the end of the submission; takes g_rmu then g_smu as everywhere else
 static void pool_evict_id(int id_); static void pool_seen_clear(int id_);   // pool tables below
+// 换存储后（swap_drop_views_locked 记下的序号）：视图缓存（g_vc）与贴图 ID 缓存（g_treg 的 view / alt / ar / im）里根存储是旧存储的视图丢掉，
+//   旧存储不再被拉住；从新存储做的照留。ID 缓存的主视图是旧存储的，派生的 alt / ar / im 一起丢、这个 ID 下次按新存储再解析（pool_dirty）。
+//   old 只比地址、不解引用：仍被视图拉住的旧存储地址不会被复用；已放掉的旧存储下没有视图可比。提交线程、提交末尾，先 g_rmu 后 g_smu 同各处
+static id<MTLTexture> swap_root(void *v) { id o = (__bridge id)v; if (![o conformsToProtocol:@protocol(MTLTexture)]) return nil; id<MTLTexture> t = o; while (t.parentTexture) t = t.parentTexture; return t; }   // 缓存里可能是单测放的占位对象：不是贴图的不比
+static void swap_dead_views(void) {
+    pthread_mutex_lock(&g_smu); uint32_t n = g_swap_dead_n; swap_dead_t *d = n ? malloc(n * sizeof *d) : NULL; if (d) memcpy(d, g_swap_dead, n * sizeof *d); else n = 0; g_swap_dead_n = 0; pthread_mutex_unlock(&g_smu);
+    if (!n) return;
+    rmu_lock();
+    for (uint32_t k = 0; k < n; k++) {
+        const void *old = d[k].old; int hit = 0;
+        vc_set *s = nvn_hm_get(&g_vc, &d[k].ser);
+        for (int i = 0; s && i < VC_WAYS; i++) if (s->view[i] && (__bridge const void *)swap_root(s->view[i]) == old) { defer_obj_unref((__bridge id)s->view[i]); CFRelease(s->view[i]); s->view[i] = NULL; hit = 1; }
+        for (int h = (int)(uintptr_t)nvn_hm_get(&g_treg_ser, &d[k].ser); h; h = g_treg[h - 1].ser_next) {
+            treg_t *r = &g_treg[h - 1]; g_treg_ser_walk++;
+            if (r->view && (__bridge const void *)swap_root(r->view) == old) { treg_drop_views(r); pool_dirty(0, h - 1); hit = 1; continue; }
+            if (r->alt && !r->alt_copy && (__bridge const void *)swap_root(r->alt) == old) { treg_drop_alt(r); hit = 1; }
+            if (r->ar && (__bridge const void *)swap_root(r->ar) == old) { treg_drop_ar(r); hit = 1; }
+            if (r->im && !r->im_buf && (__bridge const void *)swap_root(r->im) == old) { treg_drop_im(r); hit = 1; }
+        }
+        if (hit) g_swap_views_dropped++;
+    }
+    rmu_unlock();
+    free(d);
+}
 static void alias_dead_views(void) {
+    swap_dead_views();   // 换存储后从旧存储做的视图（swap_drop_views_locked）
     pthread_mutex_lock(&g_smu); uint32_t hn = g_held_dead_n; uint64_t *held = hn ? malloc(hn * sizeof *held) : NULL; if (held) memcpy(held, g_held_dead_ser, hn * sizeof *held); else hn = 0; g_held_dead_n = 0; pthread_mutex_unlock(&g_smu);
     if (hn) {   // pool-held textures idle reclaim let go: their IDs read the dummy until a shader reads one again (the read bit cleared, pool_seen_word then makes it anew)
         rmu_lock();
