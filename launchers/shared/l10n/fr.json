@@ -500,6 +500,7 @@
   "update.hint.badge": "Mise à jour conseillée",
   "update.hint.button": "Mettre à jour ce jeu",
   "update.hint.reason.rewriter": "La traduction du code du jeu a été améliorée ; ce jeu utilise encore l'ancienne traduction.",
+  "update.hint.reason.tables": "Une nouvelle correction est disponible pour ce jeu ; la copie sur votre iPhone ne l'a pas encore.",
   "update.hint.reason.hostAbi": "La nouvelle version de S2Arm ne correspond plus au code de ce jeu ; sans mise à jour, il ne s'ouvrira pas sur l'iPhone.",
   "update.hint.reason.shader": "La traduction des shaders (code graphique) a été améliorée ; la bibliothèque de shaders de ce jeu a été créée avec l'ancienne version.",
   "update.hint.tail": "Refait uniquement ce jeu, sur cet ordinateur : aucun appareil n’est nécessaire et les sauvegardes restent intactes. Pour le mettre ensuite sur un appareil, cliquez sur « Exporter… » et cochez cet appareil.",

@@ -500,6 +500,7 @@
   "update.hint.badge": "Actualización recomendada",
   "update.hint.button": "Actualizar este juego",
   "update.hint.reason.rewriter": "La traducción del código del juego ha mejorado; este juego aún usa la traducción anterior.",
+  "update.hint.reason.tables": "Hay una nueva corrección para este juego; la copia de tu iPhone aún no la tiene.",
   "update.hint.reason.hostAbi": "La nueva versión de S2Arm ya no coincide con el código de este juego; sin actualizar, no se abrirá en el iPhone.",
   "update.hint.reason.shader": "La traducción de shaders (código gráfico) ha mejorado; la biblioteca de shaders de este juego se creó con la versión anterior.",
   "update.hint.tail": "Rehace solo este juego, en este ordenador: no hace falta el dispositivo y las partidas guardadas no se tocan. Para pasarlo después a un dispositivo, pulsa «Exportar…» y marca ese dispositivo.",

@@ -179,6 +179,14 @@ def _game_hint(c, gid, rid, want):
     why = []
     if rid and ios.get("rewriterId") != rid:
         why.append("rewriter")
+    # 逐款表（游戏缺陷修补表 / 帧率步长表 / 指纹规则）变了：改写器指纹不动，「更新这款」会照表重改写（rewrite_refresh tablesId），这里原先不提示，
+    #   只加了一张修补表的版本，玩家手里的旧包永远不会被标「建议更新」。构建号只取记录里的 mainBid（出包时随补丁记号写入），不为它读游戏文件；
+    #   记录里没有构建号就不判这一项。没记过 tablesId 的款按 '' 算，同 rewrite_refresh：只有引擎里有表的款才标
+    bid = (ios.get("mainBid") or "")[:16]
+    if len(bid) == 16:
+        import rewrite_refresh
+        if ios.get("tablesId", "") != rewrite_refresh.tables_id(c, bid, gid):
+            why.append("tables")
     if want and ios.get("hostAbi", 1) != want["hostAbi"]:
         why.append("hostAbi")
     why += [r for r in ios_lib_reasons(c, gid, ios, want) if r != "shaderMiss"]   # shaderMiss 由 shader_hint 给（同一判据）
