@@ -53,6 +53,9 @@ rc=0; "$cm" --build "$out" --target s2arm_android > "$out/build.log" 2>&1 || rc=
 if [ "$rc" -ne 0 ]; then
   echo "----- build.log 末尾 40 行 -----"; tail -40 "$out/build.log"
   echo "----- 其中的报错行（error / undefined symbol / FAILED，前 20 行）-----"; grep -E 'error|undefined symbol|FAILED' "$out/build.log" | head -20 || true
+  # 编译器被信号杀掉时日志里常常没有报错（同上）：顺手记失败时刻的内存与内核日志末尾，读不到（非 Linux / 没权限）就不打
+  [ -r /proc/meminfo ] && echo "----- 失败时内存：$(grep -E '^(MemTotal|MemAvailable|SwapFree):' /proc/meminfo | tr -s ' ' | paste -sd ';' -) -----"
+  dmesg 2> /dev/null | tail -5 | sed 's/^/[dmesg] /' || true
   echo "【红】安卓门禁：新层取值编译或链接失败（构建退出码 ${rc}；原因见上面的日志末尾与报错行）"; exit 1
 fi
 [ -s "$out/libs2arm_android.so" ] || { echo "【红】安卓门禁：构建报成功但没有 libs2arm_android.so"; exit 1; }
