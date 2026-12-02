@@ -432,18 +432,21 @@ struct SGradeSettingsRows: View {
     }
 
     private func subhead<T: View>(_ title: String, note: String, icon: NSImage? = nil, @ViewBuilder trailing: () -> T) -> some View {
-        HStack(spacing: LauncherTheme.Space.section) {
+        // 带金色 S 时与金卡上面的满屏 / 帧率解锁（SGradeTopRow）同一套尺寸：边距 18、图标后 12、副标题 12 号，图标和字才对得齐
+        let gold = icon != nil
+        return HStack(spacing: gold ? 12 : LauncherTheme.Space.section) {
             if let icon { Image(nsImage: icon).resizable().interpolation(.high).aspectRatio(contentMode: .fit).frame(width: 20, height: 20) }
             else { Color.clear.frame(width: 7, height: 7) }
-            VStack(alignment: .leading, spacing: LauncherTheme.Space.xSmall) {
-                Text(title).font(.manrope(icon == nil ? 13 : 14, .bold)).tracking(icon == nil ? 0.4 : 0)
+            VStack(alignment: .leading, spacing: gold ? 3 : LauncherTheme.Space.xSmall) {
+                Text(title).font(.manrope(gold ? 14 : 13, .bold)).tracking(gold ? 0 : 0.4)
                     .foregroundStyle(LinearGradient(colors: [G.goldHi, G.gold], startPoint: .leading, endPoint: .trailing))
-                if !note.isEmpty { Text(note).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                if !note.isEmpty { Text(note).font(gold ? .manrope(12) : LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             trailing().launcherRowControls()
         }
-        .padding(.horizontal, LauncherTheme.Metrics.cardInset).padding(.top, LauncherTheme.Space.large).padding(.bottom, LauncherTheme.Space.small)
+        .padding(.horizontal, gold ? 18 : LauncherTheme.Metrics.cardInset)
+        .padding(.top, gold ? 12 : LauncherTheme.Space.large).padding(.bottom, gold ? 12 : LauncherTheme.Space.small)
     }
 
     @ViewBuilder private func rows(_ list: [SGradeToggle], prefix: String, _ set: @escaping (String, Bool) -> Void) -> some View {
