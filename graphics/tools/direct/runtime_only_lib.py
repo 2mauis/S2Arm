@@ -39,6 +39,28 @@ def swap(a, b):
     os.rename(b, a + '.old'); os.rename(a, b); os.rename(a + '.old', a)   # 换下的旧版本落在输出目录名，由调用方的退出钩子删
 
 
+# 工作目录的 *.log 拷进 <缓存目录>/logs：日志只供诊断，拷不成不能让出包失败（main 里接住 OSError）。
+#   旧 logs 先改名挪开（<logs>.old.<进程号>）、新的改名上位、旧的尽力删：不靠「删完立刻没了」。诊断 D-DCSC（windows/0.6.13，一款走抽取缺口兜底的体育游戏）：
+#   原先 rmtree(logs) 后立刻 os.rename(new, logs)，Windows 上刚删的文件还有别的进程拿着句柄（杀毒 / 索引扫刚拷进来的日志）时目录项要等句柄放掉才消失，
+#   rmtree 报 WinError 145「目录不是空的」或改名报 WinError 183「文件已存在」，空库已出好却整单失败
+def copy_logs(src, dst_dir):
+    new, logs = os.path.join(dst_dir, 'logs.new'), os.path.join(dst_dir, 'logs')
+    for n in os.listdir(dst_dir) if os.path.isdir(dst_dir) else []:   # 上次没删掉的旧日志：尽力删
+        if n.startswith('logs.old.'):
+            try: rmtree(os.path.join(dst_dir, n))
+            except OSError: pass
+    rmtree(new); os.makedirs(new)
+    for n in os.listdir(src):
+        p = os.path.join(src, n)
+        if n.endswith('.log') and os.path.isfile(p): shutil.copyfile(p, os.path.join(new, n))
+    old = None
+    if os.path.lexists(logs): old = f'{logs}.old.{os.getpid()}'; os.rename(logs, old)
+    os.rename(new, logs)
+    if old:
+        try: rmtree(old)
+        except OSError: pass   # 删不掉就留着，下次进来再删
+
+
 def main(argv):
     opts = {}
     for k in ('--gap-from', '--swap-to', '--logs-from', '--logs-to'):
@@ -58,12 +80,8 @@ def main(argv):
     if '--swap-to' in opts:
         swap(d, opts['--swap-to'])
         if '--logs-from' in opts and '--logs-to' in opts:
-            new, logs = os.path.join(opts['--logs-to'], 'logs.new'), os.path.join(opts['--logs-to'], 'logs')
-            rmtree(new); os.makedirs(new)
-            for n in os.listdir(opts['--logs-from']):
-                p = os.path.join(opts['--logs-from'], n)
-                if n.endswith('.log') and os.path.isfile(p): shutil.copyfile(p, os.path.join(new, n))
-            rmtree(logs); os.rename(new, logs)
+            try: copy_logs(opts['--logs-from'], opts['--logs-to'])
+            except OSError as e: print(f'【黄】运行时现编空直连库已出好，工作目录的日志没拷进缓存目录（{e}），不影响出包', file=sys.stderr)
 
 
 if __name__ == '__main__':

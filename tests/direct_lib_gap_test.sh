@@ -43,6 +43,21 @@ PY
 )
 ck "④ 兜底一个进程做完：PATH 清空也退 0（真 ${qrc}）、空库与原因在、旧库换走、日志拷进缓存；direct_lib.py 退 3 那段只起这一个进程（多出的：${blk:-无}）" \
   '[ "$qrc" = 0 ] && [ -f $Q/out/b-v1/lib.idx ] && grep -q "直连库失败：桩缺口" $Q/out/runtime_only.txt && [ ! -e $Q/out/b-old ] && [ -f $Q/c/logs/a.log ] && [ -z "$blk" ]'
+# ⑥ 拷日志删不掉旧 logs（D-DCSC，windows/0.6.13 一款走缺口兜底的体育游戏：Windows 上刚删的文件还被别的进程拿着，rmtree 报 WinError 145、紧接着改名报 183，空库已出好却整单失败）。
+#   本进程里把 shutil.rmtree 换成遇到 …/logs 或 …/logs.old.* 就报 OSError(145)（门禁机可能以 root 跑，改权限拦不住，所以不用 chmod；不往产品代码加钩子）。
+#   期望（手写）：退 0、空库在、新日志 a.log 就位、旧日志 old.log 不在新 logs 里（旧的改名挪开留成 logs.old.<进程号>）、标准错误没有【黄】（拷成了）
+Q6=$T/q6; mkdir -p $Q6/w $Q6/c/logs; echo old > $Q6/c/logs/old.log; echo '[直连抽取] 直连库失败：桩缺口' > $Q6/w/extract.log; echo log > $Q6/w/a.log
+python3 - "$H/graphics/tools/direct" $Q6 > $Q6/py.log 2>&1 <<'PY'; q6=$?
+import os, shutil, sys
+sys.path.insert(0, sys.argv[1]); import runtime_only_lib as m; Q = sys.argv[2]; real = shutil.rmtree
+def stuck(p, *a, **k):
+    if os.path.basename(p) == 'logs' or os.path.basename(p).startswith('logs.old.'): raise OSError(145, '目录不是空的', p)
+    return real(p, *a, **k)
+shutil.rmtree = stuck
+m.main([f'{Q}/os', 'v1', '0100AAAA00000000', 'auto', f'{Q}/w/gap.txt', '--gap-from', f'{Q}/w/extract.log', '--swap-to', f'{Q}/out', '--logs-from', f'{Q}/w', '--logs-to', f'{Q}/c'])
+PY
+ck "⑥ 旧 logs 删不掉：退 0（真 ${q6}）、空库在、新日志就位、旧日志挪开没混进来、没报【黄】" \
+  '[ "$q6" = 0 ] && [ -f $Q6/out/b-v1/lib.idx ] && [ -f $Q6/c/logs/a.log ] && [ ! -e $Q6/c/logs/old.log ] && ls -d $Q6/c/logs.old.* > /dev/null 2>&1 && ! grep -q "【黄】" $Q6/py.log'
 # ⑤ 缓存落哪（12-01，同 pack/orch/oneclick_win.py）：S2A_DIRECT_CACHE（整条路径）> S2A_DIRECT_CACHE_ROOT/<程序号大写> > <运行根>/s2arm/cache/direct/<程序号大写>；
 #   三处读它的（direct_lib.py、pack/stage_direct_cpso.sh、tools/quicktest/one_game.sh）同一口径。根建不出来 → 退非 0、日志点名那条路径、输出目录不动
 where() { printf 'print("[直连抽取] 直连库失败：直连抽取 0 支着色器（缺口：桩）")\nraise SystemExit(3)\n' > $P/graphics/tools/direct/extract.py
