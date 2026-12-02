@@ -35,6 +35,7 @@ static struct {
     uint32_t barrier_bits;    // 游戏发过的屏障位：下一个通道前交给后端
     int tex_bar_pend;         // 游戏发过让贴图写可见的屏障（纹理失效 / 片元顺序），还没告诉后端：下一笔绘制前告诉（nvn_gpu_note_texture_barrier）
     int sw_pend, sw_split;    // 当前通道里有绘制的着色器写了存储缓冲 / 存储图像；其后游戏发过带顺序位的屏障 = 下一笔绘制前要结束通道（见 rp_pass_barrier）
+    struct { uint64_t lo, hi; } sb[32]; int nsb, sb_over;   // 当前通道里各笔访问过的存储缓冲 / 顶点流地址段（rp_pass_sb_*）；记满后 sb_over = 1，之后一律按相交算
     int has_ds, ds_used, ndraw;   // 当前通道：挂了深度模板附件、有绘制 / 清除用到它、绘制笔数（读数用）
     uint32_t cur_kpix;            // 当前通道的千像素（读数用：0–1 笔通道各吃掉多少像素）
     // 渲染区域（开关 debug.s2a.nvk_pass_area）：附件只在区域内载入 / 保存。区域只按「裁剪矩形」收缩——后端把裁剪矩形原样交给
@@ -1023,7 +1024,7 @@ static int pass_begin_colors(nvn_gpu_cmd c, uint8_t colors, int layered, int cle
         }
         rp_tex_clear_active = 0;
     }
-    P.has_ds = d.depth.view || d.stencil.view; P.ds_used = pcd || pcs; P.ndraw = 0; P.sw_pend = P.sw_split = 0;
+    P.has_ds = d.depth.view || d.stencil.view; P.ds_used = pcd || pcs; P.ndraw = 0; P.sw_pend = P.sw_split = 0; P.nsb = P.sb_over = 0;
     if (!trimmed && color_loads) rp_perf_add(RP_PERF_P_LOADC, color_loads);
     for (int i = 0; i < P.rt.n && i < 8; i++)
         if (d.color[i].view && d.color[i].load == NVN_GPU_LOAD_CLEAR && (cw[i] > d.w || ch[i] > d.h))
@@ -1283,6 +1284,33 @@ void rp_pass_barrier(uint32_t bits) {
     P.barrier_bits |= bits;
     if (bits & (NVN_BARRIER_INVALIDATE_TEXTURE_BIT | NVN_BARRIER_ORDER_FRAGMENTS_BIT | NVN_BARRIER_ORDER_FRAGMENTS_TILED_BIT)) P.tex_bar_pend = 1;   // 反馈快照到屏障才重拍（见 nvn_gpu_note_texture_barrier）
     if (P.open && P.sw_pend && (bits & (NVN_BARRIER_ORDER_PRIMITIVES_BIT | NVN_BARRIER_ORDER_FRAGMENTS_BIT | NVN_BARRIER_ORDER_FRAGMENTS_TILED_BIT | NVN_BARRIER_ORDER_INDIRECT_DATA_BIT))) P.sw_split = 1;
+}
+// 前光栅阶段（顶点 / 几何 / 细分）写存储的先后（异度 3 过场冻帧：同一通道里先一笔四边形读存储缓冲里的视频帧，后一笔点的顶点着色器写存储，
+//   Adreno 830 上四边形整笔丢，过场停在上一帧；把写的那笔另开通道后视频照常动）。分块渲染的 GPU（Adreno / Mali / Apple）先给整个通道的
+//   全部绘制跑一遍前光栅阶段（分块归属），再逐块光栅，所以后一笔的前光栅写可能先于前一笔的读 / 写生效。NVN 在立即渲染的 GPU 上按绘制先后执行，
+//   游戏不为「先读后写」发屏障（「先写后读」它照规矩发，见上面 rp_pass_barrier）。
+//   本笔前光栅阶段要写的地址段与本通道已有绘制访问过的相交：先结束通道，下一个通道开头补顺序屏障；不相交的照常同通道，不多拆。
+int rp_pass_has_draws(void) { return P.open && P.ndraw > 0; }
+int rp_pass_sb_hit(uint64_t lo, uint64_t hi) {
+    if (!P.open || !P.ndraw || lo >= hi) return 0;
+    if (P.sb_over) return 1;
+    for (int i = 0; i < P.nsb; i++) if (lo < P.sb[i].hi && P.sb[i].lo < hi) return 1;
+    return 0;
+}
+void rp_pass_sb_note(uint64_t lo, uint64_t hi) {
+    if (!P.open || lo >= hi || P.sb_over) return;
+    for (int i = 0; i < P.nsb; i++) if (lo <= P.sb[i].hi && P.sb[i].lo <= hi) {   // 相交或首尾相接：并成一段
+        if (lo < P.sb[i].lo) P.sb[i].lo = lo;
+        if (hi > P.sb[i].hi) P.sb[i].hi = hi;
+        return;
+    }
+    if (P.nsb == (int)(sizeof P.sb / sizeof P.sb[0])) { P.sb_over = 1; return; }
+    P.sb[P.nsb].lo = lo; P.sb[P.nsb].hi = hi; P.nsb++;
+}
+void rp_pass_order_split(nvn_gpu_cmd c) {
+    rp_perf_add(RP_PERF_P_CUT_VSW, 1);
+    rp_pass_end(c);
+    P.barrier_bits |= NVN_BARRIER_ORDER_PRIMITIVES_BIT;   // 下一个通道开头交后端：前一个通道的读 / 写做完，这一笔的前光栅写才开始
 }
 // 通道外的计算派发开工前取走待发的游戏屏障位（#978）：调用方交给后端，之后的通道开头不再重发
 uint32_t rp_pass_take_barrier(void) { uint32_t b = P.barrier_bits; P.barrier_bits = 0; return b; }

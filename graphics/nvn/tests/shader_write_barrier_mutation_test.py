@@ -62,6 +62,19 @@ mutations = [
      't_shader_write_barrier_split img=1 W b21 R：通道 1（期望 2）'),
     ('绘制收尾不告诉通道这笔有着色器写', DRAW, [(CALL, '0')],
      't_shader_write_barrier_split img=0 W b21 R：通道 1（期望 2）'),
+    # 前光栅阶段写存储的先后（rp_pass.c rp_pass_sb_hit / rp_draw.c pass_store_order，t_vtx_store_war）
+    ('前光栅写同址也不拆', DRAW, [('    if (hit) rp_pass_order_split(c);', '')],
+     't_vtx_store_war RAWA：通道 1（期望 2）'),
+    ('进了通道不记账', DRAW, [('    pass_store_note();\n', '')],
+     't_vtx_store_war RAWA：通道 1（期望 2）'),
+    ('拆了不补顺序屏障', PASS, [('    P.barrier_bits |= NVN_BARRIER_ORDER_PRIMITIVES_BIT;   // 下一个通道开头交后端', '    // 下一个通道开头交后端')],
+     't_vtx_store_war RAWA：顺序屏障位'),
+    ('片元阶段的写也算前光栅写', DRAW, [('const int pre_w = st != NVN_GPU_SH_FS && (e->access & NVN_GPU_ACC_W);', 'const int pre_w = (e->access & NVN_GPU_ACC_W) != 0;')],
+     't_vtx_store_war RAFA：通道 2（期望 1）'),
+    ('不看地址、有前光栅写就拆', PASS, [('if (lo < P.sb[i].hi && P.sb[i].lo < hi) return 1;', 'return 1;')],
+     't_vtx_store_war RAWB：通道 2（期望 1）'),
+    ('新通道开头不清账', PASS, [('P.sw_pend = P.sw_split = 0; P.nsb = P.sb_over = 0;', 'P.sw_pend = P.sw_split = 0;')],
+     't_vtx_store_war RBRAWAWB：通道 3（期望 2）'),
 ]
 others = ['graphics/nvn/tests/t_nvn_replay.c', 'graphics/nvn/tests/nvn_clear_view_unused.c',
           *('graphics/nvn/replay/' + x for x in ('rp_exec.c', 'rp_copy_t2b.c', 'rp_clear_tex.c', 'rp_draw_tex.c', 'rp_state.c', 'rp_entry.c', 'rp_res.c', 'rp_buf.c', 'rp_present.c', 'nvn_unimpl.c')),
@@ -113,10 +126,10 @@ def main():
         if r.returncode == 0:
             raise SystemExit(name + '：变异体居然通过了')
         if want not in out:
-            reds = [l for l in out.splitlines() if '【红】' in l or 't_shader_write_barrier_split' in l]
+            reds = [l for l in out.splitlines() if '【红】' in l or 't_shader_write_barrier_split' in l or 't_vtx_store_war' in l]
             raise SystemExit('%s：红在别处，期望含 %r\n%s' % (name, want, '\n'.join(reds[:6])))
         print('  %s：已拦住（红在「%s」）' % (name, want), flush=True)
-    print('PASS: 通道里着色器写之后的游戏屏障共 %d 个变异体全部被单测拦住' % len(mutations))
+    print('PASS: 通道里着色器写的先后（游戏屏障 + 前光栅写同址）共 %d 个变异体全部被单测拦住' % len(mutations))
 
 
 main()

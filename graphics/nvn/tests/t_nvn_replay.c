@@ -5071,6 +5071,59 @@ static void sw_run(int img, const struct sw_op *ops, int n, int *passes, uint64_
     *passes = g_npd; *cuts = pf[RP_PERF_P_CUT_BAR]; *bar_bits = g_barrier_bits; *bar_at = g_barrier_at; *draws = g_gdraws;
     CHECK(nvn_unimpl_kinds() == 0);
 }
+// 前光栅阶段写存储的先后（rp_pass.c rp_pass_sb_hit / rp_draw.c pass_store_order）：同一通道里先有绘制访问过某段地址，后一笔的顶点 / 几何 / 细分
+//   阶段又写这段 → 后一笔前结束通道，下一个通道开头补顺序屏障。真机形态（Title ID 010074F013262000，Adreno 830）：过场视频四边形的片元读存储缓冲，
+//   随后一个点的顶点着色器写存储缓冲，两笔同一通道时四边形整笔丢、过场冻帧。
+// 期望值手算（每笔前绑一次槽 0；A / B 是池里不相交的两段各 64 字节，0 = 没绑真实内存；R = 顶点阶段只读、W = 顶点阶段读写、F = 片元阶段读写）：
+//   R(A) W(A) → 2 个通道、因此拆 1 次，顺序位 1 在第二个通道开始前（已开 1 个）交后端；W(A) W(A) → 2 / 1（写后写）；R(A) R(A) W(A) → 2 / 1；
+//   R(A) W(B) W(A) → 2 / 1（第三笔与第一笔同址）；负对照：R(A) W(B) → 1 / 0（不同址）；W(A) R(A) → 1 / 0（先写后读归游戏屏障管，见 t_shader_write_barrier_split）；
+//   R(B) R(A) W(A) W(B) → 2 / 1（拆开后的新通道只记新账：第四笔的 B 只在旧通道里读过）；
+//   R(A) F(A) → 1 / 0（片元阶段的写不在分块归属那一遍里）；W(A) → 1 / 0；R(A) W(0) → 1 / 0（空缓冲不碰游戏内存）
+static void vsw_run(const char *seq, int *passes, uint64_t *cuts, uint32_t *bar_bits, int *bar_at, int *draws) {
+    static struct rp_prog pr, pw, pf;
+    q_env(&(stream){0});
+    pr = g_fprog; pr.nent[0] = 1; pr.ent[0][0].cls = NVN_GPU_RES_SSBO; pr.ent[0][0].src_kind = NVN_RB_SBUFP; pr.ent[0][0].src_reg = 0; pr.ent[0][0].access = NVN_GPU_ACC_R;
+    pw = pr; pw.ent[0][0].access = NVN_GPU_ACC_RW;
+    pf = g_fprog; pf.nent[1] = 1; pf.ent[1][0] = pw.ent[0][0];
+    pass_fresh(); g_resolve_rc = 0; g_gdraws = 0;
+    memset(g_pmem, 0, sizeof g_pmem); nvn_be_pool_add(g_pmem, sizeof g_pmem);
+    const uint64_t base = (uint64_t)(uintptr_t)g_pmem;
+    int nd = 0; for (const char *k = seq; *k; k += 2) { CHECK(nd < 4); g_resolve_seq[nd++] = k[0] == 'R' ? &pr : k[0] == 'W' ? &pw : &pf; }
+    g_resolve_seq_n = nd; g_resolve_seq_i = 0;
+    uint64_t pfc[RP_PERF_N]; rp_perf_take(pfc);
+    stream s = {0}; q_env(&s);
+    nd = 0;
+    for (const char *k = seq; *k; k += 2) {
+        p_bind_buf *b = put(&s, OP_BIND_SSBO, sizeof *b); b->stage = k[0] == 'F' ? 1 : 0; b->index = 0;
+        b->addr = k[1] == 'A' ? base + 2 * PG : k[1] == 'B' ? base + 3 * PG : 0; b->size = 64;
+        p_draw *d = put(&s, OP_DRAW, sizeof *d); d->prim = nd++ & 1 ? 5 : 4; d->count = 3; d->instances = 1;
+    }
+    end(&s); submit1(&s); fake_complete(NVN_GPU_DONE_OK);
+    rp_perf_take(pfc);
+    g_resolve_seq_n = 0;
+    *passes = g_npd; *cuts = pfc[RP_PERF_P_CUT_VSW]; *bar_bits = g_barrier_bits; *bar_at = g_barrier_at; *draws = g_gdraws;
+    CHECK(nvn_unimpl_kinds() == 0);
+    memset(rp_S.ssbo, 0, sizeof rp_S.ssbo);
+}
+static void t_vtx_store_war(void) {
+    static const struct { const char *seq; int passes; uint64_t cuts; } t[] = {
+        {"RAWA", 2, 1}, {"WAWA", 2, 1}, {"RARAWA", 2, 1}, {"RAWBWA", 2, 1}, {"RBRAWAWB", 2, 1},
+        {"RAWB", 1, 0}, {"WARA", 1, 0}, {"RAFA", 1, 0}, {"WA", 1, 0}, {"RAW0", 1, 0},
+    };
+    for (unsigned i = 0; i < sizeof t / sizeof *t; i++) {
+        int passes, bar_at, draws; uint64_t cuts; uint32_t bar_bits;
+        vsw_run(t[i].seq, &passes, &cuts, &bar_bits, &bar_at, &draws);
+        const int nd = (int)strlen(t[i].seq) / 2;
+        if (passes != t[i].passes || cuts != t[i].cuts || draws != nd)
+            printf("t_vtx_store_war %s：通道 %d（期望 %d）拆 %llu（期望 %llu）画 %d（期望 %d）\n", t[i].seq, passes, t[i].passes, (unsigned long long)cuts, (unsigned long long)t[i].cuts, draws, nd);
+        CHECK(passes == t[i].passes && cuts == t[i].cuts && draws == nd);
+        if (t[i].cuts) {
+            if (!(bar_bits & NVN_BARRIER_ORDER_PRIMITIVES_BIT) || bar_at != 1) printf("t_vtx_store_war %s：顺序屏障位 %#x、交后端时已开通道 %d（期望含 0x1、1）\n", t[i].seq, bar_bits, bar_at);
+            CHECK((bar_bits & NVN_BARRIER_ORDER_PRIMITIVES_BIT) && bar_at == 1);
+        }
+    }
+    pass_fresh();
+}
 // 高级混合每笔强制重拍反馈快照（rp_draw.c rp_pass_force_feedback）：片元读「本笔之前」的颜色附件，同一通道里连着几笔，后一笔要看到前一笔，
 //   不能等游戏屏障（反馈快照到屏障才重拍，android/fb-bar）。期望手算：每笔带高级混合事实的绘制前告诉后端 1 次；普通程序不告诉；
 //   游戏发过纹理失效屏障后的那一笔照旧告诉 1 次（屏障与高级混合在同一笔只告诉一次）。
@@ -8887,7 +8940,7 @@ int main(int argc, char **argv) {
     t_state_reserved_bits();
     t_pipe_fail_table();
     t_gs_dirty_and_topology();
-    t_gs_bind(); t_tessellation(); t_ub_fill_async(); t_ub_fill_steal_all(); t_storage_null_binding(); t_storage_sync_before_pass(); t_stage_dropped_clears_binds(); t_sbuf_window(); t_sbuf_past_pool_end();
+    t_gs_bind(); t_tessellation(); t_ub_fill_async(); t_ub_fill_steal_all(); t_storage_null_binding(); t_storage_sync_before_pass(); t_vtx_store_war(); t_stage_dropped_clears_binds(); t_sbuf_window(); t_sbuf_past_pool_end();
     t_graphics_high_slots();
     t_graphics_pool();
     t_tbuf_replay();
