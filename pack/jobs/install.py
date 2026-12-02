@@ -614,6 +614,7 @@ SIGN_ERRORS = (
     (r"maximum number of (?:installed )?apps\b|(?:maximum|limit)[^\n]{0,100}free development profiles", "free_app_limit"),
     (r"Personal development teams[^\n]{0,160}do not support", "free_team_capability"),   # #897 免费个人团队申请了只有付费团队才有的权限（如扩展虚拟寻址）
     (r"(?:error|code)\D{0,20}\b9401\b|App ID with Identifier[^\n]{0,120}is not available", "app_id_taken"),   # 包名已被占用（Apple 9401）
+    (r"Application Group with Identifier[^\n]{0,160}is not available", "app_id_taken"),   # 共享组标识已被占用（Apple 35，#2370；同 impactor.explain）
     # 手机上已有同包名、别的签名装的 App（玩家自签装过 S2Arm）：系统安装服务拒绝覆盖（installation_proxy MismatchedApplicationIdentifierEntitlement）
     (r"MismatchedApplicationIdentifierEntitlement|application-identifier entitlement string[^\n]{0,240}does not match", "app_other_signer"),
     (r"Developer\s*Mode\s*(?:is\s*)?(?:disabled|not enabled|required)|DeveloperModeDisabled", "developer_mode_required"),
@@ -2403,20 +2404,37 @@ class WinPhone:
             ns = argparse.Namespace(ipa=str(ipa), udid=self.udid, name=None, plumesign=b.get("plumesign"), log=str(log), bundle=bid or self.bundle_for_signing())
             if getattr(self, "install_signed_elsewhere", None):   # Mac：手机只在同一 Wi-Fi、设备服务看不到时签好交 devicectl 装（PlumeMacPhone）
                 ns.fallback_install = self.install_signed_elsewhere
-            try:
-                installed = self.W.install_app(ns, say=self.say)
-            except self.W.Fail as e:
-                if not had:
-                    raise win_install_failure(e, self.c) from e
-                first = win_install_failure(e, self.c)
-                print(f"[装机] 带小组件签名装机没成（{e.err or ''}：{e}），去掉小组件重来", file=sys.stderr, flush=True)  # 非玩家句
-                ns.ipa = str(plain)
+            def sign():
+                ns.ipa = str(ipa)
                 try:
-                    installed = self.W.install_app(ns, say=self.say)
-                except self.W.Fail as e2:
-                    raise win_install_failure(e2, self.c) from e2
-                why = WIDGET_QUOTA if e.err == "free_appid_limit" else str(first)
-                self.c.diagnostic(f"这次没装小组件：{why}", code="widget_skipped", severity="warning")
+                    return self.W.install_app(ns, say=self.say)
+                except self.W.Fail as e:
+                    if not had:
+                        raise win_install_failure(e, self.c) from e
+                    first = win_install_failure(e, self.c)
+                    print(f"[装机] 带小组件签名装机没成（{e.err or ''}：{e}），去掉小组件重来", file=sys.stderr, flush=True)  # 非玩家句
+                    ns.ipa = str(plain)
+                    try:
+                        got = self.W.install_app(ns, say=self.say)
+                    except self.W.Fail as e2:
+                        raise win_install_failure(e2, self.c) from e2
+                    why = WIDGET_QUOTA if e.err == "free_appid_limit" else str(first)
+                    self.c.diagnostic(f"这次没装小组件：{why}", code="widget_skipped", severity="warning")
+                    return got
+            try:
+                installed = sign()
+            except Failure as e:
+                # 包名 / 共享组在苹果那边已被占用（9401 / 35，#2370 kun152：同一 Apple ID 早先 0.5.8 一键装注册过，plumesign 查已有的认不出，
+                #   install_win 的旧写法重试也撞共享组 35）：同 Mac MacPhone.install，自动换 <包名>.s2 再签一次、记下，之后都用它；换过的也被占才照报
+                if bid or e.code != "app_id_taken" or not ns.bundle or ns.bundle.lower().endswith(ALT_BUNDLE_SUFFIX):
+                    raise
+                old = ns.bundle; ns.bundle = old.lower() + ALT_BUNDLE_SUFFIX
+                self.say(f"包名 {old} 在苹果那边已被占用，改用新包名 {ns.bundle} 再签一次")
+                installed = sign()
+                team = self.W.impactor.selected_team() if hasattr(self.W.impactor, "selected_team") else None
+                if team:
+                    bundle_switched(self.c, team, ns.bundle)
+                self.c.diagnostic(f"包名 {old} 已被别的签名占用，这次自动改用 {ns.bundle} 装好了", code="bundle_id_switched", severity="warning")
             got = getattr(ns, "signed_expiry", None)
             if got:   # 签好的包里的真实期限（#1772）：免费 / 付费照它判，不再按账号猜（plumesign 判不了付费，PlumeMacPhone 原先一律记免费、付费账号显示 7 天）
                 self.info.update(expires=got["expires"], free=got["days"] <= 7)
@@ -2478,7 +2496,7 @@ class WinPhone:
         team = self.W.impactor.selected_team() if hasattr(self.W.impactor, "selected_team") else None
         if not team:
             return None
-        want = container_bundle_id(team)
+        want = container_bundle_id(team, self.c)   # 带 c：这个团队的包名被占、换过 .s2（install 里记的）就一直用换过的那个
         return self.bid if self.bid and self.bid.lower() == want.lower() else want
 
     def before_push(self, packs):
