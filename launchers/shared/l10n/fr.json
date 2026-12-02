@@ -3294,7 +3294,7 @@
   "把诊断包放到所选位置": "déplacement du paquet vers l'emplacement choisi",
   "游戏库里已经没有这款游戏": "Ce jeu n'est plus dans votre bibliothèque",
   "这台电脑出不了这个平台的包": "Cet ordinateur ne peut pas exporter pour cette plateforme",
-  "游戏照常能玩，只是开头几次进新场景会卡一下（着色器现编，编过的会记住）。请导出诊断反馈给我们，修好后重新出包就能提前编好。": "Le jeu tourne normalement, mais saccade brièvement les premières fois qu'il atteint une nouvelle scène (les shaders se compilent à la première utilisation et sont mémorisés). Veuillez exporter le diagnostic et nous l'envoyer ; après correction, réexporter précompilera les shaders.",
+  "游戏照常能玩，但着色器都要在游戏里现编，会明显更费电、更卡（编过的会记住）。请导出诊断反馈给我们，修好后重新出包就能提前编好。": "Le jeu fonctionne toujours, mais tous les shaders doivent être compilés pendant la partie : il consommera nettement plus d'énergie et saccadera davantage (les shaders compilés sont mémorisés). Exportez le diagnostic et envoyez-le-nous ; une fois corrigé, un nouvel empaquetage les précompilera.",
   "没说要装到哪台设备：在装机页选好 iPhone / iPad 再装。": "Aucun appareil choisi : choisissez un iPhone ou iPad sur la page d'installation, puis installez.",
   "{0}「{1}」现在不在线：插上数据线，或让它和这台电脑连同一个 Wi-Fi 并解锁，再试一次。": "{0} « {1} » est hors ligne : branchez-le avec un câble, ou déverrouillez-le sur le même Wi-Fi que cet ordinateur, puis réessayez.",
   "要装的那台设备（编号末尾 {0}）现在不在线：插上数据线并解锁，或让它和这台电脑连同一个 Wi-Fi，再试一次。": "L'appareil choisi (ID se terminant par {0}) est hors ligne : branchez-le et déverrouillez-le, ou mettez-le sur le même Wi-Fi que cet ordinateur, puis réessayez.",
@@ -3696,8 +3696,8 @@
   "输入目录包含符号链接。": "Le dossier d'entrée contient des liens symboliques.",
   "准备产物缺少 RomFS 游戏资源目录。": "Les fichiers préparés ne contiennent pas le dossier de ressources du jeu RomFS.",
   "所选包变了": "Le package sélectionné a changé",
-  "这款的着色器离线预编 0 支，游戏能玩，但首次遇到的画面要现编、开头会卡顿": "Aucun shader n'a été précompilé pour ce jeu. Il est jouable, mais les scènes sont compilées à leur première apparition, ce qui causera des saccades au début",
-  "这款的着色器离线预编 0 支，游戏能玩，但首次遇到的画面要现编、开头会卡顿（{0}）": "Aucun shader n'a été précompilé pour ce jeu. Il est jouable, mais les scènes sont compilées à leur première apparition, ce qui causera des saccades au début ({0})",
+  "这款这次只能游戏内现编，会明显更费电更卡": "Cette fois, le jeu ne peut compiler ses shaders que pendant la partie : il consommera nettement plus d'énergie et saccadera davantage",
+  "这款这次只能游戏内现编，会明显更费电更卡，原因：{0}": "Cette fois, le jeu ne peut compiler ses shaders que pendant la partie : il consommera nettement plus d'énergie et saccadera davantage. Raison : {0}",
   "降级表 {0} 有 {1} 行格式不对，已跳过（第 {2} 行）": "La table de repli {0} contient {1} lignes mal formées qui ont été ignorées (lignes {2})",
   "降级表没存进日志目录（{0}），诊断包里会少这一份；出包结果不受影响": "La table de repli n'a pas été sauvegardée dans le dossier de journalisation ({0}), elle manquera donc dans le package de diagnostic ; la compilation elle-même n'est pas affectée",
   "解包已完成，正在校验合并结果并写入缓存": "Décompression terminée ; vérification du résultat fusionné et écriture du cache",
@@ -4237,7 +4237,7 @@
   "包里缺追加内容": "Contenu additionnel manquant",
   "有追加内容没解出，本体照常出好，包里不含这部分。": "Certains contenus additionnels n'ont pas pu être extraits ; le jeu de base a quand même été empaqueté, sans ce contenu.",
   "着色器没能提前编好": "Les shaders n'ont pas été précompilés",
-  "这款的着色器离线预编 0 支，游戏能玩，但首次遇到的画面要现编，开头会卡顿。": "Aucun shader n'a pu être précompilé pour ce jeu. Il fonctionne quand même, mais chaque nouvelle scène compile ses shaders à la première fois, attendez-vous donc à des saccades au début.",
+  "这款这次只能在游戏里现编着色器，会明显更费电、更卡。": "Cette fois, le jeu ne peut compiler ses shaders que pendant la partie : il consommera nettement plus d'énergie et saccadera davantage.",
   "没能复用另一平台准备好的数据": "Impossible de réutiliser les données préparées de l'autre plateforme",
   "游戏库所在的磁盘不支持克隆，本次从解包目录重新准备。": "Le disque de la bibliothèque ne prend pas en charge le clonage, l'export a donc préparé les données à nouveau depuis le jeu décompressé.",
   "包签名丢了提高内存上限权限": "Droit d'augmentation de la limite mémoire manquant",
@@ -4584,6 +4584,11 @@
   "没定下用哪个团队签名": "Aucune équipe choisie pour la signature",
   "这个 Apple ID 在多个团队里（个人、公司等），签名时没能定下用哪一个。和登录过期无关，重新登录没有用。": "Cet identifiant Apple appartient à plusieurs équipes (personnelle, entreprise, etc.) et il n'a pas été possible de déterminer laquelle utiliser pour signer. Ce n'est pas une connexion expirée ; se reconnecter ne sert à rien.",
   "你的 Apple ID 在多个团队里，签名时没能定下用哪一个，所以没签。重新登录没有用。先把 S2Arm 更新到最新版再试；最新版仍这样，点「复制错误摘要」发给我们，或者换一个只在一个团队里的 Apple ID。手机、已装的 App 和存档都没动。": "Votre identifiant Apple appartient à plusieurs équipes et il n'a pas été possible de déterminer laquelle utiliser : rien n'a été signé. Se reconnecter ne sert à rien. Mettez S2Arm à jour vers la dernière version et réessayez ; si le problème persiste, cliquez sur « Copier le résumé de l'erreur » et envoyez-le-nous, ou utilisez un identifiant Apple qui n'appartient qu'à une seule équipe. Votre iPhone, les apps installées et les sauvegardes n'ont pas été modifiés.",
-  "你的 Apple ID 在多个团队里，签名时没能定下用哪一个，所以没签。重新登录没有用。在导出页点「打开 Impactor」→「设置」，给你的 Apple ID 选一次团队，再点这台的「重试」；还不行就把 S2Arm 更新到最新版，或点「复制错误摘要」发给我们。手机、已装的 App 和存档都没动。": "Votre identifiant Apple appartient à plusieurs équipes et il n'a pas été possible de déterminer laquelle utiliser : rien n'a été signé. Se reconnecter ne sert à rien. Sur la page d'exportation, cliquez sur « Ouvrir Impactor » puis « Réglages », choisissez une fois l'équipe de votre identifiant Apple, puis cliquez sur « Réessayer » pour cet appareil ; si l'échec persiste, mettez S2Arm à jour ou cliquez sur « Copier le résumé de l'erreur » et envoyez-le-nous. Votre iPhone, les apps installées et les sauvegardes n'ont pas été modifiés."
+  "你的 Apple ID 在多个团队里，签名时没能定下用哪一个，所以没签。重新登录没有用。在导出页点「打开 Impactor」→「设置」，给你的 Apple ID 选一次团队，再点这台的「重试」；还不行就把 S2Arm 更新到最新版，或点「复制错误摘要」发给我们。手机、已装的 App 和存档都没动。": "Votre identifiant Apple appartient à plusieurs équipes et il n'a pas été possible de déterminer laquelle utiliser : rien n'a été signé. Se reconnecter ne sert à rien. Sur la page d'exportation, cliquez sur « Ouvrir Impactor » puis « Réglages », choisissez une fois l'équipe de votre identifiant Apple, puis cliquez sur « Réessayer » pour cet appareil ; si l'échec persiste, mettez S2Arm à jour ou cliquez sur « Copier le résumé de l'erreur » et envoyez-le-nous. Votre iPhone, les apps installées et les sauvegardes n'ont pas été modifiés.",
+  "这次没能更新着色器库，沿用手机上已有的": "La bibliothèque de shaders n'a pas pu être mise à jour cette fois : celle déjà présente sur votre appareil est conservée",
+  "这次没能更新着色器库，沿用手机上已有的（{0}）": "La bibliothèque de shaders n'a pas pu être mise à jour cette fois : celle déjà présente sur votre appareil est conservée ({0})",
+  "不用做什么，照常玩；手机上原来那份着色器库没动。想知道这次为什么没更新成，可以导出诊断反馈给我们。": "Rien à faire, jouez normalement : la bibliothèque de shaders déjà présente sur votre appareil n'a pas été modifiée. Pour savoir pourquoi elle n'a pas pu être mise à jour cette fois, exportez le diagnostic et envoyez-le-nous.",
+  "着色器库这次没更新": "Bibliothèque de shaders non mise à jour cette fois",
+  "这次没能更新着色器库，沿用手机上已有的那份，游戏照常流畅。": "La bibliothèque de shaders n'a pas pu être mise à jour cette fois : celle déjà présente sur votre appareil est conservée et le jeu reste aussi fluide qu'avant."
  }
 }

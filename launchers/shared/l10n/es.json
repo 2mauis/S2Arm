@@ -3294,7 +3294,7 @@
   "把诊断包放到所选位置": "moviendo el paquete a la ubicación elegida",
   "游戏库里已经没有这款游戏": "Este juego ya no está en tu biblioteca",
   "这台电脑出不了这个平台的包": "Este equipo no puede compilar para esta plataforma",
-  "游戏照常能玩，只是开头几次进新场景会卡一下（着色器现编，编过的会记住）。请导出诊断反馈给我们，修好后重新出包就能提前编好。": "El juego funciona; solo tartamudea brevemente las primeras veces que llega a una escena nueva (los sombreadores se compilan al usarlos por primera vez y se recuerdan). Exporta el diagnóstico y envíanoslo; tras la solución, volver a empaquetar los precompilará.",
+  "游戏照常能玩，但着色器都要在游戏里现编，会明显更费电、更卡（编过的会记住）。请导出诊断反馈给我们，修好后重新出包就能提前编好。": "El juego sigue funcionando, pero todos los sombreadores tienen que compilarse mientras juegas, así que consumirá bastante más batería y tendrá más tirones (los ya compilados se recuerdan). Exporta el diagnóstico y envíanoslo; cuando esté corregido, volver a empaquetar los precompilará.",
   "没说要装到哪台设备：在装机页选好 iPhone / iPad 再装。": "No se ha elegido ningún dispositivo: elige un iPhone o iPad en la página de instalación y, luego, instala.",
   "{0}「{1}」现在不在线：插上数据线，或让它和这台电脑连同一个 Wi-Fi 并解锁，再试一次。": "{0} “{1}” está sin conexión: conéctalo con un cable o desbloquéalo en la misma red Wi-Fi que este equipo y vuelve a intentarlo.",
   "要装的那台设备（编号末尾 {0}）现在不在线：插上数据线并解锁，或让它和这台电脑连同一个 Wi-Fi，再试一次。": "El dispositivo elegido (ID terminado en {0}) está sin conexión: conéctalo y desbloquéalo, o ponlo en la misma red Wi-Fi que este equipo y vuelve a intentarlo.",
@@ -3696,8 +3696,8 @@
   "输入目录包含符号链接。": "La carpeta de entrada contiene enlaces simbólicos.",
   "准备产物缺少 RomFS 游戏资源目录。": "A los archivos preparados les falta la carpeta de recursos de juego de RomFS.",
   "所选包变了": "El paquete seleccionado cambió",
-  "这款的着色器离线预编 0 支，游戏能玩，但首次遇到的画面要现编、开头会卡顿": "No se precompilaron sombreadores para este juego. Es jugable, pero las escenas se compilan la primera vez que aparecen, por lo que habrá tirones al principio",
-  "这款的着色器离线预编 0 支，游戏能玩，但首次遇到的画面要现编、开头会卡顿（{0}）": "No se precompilaron sombreadores para este juego. Es jugable, pero las escenas se compilan la primera vez que aparecen, por lo que habrá tirones al principio ({0})",
+  "这款这次只能游戏内现编，会明显更费电更卡": "Esta vez el juego solo puede compilar los sombreadores mientras juegas, así que consumirá bastante más batería y tendrá más tirones",
+  "这款这次只能游戏内现编，会明显更费电更卡，原因：{0}": "Esta vez el juego solo puede compilar los sombreadores mientras juegas, así que consumirá bastante más batería y tendrá más tirones. Motivo: {0}",
   "降级表 {0} 有 {1} 行格式不对，已跳过（第 {2} 行）": "La tabla de降级 {0} tiene {1} líneas con formato incorrecto que se omitieron (líneas {2})",
   "降级表没存进日志目录（{0}），诊断包里会少这一份；出包结果不受影响": "La tabla de降级 no se guardó en la carpeta de registros ({0}), por lo que faltará en el paquete de diagnóstico; el resultado de la compilación no se ve afectado",
   "解包已完成，正在校验合并结果并写入缓存": "Desempaquetado finalizado; verificando el resultado fusionado y escribiendo la caché",
@@ -4237,7 +4237,7 @@
   "包里缺追加内容": "Falta contenido adicional",
   "有追加内容没解出，本体照常出好，包里不含这部分。": "No se pudo extraer parte del contenido adicional; el juego base se empaquetó de todas formas, sin ese contenido.",
   "着色器没能提前编好": "Los sombreadores no se precompilaron",
-  "这款的着色器离线预编 0 支，游戏能玩，但首次遇到的画面要现编，开头会卡顿。": "No se pudo precompilar ningún sombreador para este juego. Aún funciona, pero cada escena nueva compila sus sombreadores la primera vez, así que habrá tirones al principio.",
+  "这款这次只能在游戏里现编着色器，会明显更费电、更卡。": "Esta vez el juego solo puede compilar los sombreadores mientras juegas, así que consumirá bastante más batería y tendrá más tirones.",
   "没能复用另一平台准备好的数据": "No se pudieron reutilizar los datos preparados de la otra plataforma",
   "游戏库所在的磁盘不支持克隆，本次从解包目录重新准备。": "El disco de la biblioteca de juegos no admite clonación, por lo que esta exportación preparó los datos de nuevo desde el juego desempaquetado.",
   "包签名丢了提高内存上限权限": "Falta el permiso de aumento del límite de memoria",
@@ -4584,6 +4584,11 @@
   "没定下用哪个团队签名": "No se eligió el equipo para firmar",
   "这个 Apple ID 在多个团队里（个人、公司等），签名时没能定下用哪一个。和登录过期无关，重新登录没有用。": "Este Apple ID pertenece a varios equipos (personal, empresa, etc.) y no se pudo determinar cuál usar para firmar. No es una sesión caducada; volver a iniciar sesión no sirve.",
   "你的 Apple ID 在多个团队里，签名时没能定下用哪一个，所以没签。重新登录没有用。先把 S2Arm 更新到最新版再试；最新版仍这样，点「复制错误摘要」发给我们，或者换一个只在一个团队里的 Apple ID。手机、已装的 App 和存档都没动。": "Tu Apple ID pertenece a varios equipos y no se pudo determinar cuál usar, así que no se firmó nada. Volver a iniciar sesión no sirve. Actualiza S2Arm a la última versión e inténtalo de nuevo; si sigue igual, pulsa «Copiar resumen del error» y envíanoslo, o usa un Apple ID que esté en un solo equipo. El iPhone, las apps instaladas y las partidas guardadas no se han modificado.",
-  "你的 Apple ID 在多个团队里，签名时没能定下用哪一个，所以没签。重新登录没有用。在导出页点「打开 Impactor」→「设置」，给你的 Apple ID 选一次团队，再点这台的「重试」；还不行就把 S2Arm 更新到最新版，或点「复制错误摘要」发给我们。手机、已装的 App 和存档都没动。": "Tu Apple ID pertenece a varios equipos y no se pudo determinar cuál usar, así que no se firmó nada. Volver a iniciar sesión no sirve. En la página de exportación pulsa «Abrir Impactor» → «Ajustes», elige una vez el equipo de tu Apple ID y pulsa «Reintentar» en este dispositivo; si sigue fallando, actualiza S2Arm a la última versión o pulsa «Copiar resumen del error» y envíanoslo. El iPhone, las apps instaladas y las partidas guardadas no se han modificado."
+  "你的 Apple ID 在多个团队里，签名时没能定下用哪一个，所以没签。重新登录没有用。在导出页点「打开 Impactor」→「设置」，给你的 Apple ID 选一次团队，再点这台的「重试」；还不行就把 S2Arm 更新到最新版，或点「复制错误摘要」发给我们。手机、已装的 App 和存档都没动。": "Tu Apple ID pertenece a varios equipos y no se pudo determinar cuál usar, así que no se firmó nada. Volver a iniciar sesión no sirve. En la página de exportación pulsa «Abrir Impactor» → «Ajustes», elige una vez el equipo de tu Apple ID y pulsa «Reintentar» en este dispositivo; si sigue fallando, actualiza S2Arm a la última versión o pulsa «Copiar resumen del error» y envíanoslo. El iPhone, las apps instaladas y las partidas guardadas no se han modificado.",
+  "这次没能更新着色器库，沿用手机上已有的": "Esta vez no se pudo actualizar la biblioteca de sombreadores, así que se conserva la que ya tienes en el dispositivo",
+  "这次没能更新着色器库，沿用手机上已有的（{0}）": "Esta vez no se pudo actualizar la biblioteca de sombreadores, así que se conserva la que ya tienes en el dispositivo ({0})",
+  "不用做什么，照常玩；手机上原来那份着色器库没动。想知道这次为什么没更新成，可以导出诊断反馈给我们。": "No hace falta hacer nada; juega como siempre. La biblioteca de sombreadores que ya tenías en el dispositivo no se ha tocado. Si quieres saber por qué no se pudo actualizar esta vez, exporta el diagnóstico y envíanoslo.",
+  "着色器库这次没更新": "La biblioteca de sombreadores no se actualizó esta vez",
+  "这次没能更新着色器库，沿用手机上已有的那份，游戏照常流畅。": "Esta vez no se pudo actualizar la biblioteca de sombreadores, así que se conserva la que ya tienes en el dispositivo y el juego funciona igual de fluido que antes."
  }
 }

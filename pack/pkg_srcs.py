@@ -41,6 +41,32 @@ def ls(d):   # = bash 的 "$d"/* "$d"/.[!.]*（按字节序；隐藏项排在一
     except OSError: return []
 
 
+def lib_records(d, chain):
+    """<d>/b-<chain>/lib.idx 的记录数：头核法同宿主 lp_open（graphics/nvn/lib_pack_core.inc：魔数 S2ALIB、版本 1、长度 = 48 + 16 × 分片 + 24 × 记录、
+    头里链号 = chain）。核不过 / 没有 → -1。宿主按链号拒载（「translation chain differs」），所以链号对得上 = 当前引擎读得了这份库"""
+    p = os.path.join(d, f'b-{chain}', 'lib.idx')
+    try:
+        with open(p, 'rb') as f: h = f.read(48); size = os.fstat(f.fileno()).st_size
+    except OSError: return -1
+    if len(h) < 48 or h[:8] != b'S2ALIB\0\0': return -1
+    ver, n, ns = (int.from_bytes(h[o:o + 4], 'little') for o in (8, 12, 16))
+    if ver != 1 or size != 48 + 16 * ns + 24 * n or h[24:36].rstrip(b'\0').decode('ascii', 'replace') != chain: return -1
+    return n
+
+
+def direct_src(w, prev=None):
+    """资源包带哪份直连库 → (目录, 是否沿用上一份)。D-P744（12-02）：一次更新出了空库（runtime_only.txt，离线 0 支），玩家原来那份 1.8 GB 的好库
+    在手机解包时被当旧文件清掉，之后全部现编、稳态 GPU 约 3 倍。所以：这次是空库、而调用方给的上一份 iPhone 资源包里的库（S2A_PREV_DIRECT，
+    作业层 pack/jobs/ipa.py 给 = 电脑上这款现有的资源包 = 手机上那份）对当前链有效（同链号、有记录、keys / shader_map 齐、不是空库）→ 资源包沿用它；
+    对不上（换了链号、本来就是空库、没有上一份）→ 照带这次的空库。不改产物根（产物根照实记这次出成什么）"""
+    sd = f'{w}/shaders/direct'
+    prev = (os.environ.get('S2A_PREV_DIRECT') or '') if prev is None else str(prev)
+    if not prev or not os.path.isfile(f'{sd}/runtime_only.txt') or os.path.isfile(f'{prev}/runtime_only.txt'): return sd, False
+    chains = [n[2:] for n in ls(sd) if n.startswith('b-') and os.path.isdir(f'{sd}/{n}')]
+    if len(chains) != 1 or not (nonempty(f'{prev}/keys.tsv') and nonempty(f'{prev}/shader_map.tsv')): return sd, False
+    return (prev, True) if lib_records(prev, chains[0]) > 0 else (sd, False)
+
+
 def srcs(w, sub=False):
     """资源包源（包内路径, 来源）。sub=True：多程序合集序号 n 的目录——系统数据、追加内容、补丁表各序号共用根上的，不重复带"""
     out = [('exefs/main.npdm', f'{w}/exefs/main.npdm'), ('romfs', f'{w}/romfs')]
@@ -52,7 +78,7 @@ def srcs(w, sub=False):
     if not sub and nonempty(f'{w}/aoc.tsv'):   # 追加内容（pack/stage_aoc.sh）：清单 + 各 DLC 数据分区
         out.append(('aoc.tsv', f'{w}/aoc.tsv'))
         if os.path.isdir(f'{w}/aoc'): out.append(('aoc', f'{w}/aoc'))
-    sd = f'{w}/shaders/direct'   # 直连着色器库（只有直连，11-07 拆通用模式：shaders/ 下别的通用产物不进包）；不带 link/（直连链接版已删）
+    sd = direct_src(w)[0] if not sub else f'{w}/shaders/direct'   # 直连着色器库（只有直连，11-07 拆通用模式：shaders/ 下别的通用产物不进包）；不带 link/（直连链接版已删）；这次空库时可沿用上一份（direct_src）
     out += [(f'shaders/direct/{n}', f'{sd}/{n}') for n in ls(sd) if n != 'link']
     if not sub:   # 多程序合集（runtime/include/s2a_programs.h）：序号 n ≥ 1 在 programs/<n>/（游戏数据与直连库同根结构），从 1 起连续存在 exefs/main.npdm 的都带
         for n in range(1, 16):

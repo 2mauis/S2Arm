@@ -12,6 +12,9 @@
    （python traceback 的末行 = 异常本身），日志缺失给空串——调用方据此把原因写进红行与错误摘要
 ⑧ 资源包要件（check_pack_inputs）认「抽取缺口的空直连库」（runtime_only.txt + b-<链>/{lib.idx,inputs.tsv,shader_map.tsv}）：
    空 keys.tsv / shader_map.tsv 是它的正常形态，不判「直连库不全」；真残缺（无 runtime_only.txt，或 b-<链>/ 缺件）照旧判红
+⑩ 空库不换掉仍有效的旧库（D-P744，pkg_srcs.direct_src）：这次出成空库（runtime_only.txt）、上一份资源包（S2A_PREV_DIRECT）的库头核得过
+   （S2ALIB、版本 1、长度 = 48 + 16 × 分片 + 24 × 记录、链号 = 这次的链）且记录 > 0、keys / shader_map 非空 → 资源包沿用上一份（srcs 的 shaders/direct
+   来源指上一份、check_pack_inputs 报「沿用」不报空库）；反例：链号不同、上一份也是空库（0 条）、头长度对不上、这次不是空库、没给上一份 → 都照带这次的
 ⑨ 出包进度「出包 n/m」（维护者截图「出包 6/5」）：各分支（签名 adhoc / dev / none × 只出程序与否 × 调用方先出壳与否）真跑 assemble（外部命令打桩），
    数写进 S2A_PROGRESS 的进度行：每行步号 ≤ 总数，最后一行步号 = 总数；总数按手数的分支步数写期望（组装 + 签名? + 打 ipa + 资源包三步?）
 """
@@ -98,6 +101,49 @@ class Tail(unittest.TestCase):
                                 "shaders/direct/runtime_only.txt": b"gap\n", f"shaders/direct/{chain}/inputs.tsv": b"game\tx\n"})
         with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(ipa_tail.Red):
             ipa_tail.check_pack_inputs(half, "t010062b01525c000")
+
+    @staticmethod
+    def libidx(chain, n, shards=1, pad=0):
+        """手写 lib.idx（格式见 graphics/nvn/lib_pack_core.inc 头注）：48 字节头 + 分片表 16 × shards + 记录 24 × n（pad 多写几字节造长度不对）"""
+        h = b"S2ALIB\0\0" + (1).to_bytes(4, "little") + n.to_bytes(4, "little") + shards.to_bytes(4, "little") + bytes(4) + chain.encode().ljust(12, b"\0") + bytes(12)
+        return h + bytes(16 * shards) + bytes(24 * n) + bytes(pad)
+
+    def test_empty_lib_keeps_valid_previous(self):
+        import pkg_srcs
+        cv = "0be3f28548fd"
+        base = {"exefs/main.npdm": b"npdm", "ctl/control.nacp": b"nacp", "systemdata/fonts/x.ttf": b"font"}
+        empty = dict(base, **{"shaders/direct/keys.tsv": b"", "shaders/direct/shader_map.tsv": b"", "shaders/direct/runtime_only.txt": "离线 0 支\n".encode(),
+                              f"shaders/direct/b-{cv}/lib.idx": self.libidx(cv, 0, 0), f"shaders/direct/b-{cv}/inputs.tsv": b"game\tx\n"})
+        def prev(name, chain=cv, n=3, pad=0, runtime_only=False, hdr=None):
+            d = self.t / name
+            (d / f"b-{chain}").mkdir(parents=True)
+            (d / f"b-{chain}/lib.idx").write_bytes(self.libidx(hdr or chain, n, 1, pad))
+            (d / "keys.tsv").write_bytes(b"k\tvert\n"); (d / "shader_map.tsv").write_bytes(b"m\n")
+            if runtime_only: (d / "runtime_only.txt").write_bytes(b"gap\n")
+            return str(d)
+        root = self.mk("keep_new", empty)
+        sd = root + "/shaders/direct"
+        good = prev("keep_good")
+        os.environ.pop("S2A_PREV_DIRECT", None)
+        self.assertEqual(pkg_srcs.direct_src(root, good), (good, True))
+        with mock.patch.dict(os.environ, {"S2A_PREV_DIRECT": good}):
+            self.assertEqual(pkg_srcs.direct_src(root), (good, True))
+            got = dict(pkg_srcs.srcs(root))
+            self.assertEqual(got["shaders/direct/keys.tsv"], good + "/keys.tsv")
+            self.assertNotIn("shaders/direct/runtime_only.txt", got)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                ipa_tail.check_pack_inputs(root, "t01007ef00011e000")
+            self.assertIn("沿用手机上已有的", out.getvalue()); self.assertNotIn("离线直连库为空", out.getvalue())
+        # 反例：各自都照带这次的空库
+        self.assertEqual(pkg_srcs.direct_src(root, prev("keep_chain", chain="111111111111")), (sd, False))   # 链号不同：宿主会拒载
+        self.assertEqual(pkg_srcs.direct_src(root, prev("keep_hdr", hdr="111111111111")), (sd, False))   # 目录名对、库头里的链号不对：宿主按头里的拒
+        self.assertEqual(pkg_srcs.direct_src(root, prev("keep_zero", n=0, runtime_only=True)), (sd, False))   # 上一份也是空库
+        self.assertEqual(pkg_srcs.direct_src(root, prev("keep_bad", pad=5)), (sd, False))   # 头里的记录数与长度对不上
+        self.assertEqual(pkg_srcs.direct_src(root, ""), (sd, False))   # 没给上一份
+        full = self.mk("keep_full", dict(base, **{"shaders/direct/keys.tsv": b"k\n", "shaders/direct/shader_map.tsv": b"m\n",
+                                                   f"shaders/direct/b-{cv}/lib.idx": self.libidx(cv, 1)}))
+        self.assertEqual(pkg_srcs.direct_src(full, good), (full + "/shaders/direct", False))   # 这次不是空库：用这次的
 
     def test_plist_write(self):
         app = self.t / "S2Arm.app"; app.mkdir(); (app / "S2Arm").write_bytes(b"x")
