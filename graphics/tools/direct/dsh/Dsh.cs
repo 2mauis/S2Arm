@@ -268,7 +268,11 @@ namespace S2A.Dsh
                 uint a_sph = U(ctl, 0x748), a_len = U(ctl, 0x74c), b_sph = U(ctl, 0x754), b_len = U(ctl, 0x758);
                 if (a_sph == 0 && a_len == 0 && b_sph == 0 && b_len == 0) return null;
                 uint bw0 = 0x80 <= b_sph && b_sph <= code.Length - 0x50 ? U(code, (int)b_sph) : 0;
-                if (a_sph != 0x30 || b_sph != U(ctl, 0x700) + 0x30 || (bw0 & 0x1f) != 1 || ((bw0 >> 10) & 0xf) != 1 || (a_len - 0x50) % 32 != 0 || (b_len - 0x50) % 32 != 0 || (long)b_sph + b_len > code.Length)
+                // 控制段 +0x700 = 本程序内嵌常量（c1）起点：没有常量时 B 的 0x30 前缀紧跟着它；有常量时常量夹在 A 与 B 之间，B 往后挪常量那么长，
+                //   A、B 两段读的 c[1] 都落在这段里（12-02 D-8H5R / D-BP8D：补料 164 支这种形状，夹层都是 0x100 字节，A / B 读 c[1] 1965 处全在夹层内、全读到非零；
+                //   37 支没有夹层的读 c[1] 0 处）。原先只认没有夹层的，夹层那种整支报「without a VertexB part」翻不了
+                uint c1o = U(ctl, 0x700); long c1n = (long)b_sph - 0x30 - c1o;
+                if (a_sph != 0x30 || c1n < 0 || (c1n > 0 && c1o < a_sph + a_len) || (bw0 & 0x1f) != 1 || ((bw0 >> 10) & 0xf) != 1 || (a_len - 0x50) % 32 != 0 || (b_len - 0x50) % 32 != 0 || (long)b_sph + b_len > code.Length)
                     throw new DshError("bad record", $"vertex shader of shader type 0 without a VertexB part in the expected place (control +0x748 0x{a_sph:x} 0x{a_len:x} 0x{b_sph:x} 0x{b_len:x})");
                 var sa = new uint[20]; var sb = new uint[20];
                 for (int i = 0; i < 20; i++) { sa[i] = U(code, (int)a_sph + 4 * i); sb[i] = U(code, (int)b_sph + 4 * i); }
@@ -289,7 +293,7 @@ namespace S2A.Dsh
                 ms.Write(code, 0, 0x30);
                 foreach (var x in sph) ms.Write(BitConverter.GetBytes(x));
                 ms.Write(a); ms.Write(b);
-                return (ms.ToArray(), Sl(code, (int)(b_sph + b_len), code.Length));
+                return (ms.ToArray(), c1n > 0 ? Sl(code, (int)c1o, (int)(c1o + c1n)) : Sl(code, (int)(b_sph + b_len), code.Length));   // 有夹层：c1 = 夹层；没有：照旧取 B 之后
             }
             static uint U(byte[] d, int o) => BitConverter.ToUInt32(d, o);
 

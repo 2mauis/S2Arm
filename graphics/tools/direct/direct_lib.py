@@ -227,7 +227,7 @@ def gap(log, step):
     why = l.split(': ', 1)[1] if ': ' in l else l
     k = '-' if why == l else l.split(': ', 1)[0]
     if ' (' in why: why = why.split(' (', 1)[0]
-    say(f'🟡 直连缺口：{step} 翻不了 1 支（{k.rsplit("/", 1)[-1]}：{why[:120]}），现有出库不支持部分出库，本款这次走通用')
+    say(f'🟡 直连缺口：{step} 翻不了 1 支（{k.rsplit("/", 1)[-1]}：{why[:120]}），这支所在的库整份出不了，本款这次出不了直连库（10-30 起直连单轨，不再退通用）')
     raise Exit(3)
 
 
