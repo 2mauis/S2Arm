@@ -693,6 +693,7 @@ namespace S2A.Services
                 SaveSyncpoints(Path.Combine(Path.GetDirectoryName(p) ?? ".", "syncpt.bin"));
                 SaveAppletMessages(Path.Combine(Path.GetDirectoryName(p) ?? ".", "applet.bin"));
                 SaveHidRings(Path.Combine(Path.GetDirectoryName(p) ?? ".", "hid.bin"));
+                SaveNvGuest(Path.Combine(Path.GetDirectoryName(p) ?? ".", "nvmap.bin"));
                 var sb = new StringBuilder();
                 foreach (var kv in _dropBy) sb.Append(kv.Key).Append('×').Append(kv.Value).Append(' ');
                 Console.Error.WriteLine($"[s2a] 即时存档：服务请求日志 活着的 {_tab.Count} 条（历来记过 {_kept} 条，其余随对象关闭收掉）、原始 {_savedRaw / 1024} KB、压后 {_savedZ / 1024} KB；不记的 {_dropped} 条（{sb}）");
@@ -764,6 +765,27 @@ namespace S2A.Services
                 : "[s2a] 【红】即时存档恢复：手柄采样号段格式不对，没接上");
         }
 
+        // 直连层占的 nvmap 句柄号（nvmap.bin，与 ipc.bin 同目录）：它们不是请求、不进日志，重放时按原号放回，游戏 Create 的号才与存档时一致
+        //   （NvMapDeviceFile.S2AGuestSave / Begin / End）。旧快照没有：照旧恢复、记一行黄
+        private static void SaveNvGuest(string file)
+        {
+            using var w = new BinaryWriter(File.Create(file));
+            Ryujinx.HLE.HOS.Services.Nv.NvDrvServices.NvMap.NvMapDeviceFile.S2AGuestSave(w);
+        }
+        private static void BeginNvGuest(string file)
+        {
+            if (!File.Exists(file)) { Console.Error.WriteLine("[s2a] 【黄】即时存档恢复：快照没有直连层 nvmap 句柄表（旧快照），直连模式下开过影片的游戏恢复后 nvmap 句柄号可能错位"); return; }
+            using var r = new BinaryReader(File.OpenRead(file));
+            int n = Ryujinx.HLE.HOS.Services.Nv.NvDrvServices.NvMap.NvMapDeviceFile.S2AGuestBegin(r);
+            if (n < 0) Console.Error.WriteLine("[s2a] 【红】即时存档恢复：直连层 nvmap 句柄表格式不对，没接上");
+            else if (n > 0) Console.Error.WriteLine($"[s2a] 即时存档恢复：直连层 nvmap 句柄 {n} 个，重放时按原号放回");
+        }
+        private static void EndNvGuest()
+        {
+            (int placed, int off) = Ryujinx.HLE.HOS.Services.Nv.NvDrvServices.NvMap.NvMapDeviceFile.S2AGuestEnd();
+            if (off > 0) Console.Error.WriteLine($"[s2a] 【黄】即时存档恢复：直连层 nvmap 句柄重放完才放回 {placed} 个，其中 {off} 个号与顺序接不上（句柄号可能和存档时不同）");
+        }
+
         // ---------- 恢复：重放 ----------
         [UnmanagedCallersOnly(EntryPoint = "S2A_SnapReplay")]
         private static int Replay(byte* path, ulong scratch, ulong scratchSize)
@@ -775,6 +797,7 @@ namespace S2A.Services
                 byte[] all = ReqLog.Load(File.ReadAllBytes(Marshal.PtrToStringUTF8((IntPtr)path)));   // 分块压缩的解开；旧快照原样
                 Ryujinx.HLE.S2AHooks.SnapReplayUndo.Clear(); Ryujinx.HLE.S2AHooks.SnapReplaying = true;
                 Ryujinx.HLE.S2AHooks.SnapFrom = SnapFrom(Path.GetDirectoryName(Marshal.PtrToStringUTF8((IntPtr)path)), all);
+                BeginNvGuest(Path.Combine(Path.GetDirectoryName(Marshal.PtrToStringUTF8((IntPtr)path)) ?? ".", "nvmap.bin"));
                 Dictionary<int, int[]> outIds = OutIdsOf(all); Dictionary<int, ulong[]> outCookies = SessionCookiesOf(all); int forcedLeft = 0; Ryujinx.HLE.S2AHooks.SnapForceDomainIdMiss = 0; Ryujinx.Horizon.S2AHorizonHooks.SnapForceDomainIdMiss = 0;
                 var r = new BinaryReader(new MemoryStream(all));
                 long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -836,6 +859,7 @@ namespace S2A.Services
                     n++;
                 }
                 Ryujinx.HLE.S2AHooks.SnapReplaying = false;
+                EndNvGuest();
                 int forcedMiss = Ryujinx.HLE.S2AHooks.SnapForceDomainIdMiss + Ryujinx.Horizon.S2AHorizonHooks.SnapForceDomainIdMiss;
                 if (forcedLeft > 0 || forcedMiss > 0)
                     Console.Error.WriteLine($"[s2a] 【黄】即时存档恢复：域对象 / 会话按原号分配 没用上 {forcedLeft} 个、原号被占 {forcedMiss} 个（对象号可能和存档时不同）");
