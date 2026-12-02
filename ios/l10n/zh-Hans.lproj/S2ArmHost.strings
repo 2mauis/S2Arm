@@ -807,6 +807,6 @@
 "initFail.reason.execLc" = "系统不允许运行这款游戏的代码：没取到可用的 LiveContainer 证书。请在 LiveContainer 的设置里重新导入证书后再打开。";
 "initFail.reason.execCert" = "安装这个 S2Arm 用的证书缺「调试权限（get-task-allow）」，没有它系统不让游戏运行。请找证书发放人要含这项权限的 Apple Development 开发证书和开发描述文件（在电脑上的 S2Arm 导入证书时会列出全部缺项，并给出可直接复制给发放人的话），或在电脑上的 S2Arm 改用 Apple ID 登录后重新安装。";
 "initFail.reason.device" = "这台设备的内存和系统能给 App 的地址范围不够运行这款游戏（和存储空间无关），换一台内存更大的 iPhone / iPad 再试；诊断里有它要多少、这台设备有多少。";
-"initFail.reason.device.numbers" = "这台设备的系统能给 App 的地址范围只有 %1$@ MB，这款游戏要 %2$@ MB（和存储空间无关，清理空间没有用）：换一台内存更大的 iPhone / iPad 再试。";
-"initFail.reason.deviceIml" = "这次安装缺少「提高内存上限」权限，系统给 App 的地址范围被压小了，装不下这款游戏（和存储空间无关，换设备之前先补上这项权限）。请用电脑上的 S2Arm 点游戏库第一格「S2Arm」里的「续签 S2Arm」重新装一次（会自动带上），或用 AltStore Classic 2.2 以上 / Xcode 个人团队重新安装、用 GetMoreRam 补开这项权限，再打开。";
-"initFail.reason.deviceIml.numbers" = "这次安装缺少「提高内存上限」权限，系统给 App 的地址范围只有 %1$@ MB，这款游戏要 %2$@ MB（和存储空间无关，换设备之前先补上这项权限）。请用电脑上的 S2Arm 点游戏库第一格「S2Arm」里的「续签 S2Arm」重新装一次（会自动带上），或用 AltStore Classic 2.2 以上 / Xcode 个人团队重新安装、用 GetMoreRam 补开这项权限，再打开。";
+"initFail.reason.device.numbers" = "这台设备的系统能给 App 的地址范围只有 %1$@ MB，这款游戏要 %2$@ MB（和存储空间无关，清理空间没有用）：换一台内存更大的 iPhone / iPad 再试。";
+"initFail.reason.deviceIml" = "这次安装缺少「提高内存上限」权限，系统给 App 的地址范围被压小了，装不下这款游戏。请在电脑上的 S2Arm 点「S2Arm」卡片里的「续签 S2Arm」重装（会自动带上），或用 AltStore Classic 2.2 以上 / Xcode 个人团队重装、用 GetMoreRam 补开。";
+"initFail.reason.deviceIml.numbers" = "这次安装缺少「提高内存上限」权限，系统只给 App %1$@ MB 地址范围，这款要 %2$@ MB。请在电脑上的 S2Arm 点「S2Arm」卡片里的「续签 S2Arm」重装（会自动带上），或用 AltStore Classic 2.2 以上 / Xcode 个人团队重装、用 GetMoreRam 补开。";
