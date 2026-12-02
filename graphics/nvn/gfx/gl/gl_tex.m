@@ -36,7 +36,7 @@ enum {
     GL_INVALID_ENUM = 0x0500, GL_INVALID_VALUE = 0x0501, GL_INVALID_OPERATION = 0x0502, GL_OUT_OF_MEMORY = 0x0505,
     TEX_LEVELS = 15
 };
-#define CTX(ret) do { if (!gl_cur) { GLRED1("%s：没有当前上下文", __func__); return ret; } } while (0)
+#define CTX(ret) GL_LOCK(); do { if (!gl_cur) { GLRED1("%s：没有当前上下文", __func__); return ret; } } while (0)
 
 // ---------- 格式 ----------
 // kind：颜色 / 深度 / 深度模板 / 块压缩。ch / ct：存储的通道数与类型（0 = unorm8、1 = half、2 = float、3 = 其它，只收同格式字节）。
