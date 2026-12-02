@@ -16,8 +16,9 @@ const char *s2a_module_dir(void) { return g_tmd; }
 const char *s2a_main_build_id(void) { return ""; }   // loader.c 的桩：补丁按构建号对号（patch.c / widen.c patch_enable）
 module_t *module_of(const void *p) { (void)p; return &g_mod[0]; }
 void s2a_host_write_hook(uint64_t a, uint64_t n) { (void)a; (void)n; }
-static int g_known, g_ios_w = 1920, g_ios_h = 1080, g_split;   // iOS 宿主发布的屏幕与实际分屏状态
+static int g_known, g_ios_w = 1920, g_ios_h = 1080, g_split, g_hinge;   // iOS 宿主发布的屏幕与实际分屏状态（g_hinge：按折痕分屏，Duo 半折）
 int s2a_ios_split_active(void) { return g_split; }
+int s2a_ios_split_hinge(void) { return g_split && g_hinge; }
 int s2a_ios_screen_known(void) { return g_known; }
 int s2a_ios_screen_w(void) { return g_ios_w; }
 int s2a_ios_screen_h(void) { return g_ios_h; }
@@ -106,7 +107,7 @@ static void c16(void) { folded_screen(0); }
 static void c17(void) { folded_screen(1); }
 // 起局已分屏：同模式仍跟屏；退出分屏时保持当前比例，重复布局回调不能绕过；回到起局模式后恢复跟屏。
 static void started_split(int aspect_only) {
-    g_known=1; g_split=1; g_ios_w=1920; g_ios_h=1350; s2a_screen_w(); s2a_screen_h(); load_patch(aspect_only);
+    g_known=1; g_split=1; g_hinge=1; g_ios_w=1920; g_ios_h=1350; s2a_screen_w(); s2a_screen_h(); load_patch(aspect_only);   // Duo 半折：按折痕分屏
     g_ios_h=1318; int a=s2a_screen_reaspect(), h=s2a_screen_h();
     g_split=0; g_ios_h=1440; int b=s2a_screen_reaspect(), c=s2a_screen_reaspect(), held=s2a_screen_h();
     g_split=1;
@@ -130,6 +131,11 @@ static void c20a(void) {
     double s2a_ios_screen_aspect(void); double c = s2a_ios_screen_aspect();   // 装载时 cpatch.c 取的同一个函数（宽屏状态下）
     _exit((a > 1.4212 && a < 1.4232 ? 0 : 1) | (b > 2.1712 && b < 2.1732 ? 0 : 2) | (c > 2.1712 && c < 2.1732 ? 0 : 4));
 }
+// ㉒ 普通 iPhone 竖屏分屏起局（没有折痕；上半区 402×375 点 → 宿主发布宽 1920、高 1790）：我方通用满屏不放，期望 1920×1080（16:9）。
+//    跨分屏不重算，按 1790 定死的话转横屏后一直是竖屏比例（D-6NJ9）。撤掉这条规则 → 高 1790，红
+static void c22(void) { g_known=1; g_split=1; g_hinge=0; g_ios_w=1920; g_ios_h=1790; int w=s2a_screen_w(), h=s2a_screen_h(); _exit(w==1920 && h==1080 ? 0 : 1); }
+// ㉓ 横着起局（不分屏），iPhone 宽屏 2346×1080、名单标记在：我方通用满屏铺满，期望 2346。加回旧的 S2A_CAPS_OWN 门 → 1920，红
+static void c23(void) { g_known=1; g_split=0; g_ios_w=2346; g_ios_h=1080; _exit(s2a_screen_w()==2346 && s2a_screen_h()==1080 ? 0 : 1); }
 int main(void) {
     char T[] = "/tmp/s2a_t_widen_ios_screen_XXXXXX"; if (!mkdtemp(T)) return 1;
     snprintf(g_tmd, sizeof g_tmd, "%s", T);
@@ -164,8 +170,10 @@ int main(void) {
     e = run_child(c19); CHECK(e == 0, "⑲ 投影补丁、起局已分屏：同模式跟屏、退出保持、回来恢复（退出 %d）", e);
     e = run_child(c20); CHECK(e == 0, "⑳ 尺寸补丁、切回起局不分屏模式后恢复跟屏（退出 %d）", e);
     e = run_child(c21); CHECK(e == 0, "㉑ 投影补丁、切回起局不分屏模式后恢复跟屏（退出 %d）", e);
+    e = run_child(c22); CHECK(e == 0, "㉒ 竖屏分屏（没有折痕）起局：期望我方满屏不放、1920×1080（退出 %d）", e);
+    e = run_child(c23); CHECK(e == 0, "㉓ 横着起局：期望我方满屏铺满 2346（退出 %d）", e);
     char c[700]; snprintf(c, sizeof c, "rm -rf %s", T); (void)!system(c);
     if (bad) { printf("✗ t_widen_ios_screen：%d 项红\n", bad); return 1; }
-    printf("✓ t_widen_ios_screen：24 条断言全过（缓存、原生比例、普通合上展开跟屏、分屏模式切换保护与恢复）\n");
+    printf("✓ t_widen_ios_screen：26 条断言全过（缓存、原生比例、普通合上展开跟屏、分屏模式切换保护与恢复、竖屏分屏起局不放我方满屏）\n");
     return 0;
 }

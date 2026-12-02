@@ -5,9 +5,10 @@
 #include <math.h>
 #include <stdatomic.h>
 
-static _Atomic int g_split_active;
-void S2APlayPublishSplit(BOOL split) { atomic_store(&g_split_active,split ? 1 : 0); }
+static _Atomic int g_split_active, g_split_hinge;
+void S2APlayPublishSplit(BOOL split, BOOL hinge) { atomic_store(&g_split_hinge,split && hinge ? 1 : 0); atomic_store(&g_split_active,split ? 1 : 0); }
 int s2a_ios_split_active(void) { return atomic_load(&g_split_active); }
+int s2a_ios_split_hinge(void) { return atomic_load(&g_split_hinge); }   // 当前分屏是不是按折痕（Duo 半折）；不分屏为 0
 // 游戏区域（graphics/nvn/host_adapt.m、graphics/metal/gal_ios_layer.m 弱引用）：iOS 上由下面的分屏布局给（#301）；
 //   非 iOS 编译（Mac 单测 t_play_layout 也编本文件）没有分屏，回空矩形 = 调用方用视图自身
 #if !TARGET_OS_IPHONE
@@ -59,6 +60,7 @@ S2APlayLayout S2APlayLayoutMake(CGRect b, CGRect safe, S2APlaySplitMode mode, BO
         l.division.size.width>=b.size.width*.9 && CGRectGetMinY(division)>CGRectGetMinY(b) && CGRectGetMaxY(division)<CGRectGetMaxY(b)) {
         top=CGRectGetMinY(division); bottom=CGRectGetMaxY(division); hinge=YES;
     }
+    l.hinge=hinge;
     l.game=CGRectIntersection(safe,CGRectMake(b.origin.x,b.origin.y,b.size.width,top-b.origin.y));
     // 竖屏分屏、上区没有折痕可依（手动分屏）、安全区左右有缩进（iPhone Duo 外屏竖着用：系统报右 84 点，11-15 真机读数 视图 466×678、安全区 右 84 下 34）：
     //   原先取安全区 ∩ 上半屏只有 382 点宽，16:9 画面再上下居中，外屏左上一小块、右边和顶上空着。改成横向按整屏宽、竖向仍按安全区，画面贴顶放
@@ -373,7 +375,7 @@ S2A_VERTICAL_BAR_OFF
     S2APlayLayout l=S2APlayLayoutMake(s.bounds,s.safeAreaLayoutGuide.layoutFrame,play_split_for(s.bounds),s.partiallyOpen,s.division);
     BOOL changed=!CGRectEqualToRect(l.game,g_layout.game) || !CGRectEqualToRect(l.controls,g_layout.controls) || !CGRectEqualToRect(l.division,g_layout.division) || l.split!=g_layout.split;
     g_layout=l;
-    S2APlayPublishSplit(l.split);
+    S2APlayPublishSplit(l.split,l.hinge);
     S2APlayBackgroundLayout(s,l);
     BOOL portrait=s.bounds.size.height>s.bounds.size.width;
     if (atomic_exchange(&g_resizable, self.resizable) != self.resizable) [self updatePlayPreferences];   // 换窗口类型（Duo 合上 / 展开）：重新定要不要申请方向
