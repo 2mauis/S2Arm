@@ -11,6 +11,7 @@
 //   ⑥–⑧ D-NJC8（#2158，S2Arm 更新后首局 616 支全在提交线程现编）：兜底目录里旧翻译器指纹的 <键>_b + 补料（shader_miss/<键>.ctl / .code）→ 预热 warm_shader
 //      用补料按本机翻译器重译（dsh_miss.inc dm_shader_refresh）再载：⑥ 重译出同样源码 → 载出、json 指纹换成本机的、计「源码没变」1；
 //      ⑦ 重译出不同源码 → 载出、计「变了」1；⑧ 没有补料 → 不载、翻译器不被调、计「做不了·没有客体输入」1
+//   ⑫ D-PTC8：多条线程同时解析含兜底键的清单不崩、任务数与集合键数都对（详见 ⑫ 处）
 //   ⑨–⑪ #2158 B（真机那 1 支）：只写层的几何着色器设计上只有 <键>_b.json（带 gs_slice）、没有 .metal：⑨ 旧指纹的 gs json + 几何补料 → 重译成功、计「没变」1
 //      （按 gs_slice 前后比）、之后 dm_shader_reuse 认得它（跨局复用不重编）；⑩ 重译出不同的 gs_slice → 计「变了」1；
 //      ⑪ 做不了按原因分开计：补料是顶点的、json 说几何 → 计「补料核不过」1、不计「没有客体输入」
@@ -108,6 +109,24 @@ int main(void) { @autoreleasepool {
     for (WarmTask *t in tasks) { if (t->kind == 1) { nr++; vk = t->vkey; } else if (t->kind == 0) ns++; }
     VERIFY(tasks.count == 3 && nr == 1 && ns == 2 && [vk isEqualToString:[F stringByAppendingString:@"_b"]] && lines == 3,
            "② 清单 4 行 → 任务 %lu 个（渲染 %d、着色器 %d，渲染任务顶点键 %s，计入 %ld 行；期望 3 / 1 / 2 / F_b / 3）", (unsigned long)tasks.count, nr, ns, vk.UTF8String, lines);
+
+    // ⑫ D-PTC8（0.6.13 起局即 abort）：两份清单同时解析（云端种子在另一条队列上 warm_parse，本机清单同时在预热路径上），兜底目录那支同时往集合里加键。
+    //   期望（按规则手写）：4 条线程 × 30 轮同时解析同一份 300 个兜底键的清单（每轮开始前清空集合，各线程等齐再开跑）→ 不崩，每条线程每轮都得 300 个任务，
+    //   每轮结束集合里正好 300 个键。反证：warm_fb_ok_has / warm_fb_ok_add 去掉锁 → 进程在 CoreFoundation 里 abort（概率性，见提交说明里的次数）
+    { enum { NK = 300, NT = 4, NR = 30 }; NSMutableString *ml = [NSMutableString string];
+      for (int i = 0; i < NK; i++) { NSString *kk = [NSString stringWithFormat:@"c%015x", i]; fixture([kk stringByAppendingString:@"_b"], @"0123456789abcdef"); [ml appendFormat:@"S\t%@_b\t0\n", kk]; }
+      NSString *pm = [root stringByAppendingPathComponent:@"pso_race_list.tsv"]; REQUIRE([ml writeToFile:pm atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+      __block _Atomic int bad = 0; int setbad = 0;
+      for (int r = 0; r < NR; r++) {
+          os_unfair_lock_lock(&g_warm_fb_lk); g_warm_fb_ok = nil; os_unfair_lock_unlock(&g_warm_fb_lk);
+          __block _Atomic int ready = 0; dispatch_group_t g = dispatch_group_create();
+          for (int th = 0; th < NT; th++) dispatch_group_async(g, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ @autoreleasepool {
+              atomic_fetch_add(&ready, 1); while (atomic_load(&ready) < NT) ;
+              long ln = 0; NSArray<WarmTask *> *ts = warm_parse(@[pm], &ln); if (ts.count != NK || ln != NK) atomic_fetch_add(&bad, 1); } });
+          dispatch_group_wait(g, DISPATCH_TIME_FOREVER);
+          os_unfair_lock_lock(&g_warm_fb_lk); setbad += g_warm_fb_ok.count != NK; os_unfair_lock_unlock(&g_warm_fb_lk);
+      }
+      VERIFY(atomic_load(&bad) == 0 && setbad == 0, "⑫ %d 条线程 × %d 轮同时解析 %d 个兜底键的清单：任务数不对 %d 次、集合键数不对 %d 轮（期望 0 / 0，且不崩）", NT, NR, NK, atomic_load(&bad), setbad); }
 
     { pso_skey s2 = sk; s2.merged = 1; char h2[sizeof s2 * 2 + 1]; pso_skey_hex(&s2, h2);   // ⑤ 同一对着色器两行渲染状态不同
       NSString *l2 = [NSString stringWithFormat:@"R\t%s\nR\t%s\n", hx, h2], *p2 = [root stringByAppendingPathComponent:@"pso_pair_list.tsv"];

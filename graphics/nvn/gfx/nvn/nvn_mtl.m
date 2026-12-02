@@ -13081,21 +13081,27 @@ static void warm_tick_full(long total);   // the front end's (total, total) tick
 // derived profile: Hollow Knight: Silksong's 1.0.30000 list named 16 shaders its base game 1.0.27776 does not have), or a device's pso_user.tsv kept across a game update.
 // A line with a key the shader map does not have is dropped quietly (counted in the "prewarm done" line); the game never draws with it
 static int fb_loadable(NSString *pc);
-static uint64_t g_warm_fmt_bad;   // 清单里格式不合法、整行丢掉的（warm_fmt_drop）
+static _Atomic uint64_t g_warm_fmt_bad;   // 清单里格式不合法、整行丢掉的（warm_fmt_drop；两份清单可能同时在解析，原子计）
 // 预热清单的一行按格式核对（pso_key_fmt_bad）：不合法 → 丢掉这一行、计数，前 4 次打黄（带行头，便于查是哪份清单的哪一行）。→ 1 = 丢掉
 static int warm_fmt_drop(const pso_skey *sk, NSString *line) {
     const char *why = pso_key_fmt_bad(&sk->k); if (!why) return 0;
-    uint64_t n = ++g_warm_fmt_bad;
+    uint64_t n = atomic_fetch_add(&g_warm_fmt_bad, 1) + 1;
     if (n <= 4) MLOG("【黄】 pipeline prewarm: dropped a list line Metal would abort on (%s): colour formats %u %u … depth %u stencil %u; line %.80s… (%llu so far)",
                      why, sk->k.cfmt[0], sk->k.cfmt[1], sk->k.dfmt, sk->k.sfmt, line.UTF8String, (unsigned long long)n);
     return 1;
 }
-static uint64_t g_warm_rf_cand;   // keys warm_stale kept for a retranslation (fb_retranslatable)
+static _Atomic uint64_t g_warm_rf_cand;   // keys warm_stale kept for a retranslation (fb_retranslatable)
 static int fb_retranslatable(NSString *mk) {   // a 16-digit key this device translated before (its base json is in the fallback directory), whatever translator did it
     const char *fb = getenv("DM_MSL_FALLBACK"); if (!fb || !*fb || mk.length != 16) return 0;
     return !access([NSString stringWithFormat:@"%s/%@_b.json", fb, mk].fileSystemRepresentation, R_OK);
 }
 static NSMutableSet<NSString *> *g_warm_fb_ok;   // keys found current in the fallback directory (warm_stale reads each key's json once)
+// warm_parse 不只在一条线程上跑（6387be450 起云端种子在 UTILITY 队列上另解析一份做按需表，本机清单同时在预热路径上解析；s2a_warm_cloud_arrived 也会再起一份）：
+//   这个集合只经下面两个函数、在锁里读写。D-PTC8（0.6.13，iPhone19,7，旧包 + 云端种子 2811 行）：两边同时 addObject 把堆写坏，起局即 abort（warm_stale 兜底那支）。
+//   读兜底文件（fb_loadable / fb_retranslatable）在锁外，锁只罩集合本身
+static os_unfair_lock g_warm_fb_lk = OS_UNFAIR_LOCK_INIT;
+static int warm_fb_ok_has(NSString *key) { os_unfair_lock_lock(&g_warm_fb_lk); int r = [g_warm_fb_ok containsObject:key]; os_unfair_lock_unlock(&g_warm_fb_lk); return r; }
+static void warm_fb_ok_add(NSString *key) { os_unfair_lock_lock(&g_warm_fb_lk); if (!g_warm_fb_ok) g_warm_fb_ok = [NSMutableSet set]; [g_warm_fb_ok addObject:key]; os_unfair_lock_unlock(&g_warm_fb_lk); }
 static int warm_stale(NSString *key, NSMutableSet<NSString *> *stale) {
     // library names are <map key>_b; a geometry-emulation stage's are <map key>_bgv / _bg<i> (lp_kind_of): their map key is the same 16 digits. 11-05 Switch Sports: only _b was stripped,
     //   so the menu transitions' geometry pipelines (pso_user.tsv R rows with a _bgv vertex key) counted as "another game version" and were built on the submit thread every run
@@ -13104,12 +13110,12 @@ static int warm_stale(NSString *key, NSMutableSet<NSString *> *stale) {
     // S2Arm 11-06: a library this device translated before (DM_MSL_FALLBACK, same chain and translator: fb_loadable) is this game's, not another version's. pso_user.tsv lists the pipelines
     //   built with it; dropping them left the library and its pipelines to the submit thread at their first draw in every run (DRAGON BALL Sparking! ZERO, 测试设备1: all 25 libraries loaded
     //   from the fallback directory in a run were outside the package's map, and the prewarm counted 429 stale keys)
-    if ([g_warm_fb_ok containsObject:key]) return 0;
+    if (warm_fb_ok_has(key)) return 0;
     if (![stale containsObject:key]) {
-        if (fb_loadable(key)) { if (!g_warm_fb_ok) g_warm_fb_ok = [NSMutableSet set]; [g_warm_fb_ok addObject:key]; return 0; }
+        if (fb_loadable(key)) { warm_fb_ok_add(key); return 0; }
         // S2Arm D-NJC8 (#2158): translated on this device by an older translator (S2Arm updated since): this game's, not another version's. The prewarm task retranslates it (warm_shader →
         //   dm_shader_refresh) and builds as usual; dropping them made the first run after every update compile each one on the submit thread (616 in a run, 14 stalls of 0.3-2.6 s)
-        if (fb_retranslatable(mk)) { if (!g_warm_fb_ok) g_warm_fb_ok = [NSMutableSet set]; [g_warm_fb_ok addObject:key]; g_warm_rf_cand++; return 0; }
+        if (fb_retranslatable(mk)) { warm_fb_ok_add(key); atomic_fetch_add(&g_warm_rf_cand, 1); return 0; }
         [stale addObject:key]; g_warm_skip_stale++;
     }
     return 1;
