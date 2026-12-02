@@ -53,6 +53,10 @@ namespace Ryujinx.HLE
         // Snapshot replay of LoadNro: the hash the saved run computed (set just before the replayed request, cleared once read). The request log keeps
         //   only the header of an NRO that is in the package, so hashing the replayed buffer would give a different hash
         public static byte[] SnapNroHash;   // 宿主登记（services Native.NroMap → 原生核心 s2a_nro_map，DllImport 集中声明）
+        // Snapshot replay of LoadNrr (ldr:ro 2 / 10): the NRR address the saved run passed (set just before the replayed request, cleared once read).
+        //   The replayed message points at a copy in the replay scratch area; the registration must keep the game's own address, which is what the
+        //   game later passes to UnloadNrr (D-RQSP: nn::ro::UnregisterModuleInfo after a restore got NotLoaded 2022-1028 and the game aborted). 0 = not replaying
+        public static ulong SnapNrrAddress;
         public static delegate*<ulong, int> NroUnmap;
         // NroKeep(sha256[32], nro bytes, size) -> 0 kept, 2 kept before (not prepared again yet), 1 failed: an NRO the package has no image of (NroMap 1) is kept
         // as the game unpacked it, for the next preparation to rewrite (runtime/src/loader.c s2a_nro_keep). Null = not kept.

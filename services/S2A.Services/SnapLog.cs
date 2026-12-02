@@ -848,6 +848,8 @@ namespace S2A.Services
                             Ryujinx.HLE.S2AHooks.SnapNroHash = data[^32..];
                         }
                         else if (data != null) new ReadOnlySpan<byte>(data).CopyTo(new Span<byte>((void*)cur, data.Length));
+                        // LoadNrr（ldr:ro 2 / 10）：消息里的地址改成暂存区，登记仍要按游戏原地址（之后游戏按它 UnloadNrr，D-RQSP），交给 S2AHooks.SnapNrrAddress
+                        if (x.Kind == 5 && name.Contains("IRoInterface") && ((uint)cmd == 2 || (uint)cmd == 10)) Ryujinx.HLE.S2AHooks.SnapNrrAddress = x.Addr;
                         SetAddr((byte*)msgAddr, x, cur); cur += need;
                     }
                     // 请求里拷贝 / 移交的游戏句柄：没放进表的先放（游戏建的句柄延后放，见 thread.c g_defer）
@@ -863,6 +865,7 @@ namespace S2A.Services
                     Ryujinx.Horizon.S2AHorizonHooks.SnapForceDomainIds = Ryujinx.HLE.S2AHooks.SnapForceDomainIds;   // 同一个队列：这条请求的目标是 HLE 域还是 Horizon 域，谁分对象谁取
                     bool tipc = (*(uint*)msgAddr & 0xFFFF) >= 0x10;   // 处理前看请求头的类型（处理完缓冲已是应答）
                     uint rc = d.SnapRequest(num, cookie, (byte*)msgAddr, size);
+                    Ryujinx.HLE.S2AHooks.SnapNrrAddress = 0;   // 这条不是 LoadNrr / 没走到登记：不留给下一条
                     forcedLeft += Ryujinx.HLE.S2AHooks.SnapForceDomainIds?.Count ?? 0; Ryujinx.HLE.S2AHooks.SnapForceDomainIds = null; Ryujinx.Horizon.S2AHorizonHooks.SnapForceDomainIds = null;
                     forcedLeft += d.SnapForceCookies?.Count ?? 0; d.SnapForceCookies = null;
                     if (rc != 0) { bad++; if (bad <= 20) Console.Error.WriteLine($"[s2a] 【黄】即时存档恢复：重放第 {seq} 条 {name}#{(uint)cmd} 回 0x{rc:X}"); }
