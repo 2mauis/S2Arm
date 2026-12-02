@@ -92,7 +92,7 @@ static class Store
     }
 }
 
-/// <summary>出库工具里原生库 / 可执行文件的功能身份（苹果 dsh_batch 的 --dsx / --spvc 与安卓 dsh_vklib 的 --dsx / --spirv-cross 进缓存键用同一种算法）</summary>
+/// <summary>出库工具里原生库 / 可执行文件的功能身份（苹果 dsh_batch 的 --dsx / --spvc 与安卓 dsh_vklib 的 --dsx 进缓存键用同一种算法）</summary>
 static class ToolLib
 {
     // libdsx / spvc 动态库的功能身份：Mach-O 各节内容（段名 / 节名 / 长度 / 字节）的 sha256，不含文件头与加载命令（LC_UUID）、__LINKEDIT（符号表、调试映射、签名）。
