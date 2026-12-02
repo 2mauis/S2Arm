@@ -14,7 +14,7 @@ enum { GL_POINTS = 0, GL_LINES = 1, GL_LINE_STRIP = 3, GL_TRIANGLES = 4, GL_TRIA
        GL_UNSIGNED_INT_2_10_10_10_REV = 0x8368, GL_INT_2_10_10_10_REV = 0x8D9F,
        GL_FLOAT = 0x1406, GL_DEPTH_BUFFER_BIT = 0x100, GL_STENCIL_BUFFER_BIT = 0x400, GL_COLOR_BUFFER_BIT = 0x4000, GL_FRONT = 0x0404, GL_BACK = 0x0405, GL_FRONT_AND_BACK = 0x0408, GL_CW = 0x0900,
        GL_INVALID_ENUM = 0x0500, GL_INVALID_VALUE = 0x0501, GL_INVALID_OPERATION = 0x0502, GL_OUT_OF_MEMORY = 0x0505 };
-#define CTX(ret) do { if (!gl_cur) { GLRED1("%s：没有当前上下文", __func__); return ret; } } while (0)
+#define CTX(ret) GL_LOCK(); do { if (!gl_cur) { GLRED1("%s：没有当前上下文", __func__); return ret; } } while (0)
 void s2a_direct_gpu_error(const char *desc);   // graphics/nvn/host_adapt.m：GPU 报错 → 直连异常（打红行，不切换）
 int mtl_gpu_go(void); int mtl_gpu_cb_error(NSError *e, const char *where, uint64_t seq);   // nvn_mtl.m：GPU 安全停的门与唯一判定点（11-07）
 
@@ -294,6 +294,7 @@ uint64_t gl_commit(void) {
 _Atomic uint64_t gl_wait_n, gl_wait_ns;
 void gl_wait(uint64_t v) {
     if (!v || gl_ev.signaledValue >= v) return;
+    GL_UNLOCK_SCOPE();   // 等 GPU 时放开 GL 锁（完成回调不拿锁；别的线程照常录制 / 提交）
     uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     while (!gl_session_stopping() && gl_ev.signaledValue < v && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0 < 5000000000ull)
         [gl_ev waitUntilSignaledValue:v timeoutMS:50];
@@ -807,7 +808,7 @@ uint64_t gl_sync_from_event(void *ev, uint64_t val) {
 }
 // GL 同步对象 → 要等的共享事件与值（本层栅栏 = 本层共享事件与提交序号）；句柄无效回 0。*committed：本层栅栏所在的命令缓冲已提交（没提交时别的队列要等到 GL 下次提交）
 int gl_sync_event(uint64_t h, void **ev, uint64_t *val, int *committed) {
-    gl_dev_init(); gl_sync *f = h <= 0xFFFFFFFFu ? gl_name_get(&g_syncs, (GLuint)h) : NULL; if (!f) return 0;
+    GL_LOCK(); gl_dev_init(); gl_sync *f = h <= 0xFFFFFFFFu ? gl_name_get(&g_syncs, (GLuint)h) : NULL; if (!f) return 0;
     if (f->ev) { *ev = f->ev; *val = f->val; *committed = 1; } else { *ev = (__bridge void *)gl_ev; *val = f->seq; *committed = f->seq < gl_seq_ref(); }
     return 1;
 }
@@ -828,22 +829,24 @@ GLB(glClientWaitSync, GLenum, GLsync sync, GLbitfield flags, GLuint64 timeout) {
     if (flags & ~(GLbitfield)GL_SYNC_FLUSH_COMMANDS_BIT) { gl_set_error(GL_INVALID_VALUE); return GL_WAIT_FAILED; }
     if (f->ev) {   // 别的队列的栅栏：CPU 上等它的共享事件
         id<MTLSharedEvent> e = (__bridge id<MTLSharedEvent>)f->ev; if (e.signaledValue >= f->val) return GL_ALREADY_SIGNALED; if (!timeout) return GL_TIMEOUT_EXPIRED;
-        uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-        while (e.signaledValue < f->val && !gl_session_stopping()) {
+        uint64_t want = f->val, t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        GL_UNLOCK_SCOPE();   // 等别的队列时放开 GL 锁（那边可能正要进 gl_sync_event）；f 可能被别的线程删，只用拷出来的 want 与 e
+        while (e.signaledValue < want && !gl_session_stopping()) {
             uint64_t el = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0; if (el >= timeout) return GL_TIMEOUT_EXPIRED;
-            uint64_t ms = (timeout - el) / 1000000 + 1; [e waitUntilSignaledValue:f->val timeoutMS:ms > 50 ? 50 : ms];
+            uint64_t ms = (timeout - el) / 1000000 + 1; [e waitUntilSignaledValue:want timeoutMS:ms > 50 ? 50 : ms];
         }
-        return e.signaledValue >= f->val ? GL_CONDITION_SATISFIED : GL_TIMEOUT_EXPIRED;
+        return e.signaledValue >= want ? GL_CONDITION_SATISFIED : GL_TIMEOUT_EXPIRED;
     }
     if (!gl_seq_busy(f->seq)) return GL_ALREADY_SIGNALED;
     if (f->seq >= gl_seq_ref()) gl_commit();
     if (!timeout) return gl_seq_busy(f->seq) ? GL_TIMEOUT_EXPIRED : GL_ALREADY_SIGNALED;
-    uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-    while (gl_ev.signaledValue < f->seq && !gl_session_stopping()) {
+    uint64_t seq = f->seq, t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    GL_UNLOCK_SCOPE();   // 等 GPU 时放开 GL 锁；f 可能被别的线程删，只用拷出来的 seq
+    while (gl_ev.signaledValue < seq && !gl_session_stopping()) {
         uint64_t el = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0; if (el >= timeout) return GL_TIMEOUT_EXPIRED;
-        uint64_t left = timeout - el, ms = left / 1000000 + 1; [gl_ev waitUntilSignaledValue:f->seq timeoutMS:ms > 50 ? 50 : ms];
+        uint64_t left = timeout - el, ms = left / 1000000 + 1; [gl_ev waitUntilSignaledValue:seq timeoutMS:ms > 50 ? 50 : ms];
     }
-    return gl_ev.signaledValue >= f->seq ? GL_CONDITION_SATISFIED : GL_TIMEOUT_EXPIRED;
+    return gl_ev.signaledValue >= seq ? GL_CONDITION_SATISFIED : GL_TIMEOUT_EXPIRED;
 }}
 // 服务端等：之后的命令要在栅栏之后执行。本层栅栏：本层只有一条按序执行的队列，栅栏前的命令必然先完成，无需编码等待（等自己所在的命令缓冲会死锁）；
 //   别的队列的栅栏（NVN）：收掉开着的编码器，在本层命令缓冲里编码等它的共享事件，之后编码的命令在 GPU 上排在它后面（之前编码的不受影响）
