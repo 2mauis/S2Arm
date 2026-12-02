@@ -160,6 +160,28 @@ int s2a_loader_store64(uint64_t *where, uint64_t v) {
     prot_changed(lo, page);
     return e ? -1 : 0;
 }
+#elif defined(__ANDROID__)
+// 安卓同一语义（loader.c 安卓 s2a_nro_map 补绑）：页权限从 /proc/self/maps 读（tracking/platform.c s2a_track_platform_protection）；
+//   可写就直接写，只读的数据页经跟踪器同一钩子临时加写、写入、恢复，可执行页不写。导入表连续、一次补绑上千个槽落在少数几页：
+//   同一次补绑里按页记住权限（s2a_loader_store64_begin 清掉，每次 s2a_nro_map 补绑前调；补绑在 g_nro_mu 锁内、单线程）
+int s2a_track_platform_protection(uintptr_t address);
+static uint64_t g_store_page = 1; static int g_store_prot = -1;
+void s2a_loader_store64_begin(void) { g_store_page = 1; g_store_prot = -1; }
+int s2a_loader_store64(uint64_t *where, uint64_t v) {
+    uint64_t a = (uint64_t)(uintptr_t)where, page = memory_protection_page(); if (!page || (a & 7)) return -1;
+    uint64_t lo = a & ~(page - 1);
+    int cur = lo == g_store_page ? g_store_prot : s2a_track_platform_protection((uintptr_t)lo);
+    if (cur < 0 || (cur & PROT_EXEC)) return -1;
+    g_store_page = lo; g_store_prot = cur;
+    host_write(a, 8);
+    if (cur & PROT_WRITE) { __atomic_store_n(where, v, __ATOMIC_RELEASE); return 0; }
+    int (*prot)(uint64_t, uint64_t, int) = g_hooks.guest_protect;
+    if (prot ? prot(lo, page, cur | PROT_READ | PROT_WRITE) : mprotect((void *)(uintptr_t)lo, page, cur | PROT_READ | PROT_WRITE)) return -1;
+    __atomic_store_n(where, v, __ATOMIC_RELEASE);
+    int e = prot ? prot(lo, page, cur) : mprotect((void *)(uintptr_t)lo, page, cur);
+    prot_changed(lo, page);
+    return e ? -1 : 0;
+}
 #endif
 #if (defined(__ANDROID__) || defined(__OHOS__))
 // 启动期间、尚未放行guest时登记同一个shared VM写入/权限通道，不建立第二张映射表。

@@ -258,6 +258,7 @@ struct AndroidHost {
     std::vector<std::string> module_names;
     std::vector<const char *> module_name_ptrs;
     std::unordered_map<std::string, std::string> asset_paths;
+    std::string module_root;   // 起局模块所在目录（含结尾 /）：NRO 子模块在它下面的 nro/（make_pack.rewrite_nros），按名字规则读，不占 16 个起局名额
     s2a_loader_source source{};
     s2a_android_runtime_request_v2 request{};
     std::vector<uint8_t> graphics_descriptor;
@@ -617,19 +618,35 @@ static bool optional_table(const char *name) {
     return false;
 }
 
+// NRO 子模块的读面名字（runtime/src/loader.c 安卓 s2a_nro_map / nro 表）：nro/nro_modules.tsv、nro/nro<N>.patched.bin|fixups.tsv|gates.tsv
+static bool nro_asset_name(const char *name) {
+    if (strncmp(name, "nro/", 4)) return false;
+    name += 4;
+    if (!strcmp(name, "nro_modules.tsv")) return true;
+    if (strncmp(name, "nro", 3)) return false;
+    const char *p = name + 3, *digits = p;
+    while (*p >= '0' && *p <= '9') p++;
+    if (p == digits || p - digits > 5) return false;
+    return !strcmp(p, ".patched.bin") || !strcmp(p, ".fixups.tsv") || !strcmp(p, ".gates.tsv");
+}
+
 static int read_game_asset(void *context, const char *filename, s2a_loader_blob *out) {
     auto *host = static_cast<AndroidHost *>(context);
     if (!filename || !out) return EINVAL;
     *out = {};
     auto found = host->asset_paths.find(filename);
-    if (found == host->asset_paths.end()) return ENOENT;
+    std::string path;
+    if (found != host->asset_paths.end()) path = found->second;
+    else if (!host->module_root.empty() && nro_asset_name(filename)) path = host->module_root + filename;
+    else return ENOENT;
+    const bool optional = optional_table(filename) || !strcmp(filename, "nro/nro_modules.tsv");   // 没有 NRO 表 = 本款没有 NRO（准入也须记它缺席）
     if (host->asset_root.empty()) {
         // Copy first: path replacement or later same-inode writes cannot change the verified
         // memory consumed by the loader. GameStorage remains the cooperating-writer lease.
-        FILE *file = fopen(found->second.c_str(), "rb");
+        FILE *file = fopen(path.c_str(), "rb");
         if (!file) {
             if (errno != ENOENT) return errno;
-            return optional_table(filename) ? missing_policy_error(found->second) : EIO;
+            return optional ? missing_policy_error(path) : EIO;
         }
         if (fseeko(file, 0, SEEK_END) != 0) { fclose(file); return EIO; }
         off_t length = ftello(file);
@@ -640,15 +657,15 @@ static int read_game_asset(void *context, const char *filename, s2a_loader_blob 
         if (!bytes) { fclose(file); return ENOMEM; }
         bool ok = fread(bytes, 1, static_cast<size_t>(length), file) == static_cast<size_t>(length) && !ferror(file);
         fclose(file);
-        if (!ok || !verify_game_bytes(found->second, bytes, static_cast<size_t>(length))) { free(bytes); return EIO; }
+        if (!ok || !verify_game_bytes(path, bytes, static_cast<size_t>(length))) { free(bytes); return EIO; }
         out->bytes = bytes; out->length = static_cast<size_t>(length); out->lease = bytes;
         return 0;
     }
-    AAsset *asset = AAssetManager_open(host->assets, found->second.c_str(), AASSET_MODE_BUFFER);
-    if (!asset) return optional_table(filename) ? missing_policy_error(found->second) : EIO;
+    AAsset *asset = AAssetManager_open(host->assets, path.c_str(), AASSET_MODE_BUFFER);
+    if (!asset) return optional ? missing_policy_error(path) : EIO;
     off64_t length = AAsset_getLength64(asset);
     const void *bytes = AAsset_getBuffer(asset);
-    if (length < 0 || (length && !bytes) || !verify_game_bytes(found->second, bytes, static_cast<size_t>(length))) {
+    if (length < 0 || (length && !bytes) || !verify_game_bytes(path, bytes, static_cast<size_t>(length))) {
         AAsset_close(asset); return EIO;
     }
     out->bytes = bytes;
@@ -1047,6 +1064,7 @@ Java_org_s2arm_android_NativeBridge_startGame(JNIEnv *env, jclass, jlong handle,
             if (i == 0) {
                 for (const char *policy : k_optional_tables)
                     host->asset_paths.emplace(policy, root + "/" + directory + policy);
+                host->module_root = root + "/" + directory;
             }
             if (!host->asset_paths.emplace(name + ".patched.bin", root + "/" + image).second) return EINVAL;
             host->asset_paths.emplace(name + ".fixups.tsv", root + "/" + fix);
