@@ -116,7 +116,21 @@ int main(void) { @autoreleasepool {
     CK(S2APlayHoldAction(4,1,270)==1 && S2APlayHoldAction(3,1,270)==0 && S2APlayHoldAction(4,3,270)==2,"内屏：设备 4 该倒置竖屏、停在正竖屏转 180°、停在横屏先申请竖屏；设备 3 正常");
     CK(S2APlayHoldAction(2,1,0)==1 && S2APlayHoldAction(1,1,0)==0 && S2APlayHoldAction(2,2,0)==0 && S2APlayHoldAction(3,3,0)==0,"外屏：倒着拿停在正竖屏转 180°；系统真转了倒置、正着、横屏都不动");
     CK(S2APlayHoldAction(5,1,0)==-1 && S2APlayHoldAction(2,1,-1)==-1,"平放 / 差值没学到：保持原样");
+    // 测试用方向开关（S2A_TEST_ORIENT）：期望手写——没设 / 空串不排、不写；「0:portrait,0.3:landscape」排 2 条，0.1 秒时是 portrait、0.6 秒时是 landscape；
+    //   秒不是数、方向不认识、缺冒号的项跳过（排 1 条）。撤掉写偏好那句 → 键一直没有，红。读这个套件自己存的值（persistentDomainForName）：objectForKey 会查到进程默认域里前面用例写的方向键
+    { NSString *os=@"s2a.t_play_layout.orient"; NSUserDefaults *od=[[NSUserDefaults alloc] initWithSuiteName:os]; [od removePersistentDomainForName:os];
+      CK(S2APlayTestOrientSchedule(od,NULL)==0 && S2APlayTestOrientSchedule(od,"")==0 && ![od persistentDomainForName:os][S2APlayOrientationKey],"方向开关：没设不排、不写偏好");
+      CK(S2APlayTestOrientSchedule(od,"0:portrait,0.3:landscape")==2,"方向开关：两项都排上");
+      [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+      CK([[od stringForKey:S2APlayOrientationKey] isEqual:@"portrait"] && S2APlayReadOrientation(od)==S2APlayOrientationPortrait,"方向开关：第 0 秒写成竖屏（读偏好同玩家选的竖屏）");
+      [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.5]];
+      CK([[od stringForKey:S2APlayOrientationKey] isEqual:@"landscape"] && S2APlayReadOrientation(od)==S2APlayOrientationLandscape,"方向开关：第 0.3 秒转成横屏");
+      [od removePersistentDomainForName:os];
+      CK(S2APlayTestOrientSchedule(od,"x:portrait,1:sideways,2,0:landscape")==1,"方向开关：不合法的项跳过，只排合法的 1 条");
+      [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+      CK([[od stringForKey:S2APlayOrientationKey] isEqual:@"landscape"],"方向开关：合法那条照写");
+      [od removePersistentDomainForName:os]; }
     [d removePersistentDomainForName:suite];
-    printf("%s t_play_layout：%d/%d 项符合（开关、区域、方向、上区宽屏比例、倒着拿）\n",bad?"✗":"✓",checks-bad,checks);
+    printf("%s t_play_layout：%d/%d 项符合（开关、区域、方向、上区宽屏比例、倒着拿、测试方向开关）\n",bad?"✗":"✓",checks-bad,checks);
     return bad?1:0;
 } }

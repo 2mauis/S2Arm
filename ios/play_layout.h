@@ -12,6 +12,8 @@ extern NSString *const S2APlaySplitKey, *const S2APlayOrientationKey, *const S2A
 typedef struct { CGRect game, controls, division; BOOL split, top; } S2APlayLayout;
 S2APlaySplitMode S2APlayReadSplit(NSUserDefaults *defaults);
 S2APlayOrientation S2APlayReadOrientation(NSUserDefaults *defaults);
+// 测试用方向开关：S2A_TEST_ORIENT=「秒:方向,…」到点写方向偏好（同玩家在设置里切），没设不起作用；返回排上的条数
+int S2APlayTestOrientSchedule(NSUserDefaults *defaults, const char *spec);
 BOOL S2APlaySplitEnabled(S2APlaySplitMode mode, BOOL partiallyOpen);
 BOOL S2APlayPortrait(S2APlayOrientation orientation, BOOL split);
 // game 是可用目标区域，不是等比放入后的画面；宽屏目标必须由这个区域算，避免循环依赖。
