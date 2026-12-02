@@ -9,6 +9,7 @@
 //      只把两帧混合（零运动矢量）时两处各半亮、没有 > 0.8 的像素（红）。同样再跑一遍每帧右移 96 像素（超出单层搜索的 ±64，两层金字塔才追得上；单层时红）。
 //      这两遍判成切镜头 0 次。第三遍：前 8 帧同上（右移 32），第 8 帧起换成一张固定的噪点图（与竖条场景毫不相干）：判成切镜头正好 1 次（第 7→8 帧那一对），补成仍是 11
 //      第四遍（11-18）：同第一遍，倒数第二帧的交帧间隔给 1 秒、按规则不补（不补 1、补成 10，那一帧照样编码插值、不上屏，GPU 读数 11 次）；最后一对照样补出中间位置。
+//   ⑥ 画面尺寸小幅变动（每边 0.8～1.25 倍、比例变动 < 10%）不重建、沿用同一个插值器；转横竖屏这类大变才重建（D-P87G，详见用例处）
 //   ⑦ 旧插值器还有在途命令槽时重建：等它做完再出驻留集、放掉；2 秒还不完就留着不放（详见用例处）
 //      原先不补的帧不编码，下一对重置 MetalFX 历史，出的是这一帧原图（中心 464）；只去掉重置、不编码，又偏向前一帧（中心 435、前一帧原位全亮）。
 //      各帧交帧间隔都由单测给定（一个周期），不看墙钟：满载门禁机上墙钟间隔超 1.25 倍周期会判不补，原先时有时无地红。
@@ -126,19 +127,27 @@ int main(void) { @autoreleasepool {
                   STEP, nbright, cx, want, old_a, old_b);
         }
         free(px); g_fi_state = 0; unsetenv("DM_PRESENT_FI");
-        // ⑥ D-YVDD（11-22 #2111）：游戏画面尺寸每帧来回微调 → 插值器每次「画面比例变了、整个重建」。期望：重建 20 次（1280x720 ↔ 1278x718 交替）后
-        //   驻留集里的对象数不涨（旧的一套出集、新的一套进集，数目持平）、第一套的输入贴图真的释放（弱引用变空）。修前旧的一套一直挂在驻留集里：数目每次涨一套、弱引用不空
+        // ⑥ 画面尺寸小幅变动不重建（D-P87G 杀戮尖塔：窗口缩放动画每帧在 1212～1312 × 700～753 之间变，一局重建约 2500 次后崩在 MetalFX 内部；D-YVDD #2111 同款屏幕震动）。
+        //   判据（手算）：每边 0.8～1.25 倍内、宽高比变动 < 10% 算小幅。1280x720 起，20 次在 1212～1312 × 700～752 里变 → 同一个插值器、第一套输入贴图还在、驻留集对象数不变；
+        //   转成 720x1280（宽 0.5625 倍）→ 重建：换了新插值器、驻留集对象数不涨、第一套输入贴图已释放。修前小幅变动每次都重建（插值器对象每次换）
+        CHECK(fi_size_close(1280, 720, 1312, 752) && fi_size_close(1280, 720, 1024, 576) && !fi_size_close(1280, 720, 720, 1280) && !fi_size_close(1280, 720, 1600, 720) && !fi_size_close(1280, 720, 1000, 720),
+              "⑥ 小幅判据：1312x752 / 1024x576 算小幅，720x1280 / 1600x720（比例 1.25）/ 1000x720（宽 0.78）不算");
         { CAMetalLayer *l = [CAMetalLayer layer]; l.device = g_dev; l.pixelFormat = MTLPixelFormatBGRA8Unorm; l.drawableSize = CGSizeMake(1280, 720); l.framebufferOnly = NO;
-          g_fi = nil; __weak id<MTLTexture> w0 = nil; NSUInteger n0 = 0, n1 = 0;
-          @autoreleasepool { NvPresentFI *f0 = fi_get(l, 1280, 720); if (f0) w0 = f0->in_tex[0]; }
+          g_fi = nil; __weak id<MTLTexture> w0 = nil; __weak NvPresentFI *wf0 = nil; NSUInteger n0 = 0, n1 = 0, n2 = 0;
+          @autoreleasepool { NvPresentFI *f0 = fi_get(l, 1280, 720); if (f0) { w0 = f0->in_tex[0]; wf0 = f0; } }
           if (!g_fi) printf("SKIP ⑥ 本机做不了 MetalFX 补帧（fi_get 回空），跳过\n");
           else {
               pthread_mutex_lock(&g_res_mu); n0 = g_res_objects.count; pthread_mutex_unlock(&g_res_mu);
-              for (int i = 0; i < 20; i++) @autoreleasepool { fi_get(l, i & 1 ? 1280 : 1278, i & 1 ? 720 : 718); }
+              int same = 1; for (int i = 0; i < 20; i++) @autoreleasepool { NvPresentFI *f = fi_get(l, 1212 + 5 * i, 700 + (i & 1 ? 52 : 0)); same &= f == wf0; }
               res_commit();
               pthread_mutex_lock(&g_res_mu); n1 = g_res_objects.count; pthread_mutex_unlock(&g_res_mu);
-              CHECK(g_fi && n1 <= n0 && w0 == nil, "⑥ 画面尺寸来回变、插值器重建 20 次：驻留集对象 %lu → %lu（期望不涨）、第一套输入贴图%s（期望已释放）",
-                    (unsigned long)n0, (unsigned long)n1, w0 ? "还活着" : "已释放");
+              CHECK(same && w0 != nil && n1 == n0, "⑥ 画面尺寸小幅变 20 次：插值器%s（期望同一个）、第一套输入贴图%s（期望还在）、驻留集对象 %lu → %lu（期望不变）",
+                    same ? "同一个" : "换过", w0 ? "还在" : "已释放", (unsigned long)n0, (unsigned long)n1);
+              @autoreleasepool { fi_get(l, 720, 1280); }
+              res_commit();
+              pthread_mutex_lock(&g_res_mu); n2 = g_res_objects.count; pthread_mutex_unlock(&g_res_mu);
+              CHECK(g_fi && wf0 == nil && w0 == nil && n2 <= n0, "⑥ 转成 720x1280：插值器%s（期望换新）、第一套输入贴图%s（期望已释放）、驻留集对象 %lu → %lu（期望不涨）",
+                    wf0 ? "没换" : "换新", w0 ? "还活着" : "已释放", (unsigned long)n0, (unsigned long)n2);
               fi_release(g_fi); g_fi = nil;
           } }
         // ⑦ 11-23（#1449）：重建时旧插值器还有在 GPU 上跑的命令槽。模拟：占住旧对象第 1 槽（同 fi_commit 交出、完成回调还没来），
@@ -152,7 +161,7 @@ int main(void) { @autoreleasepool {
               dispatch_semaphore_wait(s1, DISPATCH_TIME_FOREVER);
               dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ dispatch_semaphore_signal(s1); });
               f0 = nil; uint64_t t0 = now_ns();
-              @autoreleasepool { fi_get(l, 1278, 718); }
+              @autoreleasepool { fi_get(l, 720, 1280); }   // 大变（转竖屏）才重建
               double ms = (now_ns() - t0) / 1e6;
               pthread_mutex_lock(&g_res_mu); int still = [g_res_objects containsObject:old_in]; pthread_mutex_unlock(&g_res_mu);
               CHECK(ms >= 250 && !still, "⑦ 旧插值器第 1 槽在途 300 ms：重建等了 %.0f ms（期望 ≥ 250）、旧输入贴图%s驻留集（期望已出）", ms, still ? "仍在" : "已出");

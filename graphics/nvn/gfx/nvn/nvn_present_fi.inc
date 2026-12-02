@@ -16,7 +16,7 @@
 API_AVAILABLE(macos(26.0), ios(26.0))
 @interface NvPresentFI : NSObject {
 @public
-    int w, h; NSUInteger hw, hh; MTLPixelFormat hpf; uint64_t n;
+    int w, h; NSUInteger hw, hh; MTLPixelFormat hpf; uint64_t n, kept;   // kept = 画面尺寸小幅变动、沿用这一套的次数（fi_get）
     id<MTLTexture> in_tex[2], mid_tex, depth, motion;   // 输入图两张轮换（这一帧 / 上一帧；同一队列按序，读写不会撞）、补出的帧、常数深度、运动矢量
     id<MTLTexture> fsr_in;   // S2A_SCALING_FILTER=Fsr 且要做切镜头检查时：fsMid 先把「补出的帧 / 切镜头时的这一帧」画进它，再过 FSR（首次用时建）
     id mfx;   // MTL4FXFrameInterpolator：编进上屏那条 Metal 4 队列的命令缓冲
@@ -252,6 +252,12 @@ static int fi_copy_setup(NvPresentFI *f) {
     return 1;
 }
 // 建 / 重建（画布尺寸与格式跟着 layer；画面比例变了整个重建）。返回 nil = 回退
+// 输入尺寸 w x h 的插值器能不能接着用于 iw x ih 的画面：每边在 0.8～1.25 倍内、宽高比变动不到 10%（见 fi_get）
+static int fi_size_close(int w, int h, int iw, int ih) {
+    if (w <= 0 || h <= 0 || iw <= 0 || ih <= 0) return 0;
+    double rw = (double)iw / w, rh = (double)ih / h, ra = rw / rh;
+    return rw >= 0.8 && rw <= 1.25 && rh >= 0.8 && rh <= 1.25 && ra >= 1 / 1.1 && ra <= 1.1;
+}
 API_AVAILABLE(macos(26.0), ios(26.0))
 static NvPresentFI *fi_get(CAMetalLayer *layer, NSUInteger cw, NSUInteger ch) {
     NvPresentFI *f = g_fi;
@@ -260,6 +266,13 @@ static NvPresentFI *fi_get(CAMetalLayer *layer, NSUInteger cw, NSUInteger ch) {
     double s = ch > (NSUInteger)maxh ? (double)maxh / ch : 1;
     int iw = (int)(cw * s) & ~1, ih = (int)(ch * s) & ~1;
     if (f && f->hw == hw && f->hh == hh && f->hpf == layer.pixelFormat && f->w == iw && f->h == ih) return f;
+    // 画面尺寸小幅变动（每边在原来的 0.8～1.25 倍内、宽高比变动不到 10%）不重建，照用这一套：输入缩拷把这一帧的画面拉满进固定尺寸的输入图，
+    //   补出的帧按真帧的画面尺寸摆（fi_job），几何与真帧一致。诊断 D-P87G（杀戮尖塔 iPhone，0.6.12）：窗口缩放动画让画面每帧在 1212～1312 × 700～753 之间变，
+    //   插值器一局重建约 2500 次，最后一次重建后崩在 MetalFX 内部（读 0x14）。D-YVDD（#2111）同一款屏幕震动也是每帧重建。转横竖屏这类大变照旧整个重建
+    if (f && f->hw == hw && f->hh == hh && f->hpf == layer.pixelFormat && fi_size_close(f->w, f->h, iw, ih)) {
+        if (!f->kept++) MLOG("present frame interpolation: the game picture changed to %lux%lu (input stays %dx%d, picture scaled into it; not rebuilt while it stays close)", (unsigned long)cw, (unsigned long)ch, f->w, f->h);
+        return f;
+    }
     if (f && (f->w != iw || f->h != ih)) {   // 画面比例变了（11-13 iPhone 实机：开局竖屏、几秒后转横屏）：插值器的输入尺寸是建时定死的，整个重建（旧对象等在途的命令槽做完再出集、放掉，fi_release）
         MLOG("present frame interpolation: the game picture changed to %lux%lu (input %dx%d → %dx%d), rebuilding", (unsigned long)cw, (unsigned long)ch, f->w, f->h, iw, ih);
         fi_release(f); g_fi = nil; f = nil;
@@ -392,9 +405,11 @@ static void fi_job(NvPresentFI *f, CAMetalLayer *layer, id<MTLTexture> src, fi_c
         id<MTLTexture> mid = novt ? f->in_tex[k ^ 1] : f->mid_tex;
         // 补出帧的摆放比例要和真帧一致（#1165：自适应满屏补丁开着时真帧走 present_blit_m4 按 s2a_cpatch_present_aspect 拉满到屏幕画幅，补出帧按输入图 16:9 摆，
         //   两侧黑边隔一帧一有，看着闪）：有补丁画幅就按它，没有照旧按输入图比例
-        double pa = s2a_cpatch_present_aspect(); NSUInteger vh = (NSUInteger)f->h, vw = pa > 0 ? (NSUInteger)llround(f->h * pa) : (NSUInteger)f->w;
+        //   没有补丁画幅时按这一帧真帧的画面尺寸摆（输入图是拉满的，画面尺寸小幅变动时与真帧的比例差回来；同尺寸时就是输入图比例）
+        double pa = s2a_cpatch_present_aspect(); NSUInteger pw = crop && crop[2] > 0 && crop[3] > 0 ? (NSUInteger)crop[2] : src.width, ph = crop && crop[2] > 0 && crop[3] > 0 ? (NSUInteger)crop[3] : src.height;
+        NSUInteger vh = pa > 0 ? (NSUInteger)f->h : ph, vw = pa > 0 ? (NSUInteger)llround(f->h * pa) : pw;
         int ok = fi_commit(f, 1, dm, ^int(id cb) {
-            if (!fi_pass(cb, f->psoCopy, f->tab[0], f->uv[0], src, nil, f->in_tex[k], crop, flip, 0, 0)) return 0;
+            if (!fi_pass(cb, f->psoCopy, f->tab[0], f->uv[0], src, nil, f->in_tex[k], crop, flip, (NSUInteger)f->w, (NSUInteger)f->h)) return 0;   // 拉满输入图（画面尺寸小幅变动时沿用的插值器，见 fi_get）
             if (fi_mv_mode()) fi_mv_encode(f, cb, k, use_fx, fi_mv_mode() < 0 ? -1.f : 1.f);   // 亮度每帧都缩（下一帧配对要用）；匹配只在要插值时做
             if (use_fx) {
                 id<MTLFXFrameInterpolatorBase> fx = f->mfx;
