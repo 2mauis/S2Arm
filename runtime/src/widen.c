@@ -114,6 +114,7 @@ int s2a_ios_screen_known(void);   // app.m：窗口场景已连上、比例取�
 int s2a_ios_split_active(void) __attribute__((weak_import));   // play_layout.m；旧宿主无入口时为普通整屏模式
 static int g_split_at_load;
 static int split_active(void) { return s2a_ios_split_active && s2a_ios_split_active(); }
+// 弱链接[host]：s2a_ios_split_hinge（ios/play_layout.m；旧宿主没有入口时按非折痕分屏）
 int s2a_ios_split_hinge(void) __attribute__((weak_import));   // play_layout.m：当前分屏按折痕（Duo 半折）；旧宿主没有入口按非折痕
 // 普通竖屏分屏（没有折痕）：起局时这样，我方通用满屏不放（widen_verified）
 static int split_manual(void) { return split_active() && !(s2a_ios_split_hinge && s2a_ios_split_hinge()); }
