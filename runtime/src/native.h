@@ -72,7 +72,7 @@ typedef struct { uint64_t wall, cpu, pcpu, nj, pnj, cyc, pcyc, intr, idle; doubl
 int s2a_energy_snap(s2a_esnap *s);
 // 即时存档开关（runtime/src/snapshot.c，唯一定义处）：存档中 / 恢复中 / 两者之一。关着时三者都是 0
 int s2a_snap_saving(void); int s2a_snap_restoring(void); int s2a_snap_mode(void); int s2a_snap_logging(void);
-int s2a_snap_guest_nvmaps(int32_t *ids, uint64_t *addrs, uint64_t *sizes, int cap);   // snapshot.c：恢复重放时直连层池里缓存的 nvmap 句柄（旧快照没有 nvmap.bin 时用）
+int s2a_snap_guest_nvmaps(int32_t *ids, uint64_t *addrs, uint64_t *sizes, int cap);   // snapsw.c（取法由 snapshot.c 重放期间登记）：恢复重放时直连层池里缓存的 nvmap 句柄（旧快照没有 nvmap.bin 时用）
 // 这一局关掉即时存档（snapsw.c）与原因码：S2A_SNAP_OFF_ADDRESS = 这台设备地址空间放不下标准布局、窗口外也放不下命令记录区（vawin.c）
 #define S2A_SNAP_OFF_ADDRESS 1
 #define S2A_SNAP_OFF_LOGCAP 2   // 服务请求日志超过上限（services SnapLog.LogCapBytes）：这一局放弃即时存档，日志有界（维护者 11-19）
