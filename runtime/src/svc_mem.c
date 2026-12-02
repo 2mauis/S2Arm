@@ -524,6 +524,19 @@ void s2a_alias_alloc_failed(uint32_t rc) {
     // 每一次都要能从玩家诊断里统计到：会话标记改成「游戏中止」，下次启动问发诊断（sesdiag.c，同 Break 收局那条）；本局接下来多半段错误，标记不删
     { void (*ab)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "s2a_sesmark_abort_home"); if (ab) ab(); }
 }
+// #1441 第四条不收小（12-02）：游戏模块导入 nn::os::GetRemoteMemoryUsage = 带远端内存的新一代 sdk。起局重定位时（loader.c，游戏代码跑之前、游戏第一次问
+//   GetInfo 3 之前）见到这个导入，就把报给游戏的别名区改回原值，伸出窗口那段照旧走远端（慢，但不崩）。依据是相关特征、不是因果：两款 Switch 2 新游戏
+//   （0400C76024710000 新构建、0400569027BF4000）别名区收到 <32 GB 时开局在游戏自带分配器读空指针即崩、≥42 GB 时 0 崩，二者都导入它；不导入的
+//   （0400380020056000 等）收到 <32 GB 照常跑。这两款崩时 SDK AllocateAddressRegion 没失败、也没越界映射、出包静态分析也没认出大区，前三条都抓不到。
+//   原件到了再核它们开局要多大、怎么拿，补全出包静态分析后看这条能不能收紧。回 1 = 这次改回了原值
+int s2a_alias_import_note(const char *module, const char *name) {
+    if (!name || !module || strcmp(name, "_ZN2nn2os20GetRemoteMemoryUsageEv") || !strcmp(module, "sdk")) return 0;
+    if (!g_alias_report || g_alias_report >= L.alias_size) return 0;   // 没收小（放得下 / 已按前三条不收）：什么都不改
+    LOG("别名区不收小：因 %s 导入 GetRemoteMemoryUsage（带远端内存的新一代 sdk，相关特征、2 款样本，等原件再核因果），这局报 %llu GB（原拟收到 %llu GB）、伸出窗口那段走远端",
+        module, (unsigned long long)(L.alias_size >> 30), (unsigned long long)(g_alias_report >> 30));
+    g_alias_report = L.alias_size;
+    return 1;
+}
 static void alias_report_overrun(uint64_t a, uint64_t size) {
     static _Atomic int said; if (atomic_exchange(&said, 1)) return;
     char p[1024]; int ok = 0;
