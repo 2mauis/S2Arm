@@ -275,8 +275,9 @@ struct HeroView<Accessory: View>: View {
                          explanation: short ? "M" : "M\nM", titleSize: titleSize, hintLines: short ? 1 : 2)
                     .hidden().accessibilityHidden(true)
                 HeroText(status: game.state, title: game.title, meta: meta,
-                         // The hint only where the game cannot start. For a playable game the meta line is enough.
-                         explanation: game.state == .playable ? "" : game.state.explanation,
+                         // The hint only where the game cannot start. For a playable game the meta line is enough, unless
+                         // the host has a notice for it (an empty shader library): it takes the reserved hint lines.
+                         explanation: game.state == .playable ? (game.libraryNotice ?? "") : game.state.explanation,
                          titleSize: titleSize, hintLines: short ? 1 : 2)
                     .id(game.id).transition(.opacity)
             }

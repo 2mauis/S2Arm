@@ -221,6 +221,9 @@ public struct TVLibraryView: View {
             if !game.state.explanation.isEmpty {
                 Text(game.state.explanation).shellText(14.5).foregroundStyle(.white.opacity(0.72))
                     .lineLimit(3).frame(maxWidth: 1100, alignment: .leading)
+            } else if game.state == .playable, let notice = game.libraryNotice {   // 直连着色器库是空的（D-P744）：可玩，只说一句
+                Text(notice).shellText(14.5).foregroundStyle(.white.opacity(0.72))
+                    .lineLimit(3).frame(maxWidth: 1100, alignment: .leading)
             }
             HStack(spacing: 28) {
                 GameStateView(game: game, actions: actions, showsExplanation: false).fixedSize()

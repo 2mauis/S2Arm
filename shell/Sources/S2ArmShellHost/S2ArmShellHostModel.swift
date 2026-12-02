@@ -267,6 +267,11 @@ public final class S2ArmShellHostModel {
             if allGames[i].game.recentlyPlayed != played { allGames[i].game.recentlyPlayed = played }
             let moment = savedMoment(id)   // 快照（0.6.0）：游戏库「从这一刻继续」那一条读它
             if allGames[i].game.moment != moment { allGames[i].game.moment = moment }
+            // 直连着色器库是空的（D-P744：一次更新后 b-<链>/lib.idx 记录数 0，整局现编、更卡更费电）：可玩照旧，库里这款说一句回电脑更新、再导出到这台设备
+            //   （电脑上「更新这款」只重做电脑上那份，要到手机还得「导出…」勾上这台：启动器 update.hint.sendAgain 同一流程）
+            let notice = want == .playable && Self.emptyDirectLibrary(packDir(id))
+                ? shellText("Shader build failed—expect stutter. On your computer: “Update this game” → “Export…” here.") : nil
+            if allGames[i].game.libraryNotice != notice { allGames[i].game.libraryNotice = notice }
             if allGames[i].game.state != want {
                 if want.installPhase != allGames[i].game.state.installPhase { NSLog("S2Arm 游戏库：%@ → %@", id, String(describing: want)) }
                 allGames[i].game.state = want
@@ -465,6 +470,19 @@ public final class S2ArmShellHostModel {
         return !fm.fileExists(atPath: new.path) && fm.fileExists(atPath: old.path) ? old : new
     }
     private func packDir(_ id: String) -> URL { Self.packDir(id, games: gamesRoot, packs: packGamesRoot) }
+    /// 资源包里的 NVN 直连库是空库：shaders/direct/b-<链>/lib.idx 在、头魔数对、记录数 0（头格式见 graphics/nvn/lib_pack_core.inc：
+    ///   偏移 0 "S2ALIB\0\0"、12 u32 记录数，小端）。只读头 48 字节。没有 b-* 目录（Vulkan / OpenGL 款走 vk/ gl/）、没有 lib.idx、
+    ///   短于 48 字节、魔数不对、记录数 > 0 都不算（坏索引另有运行时红行，这里只认「出了个空库」）
+    nonisolated static func emptyDirectLibrary(_ pack: URL) -> Bool {
+        let direct = pack.appendingPathComponent("shaders/direct")
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: direct.path) else { return false }
+        return names.filter { $0.hasPrefix("b-") }.contains { name in
+            guard let h = try? FileHandle(forReadingFrom: direct.appendingPathComponent(name).appendingPathComponent("lib.idx")) else { return false }
+            defer { try? h.close() }
+            guard let head = try? h.read(upToCount: 48), head.count == 48, head.prefix(8).elementsEqual(Array("S2ALIB".utf8) + [0, 0]) else { return false }
+            return head[head.startIndex + 12 ..< head.startIndex + 16].reduce(0) { $0 | $1 } == 0
+        }
+    }
     /// 游戏根是 <家>/Documents/games（宿主的取法）→ <家>/Library/Application Support/S2Arm/games；别的根（单测换了根）→ nil
     ///   tvOS：资源包就在游戏目录里（<文档根>/games/<程序号>/资源包，宿主 s2a_docs.h），没有另外的新位置 → nil
     nonisolated static func packGamesRoot(for gamesRoot: URL, home: URL = URL(fileURLWithPath: NSHomeDirectory())) -> URL? {

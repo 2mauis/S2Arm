@@ -563,7 +563,10 @@ struct CoverFlowView: View, Equatable {
                 }
                 // A ready game needs no words: its green dot says it. A game that cannot start gets one small line, its
                 // way out in the state's colour. The space is reserved either way.
-                if game.showsNewNote {
+                if game.state == .playable, let notice = game.libraryNotice {   // 直连着色器库是空的（D-P744）：先于「装好了」，更新后正是新装状态
+                    Text(notice).shellType(ShellType.button).foregroundStyle(.white.opacity(0.7))
+                        .lineLimit(2).multilineTextAlignment(.center).frame(minHeight: 34).accessibilityIdentifier("hero.notice")
+                } else if game.showsNewNote {
                     Text(ShellStrings.text("Installed – have fun!")).shellType(ShellType.button).foregroundStyle(.white.opacity(0.7))
                         .frame(minHeight: 34).accessibilityIdentifier("hero.new")
                 } else if game.state == .playable, let moment = game.moment {   // 0.6.0 快照：滑到有存下时刻的游戏，状态行写它存在什么时候（入口在左侧竖栏）

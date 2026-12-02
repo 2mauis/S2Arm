@@ -117,8 +117,12 @@ public struct GameTile: Identifiable, Equatable, Sendable {
     public var sgrade: Bool
     /// A complete instant snapshot to go back to: the library lists it under "Continue from this moment". Nil: none.
     public var moment: SavedMoment?
+    /// One plain line about a problem with a game that still starts, already localized. The library shows it in the selected
+    /// game's hint line and never blocks Start (D-P744: the game's shader library on this device is empty). Nil: nothing to say.
+    public var libraryNotice: String?
     public init(id: String, title: String, subtitle: String = "", banner: Artwork? = nil, icon: Artwork? = nil,
-                state: GameState = .playable, recentlyPlayed: String? = nil, isNew: Bool = false, sgrade: Bool = false, moment: SavedMoment? = nil) {
+                state: GameState = .playable, recentlyPlayed: String? = nil, isNew: Bool = false, sgrade: Bool = false, moment: SavedMoment? = nil,
+                libraryNotice: String? = nil) {
         self.id = id
         self.title = title
         self.subtitle = subtitle
@@ -129,6 +133,7 @@ public struct GameTile: Identifiable, Equatable, Sendable {
         self.isNew = isNew
         self.sgrade = sgrade
         self.moment = moment
+        self.libraryNotice = libraryNotice
     }
 }
 
