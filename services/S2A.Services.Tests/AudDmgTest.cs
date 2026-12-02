@@ -7,7 +7,7 @@ namespace S2A.Services.Tests
 {
     // auddmg:u（Switch 2 虚拟音频设备管理，nn::audio::devmgr）：0400486024DEC000 GetDefaultVirtualOutputDevice → devmgr::Initialize 连不上就 Abort。
     //   报文按游戏 sdk 客户端组包函数反推的线上格式手写（0400486024DEC000 sdk 0x2ad8e0 / 0x2adde0 / 0x134360 / 0x1a3090 / 0x2ae280 / 0x2ae430 等）：
-    //     管理对象 0：in u32 种类 @0（SDK 恒发 2）、aruid @8、u64 @0x10（恒 0），带 pid；回会话（move）
+    //     管理对象 0：in u32 种类 @0（客户端库修订号：新 sdk 发 2、较早 sdk 发 1）、aruid @8、u64 @0x10（恒 0），带 pid；回会话（move）；种类 3 → 未知命令、报红 1 次
     //     会话 0  ：in bool @0、u32 功能 @4；B 缓冲 n×0x100；回 u32 个数 @0
     //     会话 100：in u32 功能 @0；B 缓冲 0x100
     //     会话 200：in u32 功能 @0；A 缓冲 = 设备名，长度 = 字符串长（不带 0）；只回结果码
@@ -54,6 +54,18 @@ namespace S2A.Services.Tests
                 if (orr.Move.Count != 1)
                 {
                     return;
+                }
+
+                // 较早 sdk 的修订号 1（0400DDB020648000，D-BQ8B）：同样开出会话；种类 3（语义不明）→ 未知命令、报红 1 次
+                foreach ((uint kind, bool ok) in new[] { (1u, true), (3u, false) })
+                {
+                    BitConverter.TryWriteBytes(open.AsSpan(0), kind);
+                    Msg km = Msg.Cmif(0, open); km.SendPid = true;
+                    long kred0 = Red.Total;
+                    Reply kr = Call(gs.Move[0], km);
+                    Check($"auddmg IUserSessionManager 0（种类 {kind}）", ok ? "结果 0、move 1 个会话、报红 +0" : $"结果 0x{Red.ResultUnknownCommand:X}、move 0 个、报红 +1",
+                        ok ? $"结果 {kr.Result}、move {kr.Move.Count} 个{(kr.Move.Count == 1 && FakeNative.KindOf(kr.Move[0]) == ObjKind.Session ? "会话" : "")}、报红 +{Red.Total - kred0}"
+                           : $"结果 0x{kr.Result:X}、move {kr.Move.Count} 个、报红 +{Red.Total - kred0}");
                 }
 
                 uint us = orr.Move[0];
