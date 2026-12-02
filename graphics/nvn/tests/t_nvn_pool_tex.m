@@ -712,6 +712,35 @@ int main(void) { @autoreleasepool {
                    "㉔b 直连先刷新视图后池表仍更新：旧=%#llx、扫前=%#llx、扫后=%#llx（期望=%#llx）、读=%.2f（期望 777.50）",
                    (unsigned long long)e_old, (unsigned long long)e_before, (unsigned long long)e_after, (unsigned long long)r_rid, out4[0]);
         }
+        // ㉕ 已读过的槽位重登记时保留一次性直建优先级，避免撞上帧预算墙导致周期性闪黑；未读过或未再读过则不触发
+        if (cs) {
+            atomic_fetch_add(&g_cur_frame, 1); pool_walk_frame(); g_walk_spent = 0; g_live_spent = 0; g_walk_req = 0;
+            texture_ex(395, 256, 256, 0, 395.5f);
+            texture_ex(396, 256, 256, 0, 396.5f);
+            // 让 395 被着色器读过、396 保持冷图
+            read4(cs, 395u | 1u << 20, 3u | 1u << 20, 3u | 1u << 20, 3u | 1u << 20);
+            read4(cs, 395u | 1u << 20, 3u | 1u << 20, 3u | 1u << 20, 3u | 1u << 20);
+            REQUIRE(pool_seen(395) && !pool_seen(396));
+            // 耗尽本帧主动建图额度后原地重登记 395 与 396：395 应立刻建出、不入 g_pleft，396 仍为哑贴图并入 g_pleft
+            atomic_fetch_add(&g_cur_frame, 1); pool_walk_frame(); g_walk_spent = POOL_FRAME_BYTES; g_live_spent = POOL_FRAME_BYTES; g_walk_req = 0;
+            texture_ex(395, 256, 256, 0, 501.5f);
+            texture_ex(396, 256, 256, 0, 502.5f);
+            uint64_t hdum = g_ptab[0].dummy;
+            uint64_t e395_1 = table_entry(395, 0, NULL);
+            uint64_t e396_1 = ((uint64_t *)((uint8_t *)g_ptab[0].buf.contents + DMSH_POOL_HEAD))[396];
+            int m395_1 = made(395), m396_1 = made(396);
+            os_unfair_lock_lock(&g_rmu);
+            int l395_1 = g_pleft.bits && ((g_pleft.bits[395u >> 5] >> (395 & 31)) & 1);
+            int l396_1 = g_pleft.bits && ((g_pleft.bits[396u >> 5] >> (396 & 31)) & 1);
+            os_unfair_lock_unlock(&g_rmu);
+            // 不再读 395，同预算满条件下再次重登记 395：was_seen 为一次性，这次应回退为哑贴图
+            texture_ex(395, 256, 256, 0, 503.5f);
+            uint64_t e395_2 = table_entry(395, 0, NULL);
+            int m395_2 = made(395);
+            VERIFY(e395_1 != hdum && m395_1 && !l395_1 && e396_1 == hdum && !m396_1 && l396_1 && e395_2 == hdum && !m395_2,
+                   "㉕ 重登记热槽保留直建优先级：热395(非哑=%d/已建=%d/不在队=%d) 冷396(哑=%d/未建=%d/在队=%d)；未再读二次重登记回落哑=%d/未建=%d",
+                   e395_1 != hdum, m395_1, !l395_1, e396_1 == hdum, !m396_1, l396_1, e395_2 == hdum, !m395_2);
+        }
     printf("%s t_nvn_pool_tex：%u 项，%u 项失败（追不到槽的句柄按编号读池：池表 + 已读位图 + 未写渲染目标不建 + 小贴图预建 + 表复用）\n", fails ? "✗" : "✓", checks, fails);
     return fails != 0;
 } }
