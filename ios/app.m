@@ -345,6 +345,7 @@ static const char *host_text(const char *s) {
         {S2A_INIT_FAIL_MSG_GAME, S2A_INIT_FAIL_MSG_GAME_EN}, {S2A_INIT_FAIL_MSG_GENERIC, S2A_INIT_FAIL_MSG_GENERIC_EN},
         {S2A_INIT_FAIL_MSG_FILES, S2A_INIT_FAIL_MSG_FILES_EN}, {S2A_INIT_FAIL_NEXT, S2A_INIT_FAIL_NEXT_EN},
         {S2A_INIT_FAIL_MSG_DEVICE, S2A_INIT_FAIL_MSG_DEVICE_EN},   // #446 设备地址空间 / 内存不够
+        {S2A_INIT_FAIL_MSG_DEVICE_IML, S2A_INIT_FAIL_MSG_DEVICE_IML_EN},   // D-437J 地址空间不够且丢了「提高内存上限」权限：先补权限
         {S2A_INIT_FAIL_MSG_HEAP, S2A_INIT_FAIL_MSG_HEAP_EN},       // D-NGH9 普通堆不够、已记下，再点一次开始
         {S2A_INIT_FAIL_MSG_EXEC, S2A_INIT_FAIL_MSG_EXEC_EN},       // 外置镜像不许可执行映射（签名不被认可）
         {S2A_INIT_FAIL_MSG_EXEC_LC, S2A_INIT_FAIL_MSG_EXEC_LC_EN},   // #63639b LiveContainer 里没取到可用的证书

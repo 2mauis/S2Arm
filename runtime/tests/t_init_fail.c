@@ -139,6 +139,23 @@ int main(void) {
         char b[512]; s2a_init_fail_screen(b, sizeof b, S2A_INIT_FAIL_E_GAME_FILES);
         WANT(!strcmp(b, "游戏文件缺失，请重新导入：在 电脑上的 S2Arm 里对这款游戏再点一次「推到 iPhone」。\n" NEXT_WANT)); });
 
+    // D-437J（12-02）：地址空间不够停局时，首启复核确定丢了「提高内存上限」权限 → 先叫玩家补权限，不叫换设备；带着权限 / 读不到 / 别的码照旧。
+    //   期望按需求手写（四种 iml_lost × 两种码），负对照：把 s2a_init_fail_refine 改成原样返回 code，本例应红（第 1 条归码、上屏「补权限」五条都不符）
+    CASE("地址空间不够 + 丢了「提高内存上限」权限 → 先补权限的提示；带着 / 读不到 / 别的码 → 照旧", {
+        WANT(s2a_init_fail_refine(S2A_INIT_FAIL_E_DEVICE_ADDRESS, 1) == S2A_INIT_FAIL_E_DEVICE_ADDRESS_IML);
+        WANT(s2a_init_fail_refine(S2A_INIT_FAIL_E_DEVICE_ADDRESS, 0) == S2A_INIT_FAIL_E_DEVICE_ADDRESS);
+        WANT(s2a_init_fail_refine(S2A_INIT_FAIL_E_DEVICE_ADDRESS, -1) == S2A_INIT_FAIL_E_DEVICE_ADDRESS);
+        WANT(s2a_init_fail_refine(S2A_INIT_FAIL_E_DEVICE_ADDRESS, -2) == S2A_INIT_FAIL_E_DEVICE_ADDRESS);
+        WANT(s2a_init_fail_refine(S2A_INIT_FAIL_E_HEAP_LEARNED, 1) == S2A_INIT_FAIL_E_HEAP_LEARNED);
+        WANT(s2a_init_fail_refine(S2A_INIT_FAIL_E_SERVICE_INIT, 1) == S2A_INIT_FAIL_E_SERVICE_INIT);
+        WANT(!strcmp(s2a_init_fail_code_id(S2A_INIT_FAIL_E_DEVICE_ADDRESS_IML), "device_address_space_iml"));
+        char b[2048];
+        s2a_init_fail_screen(b, sizeof b, s2a_init_fail_refine(S2A_INIT_FAIL_E_DEVICE_ADDRESS, 1));
+        WANT(strstr(b, "缺少「提高内存上限」权限")); WANT(strstr(b, "「续签 S2Arm」")); WANT(strstr(b, "AltStore Classic 2.2 以上"));
+        WANT(strstr(b, "GetMoreRam")); WANT(!strstr(b, "换一台")); WANT(!has_internal(b)); WANT(strstr(b, "\n" NEXT_WANT));
+        s2a_init_fail_screen(b, sizeof b, s2a_init_fail_refine(S2A_INIT_FAIL_E_DEVICE_ADDRESS, 0));
+        WANT(strstr(b, "换一台内存更大的 iPhone / iPad")); WANT(!strstr(b, "提高内存上限")); });
+
     if (fails) { printf("✗ t_init_fail：%d / %d 例不通\n", fails, cases); return 1; }
     printf("✓ t_init_fail：%d 例全过\n", cases); return 0;
 }
