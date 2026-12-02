@@ -975,6 +975,15 @@ static void pad_face_sync(void) {
 - (void)selectSystemLocked:(BOOL)foreground mayClear:(BOOL)mayClear {
     NSArray<GCController *> *controllers = GCController.controllers;
     GCController *current = _system;
+    BOOL listed = current && [controllers containsObject:current];   // 快照只在这一处进决策（t_pad_liveness 护栏）
+    if (!mayClear && current && !listed) {   // 合并的 Joy-Con 拆开（pad_liveness.h s2a_joycon_split_seen）：不等复查
+        BOOL left = NO, right = NO;
+        for (GCController *c in controllers) { int s = s2a_pad_single_joycon(c.productCategory, c.extendedGamepad != nil); left |= s == 1 << 3; right |= s == 1 << 4; }
+        if (s2a_joycon_split_seen([current.productCategory hasPrefix:@"Nintendo Switch Joy-Con (L/R)"], NO, left, right)) {
+            LOG("系统手柄：合并的 Joy-Con 拆成左右两只，不等复查、马上重排");
+            mayClear = YES;
+        }
+    }
     // 玩家 1 = 占槽 0 的那只（s2a_slot_plan）：还在线的手柄保留原槽，所以两只时 1 号断开、2 号仍是玩家 2，不顶上来当玩家 1
     GCController *slot0 = [self planSlots:mayClear];
     GCController *candidate = slot0 != current ? slot0 : nil;
@@ -982,7 +991,7 @@ static void pad_face_sync(void) {
         .foreground = foreground,
         .has_current = current != nil,
         .current_alive = pad_usable(current),
-        .current_listed = current && [controllers containsObject:current],
+        .current_listed = listed,
         .candidate_ready = candidate != nil,
         .may_clear = mayClear,
     };

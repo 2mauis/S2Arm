@@ -45,4 +45,12 @@ static inline s2a_sys_action s2a_system_action(s2a_sys_state s) {
     return s.may_clear ? S2A_SYS_CLEAR : S2A_SYS_DEFER;
 }
 
+// 合并的一代 Joy-Con 在游戏里拆开（#2244，D-R83Q 0.6.13）：系统先撤合并那只、再报左右两只单的。玩家 1 是合并那只、它已不在快照里、
+//   而左右两只单的都在场 = 拆开了，不是连接抖动：不等复查、马上当它走了重排（两只落玩家 1、2）。
+//   原先走 200 ms 延迟复查，这期间两只单的先落玩家 2、3，服务层照这个中间态配了 3 位玩家，
+//   游戏的手柄设置画面恰好在这时回了「3 位玩家」，之后重排回 1、2 也不再问
+static inline bool s2a_joycon_split_seen(bool current_is_pair, bool current_listed, bool left_present, bool right_present) {
+    return current_is_pair && !current_listed && left_present && right_present;
+}
+
 #endif
