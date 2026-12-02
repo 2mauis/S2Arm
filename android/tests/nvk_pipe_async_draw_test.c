@@ -98,7 +98,7 @@ int rp_shader_prog_borrow(const uint8_t identity[32], const struct rp_prog **out
 void rp_shader_prog_return(const uint8_t identity[32]) { (void)identity; __atomic_fetch_add(&g_returns, 1, __ATOMIC_RELAXED); }
 
 // ---------- 一帧：清目标（可选）→ 可选绑 SSBO / 开 TF → 若干笔绘制；返回这次提交的墙钟（毫秒） ----------
-enum { F_CLEAR = 1, F_SSBO = 2, F_TF = 4 };
+enum { F_CLEAR = 1, F_SSBO = 2, F_TF = 4, F_OCC = 8 };
 static int prim_count(int prim) { return prim == 0 ? 1 : (prim == 1 || prim == 3) ? 2 : 3; }
 static double run_frame(uint64_t frame, int flags, const int *prims, int n) {
     nvn_be_set_frame(frame);
@@ -107,6 +107,7 @@ static double run_frame(uint64_t frame, int flags, const int *prims, int n) {
     if (flags & F_CLEAR) { p_clear_color *cc = put(&s, OP_CLEAR_COLOR, sizeof *cc); cc->index = 0; cc->mask = 0xf; cc->rgba[3] = 1; }
     if (flags & F_SSBO) { p_bind_buf *b = put(&s, OP_BIND_SSBO, sizeof *b); b->stage = 1; b->index = 0; b->addr = 0x10000; b->size = 64; }
     if (flags & F_TF) { p_tf_state *t = put(&s, OP_TF_STATE, sizeof *t); t->what = 0; }
+    if (flags & F_OCC) q_counter(&s, OP_RESET_COUNTER, NVN_COUNTER_TYPE_SAMPLES_PASSED, NULL);   // 复位遮挡计数：之后的笔在计数段里
     for (int i = 0; i < n; i++) { p_draw *d = put(&s, OP_DRAW, sizeof *d); d->prim = (uint32_t)prims[i]; d->count = (uint32_t)prim_count(prims[i]); d->instances = 1; }
     end(&s);
     const uint64_t t0 = now_ns(); submit1(&s); const double ms = (double)(now_ns() - t0) / 1e6;
@@ -194,6 +195,21 @@ static void c_ssbo_waits(void) {
     CHECK(g_gdraws == 3 && g_bad_draw == 0);
     CHECK(ms >= 55);
     session_end(); CASE_END("绑了 SSBO：不跳，等到建好再画");
+}
+// 3b) 正在计遮挡（复位了 SAMPLES_PASSED 之后的笔）：目标虽然满足清过 + 近两帧画过，也不可跳，等到建好才画——跳了游戏读到的计数偏低。
+//     前两帧也带同样的复位：本局第一次碰计数器那一下不计（first_reset_not_counted），到第 3 帧计数段已声明
+static void c_occl_waits(void) {
+    CASE_BEGIN(); session_begin();
+    CHECK(run_frame(1, F_CLEAR | F_OCC, TRI, 1) >= 0 && g_gdraws == 1);
+    CHECK(run_frame(2, F_CLEAR | F_OCC, TRI, 1) >= 0 && g_gdraws == 2);
+    const int k = bg_entered(); gate_hold(k);
+    struct rel r = {k, 60}; pthread_t t = release_after(&r);
+    const int pts1[] = {0};
+    const double ms = run_frame(3, F_CLEAR | F_OCC, pts1, 1);
+    pthread_join(t, NULL);
+    CHECK(g_gdraws == 3 && g_bad_draw == 0);
+    CHECK(ms >= 55);
+    session_end(); CASE_END("正在计遮挡：不跳，等到建好再画");
 }
 // 4) 开着变换反馈：不能算成「首用跳过」。新层整笔按未接 transform_feedback_active 具名拒画（在取管线之前），不进后台建、不计首用跳过。
 static void c_tf_not_fu_skip(void) {
@@ -283,7 +299,7 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "unbounded")) { g_item_ms = 20; g_frame_ms = 100; g_unsafe_ms = 0; c_unbounded(); }
     else {
         g_item_ms = 30; g_frame_ms = 100; g_unsafe_ms = 300;
-        c_steady_skip(); c_first_frame_waits(); c_ssbo_waits(); c_tf_not_fu_skip(); c_frame_budget(); c_stuck_cap(); c_stop_discards();
+        c_steady_skip(); c_first_frame_waits(); c_ssbo_waits(); c_occl_waits(); c_tf_not_fu_skip(); c_frame_budget(); c_stuck_cap(); c_stop_discards();
     }
     CHECK(g_borrows == g_returns);
     printf("nvk_pipe_async_draw（%s）：%d 项检查，%d 项红，%d 个用例红\n", mode, g_checks, g_fail, g_case_fail);
