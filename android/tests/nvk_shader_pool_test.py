@@ -128,6 +128,66 @@ def main():
                 return result.returncode
         return 0
 
+    if sys.argv[1:] == ['--live-compile-mutants']:
+        text = original.read_text()
+        off_thread_old = (
+            'static enum live_status live_compile(uint64_t session, uint64_t generation, const char *json, size_t len,\n'
+            '                                     const uint8_t identity[32], unsigned stages, struct s2a_compile_outcome *oc) {\n'
+            '    if (!shader_compile_admit()) {\n'
+            '        nvn_unimpl("shader", "compile_stopped", NULL);\n'
+            '        return LIVE_ABORT;\n'
+            '    }\n'
+            '    if (g_texpool_diag) g_pool_attempts++;\n'
+            '    const uint64_t trace = diag_begin(identity, stages, 1);\n'
+            '    const int ran = s2a_compile_request_execute(session, generation, json, len, oc);'
+        )
+        off_thread_new = (
+            'struct mutant_live_arg { uint64_t session, generation; const char *json; size_t len; struct s2a_compile_outcome *oc; int ran; };\n'
+            'static void *mutant_live_worker(void *p) {\n'
+            '    struct mutant_live_arg *a = (struct mutant_live_arg *)p;\n'
+            '    a->ran = s2a_compile_request_execute(a->session, a->generation, a->json, a->len, a->oc);\n'
+            '    return NULL;\n'
+            '}\n'
+            'static enum live_status live_compile(uint64_t session, uint64_t generation, const char *json, size_t len,\n'
+            '                                     const uint8_t identity[32], unsigned stages, struct s2a_compile_outcome *oc) {\n'
+            '    if (!shader_compile_admit()) {\n'
+            '        nvn_unimpl("shader", "compile_stopped", NULL);\n'
+            '        return LIVE_ABORT;\n'
+            '    }\n'
+            '    if (g_texpool_diag) g_pool_attempts++;\n'
+            '    const uint64_t trace = diag_begin(identity, stages, 1);\n'
+            '    struct mutant_live_arg ma = {session, generation, json, len, oc, -1};\n'
+            '    pthread_t mt; pthread_create(&mt, NULL, mutant_live_worker, &ma); pthread_join(mt, NULL);\n'
+            '    const int ran = ma.ran;'
+        )
+        mutants = [
+            ('inline', off_thread_old, off_thread_new,
+             '--live-compile-thread', 'graphics live compiler did not run on the submitting thread'),
+            ('request-bytes-ignored',
+             '    const int ran = s2a_compile_request_execute(session, generation, json, len, oc);',
+             '    (void)json; (void)len;\n    const int ran = s2a_compile_request_execute(session, generation, "{}", 2, oc);',
+             '--live-compile-thread', 'compute first use publishes the real compiled program'),
+            ('compile-count-dropped-gfx',
+             '        if (in.link_map_diag) link_map_note(bytes, len, ident, s->identity);\n'
+             '        atomic_fetch_add_explicit(&g_n_compiled, 1, memory_order_relaxed);',
+             '        if (in.link_map_diag) link_map_note(bytes, len, ident, s->identity);',
+             '--live-compile-thread', 'two live programs across graphics, compute and their cache hits'),
+            ('compile-count-dropped-cs',
+             '            bytes = oc.bytes; len = oc.bytes_len; oc.bytes = NULL; s2a_compile_outcome_free(&oc);\n'
+             '            atomic_fetch_add_explicit(&g_n_compiled, 1, memory_order_relaxed);',
+             '            bytes = oc.bytes; len = oc.bytes_len; oc.bytes = NULL; s2a_compile_outcome_free(&oc);',
+             '--live-compile-thread', 'two live programs across graphics, compute and their cache hits'),
+        ]
+        for name, old, new, mode, expected in mutants:
+            assert text.count(old) == 1, (name, 'mutation anchor')
+            mutant = out / ('live-mutant-' + name + '.c')
+            mutant.write_text(text.replace(old, new))
+            result = run('live-mutant-' + name, mutant, args=(mode,))
+            assert result.returncode == 1 and expected in result.stderr, (name, result.stdout, result.stderr)
+            print(f'{name}: expected assertion failure: {expected}', flush=True)
+        print(f'PASS: {len(mutants)} live compile negative controls')
+        return 0
+
     if sys.argv[1:] == ['--compute-warm-mutants']:
         text = original.read_text()
         mutants = [
@@ -744,7 +804,7 @@ def main():
         print(f'PASS: {len(changes)} negative controls')
         return 0
     if sys.argv[1:]:
-        raise ValueError('usage: nvk_shader_pool_test.py [--withdraw | --fact-wide-mutants | --gs-libpack-mutants | --cs-libpack-mutants | --lp-gate-mutants | --compute-warm-mutants | --diag-mutants | --graphics-image-mutants | --cs-ubo-sampler-mutants]'
+        raise ValueError('usage: nvk_shader_pool_test.py [--withdraw | --fact-wide-mutants | --gs-libpack-mutants | --cs-libpack-mutants | --lp-gate-mutants | --compute-warm-mutants | --diag-mutants | --live-compile-mutants | --graphics-image-mutants | --cs-ubo-sampler-mutants]'
                          '（其余参数是 gs_compiler_chain_test.py / tbuf_compiler_chain_test.py 的子命令）')
     # 存储图像的声明（数值类 + SPIR-V Image Format）落程序记录：生产 sampled_decl，手搭 SPIR-V
     exe = out/'image-decl'
