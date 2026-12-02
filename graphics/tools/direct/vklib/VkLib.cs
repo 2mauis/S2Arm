@@ -10,9 +10,9 @@
 //   几何的 _vg<t>.json 种类 112+t / _vg<t>.spv 种类 120+t，头部 36–43 记 VkLib.Fp），写进 <目录>（出包时是 shaders/direct/b-<链号>-vk/）；逐键产物与 vk_build.tsv 仍在 --out。
 // 跨次复用（11-24）：给了 --cas <缓存仓根> 就把逐键成功产物存进与苹果整份出库同一个内容寻址仓（dsh/batch/Store.cs，仓根 <缓存仓根>/dshb，键前缀 vk/），
 //   同一款重出包时键对上就直接取、不再翻译（原先每次出包整款逐键重翻，旷野之息约 17 分钟）。键 = 本工具身份 × 本键记录字节，本工具身份含：
-//   完整指纹 VkLib.Fp（Vulkan 侧源码 + 翻译器 Xfp）、链号 DshChain、图像读档位、两个改产物的环境开关、配置档目录全部文件内容、libdsx 与 SPIRV-Cross 的功能身份（ToolLib.Fp）。
+//   完整指纹 VkLib.Fp（Vulkan 侧源码 + 翻译器 Xfp）、链号 DshChain、图像读档位、两个改产物的环境开关、配置档目录全部文件内容、libdsx 的功能身份（ToolLib.Fp；SPIRV-Cross 编在 libdsx 里，经 NxgalSpvCross 进程内调用）。
 //   配置档整目录进键（不挑表）：DshVk 读哪张表都兜得住，代价只是改任一表全款重翻。只存 ok 的键，failed / skipped 每次照判。
-// 用法：dsh_vklib --pkg <包目录> --profile <配置档目录> --out <输出目录> --spirv-cross <命令行> --dsx <libdsx> [--work <工作目录>] [--lib <库目录> --chain <链号>] [--cas <缓存仓根>] [--jobs <路数>]；dsh_vklib --fp
+// 用法：dsh_vklib --pkg <包目录> --profile <配置档目录> --out <输出目录> --dsx <libdsx> [--work <工作目录>] [--lib <库目录> --chain <链号>] [--cas <缓存仓根>] [--jobs <路数>]；dsh_vklib --fp
 using S2A.Dsh;
 using System;
 using System.Collections.Generic;
@@ -157,8 +157,8 @@ namespace S2A.DshVkLib
             if (args.Length == 1 && args[0] == "--fp") { Console.WriteLine(VkLib.Fp); return 0; }
             var a = new Dictionary<string, string>();
             for (int i = 0; i + 1 < args.Length; i += 2) a[args[i]] = args[i + 1];
-            foreach (var k in new[] { "--pkg", "--profile", "--out", "--spirv-cross", "--dsx" })
-                if (!a.ContainsKey(k)) { Console.Error.WriteLine("用法：dsh_vklib --pkg <包目录> --profile <配置档目录> --out <输出目录> --spirv-cross <命令行> --dsx <libdsx> [--work <工作目录>] [--lib <库目录> --chain <链号>] [--imgload-raw 0|1]；dsh_vklib --fp"); return 2; }
+            foreach (var k in new[] { "--pkg", "--profile", "--out", "--dsx" })
+                if (!a.ContainsKey(k)) { Console.Error.WriteLine("用法：dsh_vklib --pkg <包目录> --profile <配置档目录> --out <输出目录> --dsx <libdsx> [--work <工作目录>] [--lib <库目录> --chain <链号>] [--imgload-raw 0|1]；dsh_vklib --fp"); return 2; }
             if (a.ContainsKey("--lib") != a.ContainsKey("--chain")) { Console.Error.WriteLine("--lib 与 --chain 要一起给"); return 2; }
             // --imgload-raw 1 = 出库目标档案有 shaderStorageImageReadWithoutFormat（只读非缓冲图像声明 Unknown）；缺省 0 = 最低档案，声明具体格式
             bool imgLoadRaw = a.GetValueOrDefault("--imgload-raw", "0") == "1";
@@ -166,9 +166,11 @@ namespace S2A.DshVkLib
             NativeLibrary.SetDllImportResolver(typeof(NxgalSpvCross).Assembly, (name, asm, path) => name == "dsx" ? NativeLibrary.Load(dsx) : IntPtr.Zero);
             string work = a.GetValueOrDefault("--work", Path.Combine(a["--out"], ".work"));
             string cas = a.GetValueOrDefault("--cas");
-            string tools = cas == null ? null : "dsx " + ToolLib.Fp(dsx) + "\0spirv-cross " + ToolLib.Fp(a["--spirv-cross"]);
+            string tools = cas == null ? null : "dsx " + ToolLib.Fp(dsx);
             int jobs = a.TryGetValue("--jobs", out var js) && int.TryParse(js, out var jn) && jn > 0 ? jn : 1;   // 缺省单路（出包由 direct_lib.py 按本单核数给）
-            var rows = VkLib.Build(a["--pkg"], a["--profile"], a["--out"], new CliSpvCross(a["--spirv-cross"], work), work, imgLoadRaw, cas, tools, jobs);
+            // SPIR-V → MSL 走 libdsx 进程内 SPIRV-Cross（NxgalSpvCross，iOS 设备与苹果出库同一条）。原先每次外起命令行 spirv-cross（写临时文件 + 起进程），
+            //   大款抽 2378 键单路实测 2736 次共 86 秒、占整段 49%；换进程内后 174.6 → 99.2 秒，产物 4757 个逐字节相同
+            var rows = VkLib.Build(a["--pkg"], a["--profile"], a["--out"], new NxgalSpvCross(), work, imgLoadRaw, cas, tools, jobs);
             Console.WriteLine(VkLib.Summary(rows));
             if (cas != null) Console.WriteLine($"dsh_vklib cache: hit {VkLib.CacheHits}, translated {VkLib.CacheMisses} (store {Path.Combine(cas, "dshb")})");
             // 个别键翻不了不拒绝整库：失败的键记在 vk_build.tsv（出库脚本按它报 🟡 缺口、keys.tsv 不列它们），运行时对缺的键现编；成功的照常打库发布。

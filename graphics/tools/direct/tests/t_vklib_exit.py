@@ -54,7 +54,7 @@ def fixtures(root):
 
 def main():
     parser = argparse.ArgumentParser()
-    for name in ("dotnet", "dll", "dsx", "spirv-cross"):
+    for name in ("dotnet", "dll", "dsx"):
         parser.add_argument("--" + name, required=True)
     args = parser.parse_args()
     failures = []
@@ -67,7 +67,7 @@ def main():
                 out = root / ("out-" + label)
                 lib = root / ("lib-" + label)
                 command = [args.dotnet, args.dll, "--pkg", str(pkg), "--profile", str(root / mode),
-                           "--out", str(out), "--spirv-cross", args.spirv_cross,
+                           "--out", str(out),
                            "--dsx", args.dsx, "--work", str(root / ("work-" + label))]
                 if pack:
                     command += ["--lib", str(lib), "--chain", "0123456789ab"]
