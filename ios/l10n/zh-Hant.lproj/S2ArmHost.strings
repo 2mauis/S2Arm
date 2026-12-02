@@ -312,6 +312,7 @@
 "controller.scanning" = "正在搜尋，輕點取消";
 "controller.turnOnBluetooth" = "開啟藍牙後再試";
 "error.sentence" = "%@。%@";
+"error.space.left" = "手機現在剩 %@。";
 "img.importFolder" = "放这里导入";
 "img.scanFailed.title" = "無法匯入遊戲檔案";
 "img.noShaders.title" = "這個遊戲檔案不完整";

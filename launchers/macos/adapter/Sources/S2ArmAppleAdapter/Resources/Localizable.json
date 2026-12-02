@@ -7096,6 +7096,14 @@
   "en": "Reopen S2Arm and tap Retry. If it still fails, export a diagnostics package and send it to us."
  },
  {
+  "source": "清出空间后，重新打开 S2Arm 再导入一次。",
+  "en": "Free up some space, then reopen S2Arm and import it again."
+ },
+ {
+  "source": "重新打开 S2Arm 后再导入一次；还不行就导出诊断包发给我们。",
+  "en": "Reopen S2Arm and import it again. If it still fails, export a diagnostics package and send it to us."
+ },
+ {
   "source": "检查文件是否拷完整，再打开 S2Arm。",
   "en": "Check that the file was copied completely, then open S2Arm again."
  },

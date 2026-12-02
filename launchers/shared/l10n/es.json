@@ -3340,6 +3340,8 @@
   "重新连电脑推送，会自动补齐。": "Conéctate al ordenador y envía de nuevo; la parte faltante se completa automáticamente.",
   "从电脑重新装到 iPhone。": "Instala en el iPhone desde el ordenador de nuevo.",
   "重新打开 S2Arm 后点「重试」；还不行就导出诊断包发给我们。": "Vuelve a abrir S2Arm y pulsa Reintentar. Si sigue fallando, exporta un paquete de diagnóstico y envíanoslo.",
+  "清出空间后，重新打开 S2Arm 再导入一次。": "Libera espacio, vuelve a abrir S2Arm e impórtalo otra vez.",
+  "重新打开 S2Arm 后再导入一次；还不行就导出诊断包发给我们。": "Vuelve a abrir S2Arm e impórtalo otra vez. Si sigue fallando, exporta un paquete de diagnóstico y envíanoslo.",
   "检查文件是否拷完整，再打开 S2Arm。": "Comprueba que el archivo se copió completamente y luego abre S2Arm de nuevo.",
   "导出诊断包发给我们。": "Exporta un paquete de diagnóstico y envíanoslo.",
   "手机上已经有一个用别的签名装的 S2Arm（包名相同、签名不同），系统不让覆盖。二选一：继续用你原来的签名工具更新它；或者在 iPhone 上长按 S2Arm 删掉它（里面的存档会一起删，先在 S2Arm 里导出存档），再点「推到 iPhone」。": "Tu iPhone ya tiene un S2Arm instalado con una firma diferente (mismo ID de app, diferente firmante), e iOS no lo reemplazará. Puedes seguir actualizándolo con tu propia herramienta de firma, o mantén pulsado S2Arm en el iPhone y elimínalo (sus partidas guardadas se van con él, así que expórtalas primero en S2Arm), luego haz clic en Enviar al iPhone de nuevo.",

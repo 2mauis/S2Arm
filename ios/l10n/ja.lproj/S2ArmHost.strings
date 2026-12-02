@@ -338,6 +338,7 @@
 "controller.scanning" = "検索中、タップでキャンセル";
 "controller.turnOnBluetooth" = "Bluetooth をオンにして再試行";
 "error.sentence" = "%@. %@";
+"error.space.left" = "iPhone の空き容量は %@ です。";
 "img.importFolder" = "Import Here";
 "img.scanFailed.title" = "ゲームファイルをインポートできませんでした";
 "img.noShaders.title" = "このゲームファイルは不完全です";

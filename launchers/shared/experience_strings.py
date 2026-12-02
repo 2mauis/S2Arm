@@ -5,9 +5,10 @@
 
 用法：python3 launchers/shared/experience_strings.py --lang zh-Hans|zh-Hant|en [--prefix ios_install_ --prefix ios_import_] [--spec <experience.v1.json>]
 缺省前缀只取手机端装机 / 导入的码（ios_platform_* 是电脑端 Xcode iOS 平台组件的码，不进 App）。
-输出（标准输出，UTF-8）：每个码两行 .strings 键值
+输出（标准输出，UTF-8）：每个码两行 .strings 键值（errors.py PHONE_ALERT_RECOVERY 里有的码多一行提示框用的下一步）
     "error.<码>.title" = "…";
     "error.<码>.next" = "…";
+    "error.<码>.nextAlert" = "…";
 标题取规格 errors.items[].title；下一步按规格约定取 pack/jobs/errors.py RECOVERY（中文），英文取 Mac 端 Localizable.json 里同一句的译文；
 繁中（iOS 宿主 zh-Hant 界面，11-13）按简中原句查 launchers/shared/experience_zh_hant.json（台港用语，手写，不是简繁直转）。
 iOS 出包时（runtime/build.mk 拷 ios/l10n/*.lproj 之后）把输出追加进包里的 S2ArmHost.strings；仓库里的 .strings 不放生成内容。
@@ -26,11 +27,12 @@ ZH_HANT = ROOT / "launchers/shared/experience_zh_hant.json"
 
 
 def recovery():
+    """→ (RECOVERY, PHONE_ALERT_RECOVERY)：后者是手机上只有「好」的提示框里用的下一步（不叫玩家点没有的「重试」）"""
     spec = importlib.util.spec_from_file_location("s2a_errors_for_strings", ERRORS_PY)
     module = importlib.util.module_from_spec(spec)
     sys.path.insert(0, str(ERRORS_PY.parent))
     spec.loader.exec_module(module)
-    return dict(module.RECOVERY)
+    return dict(module.RECOVERY), dict(getattr(module, "PHONE_ALERT_RECOVERY", {}))
 
 
 def quote(text):
@@ -58,7 +60,7 @@ def entries(lang, prefixes=DEFAULT_PREFIXES, spec_path=SPEC):
         english = dict(entries("en", prefixes, spec_path))
         return [(k, over.get(t) or english[k]) for k, t in entries("zh-Hans", prefixes, spec_path)]
     items = json.loads(Path(spec_path).read_text(encoding="utf-8"))["errors"]["items"]
-    rec = recovery()
+    rec, alert = recovery()
     en = {i["source"]: i.get("en", "") for i in json.loads(LOCALIZABLE.read_text(encoding="utf-8"))}
     out, missing = [], []
     for item in sorted((i for i in items if i["code"].startswith(tuple(prefixes))), key=lambda i: i["code"]):
@@ -70,6 +72,10 @@ def entries(lang, prefixes=DEFAULT_PREFIXES, spec_path=SPEC):
         if not title: missing.append(f"{code} 缺 {lang} 标题")
         if not nxt: missing.append(f"{code} 缺 {lang} 下一步" + ("（Localizable.json 里没有这句的英文）" if lang == "en" else "（errors.py RECOVERY 没有）"))
         out += [(f"error.{code}.title", title), (f"error.{code}.next", nxt)]
+        if code in alert:   # 提示框专用的下一步（ios/app.m install_error_text 的提示框调用先取它，没有再取 .next）
+            nal = alert[code] if lang != "en" else en.get(alert[code], "")
+            if not nal: missing.append(f"{code} 缺 {lang} 提示框下一步（Localizable.json 里没有这句的英文）")
+            out.append((f"error.{code}.nextAlert", nal))
     if missing:
         raise ValueError("；".join(missing))
     return out
