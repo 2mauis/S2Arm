@@ -713,7 +713,7 @@ static int pw_touch_tag(uint64_t tag, const uint8_t ident[32]) {
 
 int nvk_pipe_warm_note_prog(const nvn_gpu_pipe_desc *d, const struct rp_prog *p, nvn_gpu_pipe np) {
     uint8_t ident[32];
-    if (!d || !p || (p->is_compute && !nvn_plat_flag("nvk_compute_warm", 0))) return 0;
+    if (!d || !p || (p->is_compute && !nvn_plat_flag("nvk_compute_warm", 1))) return 0;
     if (!rp_shader_prog_identity(p, ident)) return 0;   // 只读 32 字节，不加锁
     if (pw_id_zero(ident)) return 0;
     if (np && nvn_gpu_pipe_warm_tag) {
@@ -1040,7 +1040,7 @@ int nvk_pipe_warm_load(void) {
         g.plan = (struct nvk_pipe_rec *)malloc((size_t)cnt * sizeof *g.plan);
         // 计算配方排最前（文件顺序 = 热点在前，计算项是后记的、uses 小，原样会排到几千条图形之后）：单条计算管线驱动建要
         //   7–8 秒，比图形贵两个数量级，预热线程还没走到时玩家就撞上了（11-29 真机：撞上时图形才建了 675 / 7903 条）。
-        if (g.plan) { int cs = nvn_plat_flag("nvk_compute_warm", 0);
+        if (g.plan) { int cs = nvn_plat_flag("nvk_compute_warm", 1);
             if (cs) for (uint32_t i = 0; i < cnt; i++) if (g.recs[i].desc[0] == 0x80) g.plan[g.plan_n++] = g.recs[i];
             plan_cs = g.plan_n;
             for (uint32_t i = 0; i < cnt; i++) if (g.recs[i].desc[0] != 0x80) g.plan[g.plan_n++] = g.recs[i]; }

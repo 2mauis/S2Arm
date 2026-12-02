@@ -39,7 +39,7 @@ cc -D_POSIX_C_SOURCE=200809L -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-unused-p
     "${inc[@]}" "${src[@]}" \
     -Wl,--wrap=vkEnumerateDeviceExtensionProperties \
     -Wl,--wrap=vkGetPhysicalDeviceFeatures2 \
-    -Wl,--wrap=vkCreateDevice \
+    -Wl,--wrap=vkCreatePipelineLayout -Wl,--wrap=vkCreateDevice \
     -Wl,--wrap=vkCreateGraphicsPipelines \
     -Wl,--gc-sections -lvulkan -lpthread -lm -o "$out/test"
 
@@ -51,7 +51,7 @@ khronos_validation.syncval_shader_accesses_heuristic = true
 SETTINGS
 export VK_LAYER_SETTINGS_PATH="$out/vk_layer_settings.txt"
 
-for mode in on off hqr-off hide-ext hide-feat no-plc serial-busy; do
+for mode in gpl-default gpl-off gpl-ext gpl-dependency gpl-feature gpl-on gpl-layout gpl-device gpl-parallel gpl-library-reject gpl-link-reject gpl-link-device-lost gpl-both-reject on off hqr-off hide-ext hide-feat no-plc serial-busy; do
     cdir="$out/cache-$mode"
     rm -rf "$cdir" && mkdir -p "$cdir"
     log="$out/$mode.log"
@@ -60,7 +60,7 @@ for mode in on off hqr-off hide-ext hide-feat no-plc serial-busy; do
         cat "$log"
         exit 1
     fi
-    grep '^pipe-cache-ctl ' "$log"
+    grep -E '^pipe-(cache-ctl|gpl) ' "$log"
 done
 
 # 负对照（撤退验证）：开关关闭却按启用期望验收，必须报红退出非零

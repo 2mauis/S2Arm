@@ -113,6 +113,18 @@ nvn_gpu_view rp_present_view(const tex_t *t);
 // 取第二个的时候不能把第一个已经从缓存里拿到、还没交给后端的视图放掉）。
 void rp_view_pin_begin(void);
 void rp_view_pin_end(void);
+// 标量采样的可选预绑定。开始时同时钉住视图并取代际，结束时只认证仍在登记表里的原视图。
+struct rp_sample_stamp {
+    uint64_t registry, storage, content, dirty, mapping, segment, failed_upload, blocked;
+};
+struct rp_sample_slot {
+    nvn_gpu_view view;
+    nvn_gpu_samp sampler;
+    uint64_t serial;    // 0 = 未证明可以复用
+    int tex_id, samp_id;
+};
+void rp_sample_pin_begin(struct rp_sample_stamp *stamp);
+int rp_sample_pin_end(const struct rp_sample_stamp *stamp, struct rp_sample_slot *const *slots, size_t count);
 // 贴图号 → 登记时的贴图 / 视图快照（不建图）。1 = 这个号登记过。
 int rp_tex_snap_by_id(int id, tex_t *t, view_t *v, int *has_v);
 // 存储图像的 sRGB 别名：后端置了 NVN_GPU_CAP_STORAGE_SRGB_ALIAS、格式 f 本身不能当存储、同位宽 UNORM 能，返回那个 UNORM 格式；否则 0。

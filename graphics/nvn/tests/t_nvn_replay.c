@@ -16,6 +16,8 @@
 #include "../replay/nvn_unimpl.h"
 #include "../replay/nvn_plat.h"
 #include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,7 +47,8 @@ static int g_flag_finish_lag;   // 用例设：开关 nvk_finish_lag 的值
 static int g_flag_spill = 1;    // 用例设：开关 nvk_spill（缺省同产品：开）
 static int g_flag_sync_lag;     // 用例设：开关 nvk_sync_lag 的值（产品缺省 1＝允许一格在飞；用例固定 0，测的是「真等」这条契约）
 static int g_flag_binst_hoist = -1;   // 用例设：开关 nvk_binst_hoist（-1 = 缺省）
-static int g_flag_clear_only_attachments;
+static int g_flag_clear_only_attachments = -1;
+static int g_flag_bindless_inc = -1;
 static int g_flag_state_keep = 1, g_flag_rt_cont = 1, g_flag_clear_park = 1, g_flag_pass_area = 1;   // 用例设：开关 nvk_state_keep / nvk_rt_cont / nvk_clear_park / nvk_pass_area 的值（缺省同产品：都开）
 static int g_flag_pool_memo = 1;   // 用例设：开关 nvk_pool_memo 的值（缺省同产品：开）；备忘每 4096 次查找才重读一次，换值后要用 pm_flag() 推一下
 static int g_flag_land_merge = 1;  // 用例设：开关 nvk_land_merge 的值（缺省同产品：开）；每 256 次登记才重读一次，换值后要用 rp_test_gw_merge_reload() 推一下
@@ -57,7 +60,18 @@ static int g_flag_split_pass = -1, g_flag_diag_load_dc, g_flag_diag_store_dc;   
 static int g_flag_pool_stats;   // 用例设：开关 pool_stats（缺省同产品：关）
 static int g_diag_frames;
 void s2a_direct_diag_frame(void) { g_diag_frames++; }
+#ifdef S2A_TEST_TREG_SCRUB
+static int g_ubo_split_flag = -1, g_count_scalar, g_scalar_lookup[2];
+static void (*g_prebind_observe_draw)(void);
+void rp_test_scalar_lookup(int sampler) { if (g_count_scalar) g_scalar_lookup[sampler]++; }
+#endif
 int nvn_plat_flag(const char *name, int dflt) {
+    if (!strcmp(name, "nvk_bindless_inc_sync")) return g_flag_bindless_inc < 0 ? dflt : g_flag_bindless_inc;
+#ifdef S2A_TEST_TREG_SCRUB
+    if (!strcmp(name, "nvk_ubo_dirty_split")) return g_ubo_split_flag < 0 ? dflt : g_ubo_split_flag;
+#endif
+    // A stale developer property must leave generation-checked pool lookups active.
+    if (!strcmp(name, "nvk_pool_nofast")) return 1;
     if (!strcmp(name, "nvk_tex_reupload_diag")) return g_flag_tdiag;
     if (!strcmp(name, "nvk_buf_dirtylog")) return g_flag_buf_dirtylog < 0 ? dflt : g_flag_buf_dirtylog;
     if (!strcmp(name, "nvk_land_noresync")) return g_flag_land_noresync < 0 ? dflt : g_flag_land_noresync;
@@ -71,7 +85,7 @@ int nvn_plat_flag(const char *name, int dflt) {
     if (!strcmp(name, "nvk_state_keep")) return g_flag_state_keep;
     if (!strcmp(name, "nvk_rt_cont")) return g_flag_rt_cont;
     if (!strcmp(name, "nvk_clear_park")) return g_flag_clear_park;
-    if (!strcmp(name, "nvk_clear_only_attachments")) return g_flag_clear_only_attachments;
+    if (!strcmp(name, "nvk_clear_only_attachments")) return g_flag_clear_only_attachments < 0 ? dflt : g_flag_clear_only_attachments;
     if (!strcmp(name, "nvk_pass_area")) return g_flag_pass_area;
     if (!strcmp(name, "nvk_ub_fill_steal")) return g_flag_ub_steal < 0 ? dflt : g_flag_ub_steal;
     if (!strcmp(name, "nvk_split_pass")) return g_flag_split_pass < 0 ? dflt : g_flag_split_pass;
@@ -472,7 +486,7 @@ static nvn_gpu_pass_desc g_pd[8]; static int g_npd, g_pass_ends; static uint32_t
 // 单像素 RGBA8 夹具：通道开始时执行 LOAD_CLEAR，绘制时按实际绑定复制一个像素。
 static int g_color_sample_test, g_color_sample_index = -1;
 static nvn_gpu_view g_color_target;
-struct nvn_gpu_pool_table_s { uint32_t kind, count; nvn_gpu_view views[]; };
+struct nvn_gpu_pool_table_s { uint32_t kind, count; nvn_gpu_view dummy; nvn_gpu_view views[]; };
 static nvn_gpu_pool_table g_color_image_table;
 void nvn_gpu_pass_begin(nvn_gpu_cmd c, const nvn_gpu_pass_desc *d) {
     (void)c; if (g_npd < 8) g_pd[g_npd] = *d; g_npd++; g_pass_open = 1;
@@ -618,6 +632,9 @@ void nvn_gpu_bind(nvn_gpu_cmd c, nvn_gpu_stage st, const nvn_gpu_binding *b, uin
     if (!g_pass_open) g_bind_outside++;
     int i = (int)st; g_bind_calls[i]++; g_nfb[i] = n; memcpy(g_fb[i], b, (n < 16 ? n : 16) * sizeof *b); }
 void nvn_gpu_draw(nvn_gpu_cmd c, const nvn_gpu_draw_args *a) {
+#ifdef S2A_TEST_TREG_SCRUB
+    if (g_prebind_observe_draw) g_prebind_observe_draw();
+#endif
     if (g_order_active) {
         if (g_order_n >= 16 || !g_order_vbuf) g_order_overflow++;
         else { int i = g_order_n++; g_order_ev[i].seg = g_order_seg; g_order_ev[i].pre = c->is_pre; g_order_ev[i].draw = 1; g_order_ev[i].buf = g_order_vbuf; g_order_ev[i].off = g_order_voff; }
@@ -2170,14 +2187,44 @@ static void t_samp_mirror_clamp(void) {
 }
 
 // 整池数组的后端替身：记最近一次建表的项（状态与资源）、建表 / 放表 / 绑表次数
-static int g_pool_creates, g_pool_releases, g_pool_binds; static nvn_gpu_pool_item g_pool_last[16]; static uint32_t g_pool_last_n, g_pool_last_kind;
+static int g_pool_creates, g_pool_releases, g_pool_binds;
+static uint64_t g_pool_written;
+static unsigned g_pool_patched;
+static nvn_gpu_pool_item g_pool_last[16]; static uint32_t g_pool_last_n, g_pool_last_kind;
 nvn_gpu_rc nvn_gpu_pool_create(const nvn_gpu_pool_desc *d, nvn_gpu_pool_table *out, nvn_gpu_err *err) {
     (void)err; g_pool_creates++; g_pool_last_n = d->count; g_pool_last_kind = d->kind;
+    g_pool_written += d->count;
     for (uint32_t i = 0; i < d->count && i < 16; i++) g_pool_last[i] = d->items[i];
     size_t nv = d->kind == NVN_GPU_POOL_IMAGE ? d->count : 0;
     *out = calloc(1, sizeof **out + nv * sizeof(nvn_gpu_view)); (*out)->kind = d->kind; (*out)->count = d->count;
+    if (nv) (*out)->dummy = d->dummy.view;
     for (size_t i = 0; i < nv; i++)
         if (d->items[i].state == NVN_GPU_POOL_READY) (*out)->views[i] = d->items[i].resource.view;
+    return (nvn_gpu_rc){NVN_GPU_OK};
+}
+nvn_gpu_rc nvn_gpu_pool_update(nvn_gpu_pool_table old, const nvn_gpu_pool_patch *p, uint32_t n,
+                              nvn_gpu_pool_table *out, nvn_gpu_err *err) {
+    (void)err;
+    *out = NULL;
+    if (old->kind != NVN_GPU_POOL_IMAGE) return (nvn_gpu_rc){NVN_GPU_E_UNSUPPORTED};
+    g_pool_patched += n;
+    const size_t bytes = sizeof *old + (size_t)old->count * sizeof *old->views;
+    nvn_gpu_pool_table next = malloc(bytes);
+    if (!next) return (nvn_gpu_rc){NVN_GPU_E_OOM};
+    memcpy(next, old, bytes);
+    int changed = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        if (p[i].index >= old->count || p[i].item.state != NVN_GPU_POOL_READY) {
+            free(next);
+            return (nvn_gpu_rc){NVN_GPU_E_UNSUPPORTED};
+        }
+        if (next->views[p[i].index] == p[i].item.resource.view) continue;
+        next->views[p[i].index] = p[i].item.resource.view;
+        g_pool_written++;
+        changed = 1;
+    }
+    if (!changed) free(next);
+    *out = changed ? next : old;
     return (nvn_gpu_rc){NVN_GPU_OK};
 }
 // 每次绑表的记录（阶段、布局项号、表指针与它的种类 / 项数）：用例把 g_pool_bind_n 清零后读
@@ -2193,6 +2240,10 @@ nvn_gpu_rc nvn_gpu_pool_bind(nvn_gpu_cmd c, nvn_gpu_stage st, uint32_t ent, nvn_
     return (nvn_gpu_rc){NVN_GPU_OK};
 }
 void nvn_gpu_pool_release(nvn_gpu_pool_table t) { g_pool_releases++; free(t); }
+nvn_gpu_tex nvn_gpu_pool_texture_at(nvn_gpu_pool_table t, uint32_t at) {
+    if (!t || t->kind != NVN_GPU_POOL_IMAGE || at >= t->count || t->views[at] == t->dummy) return NULL;
+    return nvn_gpu_view_texture(t->views[at]);
+}
 int nvn_gpu_pool_has_texture(nvn_gpu_pool_table t, nvn_gpu_tex tex) {
     if (!t || t->kind != NVN_GPU_POOL_IMAGE || !tex) return 0;
     for (uint32_t i = 0; i < t->count; i++)
@@ -2202,7 +2253,7 @@ int nvn_gpu_pool_has_texture(nvn_gpu_pool_table t, nvn_gpu_tex tex) {
 
 // 整池数组的池快照（rp_pool_table）：
 //   期望（手算）：贴图池起点 0、池长 8，号 2 登记了一张 2D 贴图、其余没登记 → 8 项全 READY（没登记的给声明类型零贴图），号 2 是它自己的视图；
-//   同键同纪元再取：不重建（建表次数不变）；登记表一变（重登记号 5）：重建一次、旧表放掉；采样器池：登记了的 READY、没登记的 EMPTY
+//   同键同纪元再取：不重建（建表次数不变）；登记表一变（重登记号 5）：发布一槽增量、放掉旧表；采样器池：登记了的 READY、没登记的 EMPTY
 static void t_pool_table(void) {
     nvn_be_sub_begin(); res_fresh(); nvn_unimpl_reset();
     int c0 = g_pool_creates, r0 = g_pool_releases;
@@ -2215,14 +2266,91 @@ static void t_pool_table(void) {
     CHECK(ready == 8 && g_pool_last[2].resource.view && g_pool_last[2].resource.view->of && g_pool_last[2].resource.view != g_pool_last[3].resource.view);
     CHECK(rp_pool_table(&g_fake_cmd, 0, 0, 8, NVN_TEXTURE_TARGET_2D + 1, 0, &why) == t1 && g_pool_creates - c0 == 1);   // 同键同纪元：沿用
     nvn_be_reg_tex(5, &b, NULL);
+    const unsigned patches = g_pool_patched;
+    const uint64_t written = g_pool_written;
     nvn_gpu_pool_table t2 = rp_pool_table(&g_fake_cmd, 0, 0, 8, NVN_TEXTURE_TARGET_2D + 1, 0, &why);
-    CHECK(t2 && t2 != t1 && g_pool_creates - c0 == 2 && g_pool_releases - r0 == 1);   // 登记变了：重建、旧表放掉
+    CHECK(t2 && t2 != t1 && !why && t2->views[5] && t2->views[5]->of &&
+          g_pool_creates - c0 == 1 && g_pool_releases - r0 == 1 &&
+          g_pool_patched - patches == 1 && g_pool_written - written == 1);
     samp_par sp; memset(&sp, 0, sizeof sp); nvn_be_reg_samp(1, &sp);
     nvn_gpu_pool_table ts1 = rp_pool_table(&g_fake_cmd, 1, 0, 4, 0, 0, &why);
     CHECK(ts1 && g_pool_last_kind == NVN_GPU_POOL_SAMPLER && g_pool_last_n == 4 && g_pool_last[1].state == NVN_GPU_POOL_READY &&
           g_pool_last[0].state == NVN_GPU_POOL_EMPTY && g_pool_last[3].state == NVN_GPU_POOL_EMPTY);
     CHECK(!rp_pool_table(&g_fake_cmd, 0, 0, 0xffff, NVN_TEXTURE_TARGET_2D + 1, 0, &why) && why);   // 池长表达不了：具名原因
     nvn_be_unreg_tex_range(0, 8);
+}
+
+struct bindless_churn { const tex_t *a, *b; _Atomic int start, done; };
+static void *bindless_register_thread(void *arg) {
+    struct bindless_churn *churn = arg;
+    while (!atomic_load_explicit(&churn->start, memory_order_acquire)) sched_yield();
+    for (unsigned i = 0; i < 64; i++) nvn_be_reg_tex(21, i & 1 ? churn->b : churn->a, NULL);
+    atomic_store_explicit(&churn->done, 1, memory_order_release);
+    return NULL;
+}
+static void t_pool_table_inc(void) {
+    const int enabled = !getenv("S2A_TEST_WITHDRAW_BINDLESS_INC");
+    g_flag_bindless_inc = enabled ? -1 : 0;
+    nvn_be_sub_begin();
+    res_fresh();
+    const uint8_t dtt = NVN_TEXTURE_TARGET_2D + 1;
+    tex_t a = mk_tex(977, 0, NVN_FORMAT_RGBA8, 16, 16, 1, 0);
+    tex_t b = mk_tex(978, 0x4000, NVN_FORMAT_RGBA8, 16, 16, 1, 0);
+    nvn_be_set_tex_pool_n(48);
+    nvn_be_reg_tex(18, &a, NULL);
+    const char *why = NULL;
+    nvn_gpu_pool_table first = rp_pool_table(&g_fake_cmd, 0, 16, 16, dtt, 0, &why);
+    CHECK(first && !why && first->views[2] && first->views[2] != first->views[3]);
+    nvn_gpu_view stay = first ? first->views[2] : NULL;
+    uint64_t writes = g_pool_written;
+    samp_par sp = {0};
+    nvn_be_reg_samp(18, &sp);     // 相同 ID 的独立采样器池不改变贴图表。
+    CHECK(rp_pool_table(&g_fake_cmd, 0, 16, 16, dtt, 0, &why) && !why);
+    unsigned unrelated = (unsigned)(g_pool_written - writes);
+    writes = g_pool_written;
+    nvn_be_reg_tex(21, &b, NULL);
+    nvn_gpu_pool_table next = rp_pool_table(&g_fake_cmd, 0, 16, 16, dtt, 0, &why);
+    CHECK(next && !why && next->views[2] == stay && next->views[5] != next->views[3]);
+    unsigned changed = (unsigned)(g_pool_written - writes);
+    writes = g_pool_written;
+    CHECK(rp_pool_table(&g_fake_cmd, 0, 16, 16, dtt, 0, &why) == next && !why);
+    unsigned repeat = (unsigned)(g_pool_written - writes);
+    printf("bindless incremental enabled=%d unrelated=%u changed=%u repeat=%u expected=0/1/0\n", enabled, unrelated, changed, repeat);
+    CHECK(unrelated == 0 && changed == 1 && repeat == 0);
+    const unsigned patched = g_pool_patched;
+    rp_tex_mark_gpu_written(&a);
+    CHECK(rp_pool_table(&g_fake_cmd, 0, 16, 16, dtt, 0, &why) == next && !why);
+    const unsigned wake = g_pool_patched - patched;
+    rp_tex_mark_gpu_written(&a);
+    CHECK(rp_pool_table(&g_fake_cmd, 0, 16, 16, dtt, 0, &why) == next && !why);
+    printf("bindless RT wake changed=%u repeated=%u writes=%llu expected=1/0/0\n",
+           wake, g_pool_patched - patched - wake, (unsigned long long)(g_pool_written - writes));
+    CHECK(wake == 1 && g_pool_patched == patched + 1 && g_pool_written == writes);
+
+    if (enabled && next) {
+        struct bindless_churn churn = {.a = &a, .b = &b};
+        rp_view_pin_begin();
+        pthread_t thread;
+        const int started = pthread_create(&thread, NULL, bindless_register_thread, &churn) == 0;
+        CHECK(started);
+        if (started) {
+            atomic_store_explicit(&churn.start, 1, memory_order_release);
+            do {
+                nvn_gpu_pool_table seen = rp_pool_table(&g_fake_cmd, 0, 16, 16, dtt, 0, &why);
+                CHECK(seen && !why && seen->views[2] == stay &&
+                      (nvn_gpu_view_texture(seen->views[5]) == rp_tex_backend_by_serial(a.serial) ||
+                       nvn_gpu_view_texture(seen->views[5]) == rp_tex_backend_by_serial(b.serial)));
+            } while (!atomic_load_explicit(&churn.done, memory_order_acquire));
+            pthread_join(thread, NULL);
+            nvn_gpu_pool_table settled = rp_pool_table(&g_fake_cmd, 0, 16, 16, dtt, 0, &why);
+            CHECK(settled && !why && nvn_gpu_view_texture(settled->views[5]) == rp_tex_backend_by_serial(b.serial));
+        }
+        rp_view_pin_end();
+    }
+    g_flag_bindless_inc = 0;
+    res_fresh();
+    nvn_be_sub_commit();
+    fake_complete(NVN_GPU_DONE_OK);
 }
 
 static void t_registry(void) {
@@ -4710,7 +4838,7 @@ static void put_set_rt_n(stream *s, const tex_t *const *color, int n, const tex_
 static void t_pass_clear_only_attachments(void) {
     enum { OFF, TRIM, MIXED, ALIAS, ZERO, DEPTH, STENCIL, CASES };
     for (int mode = OFF; mode < CASES; mode++) {
-        pass_fresh(); g_flag_clear_only_attachments = mode != OFF;
+        pass_fresh(); g_flag_clear_only_attachments = mode == OFF ? 0 : -1;
         tex_t a = mk_tex(941, 0, NVN_FORMAT_RGBA8, 16, 16, 1, 0);
         tex_t b = mk_tex(942, mode == ALIAS ? 0 : 0x4000, NVN_FORMAT_RGBA8, mode == MIXED ? 8 : 16, 16, 1, 0);
         tex_t ds = mk_tex(943, 0x8000, NVN_FORMAT_DEPTH24_STENCIL8, 16, 16, 1, 0);
@@ -4753,7 +4881,7 @@ static void t_pass_clear_only_attachments(void) {
         printf("clear-only attachments case=%d expected_trim=%d attached_b=%d gpu_owned_b=%d\n",
                mode, trim, p->color[1].view != NULL, nvn_be_tex_gpu_owned(b.serial));
     }
-    g_flag_clear_only_attachments = 0;
+    g_flag_clear_only_attachments = -1;
     pass_fresh();
 }
 
@@ -4790,7 +4918,7 @@ static void t_pass_area_then_clear_only(void) {
                area, trim, g_pd[0].area_w, g_pd[1].area_w, g_pd[1].color[1].view != NULL);
     }
     g_flag_pass_area = old_area;
-    g_flag_clear_only_attachments = 0;
+    g_flag_clear_only_attachments = -1;
     pass_fresh();
 }
 
@@ -6452,7 +6580,7 @@ static void t_compute_query_sampler(void) {
 //   期望（手算）：池长 8 / 4 → 布局项 count 9 / 5；贴图池起点 0、采样器池起点 2（两个起点故意错开：号 2 登记贴图、号 3 登记采样器）；
 //   ① 只有贴图池项：派发 1 次 = 建 1 张表（8 项 IMAGE，号 2 是它自己的视图、与号 3 的零贴图视图不同）、绑 1 次（阶段 = 计算，项号 0）；
 //   ② 加上采样器池项：派发 1 次 = 贴图表沿用、再建 1 张采样器表（4 项 SAMPLER，起点 2 → 项 1 = 号 3 READY、项 0 / 项 3 = 号 2 / 号 5 EMPTY）、
-//      绑 2 次（项号 0 / 1）；登记没变再派发 = 不建新表、仍绑 2 次；重登记一个贴图号 = 贴图表重建、旧表一张不留（建表数 − 放表数 = 2 张在用的）；
+//      绑 2 次（项号 0 / 1）；登记没变再派发 = 不建新表、仍绑 2 次；重登记一个贴图号 = 只更新一个贴图槽并释放旧表，采样器表沿用；
 //   ③ 池长对不上（贴图池 / 采样器池各试一次）、池长 0 = 具名跳过：不派发、不绑表；恢复后又能派发
 static void t_compute_pool(void) {
     pass_fresh(); res_fresh(); g_arena_used = 0; nvn_unimpl_reset();
@@ -6481,8 +6609,13 @@ static void t_compute_pool(void) {
           g_pool_last[0].state == NVN_GPU_POOL_EMPTY && g_pool_last[3].state == NVN_GPU_POOL_EMPTY);   // 采样器池按采样器池起点 2 取：号 3 是登记的那个
     g_pool_bind_n = 0; rp_dispatch(&g_fake_cmd, &dp, NULL);   // 登记没变：表沿用
     CHECK(g_ndisp == n + 3 && g_pool_creates - cr == 2 && g_pool_releases - cl == 0 && g_pool_bind_n == 2 && g_pool_bind_log[0].ent == 0 && g_pool_bind_log[1].ent == 1);
-    nvn_be_reg_tex(5, &b, NULL); g_pool_bind_n = 0; rp_dispatch(&g_fake_cmd, &dp, NULL);   // 重登记一个贴图号：贴图表重建，每重建一张就放掉一张旧表（缓存键与图形同一套，采样器表是否同时重建随序号纪元，不钉）
-    CHECK(g_ndisp == n + 4 && g_pool_creates - cr >= 3 && g_pool_releases - cl == g_pool_creates - cr - 2 && g_pool_bind_n == 2 && g_pool_bind_log[0].kind == NVN_GPU_POOL_IMAGE);
+    const unsigned patches = g_pool_patched;
+    const uint64_t written = g_pool_written;
+    const nvn_gpu_pool_table sampler_table = g_pool_bind_log[1].t;
+    nvn_be_reg_tex(5, &b, NULL); g_pool_bind_n = 0; rp_dispatch(&g_fake_cmd, &dp, NULL);
+    CHECK(g_ndisp == n + 4 && g_pool_creates - cr == 2 && g_pool_releases - cl == 1 &&
+          g_pool_patched - patches == 1 && g_pool_written - written == 1 &&
+          g_pool_bind_n == 2 && g_pool_bind_log[0].kind == NVN_GPU_POOL_IMAGE && g_pool_bind_log[1].t == sampler_table);
     n = g_ndisp; pb = g_pool_binds;
     te->count = 10; rp_dispatch(&g_fake_cmd, &dp, NULL);   // 贴图池项的池长（9 − 1）与当前池长 8 对不上
     CHECK(g_ndisp == n && g_pool_binds == pb && nvn_unimpl_count("draw", "pool_length_mismatch") == 1);
@@ -8788,7 +8921,116 @@ static void t_graphics_cbuf_prep_before_pass(void) {
 }
 
 
+#ifdef S2A_TEST_TREG_SCRUB
+static void prebind_bind(stream *s, uint64_t handle) {
+    p_bind_handles *bh = put(s, OP_BIND_TEX, sizeof *bh);
+    bh->stage = 1; bh->first = 5; bh->n = 1; bh->h[0] = handle;
+}
+static void prebind_setup(stream *s) {
+    q_env(s);
+    g_fprog.nent[1] = 1;
+    g_fprog.ent[1][0] = (nvn_gpu_layout_ent){.cls = NVN_GPU_RES_TEX_SAMP, .count = 1,
+        .src_kind = NVN_RB_TEX, .src_reg = 5, .src_reg2 = UINT16_MAX, .access = NVN_GPU_ACC_R};
+    g_fprog.dtt[1][0] = NVN_TEXTURE_TARGET_2D + 1;
+    prebind_bind(s, 7 | 3 << 20);
+}
+static void prebind_submit(stream *s) {
+    memset(g_scalar_lookup, 0, sizeof g_scalar_lookup);
+    g_count_scalar = 1;
+    submit1(s);
+    g_count_scalar = 0;
+    fake_complete(NVN_GPU_DONE_OK);
+}
+
+// Observe the final fragment bindings at draw time, after real record decoding.
+static int ubo_draws, ubo_indirect, ubo_lookups[6][2];
+static void observe_ubo_draw(void) {
+    const int i = ubo_draws++;
+    CHECK(i < 6 && g_nfb[1] == (unsigned)(2 + ubo_indirect));
+    if (i >= 6 || g_nfb[1] != (unsigned)(2 + ubo_indirect)) return;
+    if (ubo_indirect) {
+        nvn_gpu_view v = g_fb[1][2].u.ts.view;
+        CHECK(v && v->of && v->of->d.d.width == (i < 3 ? 16 : 8));
+    }
+    memcpy(ubo_lookups[i], g_scalar_lookup, sizeof ubo_lookups[i]);
+    const nvn_gpu_binding *b = &g_fb[1][1];
+    CHECK(b->cls == NVN_GPU_RES_UBO && b->u.b.buf == &g_arena_buf && b->u.b.off < sizeof g_arena);
+    if (b->u.b.buf == &g_arena_buf && b->u.b.off < sizeof g_arena)
+        CHECK(g_arena[b->u.b.off] == (i < 3 ? 0x31 : 0x72));
+}
+
+static void t_ubo_dirty_split(int split, int indirect) {
+    ubo_indirect = indirect;
+    pass_fresh();
+    g_resolve_rc = 0;
+    g_ubo_split_flag = split;
+    g_tp.flags = NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS | NVN_MEMORY_POOL_FLAGS_GPU_CACHED;
+    tex_t first = mk_tex(9801, 0x8000, NVN_FORMAT_RGBA8, 16, 16, 1, 0);
+    tex_t next = mk_tex(9802, 0x10000, NVN_FORMAT_RGBA8, 8, 8, 1, 0);
+    samp_par sampler = {0};
+    nvn_be_reg_tex(7, &first, NULL); nvn_be_reg_tex(8, &next, NULL);
+    nvn_be_reg_samp(3, &sampler);
+    uint64_t base = (uint64_t)(uintptr_t)g_pmem;
+    nvn_be_pool_add(g_pmem, sizeof g_pmem);
+    memset(g_pmem + PG, 0x31, 64); memset(g_pmem + 2 * PG, 0x72, 64);
+    stream s = {0};
+    prebind_setup(&s);
+    g_fprog.nent[1] = 2;
+    g_fprog.ent[1][1] = (nvn_gpu_layout_ent){.binding = 1, .cls = NVN_GPU_RES_UBO,
+        .count = 1, .src_kind = NVN_RB_CBUF, .src_reg = 0, .access = NVN_GPU_ACC_R};
+    if (indirect) {
+        uint32_t first_id = 7, next_id = 8;
+        memcpy(g_pmem + PG + 16, &first_id, sizeof first_id);
+        memcpy(g_pmem + 2 * PG + 16, &next_id, sizeof next_id);
+        g_fprog.nent[1] = 3;
+        g_fprog.ent[1][2] = (nvn_gpu_layout_ent){.binding = 2, .cls = NVN_GPU_RES_TEX_SAMP,
+            .count = 1, .src_kind = NVN_RB_TEXU, .src_reg2 = 0, .access = NVN_GPU_ACC_R};
+        g_fprog.nusrc = 1;
+        g_fprog.usrc[0] = (struct rp_usrc){.tex = {.reg = 0, .off = 16},
+            .samp_kind = NVN_RB_SAMPI, .samp_reg = 3};
+    }
+    put_bind(&s, OP_BIND_UBO, 1, 0, base + PG, 64);
+    for (int i = 0; i < 3; i++) q_draw(&s);
+    put_bind(&s, OP_BIND_UBO, 1, 0, base + 2 * PG, 64);
+    q_draw(&s);
+    prebind_bind(&s, 8 | 3 << 20);
+    q_draw(&s);
+    put_bind(&s, OP_BIND_SSBO, 1, 0, base + 3 * PG, 64);
+    q_draw(&s); end(&s);
+    ubo_draws = 0;
+    memset(ubo_lookups, 0, sizeof ubo_lookups);
+    g_prebind_observe_draw = observe_ubo_draw;
+    prebind_submit(&s);
+    g_prebind_observe_draw = NULL;
+    CHECK(ubo_draws == 6);
+    for (int i = 3; i < 6; i++) {
+        const int want = indirect ? 2 : (split != 0 && i == 3) ? 0 : 1;
+        const int views = ubo_lookups[i][0] - ubo_lookups[i-1][0];
+        const int samplers = ubo_lookups[i][1] - ubo_lookups[i-1][1];
+        printf("UBO split=%d indirect=%d change=%s extra view/sampler=%d/%d expected=%d/%d\n",
+               split, indirect, i == 3 ? "UBO" : i == 4 ? "texture" : "SSBO", views, samplers, want, want);
+        CHECK(views == want && samplers == want);
+    }
+    g_ubo_split_flag = 0;
+    pass_fresh();
+}
+
+#endif
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--bindless-inc")) {
+        t_pool_table_inc();
+        printf("bindless incremental: %d checks, %d failures\n", g_checks, g_fail);
+        return g_fail != 0;
+    }
+#ifdef S2A_TEST_TREG_SCRUB
+    if (argc == 2 && !strcmp(argv[1], "--ubo-dirty-split")) {
+        t_ubo_dirty_split(0, 0);
+        t_ubo_dirty_split(-1, 0);
+        t_ubo_dirty_split(-1, 1);
+        printf("UBO split: %d checks, %d failures\n", g_checks, g_fail);
+        return g_fail != 0;
+    }
+#endif
     if (argc == 2 && !strcmp(argv[1], "--program-snapshot")) {
         t_program_stages();
         t_program_bind_stages();

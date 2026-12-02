@@ -166,17 +166,6 @@ void nvn_gpu_draw_tex(nvn_gpu_cmd ch, const nvn_gpu_draw_tex_desc *d) {
     VkRect2D sc = {{0, 0}, {c->pass_w, c->pass_h}};
     if (d->has_sc) sc = (VkRect2D){{d->sc[0], d->sc[1]}, {(uint32_t)d->sc[2], (uint32_t)d->sc[3]}};
     if (!pass_ensure_area(c, sc)) return;
-    // 源的布局：nvk_opt_layout=1 时本段里它可能还停在附件布局，Vulkan 通道内不能迁，按通道边界重开迁好（同 prepare_bind_layouts）
-    if (c->opt) {
-        const VkImageLayout cur = lay_cur(c, t), want = sample_layout_for(t);
-        if (cur != want && cur != VK_IMAGE_LAYOUT_GENERAL) {
-            struct reopen_fix fx = {t, want};
-            if (!pass_reopen(c, &fx, 1)) {
-                if (rc_is(c->sticky, NVN_GPU_OK)) set_sticky(c, NVN_GPU_E_ORDER, "draw_tex 源要改布局，通道又拆不开");
-                return;
-            }
-        }
-    }
     struct dtx_key k; memset(&k, 0, sizeof k);
     memcpy(k.cfmt, c->pass_cfmt, sizeof k.cfmt);
     k.dsfmt = c->pass_dsfmt; k.samples = c->pass_samples; k.cmask = d->color_mask & 0xfu; k.blend_en = d->blend_en != 0;
@@ -194,7 +183,7 @@ void nvn_gpu_draw_tex(nvn_gpu_cmd ch, const nvn_gpu_draw_tex_desc *d) {
     if (!alloc_sets(c, &dsl, 1, &set, NULL, 0, 0)) { if (rc_is(c->sticky, NVN_GPU_OK)) set_sticky(c, NVN_GPU_E_OOM, "draw_tex 描述符组分配失败"); return; }
     cmd_ref(c, v, REF_VIEW); cmd_ref(c, d->samp, REF_SAMP);
     if (!rc_is(c->sticky, NVN_GPU_OK)) return;
-    VkDescriptorImageInfo ii = {d->samp->sampler, v->view, bind_image_layout(c, v)};
+    VkDescriptorImageInfo ii = {d->samp->sampler, v->view, VK_IMAGE_LAYOUT_GENERAL};
     VkWriteDescriptorSet w; memset(&w, 0, sizeof w);
     w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; w.dstSet = set; w.dstBinding = 0; w.descriptorCount = 1;
     w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w.pImageInfo = &ii;

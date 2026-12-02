@@ -36,8 +36,7 @@ static const char profile_hash[] = "sha256-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 static const char translator_closure[] = "libpack-c0-test";
 static char warm_cache[1024], warm_manifest[1024];
 int nvn_plat_flag(const char *name, int dflt) {
-    if (!strcmp(name, "nvk_libpack_fout_adapt") && test_fout_adapt) return 1;
-    if (warm_mode && !strcmp(name, "nvk_lp_used_slots")) return warm_mode != WARM_DONOR;
+    if (warm_mode == WARM_DONOR && !strcmp(name, "nvk_lp_used_slots")) return 0;
     if (warm_mode && !strcmp(name, "nvk_resolve_check")) return 1;
     return backend_fixture_flag(name, dflt);
 }
@@ -270,6 +269,7 @@ static void test_warm_depth(nvn_gpu_tex depth) {
     struct nvk_pipe_rec recipe = {0};
     const struct rp_prog *prebuilt = NULL;
     const unsigned before = __atomic_load_n(&g_plc_rec.gp, __ATOMIC_RELAXED);
+    const unsigned libraries_before = __atomic_load_n(&g_plc_rec.gp_libraries, __ATOMIC_RELAXED);
     if (!donor) {
         if (nvk_prog_warm_load() != 1 || nvk_prog_warm_seed_dir(NULL, 0) != 1 ||
             !nvk_prog_warm_take(&seed) || nvk_pipe_warm_load() != 1 ||
@@ -311,7 +311,7 @@ static void test_warm_depth(nvn_gpu_tex depth) {
     nvn_gpu_buf_release(readback, NULL, NULL);
     const unsigned created = __atomic_load_n(&g_plc_rec.gp, __ATOMIC_RELAXED) - before;
     const unsigned expected = donor || late || reuse ? 1 : 2;
-    CHECK(created == expected, "warm depth: real Vk graphics creates %u, expected %u", created, expected);
+    CHECK(created == expected, "warm depth: Vulkan executable pipelines %u, expected %u", created, expected);
     CHECK(nvn_gpu_pipe_warm_hits() - hits == (uint64_t)reuse, "warm depth: replay hit the exact warm pipe only for reuse");
 
     const struct rp_shader_req q = {.prim = 4};
@@ -346,7 +346,8 @@ static void test_warm_depth(nvn_gpu_tex depth) {
     } else {
         CHECK(compile_calls == 0, "warm depth: no live translation");
     }
-    printf("libpack warm mode=%d creates=%u depth_pixels=16 failures=%d\n", warm_mode, created, g_fail);
+    printf("libpack warm mode=%d creates=%u libraries=%u depth_pixels=16 failures=%d\n",
+           warm_mode, created, __atomic_load_n(&g_plc_rec.gp_libraries, __ATOMIC_RELAXED) - libraries_before, g_fail);
 }
 
 int main(int argc, char **argv) {

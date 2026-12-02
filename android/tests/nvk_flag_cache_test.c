@@ -27,6 +27,12 @@ static void reset(void) { memset(&g_tab, 0, sizeof g_tab); g_nkv = 0; g_reads = 
 static int get(const char *name, int dflt, uint64_t now, uint64_t ttl) { return fc_get(&g_tab, name, dflt, now, ttl, rd, NULL); }
 
 int main(void) {
+    const char *adaptive[] = {"nvk_tex_byte_equal", "nvk_pass_area"};
+    for (unsigned i = 0; i < sizeof adaptive / sizeof adaptive[0]; i++) {
+        const char *name = adaptive[i];
+        CHECK(fc_value(name, "0") == 0 && fc_value(name, "1") == 1 &&
+              fc_value(name, "auto") == 2, "adaptive property %s", name);
+    }
     // T1 命中：第一次读一次，之后 99 次同一时刻调用都不再读
     reset(); kv_set("nvk_a", 1, 7);
     CHECK(get("nvk_a", -1, 1000, 250) == 7, "T1 首次读：期望 7");

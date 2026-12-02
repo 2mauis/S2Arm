@@ -67,43 +67,13 @@ static int fixture_alias_flag = -1;   // 结果合并开关（debug.s2a.nvk_alia
 static int fake_gs_result_tag;        // 非 0：结果里多带一个无关字段，同一份输入的结果字节（摘要）就不同
 static int fixture_depth_zero, fixture_origin_lower_left, shader_load_count, shader_release_count;
 static int fixture_gate_probe;   // nvk_gate_probe：只读探测开关（缺省 0）
-static int fixture_used_slots = -1;   // nvk_lp_used_slots：-1 = 取生产缺省（关 = 「任何一个非对齐绑定都算」的旧口径），0 / 1 = 读成这个值（缺省关之后，新口径的用例要显式设 1，就像调试包设属性）
+static int fixture_used_slots = -1;   // -1 读生产缺省，0 走旧口径，1 只查用到的槽
 static int fake_cs_success, cs_loads;
 int g_s2a_logfd = 2;
 static const char *fake_compile_error;
 static const char *fake_compile_file;
 static pthread_t last_compiler_thread;
 static int fixture_live_compile, fixture_live_slots;
-static int fixture_live_frame_ms = 100, fixture_live_unsafe_ms = 10000;
-static pthread_mutex_t live_gate_mu = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t live_gate_cv = PTHREAD_COND_INITIALIZER;
-static int live_gate_hold, live_gate_entered;
-static void live_gate_pause(void) {
-    pthread_mutex_lock(&live_gate_mu);
-    if (live_gate_hold) {
-        live_gate_entered++;
-        pthread_cond_broadcast(&live_gate_cv);
-        while (live_gate_hold) pthread_cond_wait(&live_gate_cv, &live_gate_mu);
-    }
-    pthread_mutex_unlock(&live_gate_mu);
-}
-static int live_gate_wait(int count) {
-    struct timespec deadline;
-    clock_gettime(CLOCK_REALTIME, &deadline);
-    deadline.tv_sec += 2;
-    pthread_mutex_lock(&live_gate_mu);
-    while (live_gate_entered < count)
-        if (pthread_cond_timedwait(&live_gate_cv, &live_gate_mu, &deadline)) break;
-    int entered = live_gate_entered >= count;
-    pthread_mutex_unlock(&live_gate_mu);
-    return entered;
-}
-static void live_gate_release(void) {
-    pthread_mutex_lock(&live_gate_mu);
-    live_gate_hold = 0;
-    pthread_cond_broadcast(&live_gate_cv);
-    pthread_mutex_unlock(&live_gate_mu);
-}
 static char captured[262144], last_red[512], last_diag[512], last_stats[512], last_reason[512], last_request_reason[512];
 static int ubo_default_lines; static char last_ubo_default_line[512];   // 常量缓冲句柄指向没登记的贴图：每局首次的那一行（片 4）
 static char reason_history[8192];
@@ -129,8 +99,6 @@ int nvn_plat_flag(const char *name, int dflt) {
     if (!strcmp(name, "nvk_warm_nowindow")) return fixture_warm_nowindow;
     if (!strcmp(name, "nvk_live_compile_async") && fixture_live_compile >= 0) return fixture_live_compile;
     if (!strcmp(name, "nvk_live_compile_slots") && fixture_live_slots) return fixture_live_slots;
-    if (!strcmp(name, "fu_frame_ms")) return fixture_live_frame_ms;
-    if (!strcmp(name, "fu_unsafe_ms")) return fixture_live_unsafe_ms;
     if (!strcmp(name, "nvk_compute_warm")) return getenv("S2A_COMPUTE_WARM") ? atoi(getenv("S2A_COMPUTE_WARM")) : dflt;
     if (!strcmp(name, "nvk_texpool_log")) { diag_queries++; return diag_enabled; }
     if (fixture_alias_flag >= 0 && !strcmp(name, "nvk_alias")) return fixture_alias_flag;
@@ -234,7 +202,6 @@ static int32_t fake_compile(uint64_t session, uint64_t gen, s2a_direct_bytes req
     CHECK(req.bytes < sizeof captured, "request fits capture");
     if (req.bytes >= sizeof captured) return -1;
     memcpy(captured, req.data, (size_t)req.bytes); captured[req.bytes] = 0; compiler_calls++;
-    live_gate_pause();
     if (fake_ubo_missing && !strstr(captured, "\"stage\":\"fs\",\"handle\":92,\"cbufSlot\":3,")) {
         static const char err[] = "{\"schema\":\"s2a-direct-error-v1\",\"code\":\"MISSING_FACT\",\"message\":\"QuerySamplerType has no source (stage=fs,handle=92,cbufSlot=3)\"}";
         s2a_direct_bytes payload = {(const uint8_t *)err, sizeof err - 1};
@@ -350,7 +317,6 @@ static int32_t fake_compile(uint64_t session, uint64_t gen, s2a_direct_bytes req
 static int32_t fake_parallel_compile(uint64_t session, uint64_t gen, s2a_direct_bytes req,
                                      s2a_direct_emit_fn emit, void *sink) {
     (void)session; (void)gen; (void)req;
-    live_gate_pause();
     static const char result[] =
         "{\"schema\":\"s2a-direct-program-v1\",\"content\":{\"stages\":[{\"stage\":\"vs\",\"spirv\":\"" S2A_TEST_VERT_64 "\"}],"
         "\"bindings\":[{\"stage\":\"vs\",\"kind\":\"texture\",\"set\":2,\"binding\":0,\"slot\":0,\"count\":64}]}}";
@@ -2584,16 +2550,15 @@ static int diag_compile_test(void) {
     printf("compile diagnostic: %d checks, %d failures\n", checks, failures); return failures ? 1 : 0;
 }
 
-static int live_compile_thread_test(int asynchronous) {
+static int live_compile_thread_test(int stale_properties) {
     const uint64_t before = rp_shader_compiled_programs();
-    fixture_live_compile = asynchronous ? 1 : -1;   // explicit opt-in or an unset property
-    fixture_live_slots = 2;
+    fixture_live_compile = stale_properties ? 1 : -1;   // simulate stale settings from an older installation
+    fixture_live_slots = stale_properties ? 2 : 0;
     CHECK(nvk_shader_open() == 0, "open shader session");
     struct s2a_compile_worker_stats slots;
     s2a_compile_worker_stats(&slots);
-    const unsigned expected_slots = asynchronous ? 2 : 0;
-    CHECK(slots.slots == expected_slots, "%s must start %u compiler workers (got %u)",
-          asynchronous ? "explicit async opt-in" : "unset async property", expected_slots, slots.slots);
+    CHECK(slots.slots == 0, "%s must start 0 compiler workers (got %u)",
+          stale_properties ? "stale async and slot properties" : "unset async property", slots.slots);
     rp_state_reset(); source(); bind_pools(64);
     fake_array_count = 64;
     fake_cs_success = 1;
@@ -2604,7 +2569,7 @@ static int live_compile_thread_test(int asynchronous) {
           "graphics first use publishes the real compiled program (rc=%d calls=%d)", rc, compiler_calls);
     if (compiler_calls == 1) {
         const int on_submit = pthread_equal(last_compiler_thread, pthread_self()) != 0;
-        CHECK(on_submit == !asynchronous, "graphics live compiler %s on the submitting thread",
+        CHECK(on_submit, "graphics live compiler %s on the submitting thread",
               on_submit ? "ran" : "did not run");
     }
     rc = rp_shader_resolve_compute(&compute);
@@ -2612,7 +2577,7 @@ static int live_compile_thread_test(int asynchronous) {
           "compute first use publishes the real compiled program (rc=%d calls=%d)", rc, compiler_calls);
     if (compiler_calls == 2) {
         const int on_submit = pthread_equal(last_compiler_thread, pthread_self()) != 0;
-        CHECK(on_submit == !asynchronous, "compute live compiler %s on the submitting thread",
+        CHECK(on_submit, "compute live compiler %s on the submitting thread",
               on_submit ? "ran" : "did not run");
     }
     CHECK(rp_shader_resolve(&q, &again) == 0 && again == graphics && compiler_calls == 2,
@@ -2621,76 +2586,7 @@ static int live_compile_thread_test(int asynchronous) {
           "second compute lookup reuses the published program");
     CHECK(rp_shader_compiled_programs() - before == 2, "two live programs across graphics, compute and their cache hits");
     nvk_shader_stop(); rp_shader_reset(); s2a_source_clear();
-    printf("live-compile-%s checks=%d failures=%d\n", asynchronous ? "thread" : "default", checks, failures);
-    return failures ? 1 : 0;
-}
-
-static int fixture_defer_frame(uint64_t *frame) {
-    *frame = 1;
-    return 1;
-}
-
-static int live_compile_pending_test(int stop) {
-    fixture_live_compile = 1;
-    fixture_live_frame_ms = 0;
-    fixture_live_unsafe_ms = stop ? 20 : 2000;
-    live_gate_hold = 1;
-    CHECK(nvk_shader_open() == 0, "open async session");
-    rp_state_reset(); source(); bind_pools(64); fake_array_count = 64;
-    struct rp_shader_req q = {.prim = 4, .compile_defer_frame = fixture_defer_frame};
-    const struct rp_prog *p = NULL;
-    CHECK(rp_shader_resolve(&q, &p) == 1 && !p, "exhausted safe budget must defer, with no program");
-    CHECK(live_gate_wait(1), "compiler is still gated on worker");
-    CHECK(rp_shader_resolve(&q, &p) == 1 && !p, "second use while pending must not publish a program");
-    struct rp_shader_live_compile_stats stats;
-    rp_shader_live_compile_take(&stats);
-    CHECK(stats.enqueued == 1 && stats.pending == 2, "same pending request must enqueue once (enqueued=%llu pending=%llu)",
-          (unsigned long long)stats.enqueued, (unsigned long long)stats.pending);
-    CHECK(stats.compiled == 0 && stats.compile_ns == 0 && stats.compile_max_ns == 0,
-          "compile still held in the worker: nothing counted as finished yet (compiled=%llu ns=%llu max=%llu)",
-          (unsigned long long)stats.compiled, (unsigned long long)stats.compile_ns, (unsigned long long)stats.compile_max_ns);
-    q.compile_defer_frame = NULL;
-    if (stop) {
-        CHECK(rp_shader_resolve(&q, &p) < 0 && !p, "unsafe hard deadline must report failure, not skip or publish");
-        rp_shader_live_compile_take(&stats);
-        CHECK(stats.timeout == 1 && stats.pending == 0, "unsafe deadline must count timeout separately");
-        // Keep the active translator held while saturating the real worker queue.
-        for (unsigned i = 0; i < S2A_CW_QUEUE_MAX; i++) {
-            uint8_t filler_key[32] = {(uint8_t)i, 0xff};
-            CHECK(s2a_compile_worker_submit_async(1, 1, "{}", 2, filler_key, NULL, 0) == 0,
-                  "queue accepts filler %u while active compile is held", i);
-        }
-        fake_cs_success = 1;
-        CHECK(rp_shader_resolve_compute(&p) < 0 && !p, "full queue must fail a bounded compute first use explicitly");
-        rp_shader_live_compile_take(&stats);
-        CHECK(stats.timeout == 1 && stats.pending == 0 && stats.enqueued == 0,
-              "full queue must not count the rejected compute as queued or skippable");
-        CHECK(nvk_shader_inflight() == 1, "waiting resolver gone but worker retains session admission");
-        nvk_shader_stop();
-        CHECK(nvk_shader_open() < 0, "must not reopen while retired compile is still in provider");
-        live_gate_release();
-        CHECK(s2a_compile_worker_stop_bounded(2000, NULL, 0) == 0, "stopped worker eventually retires");
-        rp_shader_reset();
-        CHECK(nvk_shader_open() == 0, "session may reopen after old worker quiesces");
-        CHECK(rp_shader_resolve(&q, &p) == 0 && p && compiler_calls == 2,
-              "completion from stopped session must not satisfy the same request after reopen");
-        CHECK(rp_shader_resolve_compute(&p) == 0 && p && p->is_compute && compiler_calls == 3,
-              "a compute first use refused by the full queue must be admitted on retry");
-    } else {
-        live_gate_release();
-        CHECK(rp_shader_resolve(&q, &p) == 0 && p && compiler_calls == 1,
-              "deferred result must be installed on re-use without recompiling");
-        rp_shader_live_compile_take(&stats);
-        CHECK(stats.compiled == 1 && stats.compile_ns > 0 && stats.compile_max_ns == stats.compile_ns,
-              "one finished compile is counted once, its total equals its longest (compiled=%llu ns=%llu max=%llu)",
-              (unsigned long long)stats.compiled, (unsigned long long)stats.compile_ns, (unsigned long long)stats.compile_max_ns);
-        rp_shader_live_compile_take(&stats);
-        CHECK(stats.compiled == 0 && stats.compile_ns == 0 && stats.compile_max_ns == 0, "reading the compile timing clears it");
-    }
-    nvk_shader_stop();
-    CHECK(s2a_compile_worker_stop_bounded(2000, NULL, 0) == 0, "stop retires worker");
-    rp_shader_reset(); s2a_source_clear();
-    printf("live-compile-%s checks=%d failures=%d\n", stop ? "stop" : "pending", checks, failures);
+    printf("live-compile-%s checks=%d failures=%d\n", stale_properties ? "thread" : "default", checks, failures);
     return failures ? 1 : 0;
 }
 
@@ -2767,7 +2663,7 @@ static int lp_gate_test(void) {
     extern void nvk_shader_test_gate_probe_line(char *out, size_t n);
     extern void nvk_shader_test_ssbo_line(char *out, size_t n);
     fake_depth_clip = 0; fixture_depth_zero = 1; fixture_origin_lower_left = 0; fake_geometry_enabled = 1;
-    fixture_used_slots = 1;   // 开关缺省关之后，整张用例表按「调试包设了 nvk_lp_used_slots=1」跑；只有「属性没设」「显式设 0」两行改成读缺省 / 读 0
+    fixture_used_slots = 1;   // 表内显式开，另有属性未设和显式关两行
     rp_shader_reset(); s2a_source_clear(); rp_state_reset(); nvn_unimpl_reset();
     gate_alpha0 = rp_S.color.alpha_func; gate_src0 = rp_S.blend[0].src_rgb;
     uint8_t k[3][8]; for (unsigned st = 0; st < 3; st++) gs_source(st, 0, k[st]);
@@ -2843,7 +2739,7 @@ static int lp_gate_test(void) {
         {"unaligned storage, crossed between stages", gc_cross_on, gc_cross_off, 1, 1, 1, -1},   // 顶点用槽 3、片元用槽 0；非对齐的是顶点槽 0 与片元槽 3：两段各算各的，没有一段碰到自己的非对齐槽 → 放行
         {"unaligned storage, program not in library", gc_miss_vsun_on, gc_miss_vsun_off, 1, 0, 1, 1},   // 非对齐绑定在顶点段、顶点键库里没有 → 读不出用到哪几个槽 → 不猜，照旧按非对齐：挡下，现编也按非对齐编（探测：库里本来也没有）
         {"unaligned storage, switch off", gc_flagoff_ssbo_on, gc_flagoff_ssbo_off, 1, 0, 1, 1},   // debug.s2a.nvk_lp_used_slots=0：退回旧口径，基准程序也被挡下、按非对齐编
-        {"unaligned storage, property not set (production default)", gc_default_ssbo_on, gc_default_ssbo_off, 1, 0, 1, 1},   // 属性没设：生产缺省是关 = 旧口径，基准程序也被挡下、按非对齐编（缺省改回开会放行命中库 → 这一行红）
+        {"unaligned storage, property not set (production default)", gc_default_ssbo_on, gc_default_ssbo_off, 1, 1, 1, -1},  // 属性没设也按证明放行
         {"alpha test, unaligned slot the program does not use", gc_alpha_ssbo_on, gc_alpha_ssbo_off, 1, 0, 1, 0},   // 被别的闸挡下、现编；没用到的槽非对齐不改变现编结果（同一份现编结果不再因旧绑定分成两份）
         {"unaligned storage, stage without unaligned binding is not in library", gc_miss_ssbo_on, gc_miss_ssbo_off, 1, 0, 1, 0},   // 顶点键库里没有，但顶点段的绑定全对齐（只有片元段有非对齐、且片元程序没用）→ 不必读顶点段：按对齐，现编也按对齐编
         {"unaligned storage, program declares physical addresses", gc_fspsb_un_on, gc_fspsb_un_off, 1, 0, 1, 1},   // 片元 SPIR-V 带 PhysicalStorageBufferAddresses：绑定表不代表它碰得到的全部存储 → 退回旧口径：挡下，现编按非对齐编（探测：库里有）
@@ -2862,35 +2758,20 @@ static int lp_gate_test(void) {
             CHECK(strstr(captured, cases[c].un ? "\"hasUnalignedStorageBuffer\":true" : "\"hasUnalignedStorageBuffer\":false") != NULL,
                   "gate case '%s' #%d: live compile request carries hasUnalignedStorageBuffer=%s", cases[c].name, i, cases[c].un ? "true" : "false");
     }
-    // 期望（手算）：新程序 放行 = 基准 1 + 库里没有 2 + 没用到的槽非对齐 2 + 用到的槽对齐 1 + 非对齐在别的阶段 1 + 同阶段别的槽非对齐 1
-    //          + 两段的非对齐槽恰好各是对方用到的槽 1
-    //          + 顶点键库里没有、但非对齐的绑定只在片元段且片元程序没用 1 + 带按地址访问内存能力的程序、绑定全对齐 1 = 11；
-    //   挡下 = 透明测试 1+2+1+1 + 深度模式 2 + 窗口原点左下 1 + 透明转覆盖 1 + 双源混合 1 + 透明测试+透明转覆盖 1（= 11）
-    //          + 存储缓冲非对齐：用到的槽 片元 2 + 顶点 1、顶点键库里没有且顶点段有非对齐 1、开关显式设 0 的 1、属性没设（生产缺省关）的 1、带按地址访问内存的能力且有非对齐 1（= 7）
-    //          + 透明测试且没用到的槽非对齐 1 = 19；现场编 放行 = 3（库里没有的那两份 + 顶点键库里没有但顶点段绑定全对齐的那份），挡下 = 19。
-    //   按「挡下」份数前五名：存储缓冲不对齐 7；透明测试 6（探测关的 1 + 开的 2 + 库里没有的 1 + 库里只有 json 的 1 + 没用到的槽非对齐的 1）；
-    //   深度模式 2；窗口原点左下 1 与 透明转覆盖 1（并列，位集合小的在前；双源混合 1、透明测试+透明转覆盖 1 排在第六、第七，不列）。
-    static const char want[] = "出包预编库状态闸：新程序 放行 11、挡下 19（最多的：存储缓冲不对齐 7、透明测试 6、深度模式 2、窗口原点左下 1、透明转覆盖 1）"
-                               "；现场编 放行 3、挡下 19（最多的：存储缓冲不对齐 7、透明测试 6、深度模式 2、窗口原点左下 1、透明转覆盖 1）";
+    // 手算：30 份新程序中 12 放行（含缺省档命中），18 挡下。现场编 21 份，放行 3、挡下 18。
+    static const char want[] = "出包预编库状态闸：新程序 放行 12、挡下 18（最多的：透明测试 6、存储缓冲不对齐 6、深度模式 2、窗口原点左下 1、透明转覆盖 1）"
+                               "；现场编 放行 3、挡下 18（最多的：透明测试 6、存储缓冲不对齐 6、深度模式 2、窗口原点左下 1、透明转覆盖 1）";
     char got[640]; nvk_shader_test_gate_line(got, sizeof got);
     CHECK(!strcmp(got, want), "gate readout line\n  got : %s\n  want: %s", got, want);
-    // 探测读数（手算）：只算开了探测的被挡下份数 = 19 - 1（探测关的那一份）= 18；库里有这几段（_b.json 与 _b.spv 都在）的 = 18 - 3 = 15
-    //   （透明测试：库里没有的 1、只有 json 的 1；存储缓冲不对齐：库里没有的 1；带按地址访问内存能力的那份两样都在，算「有」；属性没设的那份基准程序在库里，算「有」）。
-    //   按闸：存储缓冲不对齐 探 7（片元 2 + 顶点 1 + 库里没有 1 + 开关显式设 0 的 1 + 属性没设的 1 + 带按地址访问内存能力 1）有 6；透明测试 探 5（开的 2 + 库里没有的 1 + 只有 json 的 1
-    //   + 没用到的槽非对齐的 1）有 3（份数多的在前：存储缓冲不对齐在前）；深度模式 2/2；窗口原点左下 1/1、透明转覆盖 1/1（并列，位集合小的在前）。
-    static const char wantp[] = "出包预编库放开状态闸会怎样（只读探测）：被挡下又现场编的 18 份里，库里有这几段记录的 15 份"
-                                "（按闸 有/共：存储缓冲不对齐 6/7、透明测试 3/5、深度模式 2/2、窗口原点左下 1/1、透明转覆盖 1/1）";
+    // 18 份挡下，扣去探测关闭的 1 份和无完整库件的 3 份，探 17 份、有 14 份。
+    static const char wantp[] = "出包预编库放开状态闸会怎样（只读探测）：被挡下又现场编的 17 份里，库里有这几段记录的 14 份"
+                                "（按闸 有/共：存储缓冲不对齐 5/6、透明测试 3/5、深度模式 2/2、窗口原点左下 1/1、透明转覆盖 1/1）";
     char gotp[640]; nvk_shader_test_gate_probe_line(gotp, sizeof gotp);
     CHECK(!strcmp(gotp, wantp), "gate probe line\n  got : %s\n  want: %s", gotp, wantp);
-    // 存储缓冲非对齐读数（手算）：只有「旧口径说有非对齐」且开关开着的新程序才记（开关显式设 0 的那份、属性没设（缺省关）的那份都不记，也不读库）。
-    //   没用到非对齐的槽、按对齐放行 7（基准程序的片元槽 0 非对齐 2 份 + 非对齐在别的阶段 1 + 同阶段别的槽 1 + 两段交叉 1 + 透明测试那份 1
-    //   + 顶点键库里没有但顶点段绑定全对齐 1）；用到了、照旧按非对齐 3（片元 2 + 顶点 1）；
-    //   库里说不准、退回旧口径 2（顶点键库里没有且顶点段有非对齐 1 + SPIR-V 带按地址访问内存的能力 1，后一份单列）；合计 12。
-    //   判定读库（手算）：每份新程序前都清了缓存，所以每份新程序读一次它「真有非对齐绑定的阶段」的库——没有非对齐绑定的阶段不读：
-    //   没用到的槽 2 + 用到的槽（片元）2 + 非对齐在别的阶段 1（只读顶点段）+ 用到的槽（顶点）1 + 同阶段别的槽 1 + 两段交叉 2（顶点段、片元段各读一次）
-    //   + 顶点键库里没有 1 + 透明测试那份 1 + 顶点键库里没有但顶点段全对齐 1（只读片元段）+ 带按地址访问内存的能力 1 = 13 次。
-    static const char wants[] = "存储缓冲非对齐（只看程序真用到的槽）：新程序里绑定有非对齐的 12 份：程序没用到非对齐的槽、按对齐放行 7、用到了、照旧按非对齐 3、"
-                                "库里说不准、退回旧口径按非对齐 2（其中 SPIR-V 带按地址访问内存的能力 1）；判定读库 13 次、命中缓存 ";
+    // 只有开关开着且绑定含非对齐才记：8 份不用该槽、3 份用到、2 份无法证明。
+    // 两段各有非对齐槽的用例多查一段，合计 14 次读库。
+    static const char wants[] = "存储缓冲非对齐（只看程序真用到的槽）：新程序里绑定有非对齐的 13 份：程序没用到非对齐的槽、按对齐放行 8、用到了、照旧按非对齐 3、"
+                                "库里说不准、退回旧口径按非对齐 2（其中 SPIR-V 带按地址访问内存的能力 1）；判定读库 14 次、命中缓存 ";
     char gots[800]; nvk_shader_test_ssbo_line(gots, sizeof gots);
     CHECK(!strncmp(gots, wants, sizeof wants - 1), "ssbo readout line\n  got : %s\n  want: %s…", gots, wants);
     {   // 句子的后半：命中缓存几次（至少每份新程序 1 次——快路摘要先读库、程序身份再查缓存）、读库合计耗时要有、平均 / 最长是数
@@ -2898,17 +2779,17 @@ static int lp_gate_test(void) {
         CHECK(!strncmp(gots, wants, sizeof wants - 1) &&
               sscanf(gots + sizeof wants - 1, "%llu 次，读库合计 %llu.%llu 毫秒、平均每份新程序 %llu 微秒、最长一次 %llu 微秒", &hits, &ms, &us, &avg, &mx) == 5,
               "ssbo readout line: cost part parses\n  got : %s", gots);
-        CHECK(hits >= 12, "ssbo readout line: cache hits cover every new program (hits=%llu)", hits);
+        CHECK(hits >= 13, "ssbo readout line: cache hits cover every new program (hits=%llu)", hits);
         CHECK(ms * 1000 + us > 0, "ssbo readout line: library read time is recorded (%llu.%03llu ms)", ms, us);
     }
-    // 8 次正常命中（含备忘），3 次原有 miss。另有 7 个仅需窗口的旧件
+    // 9 次正常命中（含备忘），3 次原有 miss。另有 6 个仅需窗口的旧件
     // 实际经过查库并被拒为缺少可用窗口版本；只读探测不增加任何合成计数。
     {
         extern void nvk_shader_test_tally_line(char *out, size_t n);
         char tl[640]; nvk_shader_test_tally_line(tl, sizeof tl);
         const char *mh = strstr(tl, "库件备忘 命中 ");
         const unsigned long long memo = mh ? strtoull(mh + strlen("库件备忘 命中 "), NULL, 10) : 0;
-        CHECK(mh && s2a_libpack_hits() + memo == 8 && s2a_libpack_misses() == 10 && s2a_libpack_rejects() == 0,
+        CHECK(mh && s2a_libpack_hits() + memo == 9 && s2a_libpack_misses() == 9 && s2a_libpack_rejects() == 0,
               "gate probe leaves the library counters alone (hits=%llu + memo=%llu, misses=%llu rejects=%llu)",
               (unsigned long long)s2a_libpack_hits(), memo, (unsigned long long)s2a_libpack_misses(), (unsigned long long)s2a_libpack_rejects());
     }
@@ -2918,7 +2799,7 @@ static int lp_gate_test(void) {
         rp_shader_reset(); compiler_calls = 0;
         CHECK(rp_shader_resolve(&q, &p) == 0 && p && compiler_calls == 0, "gate: one more baseline program comes from the library (calls=%d)", compiler_calls);
         char once[640]; nvk_shader_test_gate_line(once, sizeof once);
-        CHECK(strstr(once, "新程序 放行 12、挡下 19（") && strstr(once, "；现场编 放行 3、挡下 19（"),
+        CHECK(strstr(once, "新程序 放行 13、挡下 18（") && strstr(once, "；现场编 放行 3、挡下 18（"),
               "gate readout: one more allowed snapshot, no more live compiles\n  %s", once);
         CHECK(rp_shader_resolve(&q, &p) == 0 && p, "gate: a published program resolves again");
         char again[640]; nvk_shader_test_gate_line(again, sizeof again);
@@ -2981,8 +2862,6 @@ int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--lp-gate")) return lp_gate_test();
     if (argc == 2 && !strcmp(argv[1], "--live-compile-default")) return live_compile_thread_test(0);
     if (argc == 2 && !strcmp(argv[1], "--live-compile-thread")) return live_compile_thread_test(1);
-    if (argc == 2 && !strcmp(argv[1], "--live-compile-pending")) return live_compile_pending_test(0);
-    if (argc == 2 && !strcmp(argv[1], "--live-compile-stop")) return live_compile_pending_test(1);
     if (argc == 2 && !strcmp(argv[1], "--diag-compile")) return diag_compile_test();
     if (argc == 4 && !strcmp(argv[1], "--lp-output")) {
         output_fixture_path = argv[2];
@@ -3061,12 +2940,13 @@ int main(int argc, char **argv) {
         return failures ? 1 : 0;
     }
     if (argc == 2 && !strcmp(argv[1], "--fact-wide-default")) {
-        // 生产缺省：不强制开关，fact_wide() 取 NVK_FACT_WIDE_DEFAULT；按缺省那一档跑对应的一组用例（改缺省只动宏，不用改这里）
+        // 生产缺省：属性未设置，独立期望放宽生效。
         extern int nvk_shader_test_fact_wide(int *dflt);
         int dflt = -1;
         const int eff = nvk_shader_test_fact_wide(&dflt);
         CHECK(eff == dflt, "fact wide default: production default flows into fact_wide() (got %d, want %d)", eff, dflt);
-        if (eff) graphics_fact_wide_test(); else graphics_fact_wide_off_test();
+        CHECK(eff == 1, "fact wide default: an unset property enables proved reuse (got %d)", eff);
+        graphics_fact_wide_test();
         printf("nvk shader pool (fact wide default=%d): %d checks, %d failures\n", dflt, checks, failures);
         return failures ? 1 : 0;
     }

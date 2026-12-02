@@ -62,7 +62,7 @@ static PFN_vkVoidFunction read_command(const char *name){
     return !strcmp(name,"vkCmdBindPipeline")?(PFN_vkVoidFunction)__wrap_vkCmdBindPipeline:NULL;
 }
 int nvn_plat_flag(const char *name,int dflt) {
-    if(!strcmp(name,"nvk_fb_read"))return read_mode;
+    if(!strcmp(name,"nvk_fb_read"))return read_mode>=0?read_mode:dflt;
     return snapshot_plat_flag(name,dflt);
 }
 extern __typeof__(vkCreateRenderPass) __real_vkCreateRenderPass;
@@ -114,8 +114,7 @@ static void read_begin(const VkRenderPassBeginInfo *p){
     unsigned k=0;while(k<read_np&&read_passes[k].pass!=p->renderPass)k++;REQUIRE(k<read_np);
     if(read_check_layout&&observed_draws==1&&read_passes[k].n&&read_passes[k].a[0].loadOp==VK_ATTACHMENT_LOAD_OP_CLEAR){
         read_next_clear++;
-        VkImageLayout want=opt_mode?VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:VK_IMAGE_LAYOUT_GENERAL;
-        read_bad_layout+=read_passes[k].a[0].initialLayout!=want;
+        read_bad_layout+=read_passes[k].a[0].initialLayout!=VK_IMAGE_LAYOUT_GENERAL;
     }
     pthread_mutex_unlock(&observed_mu);
 }
@@ -248,17 +247,17 @@ static void read_case_run(struct s2a_vk_device *device,const char *dir,const str
         if(!changes&&source_diff)bad_pixels++;
     }
     for(unsigned i=test->depth?64:192;i<sizeof initial;i++)if(bytes[i]!=0xa5)bad_pixels++;
-    unsigned expected_copies=read_mode&&!hide_extension?writes:sampled;
+    unsigned expected_copies=read_mode!=0&&!hide_extension?writes:sampled;
     unsigned bad=bad_pixels||observed_copies!=expected_copies||read_bad_pass||read_bad_write||read_bad_layout||(read_check_layout&&read_next_clear!=1);
     printf("feedback-read case=%s copies=%u expected=%u live=%u unsafe-pass=%u unsafe-write=%u pixel-bad=%u source-diff=%u/16 bad=%u layout-bad=%u next-clear=%u\n",test->name,observed_copies,expected_copies,read_live,read_bad_pass,read_bad_write,bad_pixels,source_diff,bad,read_bad_layout,read_next_clear);
     failures+=!!bad;read_cases++;nvn_gpu_buf_release(rb,NULL,NULL);nvn_gpu_shader_release(vs);nvn_gpu_shader_release(fs[0]);nvn_gpu_shader_release(fs[1]);
     GPU(nvn_gpu_close(5000000000ull,&err));REQUIRE(!observed_early_destroy);
 }
 int main(int argc,char **argv) {
-    if(argc!=6&&argc!=7)return 2;
-    int mask_repro=argc==7&&!strcmp(argv[6],"--mask-repro");REQUIRE(argc==6||mask_repro);
+    if(argc!=5&&argc!=6)return 2;
+    int mask_repro=argc==6&&!strcmp(argv[5],"--mask-repro");REQUIRE(argc==5||mask_repro);
     read_trace=mask_repro;
-    dq_mode=atoi(argv[2]);opt_mode=atoi(argv[3]);read_mode=atoi(argv[4]);hide_extension=atoi(argv[5]);
+    dq_mode=atoi(argv[2]);read_mode=atoi(argv[3]);hide_extension=atoi(argv[4]);
     observed_on_begin=read_begin;observed_on_draw=read_draw;
     observed_sample_sets=read_sample_sets;observed_command=read_command;
     struct s2a_vk_device device;char why[256]={0};REQUIRE(!s2a_vk_device_create(&device,why,sizeof why));

@@ -56,6 +56,8 @@ static _Atomic int g_test_on = -1;
 #endif
 // 会话代号：每次 start / stop 加一。迟到的结果不会发布进下一局的待定表。
 static _Atomic uint64_t g_gen;
+static _Atomic int g_fu_reflection;
+int nvk_fu_reflect_on(void) { return atomic_load_explicit(&g_fu_reflection, memory_order_relaxed); }
 static int dem_gen_live(uint64_t gen) { return atomic_load_explicit(&g_gen, memory_order_acquire) == gen; }
 static void dem_publish(uint64_t gen, int h, void *obj, int code, const char *why) {
     pthread_mutex_lock(&g_life_mu);   // start 在这把锁下换代 + reset：判代号与发布之间不会插进换代
@@ -182,6 +184,7 @@ void nvn_vk_pipe_demand_start(void) {
     atomic_store_explicit(&g_stop, 0, memory_order_release);
     atomic_store_explicit(&g_accepting, 0, memory_order_release);
     atomic_store_explicit(&g_worker_done, 0, memory_order_release);
+    atomic_store_explicit(&g_fu_reflection, nvn_plat_flag("nvk_fu_reflect_safe", 1) == 1, memory_order_relaxed);
 #if defined(S2A_NVN_PIPE_DEMAND_TEST)
     atomic_fetch_add_explicit(&g_workers, 1, memory_order_release);
 #endif

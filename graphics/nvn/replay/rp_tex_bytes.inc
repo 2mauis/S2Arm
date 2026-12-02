@@ -16,6 +16,7 @@ struct tex_byte_cache {
 static struct tex_byte_cache *g_tex_bytes_newest, *g_tex_bytes_oldest;
 static size_t g_tex_bytes_live;
 static uint64_t g_tex_bytes_upload_sub;
+static struct rp_auto_window g_tex_auto;
 static int g_tex_bytes_on = -1;   // g_rmu; latched for the session
 static _Atomic uint64_t g_tex_bytes_failure_epoch;
 
@@ -23,6 +24,8 @@ static _Atomic uint64_t g_tex_bytes_failure_epoch;
 // snapshots lazily at the next resolve instead of waiting for that lock.
 void rp_res_byte_upload_failed(void) {
     atomic_fetch_add_explicit(&g_tex_bytes_failure_epoch, 1, memory_order_release);
+    // 先发布失效的上传，再让整池快照下一次取用时进入逐图解析。
+    atomic_fetch_add_explicit(&g_pool_backing_gen, 1, memory_order_release);
 }
 
 static uint64_t tex_bytes_failure_epoch(void) {
@@ -119,6 +122,7 @@ static int tex_bytes_unchanged(struct rp_tex *x, const tex_t *t, const struct te
     x->stamp = stamp;
     tex_bytes_unlink(b);
     tex_bytes_promote(b);
+    if (g_tex_bytes_on == 2) rp_auto_observe(&g_tex_auto, b->len, b->len, 0);
     rp_perf_add(RP_PERF_TEX_BYTE_EQUAL, 1);
     rp_perf_add(RP_PERF_TEX_BYTE_SKIPPED, b->len);
     return 1;

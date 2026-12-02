@@ -326,6 +326,7 @@ static void occ_event(int report, uint64_t addr) {
     s->oe[s->noe++] = (struct occ_ev){g_occ_next, (uint32_t)report, addr};
 }
 static void occ_stop(nvn_gpu_cmd c) { if (g_occ_cur >= 0 && c && rp_pass_is_open()) nvn_gpu_occlusion(c, -1); g_occ_cur = -1; }
+int rp_occl_active(void) { return g_occ_counting; }
 int rp_occl_want(void) { return g_occ_counting && g_occ_seg; }                       // 开通道时：这个通道要不要声明遮挡计数
 void rp_occl_pass_opened(int declared) { g_occ_pass = declared; g_occ_cur = -1; }
 void rp_occl_pass_closed(void) { g_occ_pass = 0; g_occ_cur = -1; }                   // 后端在通道结束时自己收掉开着的槽
@@ -850,6 +851,7 @@ static void replay_safepoint(void) { if (nvn_plat_safepoint_quiesce) nvn_plat_sa
 // 未列出的命令可能观察先前写入，先兑现待清。
 static int tex_clear_can_cross(uint32_t op) {
     switch (op) {
+        case OP_DRAW_TEX: return nvn_plat_flag("nvk_clear_tex_delay", 1) != 0;
         case OP_SET_RT: case OP_SCISSOR: case OP_VIEWPORTS: case OP_DEPTH_RANGE:
         case OP_DEPTH_CLAMP: case OP_VP_SWIZZLE: case OP_BIND_PROGRAM: case OP_BIND_STATE:
         case OP_BIND_VATTR: case OP_BIND_VSTREAM: case OP_BIND_VBUF: case OP_BIND_UBO: case OP_BIND_SSBO:

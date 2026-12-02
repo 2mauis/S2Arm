@@ -26,7 +26,7 @@ build_bin() {
         -I "$inc_dir" "${inc[@]}" \
         "$repo/android/tests/vk/t_tex_upload_pool.c" "$repo/graphics/nvn/replay/nvn_unimpl.c" \
         "$backend_c" "${common_src[@]}" \
-        -Wl,--gc-sections -lvulkan -lpthread -lm -o "$bin"
+        -Wl,--wrap=vkCreateBuffer -Wl,--gc-sections -lvulkan -lpthread -lm -o "$bin"
 }
 
 build_bin "$repo/android/native/nvn" "$repo/android/native/nvn/backend_vulkan.c" "$out/test"
@@ -50,15 +50,24 @@ run_cfg() {
     timeout 120 "$bin" "$flag" 2>&1 | tee "$log"
     local rc=${PIPESTATUS[0]}
     set -e
-    if [ "$rc" -ne 0 ] || grep -qE 'Validation Error|VUID-' "$log" ||
+    if [ "$rc" -ne 0 ] || grep -qE 'Validation Error|VUID-|SYNC-HAZARD-' "$log" ||
        ! grep -q "tex-upload-pool flag=${flag} .* cases=4 failures=0" "$log"; then
         echo "【红】tex-upload-pool ${tag}: rc=${rc} or validation failure" >&2
         failed=1
     fi
 }
 
+run_cfg "$out/test" default "default"
 run_cfg "$out/test" 0 "f0"
 run_cfg "$out/test" 1 "f1"
+
+if ! timeout 60 "$out/test" default pressure > "$out/pressure.log" 2>&1 ||
+   grep -qE 'Validation Error|VUID-|SYNC-HAZARD-' "$out/pressure.log"; then
+    cat "$out/pressure.log"
+    failed=1
+else
+    grep '^bucket pressure' "$out/pressure.log"
+fi
 
 # 变异负对照：跳过 tex_batch_overlaps 重叠区检测，使 Case 2 跨两次 vkCmdCopyBufferToImage 的同 mip 重叠写
 # 不插图像 WAW 屏障，确认 Khronos SyncVal 立即拦截 SYNC-HAZARD-WRITE-AFTER-WRITE 与计数断言（不回流主输出）。

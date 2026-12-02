@@ -203,7 +203,8 @@ VkResult __wrap_vkCreateDevice(VkPhysicalDevice physical, const VkDeviceCreateIn
         int expected = scenario != 2 && scenario != 3 && scenario != 5 && scenario != 7;
         check(maintenance_ext == expected, "maintenance dependency/feature gate");
         *device = VK_NULL_HANDLE;
-        return VK_ERROR_INITIALIZATION_FAILED; // 捕获模拟能力，不把它交给真实驱动。
+        // 捕获模拟能力后直接停止，避开 GPL 专项夹具负责的可选扩展重试路径。
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
     }
     return __real_vkCreateDevice(physical, info, alloc, device);
 }

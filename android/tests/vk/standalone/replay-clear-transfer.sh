@@ -32,7 +32,7 @@ SETTINGS
 export VK_LAYER_SETTINGS_PATH="$out/vk_layer_settings.txt"
 for dq in 0 1; do
     if [ "$dq" = 1 ]; then export S2A_TEST_NVK_DQ=1; else unset S2A_TEST_NVK_DQ; fi
-    for arm in default no-cap; do
+    for arm in default no-delay no-cap; do
         log="$out/dq-$dq-arm-$arm.log"
         if ! timeout 90 "$out/test" "$out/shaders" "$arm" > "$log" 2>&1 ||
            grep -qE 'Validation Error|VUID-|SYNC-HAZARD-' "$log" ||

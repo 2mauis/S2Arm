@@ -96,7 +96,33 @@ static int map_img(int slot, int count, const char *extra, uint32_t dim, nvn_gpu
     return ok;
 }
 
-int main(void) {
+static void fu_reflection(const char *fragment, int writable) {
+    char json[16384];
+    int n = snprintf(json, sizeof json,
+        "{\"schema\":\"s2a-direct-program-v2\",\"content\":{\"contract\":\"s2a-direct-program-content-v2\","
+        "\"stages\":[{\"stage\":\"vs\",\"spirv\":\"%s\"},{\"stage\":\"fs\",\"spirv\":\"%s\"}],"
+        "\"bindings\":[{\"stage\":\"fs\",\"kind\":\"image\",\"set\":3,\"binding\":0,\"count\":1,\"slot\":72}]}}",
+        S2A_TEST_VERT_1, fragment);
+    CHECK(n > 0 && (size_t)n < sizeof json, "test program fits");
+    if (n <= 0 || (size_t)n >= sizeof json) return;
+    struct s2a_source_entry_view views[RP_PROG_STAGES] = {0};
+    uint8_t id[32] = {1};
+    atomic_store(&g_fu_reflection, 1);
+    for (int lib = 0; lib <= 1; ++lib) {
+        struct entry *e = build((const uint8_t *)json, (size_t)n, views, 3u, id, lib);
+        CHECK(e && !e->failed, "graphics image program accepted");
+        if (e && !e->failed) {
+            CHECK(e->prog.fu_readonly_stages == (writable ? 1 : 3), "final module read-only proof");
+            CHECK(e->prog.fu_storage_stages == (writable ? 2 : 0), "store or atomic veto");
+        }
+    }
+}
+
+int main(int argc, char **argv) {
+    if (argc == 3) {
+        fu_reflection(argv[1], atoi(argv[2]));
+        return fails ? 1 : 0;
+    }
     nvn_gpu_layout_ent e;
     char why[192];
     int tex;

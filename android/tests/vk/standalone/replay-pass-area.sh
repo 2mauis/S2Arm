@@ -17,7 +17,8 @@ for d in android/tests/vkhost graphics/nvn graphics/nvn/replay graphics/nvn/gfx/
     inc+=(-I "$repo/$d")
 done
 src=("$repo/android/tests/vk/t_replay_pass_area.c")
-for f in graphics/nvn/replay/rp_res.c graphics/nvn/replay/rp_state.c graphics/nvn/replay/nvn_unimpl.c graphics/nvn/gfx/nvn/nvn_dirty.c \
+for f in graphics/nvn/replay/rp_clear_tex.c graphics/nvn/replay/rp_draw_tex.c \
+         graphics/nvn/replay/rp_res.c graphics/nvn/replay/rp_state.c graphics/nvn/replay/nvn_unimpl.c graphics/nvn/gfx/nvn/nvn_dirty.c \
          android/native/nvn/nvn_pipe_flight.c android/native/nvn/nvn_vk_pipe_once.c android/native/direct/vk_device.c \
          android/native/direct/gs_path.c android/native/capprobe/capprobe_host.c android/native/nvn/nvn_vk_format.c \
          android/native/nvn/nvn_vk_bcdec.c android/native/nvn/nvn_vk_driver_cache.c android/native/direct/sha256.c \
@@ -29,6 +30,7 @@ compile() {
     cc -D_DEFAULT_SOURCE -D_POSIX_C_SOURCE=200809L -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter \
         -ffunction-sections -fdata-sections -DS2A_ANDROID_VK_BACKEND_NVN_VK=1 "${inc[@]}" "${src[@]}" "$rp" "$vk" \
         -Wl,--gc-sections -Wl,--wrap=vkGetDeviceProcAddr -Wl,--wrap=vkGetRenderAreaGranularity \
+        -Wl,--wrap=nvn_gpu_pass_begin -Wl,--wrap=nvn_gpu_clear_kept_view \
         -lvulkan -lpthread -lm -o "$binary"
 }
 rp="$repo/graphics/nvn/replay/rp_pass.c"
@@ -43,17 +45,33 @@ SETTINGS
 export VK_LAYER_SETTINGS_PATH="$out/vk_layer_settings.txt"
 for dq in 0 1; do
     if [ "$dq" = 1 ]; then export S2A_TEST_NVK_DQ=1; else unset S2A_TEST_NVK_DQ; fi
-    for arm in 0 1; do
+    for arm in 0 1 -1; do
         log="$out/dq$dq-arm$arm.log"
+        delay=1
+        if [ "$arm" = 0 ]; then delay=0; fi
         if ! timeout 90 "$out/test" "$out/shaders" "$arm" > "$log" 2>&1 ||
            grep -qE 'Validation Error|VUID-|SYNC-HAZARD-' "$log" ||
-           ! grep -q 'pass-area Vulkan cases=9 failures=0' "$log"; then
+           ! grep -q 'pass-area Vulkan cases=9 failures=0' "$log" ||
+           ! grep -q "clear-tex-delay Vulkan cases=5 on=$delay failures=0" "$log"; then
             cat "$log"
             exit 1
         fi
-        echo "pass-area Vulkan: DQ=$dq arm=$arm cases=9 VUID=0 SYNC-HAZARD=0"
+        grep 'area adaptive' "$log"
+        grep -E '^clear-tex-delay ' "$log"
+        echo "pass-area Vulkan: DQ=$dq arm=$arm cases=9+5 VUID=0 SYNC-HAZARD=0"
     done
 done
+
+# 同一正例只关闭跨遍，载入动作必须回到 LOAD，VVL 和像素仍保真。
+rc=0
+S2A_TEST_WITHDRAW_CLEAR_DELAY=1 timeout 90 "$out/test" "$out/shaders" 1 > "$out/withdraw-clear-delay.log" 2>&1 || rc=$?
+if [ "$rc" -ne 1 ] ||
+   ! grep -qE '^FAIL .*delayed ClearTex target load case=0 on=1 actual=0 transfers=1' "$out/withdraw-clear-delay.log" ||
+   grep -qE 'Validation Error|VUID-|SYNC-HAZARD-|bad pixels' "$out/withdraw-clear-delay.log"; then
+    cat "$out/withdraw-clear-delay.log"
+    exit 1
+fi
+echo '跨遍 ClearTex 撤回负控命中目标 LOAD 断言，整面像素正确'
 
 # 编译同一份源码的撤回版本，逐局只撤一条守卫。有两层保护的用例，两处一起撤。
 python3 - "$rp" "$vk" "$out" <<'PY'

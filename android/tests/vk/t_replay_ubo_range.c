@@ -25,7 +25,8 @@ const char *const *nvn_plat_vk_instance_exts(uint32_t *n){*n=0;return NULL;}
 VkResult nvn_plat_vk_surface_create(VkInstance i,void *w,VkSurfaceKHR *s){(void)i;(void)w;*s=VK_NULL_HANDLE;return VK_ERROR_EXTENSION_NOT_PRESENT;}
 int nvn_plat_window_size(void *w,uint32_t *x,uint32_t *y){(void)w;(void)x;(void)y;return 0;}
 void nvn_plat_safepoint(void){}
-int nvn_plat_flag(const char *n,int d){(void)n;return d;}
+static int split_ubo;
+int nvn_plat_flag(const char *n,int d){return !strcmp(n,"nvk_ubo_dirty_split") && split_ubo >= 0 ? split_ubo : d;}
 void nvn_plat_log(int l,const char *c,const char *s){(void)l;fprintf(stderr,"[%s] %s\n",c?c:"",s?s:"");}
 static void done(void *u,const nvn_gpu_done *d){(void)u;(void)d;}
 static void retirement(void *u){(void)u;atomic_fetch_add(&retired,1);}
@@ -41,7 +42,7 @@ static nvn_gpu_shader shader(const char *dir,const char *name,nvn_gpu_stage stag
 // 程序与池登记用固定夹具。缓冲解析、回放绑定与 Vulkan 后端使用生产实现。
 int g_s2a_logfd=2,s2a_nvn_rast_flip;
 enum { CBUF_BYTES = 0x10000, UBO_OFF = 0x1000, GUEST_BYTES = UBO_OFF + 0x100000 };
-static alignas(4096) unsigned char guest[GUEST_BYTES];
+static alignas(4096) unsigned char guest[2 * GUEST_BYTES];
 static struct rp_prog prog;static p_set_rt target;static tex_t target_tex;
 static nvn_gpu_view target_view;static nvn_gpu_cmd active;
 static uint64_t serial=1;static unsigned emitted;static int pass_open;
@@ -124,6 +125,9 @@ static void run_case(struct s2a_vk_device *device, const char *dir, uint64_t siz
     const uint32_t color[4] = {17, 34, 51, 255};
     memcpy(guest + UBO_OFF + CBUF_BYTES - sizeof color, color, sizeof color);
 
+    const uint32_t second_color[4] = {119, 68, 85, 255};
+    memcpy(guest + GUEST_BYTES + UBO_OFF + CBUF_BYTES - sizeof second_color, second_color, sizeof second_color);
+
     nvn_gpu_tex_desc td = {0};
     td.d.target = NVN_TEXTURE_TARGET_2D;
     td.d.format = NVN_FORMAT_RGBA8;
@@ -160,20 +164,28 @@ static void run_case(struct s2a_vk_device *device, const char *dir, uint64_t siz
     const unsigned before = emitted;
     p_draw draw = {.prim = 4, .count = 6, .instances = 1};
     rp_draw(active, &draw, NULL, &draw);
+    // Same command buffer and shader. The two halves distinguish a stale CBUF from a missing draw.
+    const p_scissor right = {32, 0, 32, 64};
+    const p_bind_buf rebound = {.stage = 1, .index = 0,
+        .addr = (uint64_t)(uintptr_t)(guest + GUEST_BYTES + UBO_OFF), .size = size};
+    REQUIRE(rp_state_op(OP_SCISSOR, &right, sizeof right));
+    REQUIRE(rp_state_op(OP_BIND_UBO, &rebound, sizeof rebound));
+    REQUIRE(rp_args_ubo[1] == (split_ubo < 0));
+    rp_draw(active, &draw, NULL, &draw);
     rp_pass_flush(active);
     nvn_gpu_copy_tex_buf(active, tex, 0, 0, NULL, readback, 0, 256, 16384);
 
     GPU(nvn_gpu_cmd_commit(active, 1, done, NULL, &err));
     GPU(nvn_gpu_fence_wait(1, 5000000000ull, &err));
     const uint8_t *pixels = nvn_gpu_buf_cpu(readback);
-    const uint8_t expected[4] = {17, 34, 51, 255};
+    const uint8_t expected[2][4] = {{17, 34, 51, 255}, {119, 68, 85, 255}};
     unsigned bad = 0;
     for (unsigned i = 0; i < 64 * 64; i++) {
-        if (memcmp(pixels + i * 4, expected, sizeof expected)) bad++;
+        if (memcmp(pixels + i * 4, expected[(i % 64) >= 32], 4)) bad++;
     }
-    printf("CBUF size=%llu draws=%u pixels=4096 bad=%u unimpl=%d\n",
-           (unsigned long long)size, emitted - before, bad, nvn_unimpl_kinds());
-    REQUIRE(emitted == before + 1);
+    printf("CBUF split=%d size=%llu draws=%u pixels=4096 bad=%u unimpl=%d\n",
+           split_ubo, (unsigned long long)size, emitted - before, bad, nvn_unimpl_kinds());
+    REQUIRE(emitted == before + 2);
     REQUIRE(nvn_unimpl_kinds() == 0);
     failures += bad;
 
@@ -202,8 +214,10 @@ int main(int argc, char **argv) {
     const uint64_t max_ubo = device.properties.limits.maxUniformBufferRange;
     printf("device: %s, maxUniformBufferRange=%llu\n", device.properties.deviceName, (unsigned long long)max_ubo);
     REQUIRE(max_ubo >= CBUF_BYTES && max_ubo + 0x8000 <= GUEST_BYTES - UBO_OFF);
-    run_case(&device, argv[1], CBUF_BYTES);
-    run_case(&device, argv[1], max_ubo + 0x8000);
+    for (split_ubo = -1; split_ubo <= 0; split_ubo++) {
+        run_case(&device, argv[1], CBUF_BYTES);
+        run_case(&device, argv[1], max_ubo + 0x8000);
+    }
     REQUIRE(!s2a_vk_device_destroy(&device, 1));
     return failures ? 1 : 0;
 }

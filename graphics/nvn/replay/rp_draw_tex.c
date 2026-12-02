@@ -83,7 +83,7 @@ void rp_op_draw_tex(nvn_gpu_cmd c, const p_draw_tex *o, const void *rec) {
     d.samp = d.src ? rp_samp_for_tex(sid, tid) : NULL;
     if (!d.src || !d.samp) { rp_view_pin_end(); nvn_unimpl("draw_tex", d.src ? "sampler_unresolved" : "texture_view", rec); return; }
     if (rp_pass_parked()) {
-        const rp_pass_read read = {.tex = nvn_gpu_view_texture(d.src)};
+        const rp_pass_read read = {.tex = nvn_gpu_view_texture(d.src), .view = d.src};
         rp_pass_land_reads(c, &read, 1);
     }
 

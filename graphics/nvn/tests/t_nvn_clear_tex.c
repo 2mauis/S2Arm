@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 S2Arm contributors
 // 独立录制流夹具：真实回放核心，后端替身记录清除、通道和顺序。
+#define nvn_plat_flag fixture_plat_flag
 #define nvn_gpu_view_create fixture_view_create
 #define nvn_gpu_format_caps replay_fixture_format_caps
 #define nvn_gpu_timestamp fixture_timestamp
@@ -12,6 +13,13 @@
 #undef nvn_gpu_copy_tex
 #undef nvn_gpu_view_create
 #undef nvn_gpu_format_caps
+#undef nvn_plat_flag
+
+static int delay_clear;
+int nvn_plat_flag(const char *name, int dflt) {
+    if (!strcmp(name, "nvk_clear_tex_delay")) return delay_clear;
+    return fixture_plat_flag(name, dflt);
+}
 
 static int hide_fold_cap, g_clear_at_report, g_clear_at_copy;
 
@@ -503,7 +511,154 @@ static void c_clear_xfer(enum clear_xfer_case shape) {
     g_buf_cpu_auto = 0;
 }
 
+static void c_delay_clear(void) {
+    for (int on = 0; on <= 1; on++) {
+        clear_fresh();
+        delay_clear = on;
+        stream list = {0};
+        q_env(&list);
+        tex_t target = mk_tex(630, 0x40000, NVN_FORMAT_RGBA8, 64, 36, 1, 0);
+        memset(target.mem, 0x36, target.L.size);
+        memset(g_qrt.mem, 0x72, g_qrt.L.size);
+        warm_tex_clear_targets(&target, 1, &g_qrt);
+        append_tex_clear(&list, &target);
+        q_draw(&list);
+        put_set_rt(&list, &target, NULL);
+        q_draw(&list);
+        end(&list);
+        const int before = g_gdraws;
+        submit1(&list);
+        fake_complete(NVN_GPU_DONE_OK);
+        printf("delay-clear on=%d transfers=%d loads=%u/%u\n", on, g_cv.n,
+               g_pd[0].color[0].load, g_pd[1].color[0].load);
+        CHECK(g_npd == 2 && g_gdraws == before + 2 && !nvn_unimpl_kinds());
+        CHECK(g_pd[0].color[0].load == NVN_GPU_LOAD_LOAD);
+        CHECK(g_cv.n == !on && g_pd[1].color[0].load == (on ? NVN_GPU_LOAD_CLEAR : NVN_GPU_LOAD_LOAD));
+        if (on) CHECK(g_pd[1].color[0].clear.f[0] == 1.0f);
+    }
+    delay_clear = 0;
+}
+
+static void begin_clear_target(const tex_t *t, const view_t *v) {
+    p_set_rt rt = {.n = 1, .color = {t}};
+    if (v) { rt.has_cview[0] = 1; rt.cview[0] = *v; }
+    rp_pass_set_rt(&g_fake_cmd, &rt);
+    rp_pass_prepare_draw(&g_fake_cmd, 0xf);
+    CHECK(rp_pass_begin(&g_fake_cmd));
+    rp_pass_note_draw(0);
+}
+
+static void c_delay_clear_access(void) {
+    enum { ATTACH_OTHER_MIP, READ_OTHER_MIP, READ_TARGET, READ_UNKNOWN, COPY_OTHER_MIP,
+           COPY_TARGET, BARRIER, ALIAS_MIP, LIST_END };
+    static const enum rp_tex_fold_result outcome[] = {
+        RP_TF_HIT, RP_TF_HIT, RP_TF_FALL_READ, RP_TF_FALL_READ, RP_TF_HIT,
+        RP_TF_FALL_TRANSFER, RP_TF_FALL_BARRIER, RP_TF_FALL_ALIAS, RP_TF_FALL_END,
+    };
+    delay_clear = 1;
+    for (int k = ATTACH_OTHER_MIP; k <= LIST_END; k++) {
+        clear_fresh();
+        tex_t target = mk_tex(650, 0, NVN_FORMAT_RGBA8, 128, 72, 2, 0);
+        tex_t other = mk_tex(651, 0x40000, NVN_FORMAT_RGBA8, 64, 36, 1, 0);
+        tex_t alias = target; alias.serial = 652;
+        memset(target.mem, 0x18, target.L.size);
+        memset(other.mem, 0x2f, other.L.size);
+        warm_tex_clear_targets(&target, 1, &other);
+        view_t base = {.set_levels = 1, .nlevels = 1}, mip = base;
+        mip.base_level = 1;
+        const p_clear_tex clear = {.tex = &target, .view = mip, .has_view = 1,
+            .r = {0, 0, 0, 64, 36, 1}, .mask = 0xf, .value_type = CLEAR_TEX_FLOAT,
+            .c.f = {1, 0, 0, 1}};
+        nvn_be_sub_begin();
+        rp_op_clear_tex(&g_fake_cmd, &clear, NULL);
+        CHECK(rp_tex_clear_active == 1 && g_cv.n == 0);
+        if (k == ATTACH_OTHER_MIP) begin_clear_target(&target, &base);
+        else begin_clear_target(&other, NULL);
+        CHECK(rp_tex_clear_active == 1 && g_cv.n == 0 && g_pd[0].color[0].load == NVN_GPU_LOAD_LOAD);
+
+        if (k >= READ_OTHER_MIP && k <= READ_UNKNOWN) {
+            nvn_gpu_view v = rp_view_for(&target, k == READ_TARGET ? &mip : &base, &g_fake_cmd);
+            CHECK(v != NULL);
+            rp_pass_land_reads(&g_fake_cmd, &(rp_pass_read){.tex = nvn_gpu_view_texture(v),
+                .view = k == READ_UNKNOWN ? NULL : v}, 1);
+        } else if (k == COPY_OTHER_MIP || k == COPY_TARGET) {
+            rp_pass_flush_copy(&g_fake_cmd);
+            const p_copy_t2t copy = {.src = &target, .dst = &other,
+                .has_sv = 1, .sv = k == COPY_TARGET ? mip : base,
+                .sr = {0, 0, 0, 8, 8, 1}, .dr = {0, 0, 0, 8, 8, 1},
+            };
+            g_clear_at_copy = 0;
+            rp_op_copy_t2t(&g_fake_cmd, &copy, NULL);
+            CHECK(g_clear_at_copy == (k == COPY_TARGET));
+        } else if (k == BARRIER) {
+            rp_pass_barrier(NVN_BARRIER_ORDER_FRAGMENTS_BIT);
+            CHECK(g_cv.n == 1 && g_cv.npd == 1 && !rp_pass_is_open());
+        } else if (k == ALIAS_MIP) {
+            begin_clear_target(&alias, &base);
+        } else if (k == LIST_END) {
+            stream tail = {0}; end(&tail); nvn_be_exec(tail.b);
+        }
+
+        const int hit = outcome[k] == RP_TF_HIT;
+        CHECK(rp_tex_clear_active == hit && g_cv.n == !hit);
+        if (k != LIST_END) begin_clear_target(&target, &mip);
+        nvn_be_sub_commit();
+        fake_complete(NVN_GPU_DONE_OK);
+        CHECK(!rp_tex_clear_active && !nvn_unimpl_kinds());
+        CHECK(g_cv.n == !hit);
+        CHECK(k == LIST_END || g_pd[g_npd - 1].color[0].load == (hit ? NVN_GPU_LOAD_CLEAR : NVN_GPU_LOAD_LOAD));
+        struct rp_tex_fold_stats stats;
+        rp_tex_fold_stats_take(&stats);
+        CHECK(stats.counts[outcome[k]] == 1 && stats.delayed == 1 && stats.crossed_passes == 1);
+        CHECK(stats.delayed_hit == (uint64_t)hit && stats.delayed_fallback == (uint64_t)!hit);
+        CHECK(stats.read_cuts == (uint64_t)(k == READ_TARGET || k == READ_UNKNOWN));
+        printf("delay-clear access=%d hit=%d transfers=%d passes=%d\n", k, hit, g_cv.n, g_npd);
+    }
+    delay_clear = 0;
+}
+
+static void c_delay_clear_multiple(void) {
+    clear_fresh();
+    delay_clear = 1;
+    tex_t targets[3];
+    for (int i = 0; i < 3; i++) {
+        targets[i] = mk_tex(660 + i, 0x10000 * i, NVN_FORMAT_RGBA8, 64, 36, 1, 0);
+        memset(targets[i].mem, 0x33, targets[i].L.size);
+    }
+    tex_t other = mk_tex(663, 0x40000, NVN_FORMAT_RGBA8, 64, 36, 1, 0);
+    memset(other.mem, 0x77, other.L.size);
+    warm_tex_clear_targets(targets, 3, &other);
+    nvn_be_sub_begin();
+    for (int i = 0; i < 3; i++) {
+        p_clear_tex clear = {.tex = &targets[i], .r = {0, 0, 0, 64, 36, 1},
+            .mask = 0xf, .value_type = CLEAR_TEX_FLOAT, .c.f = {0, 0, 0, 1}};
+        clear.c.f[i] = 1.0f;
+        rp_op_clear_tex(&g_fake_cmd, &clear, NULL);
+    }
+    begin_clear_target(&other, NULL);
+    CHECK(rp_tex_clear_active == 3 && g_cv.n == 0);
+    begin_clear_target(&targets[1], NULL);
+    CHECK(rp_tex_clear_active == 2 && g_pd[1].color[0].clear.f[1] == 1.0f && g_cv.n == 0);
+    nvn_gpu_view a = rp_view_for(&targets[0], NULL, &g_fake_cmd);
+    CHECK(a != NULL);
+    rp_pass_land_reads(&g_fake_cmd, &(rp_pass_read){.tex = nvn_gpu_view_texture(a), .view = a}, 1);
+    CHECK(rp_tex_clear_active == 1 && g_cv.n == 1 && g_cv.f[0] == 1.0f);
+    begin_clear_target(&targets[2], NULL);
+    CHECK(!rp_tex_clear_active && g_pd[2].color[0].clear.f[2] == 1.0f);
+    nvn_be_sub_commit();
+    fake_complete(NVN_GPU_DONE_OK);
+    struct rp_tex_fold_stats stats;
+    rp_tex_fold_stats_take(&stats);
+    CHECK(g_npd == 3 && g_cv.n == 1 && !nvn_unimpl_kinds());
+    CHECK(stats.delayed == 3 && stats.delayed_hit == 2 && stats.delayed_fallback == 1 &&
+          stats.crossed_passes == 2 && stats.read_cuts == 1);
+    delay_clear = 0;
+}
+
 int main(void) {
+    c_delay_clear();
+    c_delay_clear_access();
+    c_delay_clear_multiple();
     c_clear_barrier();
     c_clear_capacity();
     c_clear_color_order();

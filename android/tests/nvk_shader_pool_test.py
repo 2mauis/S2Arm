@@ -61,6 +61,25 @@ def main():
         host_link.run(base + list(extra_flags) + [str(p) for p in src] + [strip, '-lm', '-o', str(exe)], check=True, timeout=60)
         return subprocess.run([str(exe), *args], capture_output=True, text=True, timeout=30, env=env)
 
+    if sys.argv[1:] == ['--fu-reflection']:
+        import base64
+        exe = out/'graphics-fu-reflection'
+        host_link.run(base + [str(ROOT/'android/tests/graphics_image_layout_test.c'), *map(str, libs),
+                              strip, '-lm', '-o', str(exe)], check=True, timeout=120)
+        source = out/'fu-image.frag'
+        binary = out/'fu-image.spv'
+        for qualifier, operation, writes in [
+                ('readonly', 'imageLoad(img, ivec2(0)).r', 0),
+                ('', '1u; imageStore(img, ivec2(0), uvec4(1))', 1),
+                ('', 'imageAtomicAdd(img, ivec2(0), 1u)', 1)]:
+            source.write_text(f'#version 450\nlayout(set=3,binding=0,r32ui) {qualifier} uniform uimage2D img;\n'
+                              f'layout(location=0) out uint color; void main() {{ color = {operation}; }}\n')
+            cmd = ['glslc', '--target-env=vulkan1.1'] if shutil.which('glslc') else ['glslangValidator', '-V', '--target-env', 'vulkan1.1']
+            subprocess.run([*cmd, str(source), '-o', str(binary)], check=True)
+            subprocess.run([str(exe), base64.b64encode(binary.read_bytes()).decode(), str(writes)], check=True)
+        print('PASS: loaded image read, store, atomic across live and LibPack graphics programs')
+        return 0
+
     if sys.argv[1:] == ['--lp-output']:
         shader = ROOT/'android/tests/vk/shaders/libpack_mrt_outputs.frag'
         compiler = shutil.which('glslc')
@@ -75,8 +94,8 @@ def main():
             rc |= result.returncode
         return rc
 
-    live_modes = ('--tess-request', '--live-compile-default', '--live-compile-thread', '--live-compile-pending',
-                  '--live-compile-stop', '--cs-libpack', '--lp-gate', '--lp-numeric')
+    live_modes = ('--tess-request', '--live-compile-default', '--live-compile-thread',
+                  '--cs-libpack', '--lp-gate', '--lp-numeric')
     if len(sys.argv) == 2 and sys.argv[1] in live_modes:
         result = run(sys.argv[1][2:], original, args=(sys.argv[1],))
         sys.stdout.write(result.stdout)
@@ -109,40 +128,6 @@ def main():
                 return result.returncode
         return 0
 
-    if sys.argv[1:] == ['--live-compile-mutants']:
-        text = original.read_text()
-        mutants = [
-            ('default-on', 'nvn_plat_flag("nvk_live_compile_async", 0)', 'nvn_plat_flag("nvk_live_compile_async", 1)',
-             '--live-compile-default', 'unset async property must start 0 compiler workers'),
-            ('inline', '    if (g_live_compile != 1) {', '    if (1) {',
-             '--live-compile-thread', 'compiler ran on the submitting thread'),
-            ('request-bytes-ignored', '    s2a_sha256_update(&hash, &generation, sizeof generation);\n    s2a_sha256_update(&hash, json, len);',
-             '    s2a_sha256_update(&hash, &generation, sizeof generation);\n    (void)json; (void)len;',
-             '--live-compile-thread', 'compute first use publishes the real compiled program'),
-            ('pending-marked-failed', '        return LIVE_PENDING;', '        return LIVE_ABORT;',
-             '--live-compile-pending', 'exhausted safe budget must defer'),
-            # 编译线程里一份编多久（现编帧读数的「编译线程跑完 N 份、合计、最长」）：份数 / 合计 / 最长各撤一处，--live-compile-pending 必红
-            ('compile-count-dropped', '        atomic_fetch_add_explicit(&g_live_cmp_n, 1, memory_order_relaxed);\n', '',
-             '--live-compile-pending', 'one finished compile is counted once'),
-            ('compile-ns-dropped', '        atomic_fetch_add_explicit(&g_live_cmp_ns, dt, memory_order_relaxed);\n', '',
-             '--live-compile-pending', 'one finished compile is counted once'),
-            ('compile-max-dropped', '        uint64_t mx = atomic_load_explicit(&g_live_cmp_max_ns, memory_order_relaxed);\n'
-             '        while (dt > mx && !atomic_compare_exchange_weak_explicit(&g_live_cmp_max_ns, &mx, dt, memory_order_relaxed, memory_order_relaxed)) {}\n', '',
-             '--live-compile-pending', 'one finished compile is counted once'),
-            ('compile-stats-not-cleared', '    s->compiled = atomic_exchange_explicit(&g_live_cmp_n, 0, memory_order_relaxed);',
-             '    s->compiled = atomic_load_explicit(&g_live_cmp_n, memory_order_relaxed);',
-             '--live-compile-pending', 'reading the compile timing clears it'),
-        ]
-        for name, old, new, mode, expected in mutants:
-            assert text.count(old) == 1, (name, 'mutation anchor')
-            mutant = out / ('live-mutant-' + name + '.c')
-            mutant.write_text(text.replace(old, new))
-            result = run('live-mutant-' + name, mutant, args=(mode,))
-            assert result.returncode == 1 and expected in result.stderr, (name, result.stdout, result.stderr)
-            print(f'{name}: expected assertion failure: {expected}', flush=True)
-        print(f'PASS: {len(mutants)} live compile negative controls')
-        return 0
-
     if sys.argv[1:] == ['--compute-warm-mutants']:
         text = original.read_text()
         mutants = [
@@ -152,8 +137,10 @@ def main():
              'memcpy(rec.identity, p->identity, 32); rec.stage_mask = 1;', '--compute-warm', 'persisted compute manifest retains identity'),
             ('wrong-build', 'struct entry *e = compute ? build_compute(bytes, len, &views[0], rec->identity, rec->keys[0], 0) : build(bytes, len, views, rec->stage_mask, rec->identity, 0);',
              'struct entry *e = build(bytes, len, views, rec->stage_mask, rec->identity, 0);', '--compute-warm', 'compute program warm builds from prior cache'),
-            ('flag-ignored', 'if (!nvn_plat_flag("nvk_compute_warm", 0)) return;',
-             '(void)nvn_plat_flag("nvk_compute_warm", 0);', '--compute-warm-off', 'compute warm off must not record programs'),
+            ('flag-ignored', 'if (!nvn_plat_flag("nvk_compute_warm", 1)) return;',
+             '(void)nvn_plat_flag("nvk_compute_warm", 1);', '--compute-warm-off', 'compute warm off must not record programs'),
+            ('default-off', 'if (!nvn_plat_flag("nvk_compute_warm", 1)) return;',
+             'if (!nvn_plat_flag("nvk_compute_warm", 0)) return;', '--compute-warm', 'compute program must be recorded in warm manifest'),
         ]
         for name, old, new, mode, expected in mutants:
             assert text.count(old) == 1, (name, 'mutation anchor')
@@ -163,6 +150,8 @@ def main():
                 manifest = Path(td) / 'manifest'; manifest.mkdir()
                 cache = Path(td) / 'cache'; cache.mkdir()
                 env = dict(os.environ, S2A_COMPUTE_WARM='1', S2A_PW_TEST_DIR=str(manifest), S2A_DIRECT_CACHE_DIR=str(cache))
+                if name == 'default-off':
+                    env.pop('S2A_COMPUTE_WARM')
                 if mode == '--compute-warm-off':
                     baseline = run('cs-warm-prepare', original, args=('--compute-warm',), env=env)
                     assert baseline.returncode == 0, (name, baseline.stdout, baseline.stderr)
@@ -299,9 +288,9 @@ def main():
             ('ssbo-switch-ignored',
              '    if (un && nst <= RP_PROG_INLINE_STAGES && ssbo_used_slots_on()) {', '    if (un && nst <= RP_PROG_INLINE_STAGES && (ssbo_used_slots_on() || 1)) {',
              "gate case 'unaligned storage, switch off' #0: library not used"),
-            ('ssbo-default-on',   # 属性没设时读生产缺省（关 = 旧口径，玩家包就是这样）：缺省改回开，「属性没设」那一行放行、命中库而红
-             'nvn_plat_flag("nvk_lp_used_slots", 0) != 0', 'nvn_plat_flag("nvk_lp_used_slots", 1) != 0',
-             "gate case 'unaligned storage, property not set (production default)' #0: library not used"),
+            ('ssbo-default-off',
+             'nvn_plat_flag("nvk_lp_used_slots", 1) != 0', 'nvn_plat_flag("nvk_lp_used_slots", 0) != 0',
+             "gate case 'unaligned storage, property not set (production default)': hit from the library"),
             ('window-memo-shared',
              '    memcpy(k + 52, &state, 4);', '    (void)state; memset(k + 52, 0, 4);',
              'quick path: used slot turning unaligned'),
@@ -755,7 +744,7 @@ def main():
         print(f'PASS: {len(changes)} negative controls')
         return 0
     if sys.argv[1:]:
-        raise ValueError('usage: nvk_shader_pool_test.py [--withdraw | --fact-wide-mutants | --gs-libpack-mutants | --cs-libpack-mutants | --lp-gate-mutants | --compute-warm-mutants | --diag-mutants | --live-compile-mutants | --graphics-image-mutants | --cs-ubo-sampler-mutants]'
+        raise ValueError('usage: nvk_shader_pool_test.py [--withdraw | --fact-wide-mutants | --gs-libpack-mutants | --cs-libpack-mutants | --lp-gate-mutants | --compute-warm-mutants | --diag-mutants | --graphics-image-mutants | --cs-ubo-sampler-mutants]'
                          '（其余参数是 gs_compiler_chain_test.py / tbuf_compiler_chain_test.py 的子命令）')
     # 存储图像的声明（数值类 + SPIR-V Image Format）落程序记录：生产 sampled_decl，手搭 SPIR-V
     exe = out/'image-decl'
@@ -804,7 +793,7 @@ def main():
     fact_off = run('test-fact-wide-off', original, args=('--fact-wide-off',))
     sys.stdout.write(fact_off.stdout)
     sys.stderr.write(fact_off.stderr)
-    # 生产缺省档（不强制开关；出包版只走这一档）：同样进程内只读一次，单独起进程；缺省值改动只动 NVK_FACT_WIDE_DEFAULT，用例跟着宏走
+    # 生产缺省档单独起进程，由用例独立断言属性未设时启用
     fact_default = run('test-fact-wide-default', original, args=('--fact-wide-default',))
     sys.stdout.write(fact_default.stdout)
     sys.stderr.write(fact_default.stderr)
@@ -812,7 +801,8 @@ def main():
         warm_dir = Path(td) / 'manifest'; warm_dir.mkdir()
         cache_on = Path(td) / 'cache-on'; cache_on.mkdir()
         cache_off = Path(td) / 'cache-off'; cache_off.mkdir()
-        env = dict(os.environ, S2A_COMPUTE_WARM='1', S2A_PW_TEST_DIR=str(warm_dir), S2A_DIRECT_CACHE_DIR=str(cache_on))
+        env = dict(os.environ, S2A_PW_TEST_DIR=str(warm_dir), S2A_DIRECT_CACHE_DIR=str(cache_on))
+        env.pop('S2A_COMPUTE_WARM', None)
         on = run('test-compute-warm', original, args=('--compute-warm',), env=env)
         sys.stdout.write(on.stdout); sys.stderr.write(on.stderr)
         env.update(S2A_COMPUTE_WARM='0', S2A_DIRECT_CACHE_DIR=str(cache_off))

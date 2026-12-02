@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // 用真实回放、上传和拷贝验证无关传输保留清除与重叠区间的顺序。
 #define main backend_fixture_main
+#define nvn_plat_flag backend_fixture_flag
 #include "t_backend_vk.c"
+#undef nvn_plat_flag
 #undef main
 #include "rp_exec.h"
 #include "rp_res.h"
@@ -19,7 +21,11 @@ static pool_t pool;
 struct list { alignas(8) uint8_t bytes[8192]; size_t size; };
 static struct list commands;
 int g_s2a_logfd = 2, s2a_nvn_rast_flip;
-static int hide_fold_cap;
+static int hide_fold_cap, clear_delay_off;
+int nvn_plat_flag(const char *name, int dflt) {
+    if (clear_delay_off && !strcmp(name, "nvk_clear_tex_delay")) return 0;
+    return backend_fixture_flag(name, dflt);
+}
 extern uint32_t __real_nvn_gpu_format_caps(uint32_t fmt);
 uint32_t __wrap_nvn_gpu_format_caps(uint32_t fmt) {
     const uint32_t caps = __real_nvn_gpu_format_caps(fmt);
@@ -172,23 +178,28 @@ static void clear_xfer_scene(const char *directory) {
     struct rp_tex_fold_stats stats = {0};
     const uint64_t *counts = stats.counts;
     rp_tex_fold_stats_take(&stats);
-    printf("clear-xfer pixels=%u bad=%u hit=%llu transfer=%llu target=%llu open_pass_cuts=%llu unimpl=%d\n",
+    printf("clear-xfer pixels=%u bad=%u hit=%llu transfer=%llu target=%llu area=%llu format=%llu open_pass_cuts=%llu unimpl=%d\n",
            (N + 1) * WIDTH * WIDTH, bad, (unsigned long long)counts[RP_TF_HIT],
            (unsigned long long)counts[RP_TF_FALL_TRANSFER], (unsigned long long)counts[RP_TF_FALL_TARGET],
+           (unsigned long long)counts[RP_TF_FALL_AREA], (unsigned long long)counts[RP_TF_FORMAT_VALUE],
            (unsigned long long)(stats.read_cuts + stats.other_cuts), nvn_unimpl_kinds());
     REQUIRE(!bad && !nvn_unimpl_kinds() && !stats.read_cuts && !stats.other_cuts);
     const int expect_fold = !hide_fold_cap;
+    // 两个重叠传输立即兑现。其余待清跨过无关目标，遇到各自的半幅渲染区时整图兑现。
+    // 关闭跨遍挂起时，这 10 次在第一次目标不匹配时兑现。
     REQUIRE(!counts[RP_TF_HIT] &&
-            counts[RP_TF_FORMAT_VALUE] == (expect_fold ? 0u : 12u) &&
-            counts[RP_TF_FALL_TARGET] == (expect_fold ? 10u : 0u) &&
+            counts[RP_TF_FORMAT_VALUE] == (expect_fold ? 0u : N) &&
+            counts[RP_TF_FALL_TARGET] == (expect_fold && clear_delay_off ? N - 2u : 0u) &&
+            counts[RP_TF_FALL_AREA] == (expect_fold && !clear_delay_off ? N - 2u : 0u) &&
             counts[RP_TF_FALL_TRANSFER] == (expect_fold ? 2u : 0u));
     nvn_gpu_buf_release(rb, NULL, NULL);
 }
 
 int main(int argc, char **argv) {
     REQUIRE(argc == 3);
-    REQUIRE(!strcmp(argv[2], "default") || !strcmp(argv[2], "no-cap"));
+    clear_delay_off = !strcmp(argv[2], "no-delay");
     hide_fold_cap = !strcmp(argv[2], "no-cap");
+    REQUIRE(!strcmp(argv[2], "default") || clear_delay_off || hide_fold_cap);
     char why[256];
     REQUIRE(!s2a_vk_device_create(&g_dev, why, sizeof why));
     printf("device: %s\n", g_dev.properties.deviceName);

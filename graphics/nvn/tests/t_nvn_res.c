@@ -39,7 +39,7 @@ static int res_flags_off(void) {
 }
 static int g_bc_byte_equal;
 int nvn_plat_flag(const char *name, int dflt) {
-    if (g_bc_byte_equal && !strcmp(name, "nvk_tex_byte_equal")) return 1;
+    if (!strcmp(name, "nvk_tex_byte_equal")) return g_bc_byte_equal < 0 ? dflt : g_bc_byte_equal;
     if (res_flags_off() && (!strcmp(name, "nvk_bind_fast") || !strcmp(name, "nvk_drv_memo") || !strcmp(name, "nvk_tex_epoch"))) return 0;
     return fixture_plat_flag(name, dflt);
 }
@@ -617,6 +617,74 @@ nvn_gpu_rc nvn_gpu_tex_upload_blocklinear(nvn_gpu_cmd c, nvn_gpu_tex tex, uint32
     return fixture_upload_blocklinear(c, tex, level, layer, layout, src, bytes);
 }
 
+// Exercise the default through dirty-log replay. Track the bytes last sent to the
+// backend independently across skipped uploads and compare them after every resolve.
+static void bc_auto_workload(int mode) {
+    res_fresh();
+    g_bc_byte_equal = mode;
+    int saved_log = g_flag_buf_dirtylog;
+    g_flag_buf_dirtylog = g_log_fake_on = 1;
+    g_log_fake_bad = 0;
+    g_log_head = 0;
+    g_log_ident++;
+    g_block_mem = (uint8_t *)(((uintptr_t)g_block_arena + BLOCK_TEST_ALIGN - 1) & ~(uintptr_t)(BLOCK_TEST_ALIGN - 1));
+    memset(g_block_mem, 0, BLOCK_TEST_PAGES * PG);
+    memset(g_block_gen, 0, sizeof g_block_gen);
+    memset(g_log_unarmed, 0, sizeof g_log_unarmed);
+    g_tp.mem = g_block_mem;
+    g_tp.size = BLOCK_TEST_PAGES * PG;
+    nvn_be_pool_add(g_tp.mem, g_tp.size);
+    tex_t t = mk_tex(9602, 12 * PG, NVN_FORMAT_BPTC_UNORM, 4, 4, 1, 0);
+    t.mem = g_tp.mem + t.off;
+    uint8_t expected[16] = {0x82}, resident[16] = {0};
+    memcpy(t.mem, expected, sizeof expected);
+    enum { SAMPLES = 256 };
+    for (int phase = 0; phase < 3; phase++) {
+        uint64_t perf[RP_PERF_N];
+        rp_perf_take(perf);
+        unsigned uploaded = 0, wrong = 0;
+        for (unsigned i = 0; i < SAMPLES; i++) {
+            nvn_be_sub_begin();
+            bc_neighbor_write(0, 10, (uint8_t)i);
+            if (phase == 1) {
+                expected[i % sizeof expected] ^= 0x57;
+                memcpy(t.mem, expected, sizeof expected);
+            }
+            g_nup = 0;
+            CHECK(rp_tex_resolve(&t, &g_fake_cmd) != NULL);
+            if (g_nup) {
+                CHECK(g_nup == 1 && g_up[0].img == sizeof resident);
+                memcpy(resident, g_up[0].first, sizeof resident);
+                uploaded++;
+            }
+            wrong += memcmp(resident, expected, sizeof resident) != 0;
+            nvn_be_sub_commit();
+            fake_complete(NVN_GPU_DONE_OK);
+        }
+        rp_perf_take(perf);
+        unsigned changed = (unsigned)perf[RP_PERF_TEX_BYTE_CHANGED];
+        printf("BC adaptive mode=%d phase=%d uploads=%u changed=%u wrong=%u\n", mode, phase, uploaded, changed, wrong);
+        CHECK(wrong == 0);
+        CHECK(perf[RP_PERF_TEX_BYTE_SKIPPED] == (SAMPLES - uploaded) * t.L.size);
+        if (phase == 1) {
+            CHECK(uploaded == SAMPLES);
+            if (mode < 0) CHECK(changed > 0 && changed < SAMPLES / 2);
+            else CHECK(changed == (mode ? SAMPLES : 0));
+        } else if (mode < 0) {
+            CHECK(uploaded < (phase ? SAMPLES / 2 : 2));
+        } else {
+            CHECK(uploaded == (mode ? (unsigned)(phase == 0) : SAMPLES));
+        }
+    }
+    nvn_be_tex_release(&t);
+    nvn_be_pool_del(g_tp.mem);
+    g_block_mem = NULL;
+    g_log_fake_on = 0;
+    g_flag_buf_dirtylog = saved_log;
+    g_bc_byte_equal = 0;
+    res_fresh();
+}
+
 static void t_res_bc_byte_equal(int enabled) {
     res_fresh();
     const int saved_flag = g_flag_buf_dirtylog;
@@ -903,6 +971,7 @@ int main(int argc, char **argv) {
     t_linear_in_render_pool();
     t_res_tex_epoch();
     t_res_bc_byte_equal(1);
+    for (int mode = -1; mode <= 1; mode++) bc_auto_workload(mode);
     t_res_tex_epoch_unrelated();
     t_res_tex_unarmed();
     t_linear_unarmed_retry();

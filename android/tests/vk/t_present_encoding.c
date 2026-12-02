@@ -4,10 +4,12 @@
 #define vkCreateImage fixture_CreateImage
 #define vkDestroyImage fixture_DestroyImage
 #define main unused_fixture_main
+#define nvn_plat_flag fixture_plat_flag
 #define vkGetSwapchainImagesKHR fixture_GetSwapchainImagesKHR
 #define vkQueuePresentKHR fixture_QueuePresentKHR
 #include "t_backend_vk.c"
 #undef main
+#undef nvn_plat_flag
 #undef vkCreateImage
 #undef vkDestroyImage
 #undef vkGetSwapchainImagesKHR
@@ -19,6 +21,12 @@ static VkImage probe_images[64];
 static unsigned probe_active, probe_value, probe_bars, probe_cases, probe_pattern, probe_flip, probe_alpha255;
 static VkImage encoded_image;
 static unsigned encoded_created, encoded_destroyed;
+static int force_two_pass;
+
+int nvn_plat_flag(const char *name, int fallback) {
+    if (force_two_pass && !strcmp(name, "nvk_wsi_single_pass")) return 0;
+    return fixture_plat_flag(name, fallback);
+}
 
 // 旁观真实驱动对象的寿命，不替换其分配或释放。
 VKAPI_ATTR VkResult VKAPI_CALL vkCreateImage(VkDevice d, const VkImageCreateInfo *ci, const VkAllocationCallbacks *a, VkImage *im) {
@@ -115,6 +123,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueuePresentKHR(VkQueue q,const VkPresentInfoKH
     return fixture_QueuePresentKHR(q,pi);
 }
 int main(void) {
+    const char *single_pass = getenv("S2A_TEST_PRESENT_SINGLE_PASS");
+    force_two_pass = single_pass && !strcmp(single_pass, "0");
     char why[256]={0};if(s2a_vk_device_create(&g_dev,why,sizeof why)) {fprintf(stderr,"device %s\n",why);return 2;}
     memset(&g_desc,0,sizeof g_desc);g_desc.host_device=&g_dev;g_desc.app_label="original-present-grayscale";
     if(!open_backend())return 2;
@@ -154,6 +164,10 @@ int main(void) {
         CHECK(OK(nvn_gpu_fence_wait(ticket++,5000000000ull,&e)),"pattern wait");
         nvn_gpu_view_release(v);nvn_gpu_tex_release(t);
     }
+    // 默认单遍直写交换链。强制二遍时，前面的 sRGB 源已共用同一张编码图。
+    const unsigned before_easu = force_two_pass ? 1u : 0u;
+    CHECK(encoded_created == before_easu && encoded_destroyed == 0,
+          "encoding target before EASU: expected %u/0, got %u/%u", before_easu, encoded_created, encoded_destroyed);
     // EASU 上屏放大（开关打开）：sRGB 源 + 非线性 UNORM 交换链，非整数倍缩放必须走片元 EASU。
     // 平坦灰阶要穿过「硬件解码 → EASU → 写编码字节」整条链回到源字节（±1）；矩形外仍是黑边。
     // alpha 由 EASU 固定写 1.0（交换链是不透明合成），这是与 blit 唯一的有意差别。
@@ -181,7 +195,9 @@ int main(void) {
         g_upscale_flag = -1; probe_bars=0; probe_alpha255=0;
         nvn_gpu_view_release(v); nvn_gpu_tex_release(t);
     }
-    CHECK(encoded_created==1 && encoded_destroyed==0,"encoding target reused: %u/%u",encoded_created,encoded_destroyed);
+    // EASU 走二遍编码，所用中间图在重建时释放。
+    CHECK(encoded_image && encoded_created == 1 && encoded_destroyed == 0,
+          "encoding target after EASU: %u/%u", encoded_created, encoded_destroyed);
     CHECK(OK(nvn_gpu_surface_rebuild(sf,&e)),"rebuild encoding target %s",e.why);
     CHECK(!encoded_image && encoded_destroyed==1,"rebuild releases encoding target once");
     nvn_gpu_tex t=make_tex(64,36,NVN_FORMAT_RGBA8_SRGB,NVN_GPU_TEX_SAMPLED|NVN_GPU_TEX_CPU_UPLOAD);
@@ -191,10 +207,17 @@ int main(void) {
     nvn_gpu_drawable dr={0};CHECK(OK(nvn_gpu_drawable_acquire(sf,1000000000ull,NULL,&dr,&e)),"post rebuild acquire");
     nvn_gpu_present_desc pd={0};pd.src=v;probe_bars=0;probe_value=128;probe_active=1;
     CHECK(OK(nvn_gpu_present(sf,&dr,&pd,ticket,on_shown,NULL,&e)),"post rebuild present");probe_active=0;
+    const unsigned total_encoded = 1 + before_easu;
+    CHECK(encoded_created == total_encoded && encoded_destroyed == 1 && !!encoded_image == force_two_pass,
+          "encoding target after rebuild: expected %u/1, got %u/%u", total_encoded, encoded_created, encoded_destroyed);
     nvn_gpu_view_release(v);nvn_gpu_tex_release(t);
     // 不 detach：close 持 g_mu，仍须收掉带中间图的面，不能递归拿锁。
     CHECK(OK(nvn_gpu_close(5000000000ull,&e)),"close grayscale session");
-    CHECK(!encoded_image && encoded_created==2 && encoded_destroyed==2,"close releases recreated encoding target once: %u/%u",encoded_created,encoded_destroyed);
+    CHECK(!encoded_image && encoded_created == total_encoded && encoded_destroyed == total_encoded,
+          "encoding target after close: expected %u/%u, got %u/%u",
+          total_encoded, total_encoded, encoded_created, encoded_destroyed);
+    printf("PRESENT_TARGETS single_pass=%s before_easu=%u created=%u destroyed=%u\n",
+           force_two_pass ? "0" : "default", before_easu, encoded_created, encoded_destroyed);
     CHECK(open_backend(),"reopen lifecycle session");
     c71_present();
     CHECK(OK(nvn_gpu_close(5000000000ull,&e)),"close %s",e.why);s2a_vk_device_destroy(&g_dev,1);

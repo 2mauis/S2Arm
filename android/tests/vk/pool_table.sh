@@ -88,16 +88,16 @@ import pathlib, sys
 src, dst, mode, cpath = sys.argv[1:]
 s = pathlib.Path(src).read_text()
 mutations = {
- '-neg-image': ('t->images[i].imageView = v->view;', 't->images[i].imageView = (i == 64 ? dv : v)->view;'),
- '-neg-sampler': ('t->images[i].sampler = d->sampler_integer ? s->int_sampler : s->sampler;', 't->images[i].sampler = (i == 64 ? ds : s)->sampler;'),
- '-neg-empty': ('t->objects[i] = v; ref_bump(v, REF_VIEW);', 'if (state == NVN_GPU_POOL_EMPTY && i < d->count) { v = t->objects[0]; } t->objects[i] = v; ref_bump(v, REF_VIEW);'),
- '-neg-type': ('v->tex->samples != dv->tex->samples) v = dv;', 'v->tex->samples != dv->tex->samples) v = t->objects[0];'),
- '-neg-numeric': ('else if (got != cls || v->type != dv->type', 'else if (got != cls) v = t->objects[0]; else if (v->type != dv->type'),
- '-neg-bounds': ('t->objects[i] = v; ref_bump(v, REF_VIEW);', 'if (i == d->count) { v = t->objects[0]; } t->objects[i] = v; ref_bump(v, REF_VIEW);'),
+ '-neg-image': ('        ref_bump(t->objects[i], type);', '        if (i == 64 && dv) { t->objects[i] = dv; t->images[i].imageView = dv->view; }\n        ref_bump(t->objects[i], type);'),
+ '-neg-sampler': ('        ref_bump(t->objects[i], type);', '        if (i == 64 && ds) { t->objects[i] = ds; t->images[i].sampler = ds->sampler; }\n        ref_bump(t->objects[i], type);'),
+ '-neg-empty': ('        ref_bump(t->objects[i], type);', '        if (dv && i && i < d->count && item.state == NVN_GPU_POOL_EMPTY) { t->objects[i] = t->objects[0]; t->images[i] = t->images[0]; }\n        ref_bump(t->objects[i], type);'),
+ '-neg-type': ('        ref_bump(t->objects[i], type);', '        if (dv && i && item.state == NVN_GPU_POOL_READY && t->objects[i] == dv && pool_live_view(item.resource.view)->type != dv->type) { t->objects[i] = t->objects[0]; t->images[i] = t->images[0]; }\n        ref_bump(t->objects[i], type);'),
+ '-neg-numeric': ('        ref_bump(t->objects[i], type);', '        if (dv && i && item.state == NVN_GPU_POOL_READY && t->objects[i] == dv && pool_view_class(pool_live_view(item.resource.view)) != cls) { t->objects[i] = t->objects[0]; t->images[i] = t->images[0]; }\n        ref_bump(t->objects[i], type);'),
+ '-neg-bounds': ('        ref_bump(t->objects[i], type);', '        if (dv && i && i == d->count) { t->objects[i] = t->objects[0]; t->images[i] = t->images[0]; }\n        ref_bump(t->objects[i], type);'),
  '-neg-cap': ('if (!g.dev->descriptor_indexing_enabled)', 'if (0 && !g.dev->descriptor_indexing_enabled)'),
  '-neg-limit': ('(uint64_t)d->count + 1 > lim1', '(uint64_t)d->count + 1 > (lim1 | UINT32_MAX)'),
- '-neg-unavailable': ('if (state == NVN_GPU_POOL_UNAVAILABLE) {', 'if (state == NVN_GPU_POOL_UNAVAILABLE) { state = NVN_GPU_POOL_EMPTY; } if (state == NVN_GPU_POOL_UNAVAILABLE) {'),
- '-neg-rebind': ('c->pool_binds[st][ent] = t; c->pool_active = 1; c->desc_dirty', 'if (!c->pool_binds[st][ent]) { c->pool_binds[st][ent] = t; } c->pool_active = 1; c->desc_dirty'),
+ '-neg-unavailable': ('if (item.state == NVN_GPU_POOL_UNAVAILABLE) {', 'if (item.state == NVN_GPU_POOL_UNAVAILABLE) { item.state = NVN_GPU_POOL_EMPTY; }\n    if (item.state == NVN_GPU_POOL_UNAVAILABLE) {'),
+ '-neg-rebind': ('c->pool_binds[st][ent] = t; c->pool_active = 1;', 'if (!c->pool_binds[st][ent]) { c->pool_binds[st][ent] = t; } c->pool_active = 1;'),
  '-neg-fence': ('    p->refs++;\n    pthread_mutex_unlock(&g_mu);\n    return cmd_ref_append(c, t, REF_POOL);', '    /* mutation: 不取引用 */\n    pthread_mutex_unlock(&g_mu);\n    return cmd_ref_append(c, t, REF_POOL);'),
  '-neg-aggregate': ('if (limit) { pool_cmd_unref(c, t); return pool_bind_error(c, err, NVN_GPU_E_UNSUPPORTED, limit); }', 'if (0 && limit) { pool_cmd_unref(c, t); return pool_bind_error(c, err, NVN_GPU_E_UNSUPPORTED, limit); }'),
  '-neg-sampler-resource': ('d->kind == NVN_GPU_POOL_IMAGE && (uint64_t)d->count + 1 > l->maxPerStageResources', '(uint64_t)d->count + 1 > l->maxPerStageResources'),
@@ -130,11 +130,12 @@ mutations = {
  '-neg-rec-default-half': ('g_prs_cap = (uint64_t)mb << 20; g_prs_idle_cap = g_prs_cap;', 'g_prs_cap = (uint64_t)mb << 20; g_prs_idle_cap = g_prs_cap / 2;'),
  # 放回时按空闲封顶的一半淘汰 → 一帧用到的组数等于封顶能放的组数时，每帧都淘汰又新建
  '-neg-rec-keep-half': ('g_prs_idle_bytes + rs->bytes > g_prs_idle_cap && (ev = prs_evict_oldest_locked())', 'g_prs_idle_bytes + rs->bytes > g_prs_idle_cap / 2 && (ev = prs_evict_oldest_locked())'),
+ '-neg-inc-delta': ('if (!hit && si->delta)', 'if (0 && !hit && si->delta)'),
 }
 # 下面几条改的是 backend_vulkan.c（已拷成 mutant.c），.inc 原样放过去
 cmutations = {
  # 整池组永不命中 = 修前的行为：同键第二笔还是新建 + 整池重写
- '-neg-memo-miss': ('if (m->h1 == h1[set] && m->h2 == h2[set] && m->dsl == p->dsl[set])', 'if (!(pool_dirty >> set & 1) && m->h1 == h1[set] && m->h2 == h2[set] && m->dsl == p->dsl[set])'),
+ '-neg-memo-miss': ('if (m->h1 != h1[set] || m->h2 != h2[set] || m->dsl != p->dsl[set]) continue;', 'if ((pool_dirty >> set & 1) || m->h1 != h1[set] || m->h2 != h2[set] || m->dsl != p->dsl[set]) continue;'),
  # 开关 nvk_pool_memo=0 不起作用
  '-neg-memo-flag': ('(g_pmemo_cur && !pool_fb)', '(1 && !pool_fb)'),
  # 整池组的键里不放这一笔的普通绑定 → 换了输出缓冲却命中旧组，第二块输出缓冲没人写
@@ -156,7 +157,9 @@ else:
 PYMUT
     src[1]="$out/mutant.c"
 fi
-cc -D_POSIX_C_SOURCE=200809L -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -ffunction-sections -fdata-sections -DS2A_ANDROID_VK_BACKEND_NVN_VK=1 -DS2A_NVK_POOL_HOST_TEST=1 "${inc[@]}" "${src[@]}" -Wl,--wrap=vkBeginCommandBuffer -Wl,--wrap=vkQueueSubmit -Wl,--wrap=vkAllocateDescriptorSets -Wl,--wrap=vkGetPhysicalDeviceFormatProperties -Wl,--wrap=vkCreatePipelineCache -Wl,--wrap=vkGetPipelineCacheData -Wl,--wrap=vkCreateGraphicsPipelines -Wl,--wrap=vkCreateComputePipelines -Wl,--gc-sections -lvulkan -lpthread -lm -o "$out/test"
+"${CC:-cc}" -D_POSIX_C_SOURCE=200809L -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -ffunction-sections -fdata-sections -DS2A_ANDROID_VK_BACKEND_NVN_VK=1 -DS2A_NVK_POOL_HOST_TEST=1 "${inc[@]}" "${src[@]}" -Wl,--wrap=vkBeginCommandBuffer -Wl,--wrap=vkQueueSubmit -Wl,--wrap=vkAllocateDescriptorSets -Wl,--wrap=vkGetPhysicalDeviceFormatProperties -Wl,--wrap=vkCreatePipelineCache -Wl,--wrap=vkGetPipelineCacheData -Wl,--wrap=vkCreateGraphicsPipelines -Wl,--wrap=vkCreateComputePipelines -Wl,--gc-sections -lvulkan -lpthread -lm -o "$out/test"
+if [ -n "$mode" ] && [ "$mode" != -neg-inc-delta ]; then export S2A_TEST_POOL_BASE_MUTATION=1; fi
+export VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
 set +e
 ASAN_OPTIONS=detect_leaks=0 VK_DRIVER_FILES="$icd" VK_LAYER_PATH="$layer" VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation timeout 120 "$out/test" "$out" 2>&1 | tee "$out/run.log"
 rc=${PIPESTATUS[0]}
@@ -174,6 +177,10 @@ if [ -n "$mode" ]; then
         -neg-limit) expected='exceeds reduced stage sampler limit' ;;
         -neg-unavailable) expected='registered unavailable resource must reject' ;;
         -neg-rebind) expected='replacement output\[9\]' ;;
+        -neg-inc-delta)
+            grep -qF 'bindless Vulkan writes changed=132 unchanged=0 withdrawal=132 expected=1/0/132' "$out/run.log"
+            expected='bindless delta write count'
+            ;;
         -neg-fence) expected='pool command must hold snapshot reference' ;;
         -neg-aggregate) expected='aggregate stage resources 66 images' ;;
         -neg-sampler-resource) expected='samplers must not count against maxPerStageResources' ;;
@@ -201,4 +208,4 @@ if [ -n "$mode" ]; then
     echo "negative control $mode: expected behavior assertion failed"
     exit 0
 fi
-if [ "$rc" -ne 0 ] || grep -qE 'Validation Error|VUID-' "$out/run.log"; then exit 1; fi
+if [ "$rc" -ne 0 ] || grep -qE 'Validation Error|VUID-|SYNC-HAZARD-' "$out/run.log"; then exit 1; fi

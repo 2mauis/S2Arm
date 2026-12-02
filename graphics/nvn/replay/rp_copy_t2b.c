@@ -76,6 +76,7 @@ void rp_op_copy_t2b(nvn_gpu_cmd c, const p_copy_b2t *o, const void *rec) {
         // rp_buf_resolve also checks the canonical interval when the destination has a guest alias.
         rp_pass_tex_clear_xfer(c, &(struct rp_tex_clear_access){
             .tex = t, .image = image, .addr = o->src, .len = total,
+            .level = lv, .has_level = 1,
         });
     }
     nvn_gpu_tex gpu = rp_tex_resolve(t, c);

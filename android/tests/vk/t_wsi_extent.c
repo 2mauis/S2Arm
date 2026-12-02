@@ -24,6 +24,8 @@ static VkImage probe_images[64];
 static VkSurfaceTransformFlagBitsKHR probe_transform;
 static int probe_pixels, probe_crop, probe_upscale;
 static unsigned pixel_cases, pixel_bad;
+static int single_matrix, single_enabled, no_color_attachment;
+static unsigned blits, clears, copies, passes;
 #define REQUIRE(x) do { if (!(x)) { fprintf(stderr, "fixture failure line %d: %s (%s)\n", __LINE__, #x, error.why); exit(2); } } while (0)
 #define GPU(x) REQUIRE(nvn_gpu_ok(x))
 
@@ -45,6 +47,8 @@ int nvn_plat_window_size(void *native, uint32_t *w, uint32_t *h) {
 }
 void nvn_plat_safepoint(void) {}
 int nvn_plat_flag(const char *name, int dflt) {
+    if (single_matrix && !strcmp(name, "nvk_dq")) return 0;  // 链接包装记录真实 vkCmd 调用。
+    if (!strcmp(name, "nvk_wsi_single_pass")) return single_enabled < 0 ? dflt : single_enabled;
     if (!strcmp(name, "nvk_pipe_cache")) return 0;
     if (!strcmp(name, "nvk_upscale")) return probe_upscale;
     return dflt;
@@ -68,6 +72,7 @@ VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
     REQUIRE(c->maxImageExtent.width >= 4096 && c->maxImageExtent.height >= 4096);
     REQUIRE(c->supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR);
     if (probe_pixels) REQUIRE(c->supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+    if (no_color_attachment) c->supportedUsageFlags &= ~VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     c->currentExtent = current; c->minImageExtent = minimum; c->maxImageExtent = maximum;
     c->currentTransform = transform; c->supportedTransforms = supported;
     return r;
@@ -75,6 +80,7 @@ VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
 VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkCreateSwapchainKHR(VkDevice d, const VkSwapchainCreateInfoKHR *c,
         const VkAllocationCallbacks *a, VkSwapchainKHR *s) {
     creates++; last_extent = c->imageExtent; last_transform = c->preTransform;
+    if (no_color_attachment) REQUIRE(!(c->imageUsage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT));
     if (!c->imageExtent.width || !c->imageExtent.height ||
         c->imageExtent.width < minimum.width || c->imageExtent.width > maximum.width ||
         c->imageExtent.height < minimum.height || c->imageExtent.height > maximum.height ||
@@ -99,6 +105,44 @@ VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkGetSwapchainImagesKHR(VkDevice d, VkSwap
         memcpy(probe_images, images, *n * sizeof *images);
     }
     return r;
+}
+
+extern __typeof__(vkCmdBlitImage) __real_vkCmdBlitImage;
+VKAPI_ATTR void VKAPI_CALL __wrap_vkCmdBlitImage(VkCommandBuffer cb, VkImage src,
+        VkImageLayout sl, VkImage dst, VkImageLayout dl, uint32_t n, const VkImageBlit *regions, VkFilter filter) {
+    if (single_matrix) ++blits;
+    __real_vkCmdBlitImage(cb, src, sl, dst, dl, n, regions, filter);
+}
+extern __typeof__(vkCmdClearColorImage) __real_vkCmdClearColorImage;
+VKAPI_ATTR void VKAPI_CALL __wrap_vkCmdClearColorImage(VkCommandBuffer cb, VkImage dst,
+        VkImageLayout layout, const VkClearColorValue *value, uint32_t n, const VkImageSubresourceRange *ranges) {
+    if (single_matrix) ++clears;
+    __real_vkCmdClearColorImage(cb, dst, layout, value, n, ranges);
+}
+extern __typeof__(vkCmdCopyImage) __real_vkCmdCopyImage;
+VKAPI_ATTR void VKAPI_CALL __wrap_vkCmdCopyImage(VkCommandBuffer cb, VkImage src,
+        VkImageLayout sl, VkImage dst, VkImageLayout dl, uint32_t n, const VkImageCopy *regions) {
+    if (single_matrix) ++copies;
+    __real_vkCmdCopyImage(cb, src, sl, dst, dl, n, regions);
+}
+extern __typeof__(vkCmdBeginRenderPass) __real_vkCmdBeginRenderPass;
+VKAPI_ATTR void VKAPI_CALL __wrap_vkCmdBeginRenderPass(VkCommandBuffer cb,
+        const VkRenderPassBeginInfo *info, VkSubpassContents contents) {
+    if (single_matrix) ++passes;
+    __real_vkCmdBeginRenderPass(cb, info, contents);
+}
+
+extern __typeof__(vkGetDeviceProcAddr) __real_vkGetDeviceProcAddr;
+VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL __wrap_vkGetDeviceProcAddr(VkDevice device_handle, const char *name) {
+    if (single_matrix) {
+#define PROBE_COMMAND(fn) if (!strcmp(name, #fn)) return (PFN_vkVoidFunction)__wrap_##fn;
+        PROBE_COMMAND(vkCmdBlitImage)
+        PROBE_COMMAND(vkCmdClearColorImage)
+        PROBE_COMMAND(vkCmdCopyImage)
+        PROBE_COMMAND(vkCmdBeginRenderPass)
+#undef PROBE_COMMAND
+    }
+    return __real_vkGetDeviceProcAddr(device_handle, name);
 }
 
 static void read_rotated_pixels(VkQueue q, VkImage image) {
@@ -154,20 +198,33 @@ static void read_rotated_pixels(VkQueue q, VkImage image) {
     REQUIRE(vkMapMemory(d, mem, 0, bytes, 0, &mapped) == VK_SUCCESS);
     const unsigned char *data = mapped;
     const unsigned char rgb[5][4] = {{255,0,0,255}, {0,255,0,255}, {0,0,255,255}, {255,255,0,255}, {0,0,0,255}};
-    const int bgra = probe_format == VK_FORMAT_B8G8R8A8_UNORM;
-    REQUIRE(bgra || probe_format == VK_FORMAT_R8G8B8A8_UNORM);
+    const int bgra = probe_format == VK_FORMAT_B8G8R8A8_UNORM || probe_format == VK_FORMAT_B8G8R8A8_SRGB;
+    REQUIRE(bgra || probe_format == VK_FORMAT_R8G8B8A8_UNORM || probe_format == VK_FORMAT_R8G8B8A8_SRGB);
     unsigned bad = 0;
     for (uint32_t y = 0; y < last_extent.height; y++) for (uint32_t x = 0; x < last_extent.width; x++) {
         uint32_t u = x, v = y;
         if (probe_transform == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR) { u = y; v = 63 - x; }
         if (probe_transform == VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR) { u = 95 - x; v = 63 - y; }
         if (probe_transform == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR) { u = 95 - y; v = x; }
-        unsigned quadrant = (u >= 48) + 2 * (v >= 32);
-        if (probe_crop == 1) quadrant = u >= 8 && u < 80 && v >= 4 && v < 52 ? (u >= 44) + 2 * (v < 28) : 4;
+        unsigned quadrant = (u >= (probe_transform == VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR ? last_extent.width / 2 : 48u)) + 2 * (v >= 32);
+        if (probe_crop == 1 || probe_crop == 3) quadrant = u >= 8 && u < 80 && v >= 4 && v < 52 ? (u >= 44) + 2 * (v < 28) : 4;
         const unsigned char *p = data + 4 * (y * last_extent.width + x);
         const unsigned char *want = rgb[quadrant];
-        if (probe_crop == 2) bad += abs((int)p[0] - 64) > 1 || abs((int)p[1] - 64) > 1 || abs((int)p[2] - 64) > 1 || p[3] != 255;
-        else bad += p[0] != want[bgra ? 2 : 0] || p[1] != want[1] || p[2] != want[bgra ? 0 : 2] || p[3] != want[3];
+        if (probe_crop == 2 || probe_crop == 3) {
+            const int tone = probe_crop == 3 && quadrant == 4 ? 0 : 64;
+            bad += abs((int)p[0] - tone) > 1 || abs((int)p[1] - tone) > 1 ||
+                   abs((int)p[2] - tone) > 1 || p[3] != 255;
+        }
+        else if (probe_crop == 4 && (u == 47 || u == 48)) {
+            // 拉伸 64 → 96 时，跨两个色块的采样落在 1/6 与 5/6 处。
+            const unsigned left = 2 * (v >= 32);
+            const unsigned right_weight = u == 47 ? 1 : 5;
+            for (unsigned channel = 0; channel < 4; ++channel) {
+                unsigned c = bgra && channel < 3 ? 2 - channel : channel;
+                int tone = (rgb[left][c] * (6 - right_weight) + rgb[left + 1][c] * right_weight + 3) / 6;
+                bad += abs((int)p[channel] - tone) > 1;
+            }
+        } else bad += p[0] != want[bgra ? 2 : 0] || p[1] != want[1] || p[2] != want[bgra ? 0 : 2] || p[3] != want[3];
     }
     pixel_cases++; pixel_bad += bad;
     printf("wsi-pixels transform=0x%x crop=%d good=%u/%u bad=%u\n", (unsigned)transform, probe_crop,
@@ -325,19 +382,20 @@ static void pretransform_case(const char *name, VkSurfaceTransformFlagBitsKHR or
     if (s) {
         bad |= built != 1 || last_extent.width != (swapped ? 64u : 96u) ||
                last_extent.height != (swapped ? 96u : 64u) || last_transform != expected;
-        if (!bad) for (probe_crop = 0; probe_crop < 2; probe_crop++) {
+        if (!bad) for (probe_crop = 0; probe_crop < (single_matrix ? 5 : 2); probe_crop++) {
             nvn_gpu_drawable dr = {0};
             GPU(nvn_gpu_drawable_acquire(s, 5000000000ull, NULL, &dr, &error));
             bad |= dr.w != 96 || dr.h != 64;
-            nvn_gpu_present_desc pd = {.src = source};
-            if (probe_crop) {
+            nvn_gpu_present_desc pd = {.src = probe_crop == 2 || probe_crop == 3 ? srgb_source : source,
+                                       .filter = probe_crop >= 2};
+            if (probe_crop & 1) {
                 memcpy(pd.crop, (int32_t[]){8, 8, 48, 48}, sizeof pd.crop);
                 memcpy(pd.dst, (int32_t[]){8, 4, 72, 48}, sizeof pd.dst);
                 pd.flip_y = 1;
             }
             GPU(nvn_gpu_present(s, &dr, &pd, 1, NULL, NULL, &error));
         }
-        if (!bad && expected == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR) bad |= rotated_rebuild(s);
+        if (!single_matrix && !bad && expected == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR) bad |= rotated_rebuild(s);
         GPU(nvn_gpu_surface_detach(s, 5000000000ull, &error));
     }
     printf("wsi-transform case=%s current=0x%x preTransform=0x%x extent=%ux%u rc=%d creates=%u bad=%u why=%s\n",
@@ -347,7 +405,31 @@ static void pretransform_case(const char *name, VkSurfaceTransformFlagBitsKHR or
     result(name, bad, 0, 0);
 }
 
-int main(void) {
+static int single_pass_matrix(void) {
+    for (unsigned i = 0; i < (no_color_attachment ? 1u : 4u); ++i) {
+        VkSurfaceTransformFlagBitsKHR orientation = (VkSurfaceTransformFlagBitsKHR)(1u << i);
+        pretransform_case("single-pass", orientation, orientation, i & 1u);
+    }
+    const unsigned want_blit = no_color_attachment ? 5 : single_enabled < 0 ? 3 : single_enabled ? 0 : 20;
+    const unsigned want_passes = no_color_attachment ? 0 : single_enabled < 0 ? 17 : single_enabled ? 20 : 15;
+    const unsigned want_copies = no_color_attachment ? 2 : single_enabled == 0 ? 8 : 0;
+    const int route_ok = blits == want_blit && clears == want_blit && copies == want_copies && passes == want_passes;
+    printf("wsi-single-pass enabled=%d cases=%u pixel_bad=%u clear=%u blit=%u copy=%u passes=%u route_ok=%d\n",
+           single_enabled, pixel_cases, pixel_bad, clears, blits, copies, passes, route_ok);
+    return failures || pixel_bad || pixel_cases != (no_color_attachment ? 5u : 20u) || !route_ok;
+}
+
+int main(int argc, char **argv) {
+    if (argc == 2) {
+        single_matrix = 1;
+        if (!strcmp(argv[1], "--single-off")) single_enabled = 0;
+        else if (!strcmp(argv[1], "--single-on")) single_enabled = 1;
+        else if (!strcmp(argv[1], "--single-auto")) single_enabled = -1;
+        else if (!strcmp(argv[1], "--single-no-color-attachment")) {
+            single_enabled = -1;
+            no_color_attachment = 1;
+        } else return 2;
+    } else if (argc != 1) return 2;
     char why[256] = {0};
     REQUIRE(!s2a_vk_device_create(&device, why, sizeof why));
     nvn_gpu_open_desc desc = {0}; desc.host_device = &device; desc.app_label = "wsi-extent-test";
@@ -373,6 +455,14 @@ int main(void) {
     GPU(nvn_gpu_cmd_commit(cmd, 1, done, NULL, &error));
     GPU(nvn_gpu_fence_wait(1, 5000000000ull, &error));
 
+    if (single_matrix) {
+        const int result = single_pass_matrix();
+        nvn_gpu_view_release(source); nvn_gpu_tex_release(tex);
+        nvn_gpu_view_release(srgb_source); nvn_gpu_tex_release(srgb_tex);
+        GPU(nvn_gpu_close(5000000000ull, &error));
+        REQUIRE(!s2a_vk_device_destroy(&device, 1));
+        return result;
+    }
     reset(0); window = (VkExtent2D){640, 360}; unsigned queries = window_queries;
     nvn_gpu_surface s = attach(320, 180); window = (VkExtent2D){800, 450};
     frames("fixed-ignores-window", s, 0, 320, 180); REQUIRE(window_queries == queries);

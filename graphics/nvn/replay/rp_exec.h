@@ -80,7 +80,11 @@ static inline int rp_clip_scissor(const p_scissor *in, uint32_t w, uint32_t h, p
 int rp_pass_begin(nvn_gpu_cmd c);     // 绘制前调：1 = 通道开着；0 = 开不了（已记账），跳过这笔
 void rp_pass_want_layered(nvn_gpu_cmd c, int layered);   // 绘制前调（prepare_draw 之前）：程序的顶点 / 几何阶段写层号 = 1，按分层通道开；与开着的通道不同就收掉重开
 // 开通道之前，落地实际绑定的贴图（含整池快照）上的待折清除。按宿主底图匹配，不限级 / 层。
-typedef struct rp_pass_read { nvn_gpu_tex tex; nvn_gpu_pool_table pool; } rp_pass_read;
+typedef struct rp_pass_read {
+    nvn_gpu_tex tex;
+    nvn_gpu_pool_table pool;
+    nvn_gpu_view view;  // 已绑定的实际视图。缺失时按整张图处理。
+} rp_pass_read;
 void rp_pass_land_reads(nvn_gpu_cmd c, const rp_pass_read *reads, int n);
 int rp_pass_parked(void);   // 现在挂着几条待折清除（绘制路径的快路门：0 = 不必为读路径收集贴图）
 void rp_pass_end(nvn_gpu_cmd c);
@@ -94,10 +98,11 @@ enum rp_tex_fold_result {
     RP_TF_FORMAT_VALUE, RP_TF_VIEW_FAILED, RP_TF_PARK_ORDER, RP_TF_PARK_REF,
     RP_TF_FALL_ALIAS, RP_TF_FALL_FULL, RP_TF_FALL_CLEAR, RP_TF_FALL_READ,
     RP_TF_FALL_BUFFER, RP_TF_FALL_TRANSFER, RP_TF_FALL_BOUNDARY,
-    RP_TF_FALL_END, RP_TF_FALL_AREA, RP_TF_FALL_PASS, RP_TF_FALL_TARGET, RP_TF_N
+    RP_TF_FALL_END, RP_TF_FALL_AREA, RP_TF_FALL_PASS, RP_TF_FALL_TARGET, RP_TF_FALL_BARRIER, RP_TF_N
 };
 struct rp_tex_fold_stats {
     uint64_t counts[RP_TF_N];
+    uint64_t delayed, delayed_hit, delayed_fallback, crossed_passes;
     uint64_t read_cuts, other_cuts;  // 清除兑现时确实结束了开着的回放通道，每次收遍只记一次。
 };
 void rp_tex_fold_stats_take(struct rp_tex_fold_stats *stats);
@@ -112,6 +117,8 @@ struct rp_tex_clear_access {
     const tex_t *tex;
     nvn_gpu_tex image;
     uint64_t addr, len;
+    uint32_t level;
+    uint8_t has_level;  // 已解码的单个 mip。隐式上传和未知访问保留整图检查。
 };
 // 兑现相交的待清项，并返回传输是否必须在主段排在清除之后。
 int rp_pass_tex_clear_xfer(nvn_gpu_cmd c, const struct rp_tex_clear_access *access);
@@ -238,6 +245,7 @@ void rp_draw_log_arm(int lines);   // 接下来的 lines 笔绘制（含被跳�
 // 资源同步用的段（见 rp_exec.c）：通常是先于主段提交的前置段；同一资源本次提交里第二次同步时结束当前通道、回到主段。
 nvn_gpu_cmd rp_xfer_cmd(uint64_t *last_sub);
 // 遮挡计数（rp_exec.c）：通道与绘制那边的接入点
+int rp_occl_active(void);               // 遮挡累计开启，独立于当前段是否已有槽。
 int rp_occl_want(void);                 // 开通道时：要不要声明遮挡计数
 void rp_occl_pass_opened(int declared); void rp_occl_pass_closed(void);
 void rp_occl_pause(nvn_gpu_cmd c);      // 通道里按矩形清之前

@@ -215,6 +215,24 @@ int main(int argc, char **argv) {
             g_dev.properties.limits.maxPerStageResources = saved;
             nvn_gpu_shader_release(small_sh);
         }
+        // 在同一着色器的首条管线入缓存前，验证 66 张图和 1 个 SSBO 超出上限。
+        nvn_gpu_shader over_sh = load_one_shader(argv[1], "pool_table.comp", NVN_GPU_SH_CS, &layout);
+        if (over_sh) {
+            uint32_t saved = g_dev.properties.limits.maxPerStageResources;
+            g_dev.properties.limits.maxPerStageResources = 66;
+            nvn_gpu_stage_desc over_cs = {.sh = over_sh};
+            nvn_gpu_pipe over_pipe = NULL;
+            memset(&err, 0, sizeof err);
+            const unsigned before = __atomic_load_n(&g_plc_rec.cp, __ATOMIC_RELAXED);
+            nvn_gpu_rc over_rc = nvn_gpu_cpipe_get(&over_cs, NVN_GPU_PIPE_SYNC, &over_pipe, &err);
+            const unsigned creates = __atomic_load_n(&g_plc_rec.cp, __ATOMIC_RELAXED) - before;
+            g_dev.properties.limits.maxPerStageResources = saved;
+            CHECK(over_rc.code == NVN_GPU_E_UNSUPPORTED && !over_pipe && creates == 0 && strstr(err.why, "maxPerStageResources"),
+                  "pipeline aggregate resources must reject before Vulkan pipeline creation: rc=%d creates=%u %s",
+                  over_rc.code, creates, err.why);
+            printf("pool pipeline preflight: maxPerStageResources=66 resources=67 rc=%d creates=%u\n", over_rc.code, creates);
+            nvn_gpu_shader_release(over_sh);
+        }
         nvn_gpu_pipe pipe = mk_cpipe(argv[1], "pool_table.comp", &layout, &sh);
         if (pipe && argc == 3 && !strcmp(argv[2], "race")) {
             nvn_gpu_pool_item race_items[65] = {{0}};
@@ -231,22 +249,8 @@ int main(int argc, char **argv) {
             }
         }
         if (pipe) {
-            // The image table needs 66 resources, but the same stage also has one SSBO.
-            // Samplers do not count against maxPerStageResources (Vulkan limits).
             uint32_t saved = g_dev.properties.limits.maxPerStageResources;
             g_dev.properties.limits.maxPerStageResources = 66;
-            // Use a fresh shader identity: the already-built pipe is valid in the real device's immutable
-            // limits and is now cached; this synthetic lower limit must exercise an actual new build.
-            nvn_gpu_shader over_sh = load_one_shader(argv[1], "pool_table.comp", NVN_GPU_SH_CS, &layout);
-            CHECK(over_sh != NULL, "pipeline aggregate resources fresh shader");
-            if (over_sh) {
-                nvn_gpu_stage_desc over_cs = {0}; over_cs.sh = over_sh; nvn_gpu_pipe over_pipe = NULL;
-                memset(&err, 0, sizeof err);
-                nvn_gpu_rc over_rc = nvn_gpu_cpipe_get(&over_cs, NVN_GPU_PIPE_SYNC, &over_pipe, &err);
-                CHECK(over_rc.code == NVN_GPU_E_UNSUPPORTED && !over_pipe && strstr(err.why, "maxPerStageResources"),
-                      "pipeline aggregate resources must reject before Vulkan pipeline creation: rc=%d %s", over_rc.code, err.why);
-                nvn_gpu_shader_release(over_sh);
-            }
             nvn_gpu_cmd probe = begin_cmd(); nvn_gpu_set_pipe(probe, pipe);
             memset(&err, 0, sizeof err);
             nvn_gpu_rc limit_rc = nvn_gpu_pool_bind(probe, NVN_GPU_SH_CS, 0, image_table, &err);
@@ -539,6 +543,42 @@ gpu_done:
                 pool_rec_settle(); nvn_gpu_vk_test_prs_limit(0, 0); nvn_gpu_vk_test_prs_trim();
                 if (rs2) nvn_gpu_pool_release(rs2);
                 g_pool_rec_flag = -1; nvn_gpu_vk_test_pool_memo_refresh();
+            }
+            if (tx && ty && ts && mo[0] && !getenv("S2A_TEST_POOL_BASE_MUTATION")) {
+                const int bad_before = g_fail;
+                const nvn_gpu_pool_patch patch = {64, {.state = NVN_GPU_POOL_READY, .resource.view = view}};
+                nvn_gpu_pool_table delta = NULL, same = NULL;
+                g_pool_rec_flag = 1;
+                nvn_gpu_vk_test_pool_memo_refresh();
+                r = nvn_gpu_pool_update(tx, &patch, 1, &delta, &err);
+                CHECK(nvn_gpu_ok(r) && delta && delta != tx, "bindless delta creates a new immutable snapshot");
+                if (delta) {
+                    r = nvn_gpu_pool_update(delta, &patch, 1, &same, &err);
+                    CHECK(nvn_gpu_ok(r) && same == delta, "unchanged slot keeps snapshot identity");
+                    pool_rec_settle();
+                    nvn_gpu_vk_test_prs_trim();
+                    pool_memo_seg(pipe, 0, mo[0], NULL, tx, NULL, ts, d, want_x, NULL, "bindless delta parent");
+                    pool_rec_settle();
+                    pool_memo_seg(pipe, 0, mo[0], NULL, delta, NULL, ts, d, want_y, NULL, "bindless delta child");
+                    const uint64_t incremental = d[4];
+                    pool_rec_settle();
+                    pool_memo_seg(pipe, 0, mo[0], NULL, delta, NULL, ts, d, want_y, NULL, "bindless delta unchanged");
+                    const uint64_t unchanged = d[4];
+                    pool_rec_settle();
+                    nvn_gpu_vk_test_prs_trim();
+                    pool_memo_seg(pipe, 0, mo[0], NULL, tx, NULL, ts, d, want_x, NULL, "bindless delta withdrawal parent");
+                    pool_rec_settle();
+                    pool_memo_seg(pipe, 0, mo[0], NULL, ty, NULL, ts, d, want_y, NULL, "bindless delta withdrawal full snapshot");
+                    printf("bindless Vulkan writes changed=%llu unchanged=%llu withdrawal=%llu expected=1/0/132\n",
+                           (unsigned long long)incremental, (unsigned long long)unchanged, (unsigned long long)d[4]);
+                    CHECK(incremental == 1 && unchanged == 0 && d[4] == 132, "bindless delta write count");
+                    nvn_gpu_pool_release(delta);
+                }
+                pool_rec_settle();
+                nvn_gpu_vk_test_prs_trim();
+                g_pool_rec_flag = -1;
+                nvn_gpu_vk_test_pool_memo_refresh();
+                printf("bindless Vulkan incremental: failures=%d\n", g_fail - bad_before);
             }
             for (int i = 0; i < RO_N; i++) if (ro[i]) nvn_gpu_buf_release(ro[i], NULL, NULL);
             for (int i = 0; i < 6; i++) if (mo[i]) nvn_gpu_buf_release(mo[i], NULL, NULL);

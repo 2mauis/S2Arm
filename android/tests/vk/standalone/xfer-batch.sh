@@ -55,13 +55,14 @@ run_cfg() {
     timeout 120 "$bin" "$out/shaders" "$flag" 2>&1 | tee "$log"
     local rc=${PIPESTATUS[0]}
     set -e
-    if [ "$rc" -ne 0 ] || grep -qE 'Validation Error|VUID-' "$log" ||
-       ! grep -q "xfer-batch flag=${flag} .* cases=4 failures=0" "$log"; then
+    if [ "$rc" -ne 0 ] || grep -qE 'Validation Error|VUID-|SYNC-HAZARD-' "$log" ||
+       ! grep -q "xfer-batch flag=${flag} .* cases=5 failures=0" "$log"; then
         echo "【红】xfer-batch ${tag}: rc=${rc} or validation failure" >&2
         failed=1
     fi
 }
 
+run_cfg "$out/test" default "default"
 run_cfg "$out/test" 0 "f0"
 run_cfg "$out/test" 1 "f1"
 
@@ -90,6 +91,24 @@ if [ "$mut_vvl" -eq 0 ] || [ "$mut_rc" -eq 0 ] || [ "$mut_fail" -eq 0 ]; then
     failed=1
 else
     echo "xfer-batch 变异负对照 PASS：校验层与断言已拦截（rc=${mut_rc}, 校验命中=${mut_vvl}, 断言命中=${mut_fail}）"
+fi
+# Remove only the dependency that seals a full range table, leaving overlap detection intact.
+python3 - "$repo/android/native/nvn/backend_vulkan.c" "$mut/backend_vulkan.c" <<'MUTATION'
+from pathlib import Path
+import sys
+src = Path(sys.argv[1]).read_text()
+anchor = 'if (need_waw || c->wb_nranges >= WB_RANGE_MAX) {'
+start = src.index(anchor)
+pos = src.index('mem_barrier_raw(', start)
+Path(sys.argv[2]).write_text(src[:pos] + 'if (need_waw) ' + src[pos:])
+MUTATION
+build_bin "$mut/backend_vulkan.c" "$mut/test"
+timeout 60 "$mut/test" "$out/shaders" 1 > "$mut/range.log" 2>&1 || true
+if ! grep -q 'SYNC-HAZARD-WRITE-AFTER-WRITE' "$mut/range.log"; then
+    echo "【红】满表撤除屏障后未检出 WAW" >&2
+    failed=1
+else
+    echo "xfer-batch 满表屏障负控 PASS：SyncVal 捕获 WAW"
 fi
 echo "【负对照结束】"
 

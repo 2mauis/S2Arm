@@ -12,7 +12,7 @@ extern uint64_t nvn_gpu_vk_test_pool_sets(int which);   // 整池组读数（只
 extern uint64_t nvn_gpu_vk_test_prs(int which);          // 回收：0 现存组 1 其中空闲
 #endif
 static nvn_gpu_err err;
-static int dq_mode,opt_mode,copy_mode=1,pool_fb_mode=1;   // pool_fb_mode：nvk_pool_fb（1 = 整池数组也为写着的附件拷快照，旧行为；0 = 缺省，不拷）
+static int dq_mode,copy_mode=1;
 static unsigned failures,begins,ncases;
 #define REQUIRE(x) do { if(!(x)){fprintf(stderr,"fixture failed line %d: %s rc=%d why=%s\n",__LINE__,#x,err.rc.code,err.why);exit(2);} } while(0)
 #define GPU(x) REQUIRE(nvn_gpu_ok(x))
@@ -22,7 +22,8 @@ const char *const *nvn_plat_vk_instance_exts(uint32_t *n){*n=0;return NULL;}
 VkResult nvn_plat_vk_surface_create(VkInstance i,void *w,VkSurfaceKHR *s){(void)i;(void)w;*s=VK_NULL_HANDLE;return VK_ERROR_EXTENSION_NOT_PRESENT;}
 int nvn_plat_window_size(void *w,uint32_t *x,uint32_t *y){(void)w;(void)x;(void)y;return 0;}
 void nvn_plat_safepoint(void){}
-int nvn_plat_flag(const char *n,int d){if(!strcmp(n,"nvk_dq"))return dq_mode;if(!strcmp(n,"nvk_opt_layout"))return opt_mode;if(!strcmp(n,"nvk_fb_copy"))return copy_mode;if(!strcmp(n,"nvk_pool_fb"))return pool_fb_mode;return d;}
+// 本夹具核对快照的重拍与回收，原位只读由 t_feedback_read 单独验证。
+int nvn_plat_flag(const char *n,int d){if(!strcmp(n,"nvk_fb_read"))return 0;if(!strcmp(n,"nvk_dq"))return dq_mode;if(!strcmp(n,"nvk_fb_copy"))return copy_mode;return d;}
 static unsigned skip_logs;   // 「整池数组免拷快照」逐条日志的条数（限流：每个（管线、图）首次一行；不含「已记满」那一句）
 void nvn_plat_log(int l,const char *c,const char *s){(void)l;fprintf(stderr,"[%s] %s\n",c?c:"",s?s:"");if(s&&strstr(s,"整池数组免拷快照（"))__atomic_fetch_add(&skip_logs,1u,__ATOMIC_RELAXED);}
 static void done(void *u,const nvn_gpu_done *d){(void)u;REQUIRE(d->status==NVN_GPU_DONE_OK);}
@@ -40,7 +41,7 @@ static void begin_pass(nvn_gpu_cmd c,nvn_gpu_view view,int load,unsigned size) {
 }
 static void run_case(struct s2a_vk_device *device,const char *dir,int which) {
     observer_reset();begins=0;skip_logs=0;ncases++;nvn_gpu_open_desc od={0};od.host_device=device;od.app_label="feedback-isolation";GPU(nvn_gpu_open(&od,&err));
-    printf("feedback begin dq=%d opt=%d pool_fb=%d case=%d\n",dq_mode,opt_mode,pool_fb_mode,which);   // 校验层的报错夹在两个 begin 之间，脚本按它归到案例（白名单按案例放行）
+    printf("feedback begin dq=%d case=%d\n",dq_mode,which);   // 校验层的报错夹在两个 begin 之间，脚本按它归到案例（白名单按案例放行）
     nvn_gpu_layout_ent ent[2]={{0}};ent[0].cls=NVN_GPU_RES_TEX;ent[1].cls=NVN_GPU_RES_SAMP;ent[1].binding=1;
     for(unsigned i=0;i<2;i++){ent[i].access=NVN_GPU_ACC_R;ent[i].count=1;ent[i].stages=1u<<NVN_GPU_SH_FS;}
     nvn_gpu_layout layout={0};layout.ent=ent;layout.nent=2;
@@ -107,26 +108,24 @@ static void run_case(struct s2a_vk_device *device,const char *dir,int which) {
         observed_aborted=1;nvn_gpu_cmd_abort(cmd); // no GPU work; queued DQ recording still must finish before destruction
         REQUIRE(observed_draws==1);REQUIRE(nvn_gpu_fence_done()==0&&nvn_gpu_fence_failed()==0);
         failures+=observed_overlap+(observed_copies!=1);
-        printf("feedback abort dq=%d opt=%d draws=%u live-overlap=%u copies=%u\n",dq_mode,opt_mode,observed_draws,observed_overlap,observed_copies);
+        printf("feedback abort dq=%d draws=%u live-overlap=%u copies=%u\n",dq_mode,observed_draws,observed_overlap,observed_copies);
         nvn_gpu_buf_release(rb,NULL,NULL);nvn_gpu_shader_release(vs);nvn_gpu_shader_release(fs);GPU(nvn_gpu_close(5000000000ull,&err));return;
     }
-    if(which==18){   // 免拷守卫探针：只录制不提交（中止）。断言「免拷只在 GENERAL 档（opt=0）且没开旧行为开关（pool_fb=0）时发生」——
-                     // opt=1 / pool_fb=1 必须照旧拷快照、拆通道。守卫被撤掉时这里按读数变红，不靠驱动崩溃才发现，也不把无效布局提交给驱动。
+    if(which==18){   // 核对整池免拷的录制结果，保留中止覆盖。
         observed_aborted=1;nvn_gpu_cmd_abort(cmd);
         REQUIRE(observed_draws==draws);REQUIRE(nvn_gpu_fence_done()==0&&nvn_gpu_fence_failed()==0);
-        const int skip18=!pool_fb_mode&&!opt_mode;
-        unsigned copy_bad=observed_copies!=(skip18?0:draws),overlap_bad=observed_overlap!=(skip18?4u:0u),begins_bad=skip18?begins!=3:begins<=3,logs_bad=skip_logs!=(skip18?1u:0u);
-        printf("feedback guard dq=%d opt=%d pool_fb=%d case=%d draws=%u live-overlap=%u copies=%u copy-bad=%u begins=%u begins-bad=%u overlap-bad=%u skip-logs=%u logs-bad=%u\n",dq_mode,opt_mode,pool_fb_mode,which,draws,observed_overlap,observed_copies,copy_bad,begins,begins_bad,overlap_bad,skip_logs,logs_bad);
+        unsigned copy_bad=observed_copies!=0,overlap_bad=observed_overlap!=4,begins_bad=begins!=3,logs_bad=skip_logs!=1;
+        printf("feedback guard dq=%d case=%d draws=%u live-overlap=%u copies=%u copy-bad=%u begins=%u begins-bad=%u overlap-bad=%u skip-logs=%u logs-bad=%u\n",dq_mode,which,draws,observed_overlap,observed_copies,copy_bad,begins,begins_bad,overlap_bad,skip_logs,logs_bad);
         failures+=copy_bad+overlap_bad+begins_bad+logs_bad;
         nvn_gpu_buf_release(rb,NULL,NULL);nvn_gpu_shader_release(vs);nvn_gpu_shader_release(fs);GPU(nvn_gpu_close(5000000000ull,&err));return;
     }
     GPU(nvn_gpu_cmd_commit(cmd,1,done,NULL,&err));GPU(nvn_gpu_fence_wait(1,5000000000ull,&err));
     REQUIRE(nvn_gpu_fence_failed()==0);   // 时间线没进失败终态（done 回调里另有「状态 OK」断言：没有粘滞错误）
     REQUIRE(observed_draws==draws);unsigned pixels_bad=0;const unsigned char *bytes=nvn_gpu_buf_cpu(rb);
-    // 整池数组里登记着本通道正在写的附件：缺省（nvk_pool_fb=0）不拷快照、不拆通道——着色器读不读它由表里的索引决定，
-    // 整池「可能被采样」不等于「这一笔会读」（对齐 Ryujinx：数组段不做反馈环追踪）。opt 模式、nvk_pool_fb=1 仍走旧行为。
+    // 整池数组里登记着本通道正在写的附件：缺省不拷快照、不拆通道——着色器读不读它由表里的索引决定，
+    // 整池「可能被采样」不等于「这一笔会读」（对齐 Ryujinx：数组段不做反馈环追踪）。
     // 案例 10（常量下标读）、19（推送常量下标读）：着色器真去读本通道正在写的附件，值未定义，缺省档只断言「不崩、不进失败终态、无粘滞错误、越界哨兵不动」。
-    const int skip=(which==10||which==15||which==19)&&!pool_fb_mode&&!opt_mode;
+    const int skip=(which==10||which==15||which==19);
     unsigned red=which==7||which==8||which==16||which==17?64:which==15?128:draws==2?192:128;   // 16 / 17：本笔不写附件，清屏值 0.25 原样留着
     if(!(skip&&(which==10||which==19)))
         for(unsigned i=0;i<16;i++)if(bytes[i*4]!=red||bytes[i*4+1]!=(which==7?64:0)||bytes[i*4+2]!=(which==8?64:0)||bytes[i*4+3]!=255)pixels_bad++;
@@ -135,9 +134,9 @@ static void run_case(struct s2a_vk_device *device,const char *dir,int which) {
     unsigned overlap_want=skip?(which==10?4:2):0,overlap_bad=observed_overlap!=overlap_want;   // 缺省下描述符里仍是原图：10 的两个槽都是附件，15 / 19 只有槽 1 是
     unsigned begins_bad=0;if(which==10||which==15||which==19)begins_bad=skip?begins!=3:begins<=3;   // 缺省：2 次清屏 + 1 次主通道，没有反馈重开；旧行为每笔多重开一次
     if(which==16||which==17)begins_bad=begins!=5;   // 池里登记的是「本笔没写」的附件：缺省与旧行为一样照旧拷快照、拆通道（只免「写着的」）
-    // 免拷逐条日志限流：每个（管线、图）首次一行——两笔 draw 只记一行；没免拷（旧行为 / opt=1 / 别的案例）一行都不记
+    // 免拷逐条日志限流：每个（管线、图）首次一行——两笔 draw 只记一行；有快照的案例一行都不记
     unsigned logs_bad=skip_logs!=(skip?1u:0u);
-    printf("feedback dq=%d opt=%d pool_fb=%d case=%d draws=%u live-overlap=%u copies=%u copy-bad=%u begins=%u begins-bad=%u overlap-bad=%u pixel-bad=%u skip-logs=%u logs-bad=%u\n",dq_mode,opt_mode,pool_fb_mode,which,draws,observed_overlap,observed_copies,copy_bad,begins,begins_bad,overlap_bad,pixels_bad,skip_logs,logs_bad);
+    printf("feedback dq=%d case=%d draws=%u live-overlap=%u copies=%u copy-bad=%u begins=%u begins-bad=%u overlap-bad=%u pixel-bad=%u skip-logs=%u logs-bad=%u\n",dq_mode,which,draws,observed_overlap,observed_copies,copy_bad,begins,begins_bad,overlap_bad,pixels_bad,skip_logs,logs_bad);
     failures+=overlap_bad+copy_bad+begins_bad+pixels_bad+logs_bad;
     nvn_gpu_buf_release(rb,NULL,NULL);
     nvn_gpu_shader_release(vs);nvn_gpu_shader_release(fs);GPU(nvn_gpu_close(5000000000ull,&err));
@@ -145,7 +144,7 @@ static void run_case(struct s2a_vk_device *device,const char *dir,int which) {
 }
 static void run_depth(struct s2a_vk_device *device,const char *dir,unsigned format,int which) {
     observer_reset();ncases++;nvn_gpu_open_desc od={0};od.host_device=device;od.app_label="feedback-depth";GPU(nvn_gpu_open(&od,&err));
-    printf("feedback begin dq=%d opt=%d pool_fb=%d case=%d\n",dq_mode,opt_mode,pool_fb_mode,which);
+    printf("feedback begin dq=%d case=%d\n",dq_mode,which);
     nvn_gpu_layout_ent ent[2]={{0}};
     ent[0].cls=NVN_GPU_RES_TEX;ent[1].cls=NVN_GPU_RES_SAMP;ent[1].binding=1;
     for(unsigned i=0;i<2;i++){ent[i].count=1;ent[i].access=NVN_GPU_ACC_R;ent[i].stages=1u<<NVN_GPU_SH_FS;}
@@ -177,7 +176,7 @@ static void run_depth(struct s2a_vk_device *device,const char *dir,unsigned form
     for(unsigned i=0;i<16;i++)if(bytes[i*4]!=191||bytes[i*4+1]||bytes[i*4+2]||bytes[i*4+3]!=255)bad++;
     for(unsigned i=64;i<80;i++)if(bytes[i]!=0xa5)bad++;
     unsigned copy_bad=observed_copies!=2;
-    printf("feedback dq=%d opt=%d case=%d draws=2 live-overlap=%u copies=%u copy-bad=%u pixel-bad=%u\n",dq_mode,opt_mode,which,observed_overlap,observed_copies,copy_bad,bad);
+    printf("feedback dq=%d case=%d draws=2 live-overlap=%u copies=%u copy-bad=%u pixel-bad=%u\n",dq_mode,which,observed_overlap,observed_copies,copy_bad,bad);
     failures+=observed_overlap+copy_bad+bad;nvn_gpu_buf_release(rb,NULL,NULL);
     nvn_gpu_shader_release(vs);nvn_gpu_shader_release(fs);GPU(nvn_gpu_close(5000000000ull,&err));REQUIRE(observed_early_destroy==0);
 }
@@ -188,7 +187,7 @@ static void run_depth(struct s2a_vk_device *device,const char *dir,unsigned form
 // 回收读数核「第 2 段真的取回了回收组」（rec-hit = 1），免得用例空转；补丁项数 = 2 笔 × 池里 2 项 = 4。
 static void run_rec_restore(struct s2a_vk_device *device,const char *dir) {
     observer_reset();begins=0;skip_logs=0;ncases++;nvn_gpu_open_desc od={0};od.host_device=device;od.app_label="feedback-rec-restore";GPU(nvn_gpu_open(&od,&err));
-    printf("feedback begin dq=%d opt=%d pool_fb=%d case=20\n",dq_mode,opt_mode,pool_fb_mode);
+    printf("feedback begin dq=%d case=20\n",dq_mode);
     nvn_gpu_layout_ent ent[2]={{0}};ent[0].cls=NVN_GPU_RES_TEX;ent[1].cls=NVN_GPU_RES_SAMP;ent[1].binding=1;
     for(unsigned i=0;i<2;i++){ent[i].access=NVN_GPU_ACC_R;ent[i].count=1;ent[i].stages=1u<<NVN_GPU_SH_FS;}
     ent[0].count=2;ent[0].src_kind=NVN_RB_TEXP;observed_expect_samples=2;
@@ -227,8 +226,8 @@ static void run_rec_restore(struct s2a_vk_device *device,const char *dir) {
     const uint64_t hit_seg2=nvn_gpu_vk_test_pool_sets(5)-hit0-hit_seg1,patches=nvn_gpu_vk_test_pool_sets(9)-patch0;
     unsigned draws_bad=observed_draws!=4,copy_bad=observed_copies!=2,dead_bad=observed_dead_samples!=0,overlap_bad=observed_overlap!=0;
     unsigned hit_bad=!(hit_seg1==0&&hit_seg2==1),patch_bad=patches!=4;   // 第 1 段：空局里没有回收组可取（0 次命中）；第 2 段：取回 1 个
-    printf("feedback rec-restore dq=%d opt=%d pool_fb=%d case=20 draws=%u copies=%u dead-samples=%u overlap=%u rec-hit=%llu/%llu patches=%llu draws-bad=%u copy-bad=%u dead-bad=%u overlap-bad=%u hit-bad=%u patch-bad=%u\n",
-           dq_mode,opt_mode,pool_fb_mode,observed_draws,observed_copies,observed_dead_samples,observed_overlap,(unsigned long long)hit_seg1,(unsigned long long)hit_seg2,(unsigned long long)patches,
+    printf("feedback rec-restore dq=%d case=20 draws=%u copies=%u dead-samples=%u overlap=%u rec-hit=%llu/%llu patches=%llu draws-bad=%u copy-bad=%u dead-bad=%u overlap-bad=%u hit-bad=%u patch-bad=%u\n",
+           dq_mode,observed_draws,observed_copies,observed_dead_samples,observed_overlap,(unsigned long long)hit_seg1,(unsigned long long)hit_seg2,(unsigned long long)patches,
            draws_bad,copy_bad,dead_bad,overlap_bad,hit_bad,patch_bad);
     failures+=draws_bad+copy_bad+dead_bad+overlap_bad+hit_bad+patch_bad;
     nvn_gpu_pool_release(pool);nvn_gpu_samp_release(sampler);nvn_gpu_view_release(sample);
@@ -238,15 +237,14 @@ static void run_rec_restore(struct s2a_vk_device *device,const char *dir) {
 }
 #endif
 int main(int argc,char **argv) {
-    if(argc!=6)return 2;
+    if(argc!=4)return 2;
     setvbuf(stdout,NULL,_IOLBF,0);   // 行缓冲：校验层的报错和 begin / 结果行按真实先后进同一份日志（脚本按 begin 行把报错归到案例）
-    dq_mode=atoi(argv[2]);opt_mode=atoi(argv[3]);REQUIRE((dq_mode==0||dq_mode==1)&&(opt_mode==0||opt_mode==1));
-    copy_mode=atoi(argv[4]);REQUIRE(copy_mode==0||copy_mode==1);
-    pool_fb_mode=atoi(argv[5]);REQUIRE(pool_fb_mode==0||pool_fb_mode==1);
+    dq_mode=atoi(argv[2]);REQUIRE(dq_mode==0||dq_mode==1);
+    copy_mode=atoi(argv[3]);REQUIRE(copy_mode==0||copy_mode==1);
     observed_on_begin=on_begin;
     struct s2a_vk_device device;char why[256];
     if(s2a_vk_device_create(&device,why,sizeof why)){fprintf(stderr,"%s\n",why);return 2;}
-    // 守卫探针先跑（只录制不提交）：免拷的前提（GENERAL 档、没开旧行为开关）被撤掉时，在后面真执行的案例把驱动跑崩之前就按读数变红。
+    // 守卫探针先跑（只录制不提交）：免拷的前提（GENERAL 档）被撤掉时，在后面真执行的案例把驱动跑崩之前就按读数变红。
     run_case(&device,argv[1],18);
     if(failures&&copy_mode){printf("feedback cases=%u failures=%u\n",ncases,failures);return 1;}   // 快照整条路径关掉的负控（copy_mode=0）要继续跑到真执行的案例，不在这里收
     for(int c=0;c<12;c++)run_case(&device,argv[1],c);
@@ -254,8 +252,8 @@ int main(int argc,char **argv) {
     run_depth(&device,argv[1],NVN_FORMAT_DEPTH32F_STENCIL8,13);
     run_case(&device,argv[1],14);
     // 案例 15（池里别的图 + 一个只登记不读的附件）、19（同样的池，着色器按运行时下标真读那个附件）要求池里的图都是 GENERAL：
-    // nvk_opt_layout=1 时 pool_check_layouts 按设计拒绝其余布局，这两个案例该模式不适用（opt=1 下免拷的守卫由案例 18 钉住）。
-    if(!opt_mode){run_case(&device,argv[1],15);run_case(&device,argv[1],19);}
+    run_case(&device,argv[1],15);
+    run_case(&device,argv[1],19);
     run_case(&device,argv[1],16);
     run_case(&device,argv[1],17);
 #ifdef S2A_NVK_POOL_HOST_TEST

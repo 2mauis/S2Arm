@@ -55,10 +55,12 @@ static int g_memo_on = 1;        // 整套用例这一遍 nvk_desc_memo 的取�
 static int g_dq_dflt_seen = -1;     // 后端传给 nvn_plat_flag("nvk_dq", dflt) 的缺省值（C-DQ-DFLT 核它 = 1：两级回放缺省开）
 static int g_memo_dflt_seen = -1;   // 没设环境变量时后端传给 nvn_plat_flag("nvk_desc_memo", dflt) 的缺省值（C208 核它 = 1：缺省开）
 static int g_shown_timing_test;
-static int g_land_test_on;
+static int g_land_test_on = -1;
 void nvn_plat_safepoint(void) {}
 static int g_upscale_flag = -1;   // -1 = 后端缺省（关），>= 0 = 读成这个值
 static int g_compute_warm = -1;
+static int g_tex_upload_pool_off;   // 只在打开旧暂存池对照会话时置位
+static int g_xfer_batch_off;       // C210 的逐条拷贝对照
 #ifdef S2A_PIPE_CREATION_FEEDBACK_TEST
 static int g_creation_feedback_off;
 #endif
@@ -76,10 +78,12 @@ static int g_dsetrec_flag = -1;   // C204：nvk_dset_rec：-1 = 整套用例的�
 static int g_pool_rec_flag = -1;    // 整池组回收 nvk_pool_rec：-1 = 后端缺省（开），>= 0 = 读成这个值（t_pool_table.c 的回收用例用；改完调 nvn_gpu_vk_test_pool_memo_refresh）
 static int g_pool_memo_flag = -1;   // 整池数组组备忘 nvk_pool_memo：-1 = 后端缺省（开），>= 0 = 读成这个值（t_pool_table.c 的备忘用例用；后端每 256 次绑定重读，改完调 nvn_gpu_vk_test_pool_memo_refresh 立即作废缓存）
 int nvn_plat_flag(const char *name, int dflt) {
-    if (!strcmp(name, "nvk_land_readback") && g_land_test_on) return g_land_test_on;
+    if (!strcmp(name, "nvk_land_readback") && g_land_test_on >= 0) return g_land_test_on;
     if (!strcmp(name, "nvk_pool_memo") && g_pool_memo_flag >= 0) return g_pool_memo_flag;
     if (!strcmp(name, "nvk_pool_rec") && g_pool_rec_flag >= 0) return g_pool_rec_flag;
     if (!strcmp(name, "nvk_compute_warm")) return g_compute_warm < 0 ? dflt : g_compute_warm;
+    if (!strcmp(name, "nvk_tex_upload_pool") && g_tex_upload_pool_off) return 0;
+    if (!strcmp(name, "nvk_xfer_batch") && g_xfer_batch_off) return 0;
     if (!strcmp(name, "display_timing") && g_shown_timing_test) return 1;
     if (!strcmp(name, "nvk_dset_rec")) {
         if (g_dsetrec_flag >= 0) return g_dsetrec_flag;
@@ -229,7 +233,7 @@ VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkResetCommandPool(VkDevice d, VkCommandPo
 struct plc_rec {
     unsigned cache_creates; size_t last_initial; VkPipelineCache last_cache; unsigned reject_initial;
     size_t last_data;
-    unsigned gp, gp_cached, cp, cp_cached;
+    unsigned gp, gp_cached, gp_libraries, cp, cp_cached;
 };
 static struct plc_rec g_plc_rec;
 // C89（局中补写）：lavapipe 的缓存数据恒为 32 字节文件头，不随建管线变大，「数据变没变」这类判断在它上面看不出区别。
@@ -332,8 +336,14 @@ static void inspect_creation_feedback(unsigned compute, const void *next, VkPipe
 #endif
 VKAPI_ATTR VkResult VKAPI_CALL __real_vkCreateGraphicsPipelines(VkDevice, VkPipelineCache, uint32_t, const VkGraphicsPipelineCreateInfo *, const VkAllocationCallbacks *, VkPipeline *);
 VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkCreateGraphicsPipelines(VkDevice device, VkPipelineCache cache, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out) {
-    __atomic_fetch_add(&g_plc_rec.gp, n, __ATOMIC_RELAXED);   // C89 ⑩：两个线程同时建管线
-    if (cache != VK_NULL_HANDLE && cache == g_plc_rec.last_cache) __atomic_fetch_add(&g_plc_rec.gp_cached, n, __ATOMIC_RELAXED);
+    // 完整管线与 GPL 链接都产生可绘制管线。各库子集单独计数。
+    uint32_t libraries = 0;
+    for (uint32_t i = 0; i < n; ++i)
+        libraries += (ci[i].flags & VK_PIPELINE_CREATE_LIBRARY_BIT_KHR) != 0;
+    __atomic_fetch_add(&g_plc_rec.gp_libraries, libraries, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&g_plc_rec.gp, n - libraries, __ATOMIC_RELAXED);   // C89 ⑩：两个线程同时建管线
+    if (cache != VK_NULL_HANDLE && cache == g_plc_rec.last_cache)
+        __atomic_fetch_add(&g_plc_rec.gp_cached, n - libraries, __ATOMIC_RELAXED);
     const VkResult r = __real_vkCreateGraphicsPipelines(device, cache, n, ci, a, out);
 #ifdef S2A_PIPE_CREATION_FEEDBACK_TEST
     if (g_inspect_creation_feedback && r == VK_SUCCESS)
@@ -695,6 +705,13 @@ static int open_backend(void) {
     nvn_gpu_rc r = nvn_gpu_open(&g_desc, &e);
     if (!OK(r)) printf("open 失败：%d %s\n", r.code, e.why);
     return OK(r);
+}
+
+static int open_backend_without_tex_upload_pool(void) {
+    g_tex_upload_pool_off = 1;
+    const int opened = open_backend();
+    g_tex_upload_pool_off = 0;
+    return opened;
 }
 
 #ifdef S2A_BACKEND_PIPE_CALL_TEST
@@ -1899,12 +1916,12 @@ static void c197_bc_upload_in_segment(void) {
 }
 
 // C198：同一段里大量 / 大尺寸 CPU BC 上传（三张 1024x1024 BC1 全 mip 链 + 一张 128x128x8 BC4 3D，共 41 片）。
-//   arena 不够时就地新建暂存块（不等、不提交）：超过标准块（256 KB）的切片各占一块恰好的大块，小切片挤标准块（可能取自复用池）；
-//   新建的暂存不超过「压缩总量 + 每片对齐 + 两块标准块」，不翻倍；解码临时图（每片临时图 + 输入图）在段完成前全留着、完成后归零，
-//   大块暂存随段释放。内容抽查：每张 2D 的第 0 级 4x4 与最末级 1x1、3D 全部 8 片的 4x4。
+//   旧档按尺寸分配，大块随段释放，峰值不超过「压缩总量 + 每片对齐 + 两块标准块」。
+//   默认档每张 BC1 的首级 512 KiB 加对齐跨过桶边界，共占三个 1 MiB 桶，尾级和 BC4 切片都能放进已有块。
+//   两档均核对 41 片解码临时图的保活与释放，并读回 BC1 两头 mip 和 BC4 全部八个切片。
 static nvn_gpu_tex make_tex_3d_levels(uint32_t w, uint32_t h, uint32_t depth, uint32_t levels, uint32_t fmt, uint32_t usage);
-static void c198_bc_bulk_upload(void) {
-    enum { N2 = 3, W2 = 1024, L2 = 11, W3 = 128, D3 = 8, STD = 256 * 1024 };
+static void c198_bc_bulk_upload(int pool_on) {
+    enum { N2 = 3, W2 = 1024, L2 = 11, W3 = 128, D3 = 8, STD = 256 * 1024, BUCKET = 1024 * 1024 };
     static const uint16_t col565[N2] = {0xf800, 0x07e0, 0x001f};
     static const uint8_t want[N2][4] = {{255,0,0,255},{0,255,0,255},{0,0,255,255}};
     nvn_gpu_tex tex[N2 + 1] = {0}; nvn_gpu_err e = {0}; nvn_gpu_rc r;
@@ -1945,9 +1962,14 @@ static void c198_bc_bulk_upload(void) {
     CHECK(t_bc_submits == 0 && t_bc_waits == 0, "C198 大批上传期间调用线程提交 %u 次、等待 %u 次（应 0）", t_bc_submits, t_bc_waits);
     pthread_mutex_lock(&g_bc_track_mu); int img_peak = g_bc_img_peak; VkDeviceSize stage_peak = g_bc_stage_peak; pthread_mutex_unlock(&g_bc_track_mu);
     CHECK(img_peak == 2 * slices, "C198 段内应持有每片的临时图 + 输入图（%d 片 → %d 张），实得峰值 %d", slices, 2 * slices, img_peak);
-    CHECK(stage_peak >= dedicated && stage_peak <= total + (VkDeviceSize)slices * 16 + 2u * STD,
-          "C198 新建暂存峰值 %llu 字节：应 ≥ 大切片合计 %llu、≤ 压缩总量 %llu + 对齐 + 两块标准块（每片一份，不翻倍）",
-          (unsigned long long)stage_peak, (unsigned long long)dedicated, (unsigned long long)total);
+    if (pool_on) {
+        CHECK(stage_peak == N2 * BUCKET, "C198 默认桶化暂存峰值：期望 %u → %llu 字节",
+              (unsigned)(N2 * BUCKET), (unsigned long long)stage_peak);
+    } else {
+        CHECK(stage_peak >= dedicated && stage_peak <= total + (VkDeviceSize)slices * 16 + 2u * STD,
+              "C198 旧档新建暂存峰值 %llu 字节：应 ≥ 大切片合计 %llu、≤ 压缩总量 %llu + 对齐 + 两块标准块",
+              (unsigned long long)stage_peak, (unsigned long long)dedicated, (unsigned long long)total);
+    }
     for (int i = 0; i < N2; i++) {
         NVNcopyRegion r4 = {0, 0, 0, 4, 4, 1}, r1 = {0, 0, 0, 1, 1, 1};
         nvn_gpu_copy_tex(c, tex[i], 0, 0, &r4, out, 0, 0, &r4); nvn_gpu_copy_tex_buf(c, out, 0, 0, NULL, rb, (uint64_t)128 * i, 16, 64);
@@ -1970,10 +1992,13 @@ static void c198_bc_bulk_upload(void) {
     pthread_mutex_lock(&g_bc_track_mu); VkDeviceSize stage_left = 0;
     for (int k = 0; k < BC_TRACK_MAX; k++) if (g_bc_bufs[k] && g_bc_buf_size[k] != STD) stage_left += g_bc_buf_size[k];
     pthread_mutex_unlock(&g_bc_track_mu);
-    CHECK(stage_left == 0, "C198 段完成后大块暂存应释放（标准块留给复用池），剩 %llu 字节", (unsigned long long)stage_left);
+    const unsigned want_left = pool_on ? N2 * BUCKET : 0;
+    CHECK(stage_left == want_left, "C198 段完成后大块暂存：期望 %u → %llu 字节",
+          want_left, (unsigned long long)stage_left);
     g_bc_track = 0;
-    printf("C198 同段大批 CPU BC 上传：%d 片、压缩 %llu 字节（大切片 %llu）、新建暂存峰值 %llu 字节、解码临时图峰值 %d 张，完成后归零\n",
-           slices, (unsigned long long)total, (unsigned long long)dedicated, (unsigned long long)stage_peak, img_peak);
+    printf("C198 同段大批 CPU BC 上传：池=%s、%d 片、压缩 %llu 字节、暂存峰值 %llu 字节、段末留 %llu 字节、解码临时图峰值 %d 张\n",
+           pool_on ? "默认" : "关闭", slices, (unsigned long long)total,
+           (unsigned long long)stage_peak, (unsigned long long)stage_left, img_peak);
     for (int i = 0; i <= N2; i++) nvn_gpu_tex_release(tex[i]);
     nvn_gpu_tex_release(out); nvn_gpu_tex_release(out3); nvn_gpu_buf_release(rb, NULL, NULL); free(src);
 }
@@ -4273,11 +4298,11 @@ static void c55_compute(const char *dir) {
     CHECK(nvn_gpu_cpipe_get(&cs_spec, NVN_GPU_PIPE_SYNC, &unsupported, &e).code == NVN_GPU_E_UNSUPPORTED && !unsupported,
           "C55 未实现的计算特化必须报错");
     nvn_gpu_pipe cp = NULL, cold1 = NULL, cold2 = NULL;
-    g_compute_warm = -1;
+    g_compute_warm = 0;
     CHECK(OK(nvn_gpu_cpipe_get(&cs, NVN_GPU_PIPE_SYNC, &cold1, &e)) &&
           OK(nvn_gpu_cpipe_get(&cs, NVN_GPU_PIPE_SYNC, &cold2, &e)) && cold1 && cold2 && cold1 != cold2,
-          "C55 开关缺省关闭时沿用原来的不缓存路径");
-    g_compute_warm = 1;
+          "C55 显式关闭时沿用原来的不缓存路径");
+    g_compute_warm = -1;
     uint64_t warm_hits_before = nvn_gpu_pipe_warm_hits(), waits_before = nvn_vk_dbg_cpipe_waits();
     unsigned creates_before = __atomic_load_n(&g_plc_rec.cp, __ATOMIC_RELAXED);
     struct cs_worker wa = {.cs=cs, .warm=1}, wb = {.cs=cs};
@@ -6349,8 +6374,12 @@ static void c204_arm(const char *dir, int arm) {
             CHECK(bad == 0, "C204 臂 N 第一条管线输出不符 %d 槽", bad);
             C204_EQ("第一条管线第 1 轮向驱动新分的组", s1.nw - s0.nw, 71); C204_EQ("第一条管线登记的表项", nvn_vk_dbg_dset_stat(6), 1);
             nvn_gpu_shader shb = NULL;
-            nvn_gpu_pipe cpb = mk_cpipe(dir, "comp.comp", &cl, &shb);   // 同一着色器、同一份布局声明
-            CHECK(cpb != NULL, "C204 臂 N 第二条管线为空");
+            // 为同一布局新建第二条管线，单独验证跨管线共用布局和描述符组。
+            const int saved_compute_warm = g_compute_warm;
+            g_compute_warm = 0;
+            nvn_gpu_pipe cpb = mk_cpipe(dir, "comp.comp", &cl, &shb);
+            g_compute_warm = saved_compute_warm;
+            CHECK(cpb && cpb != cp, "C204 臂 N 期望两条不同管线");
             if (cpb) {
                 C204_EQ("第二条管线取布局：布局表项数不变", nvn_vk_dbg_dset_stat(19) - n0, 0);
                 C204_EQ("第二条管线取布局：取了 1 次", nvn_vk_dbg_dset_stat(20) - a0, 1); C204_EQ("第二条管线取布局：命中 1 次", nvn_vk_dbg_dset_stat(21) - h0, 1);
@@ -7037,14 +7066,12 @@ static void c68_stencil_ops(const char *dir) {
 //   ② 模板载入（LOAD）画整屏蓝：函数 NOTEQUAL、参考值 1、操作全 KEEP、深度测试关 → 只有模板是 0 的右半画上。
 // 期望（手算）：左半黑（清屏色）、右半蓝。模板面没传上去（全 0）时整屏蓝；aspectMask 同时带深度与模板时 validation 报 09103。
 // subst = 1：#398 D24 换 D32 存储（三星 Xclipse 那类设备）。深度面走换算，按字节回读本就不支持（E_UNSUPPORTED），这一臂只核模板面。
-//   设备自己的换存储掩码（vk_device 按格式能力定的）每臂结束原样还回去；设备本就没有 D24S8 附件（模拟档 no_d24）时原生臂不跑。
-extern void nvn_vk_format_set_depth_subst(uint32_t mask);
-extern uint32_t nvn_vk_format_depth_subst(void);
+//   每臂开独立会话模拟设备的固定路由，设备不支持 D24S8 时只跑 D32S8 路由。
 static void c1581k_ds_upload_arm(const char *dir, int subst) {
-    const uint32_t dev_mask = nvn_vk_format_depth_subst();
-    if (!subst && (dev_mask & 1u /* NVN_VK_DEPTH_SUBST_D24S8 */)) { printf("C1581K 原生 D24S8 臂：设备没有 D24S8 附件、按 D32 存储，跳过（换存储臂照跑）\n"); return; }
-    nvn_vk_format_set_depth_subst(subst ? (dev_mask | 1u) : dev_mask);
-    if (!(nvn_gpu_format_caps(NVN_FORMAT_DEPTH24_STENCIL8) & NVN_GPU_FMT_DEPTH)) { CHECK(0, "C1581K 设备没有 D24S8 深度格式"); nvn_vk_format_set_depth_subst(dev_mask); return; }
+    if (!(nvn_gpu_format_caps(NVN_FORMAT_DEPTH24_STENCIL8) & NVN_GPU_FMT_DEPTH)) {
+        CHECK(0, "C1581K 设备没有 D24S8 深度格式");
+        return;
+    }
     nvn_gpu_shader vs = NULL, fs = NULL; void *vm = NULL, *fm = NULL;
     if (!load_shader_pair(dir, "tri3.vert", "solid_blue.frag", NULL, NULL, &vs, &fs, &vm, &fm)) { CHECK(0, "C1581K 读不到 solid_blue"); return; }
     nvn_gpu_pipe_desc pd;
@@ -7053,7 +7080,6 @@ static void c1581k_ds_upload_arm(const char *dir, int subst) {
     pd.ds.sf_f = pd.ds.sf_b = 6;                                   // 6 = NOTEQUAL
     pd.ds.fail_f = pd.ds.zfail_f = pd.ds.zpass_f = 1;              // 1 = KEEP
     pd.ds.fail_b = pd.ds.zfail_b = pd.ds.zpass_b = 1;
-    if (subst) pd.ds.zfail_f = 2;   // 深度测试关、深度失败不会发生：只为换一个管线键，不沿用上一臂按 D24 附件建的管线
     nvn_gpu_err e; memset(&e, 0, sizeof e);
     nvn_gpu_pipe pipe = NULL;
     CHECK(OK(nvn_gpu_pipe_get(&pd, NVN_GPU_PIPE_SYNC, &pipe, &e)), "C1581K pipe：%d %s", e.rc.code, e.why);
@@ -7083,9 +7109,9 @@ static void c1581k_ds_upload_arm(const char *dir, int subst) {
     nvn_gpu_draw(c, &da);
     nvn_gpu_pass_end(c);
     nvn_gpu_copy_tex_buf(c, out, 0, 0, NULL, rb, 0, 64 * 4, 64 * 64 * 4);
-    nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 1u + (uint64_t)subst, on_done, NULL, &e);   // 自己一个会话（见 main）：两臂围栏号 1、2
+    nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 1, on_done, NULL, &e);
     CHECK(OK(r), "C1581K commit：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(1u + (uint64_t)subst, 5000000000ull, &e);
+    r = nvn_gpu_fence_wait(1, 5000000000ull, &e);
     CHECK(OK(r), "C1581K wait：%d %s", r.code, e.why);
     if (OK(r) && !subst) {
         const uint32_t *d = (const uint32_t *)(const void *)buf_cpu(rbd); int bad = -1;
@@ -7101,9 +7127,27 @@ static void c1581k_ds_upload_arm(const char *dir, int subst) {
     nvn_gpu_tex_release(out); nvn_gpu_tex_release(ds);
     nvn_gpu_buf_release(vb, NULL, NULL); nvn_gpu_buf_release(rb, NULL, NULL); nvn_gpu_buf_release(rbd, NULL, NULL);
     nvn_gpu_shader_release(vs); nvn_gpu_shader_release(fs); free(vm); free(fm);
-    nvn_vk_format_set_depth_subst(dev_mask);
 }
-static void c1581k_ds_upload(const char *dir) { c1581k_ds_upload_arm(dir, 0); c1581k_ds_upload_arm(dir, 1); }
+static void c1581k_ds_upload(const char *dir) {
+    const uint32_t device_mask = g_dev.depth_subst_mask;
+    const uint32_t format_mask = nvn_vk_format_depth_subst();
+    const int first_arm = (device_mask & NVN_VK_DEPTH_SUBST_D24S8) != 0;
+    if (first_arm) printf("C1581K 原生 D24S8 臂：设备没有原生附件，运行 D32S8 路由\n");
+    for (int subst = first_arm; subst <= 1; subst++) {
+        g_dev.depth_subst_mask = device_mask | (subst ? NVN_VK_DEPTH_SUBST_D24S8 : 0u);
+        nvn_vk_format_set_depth_subst(g_dev.depth_subst_mask);
+        const int opened = open_backend();
+        CHECK(opened, "C1581K 开会话：subst=%d", subst);
+        if (!opened) break;
+        c1581k_ds_upload_arm(dir, subst);
+        nvn_gpu_err err = {0};
+        const int closed = OK(nvn_gpu_close(5000000000ull, &err));
+        CHECK(closed, "C1581K close：%s", err.why);
+        if (!closed) break;
+    }
+    g_dev.depth_subst_mask = device_mask;
+    nvn_vk_format_set_depth_subst(format_mask);
+}
 
 // C1581O：纯模板格式 STENCIL8（VK_FORMAT_S8_UINT）当模板附件（#1581 O）。S8 只有模板面：图像的面、默认视图的面都得是 STENCIL；
 //   管线的兼容渲染通道也要有这个附件（管线描述 dfmt = 0、sfmt = STENCIL8，附件格式不能只看 dfmt）。两笔同 C68：
@@ -8596,7 +8640,7 @@ static void c86c_bc_3d_slice_copy(void) {
 // 计数从 nvn_gpu_stats 读（stg_pool_hit / miss / kept / rejected / full，开会话清零）。一个命令段第一次 arena_alloc 占一块暂存缓冲，
 // 同时开着 n 个段就同时占 n 块；段做完放回一块。arena 大小 = max(bytes + 16, 256 KB)：1000 字节 → 标准块，270000 + 64 k 字节 → 各不相同的非标准块。
 // 期望（手算，不取自被测实现；每个会话开始时表空、计数全 0；表容量按 256 算）：
-//  缺省档（只留标准块）：
+//  均关闭独立的大块上传池。下面的缺省档只指普通暂存表的 nvk_stg_std（只留标准块）：
 //   ① 6 个段各要 1000 字节：没命中 6、命中 0；放回 6 块全留（留 6）；
 //   ② 再来一轮同样的 6 个段：命中 6、没命中仍 6；放回再留 6（累计留 12）；
 //   ③ 256 个段各要不同的非标准大小（k = 0..255，分 32 批，每批 8 个同时开）：没命中 256（累计 262）；放回 256 块全因非标准没留（非标准没留 256、留仍 12、表满没留 0）；表里还是 6 块标准块；
@@ -8627,17 +8671,19 @@ static void stg_round(nvn_gpu_buf scratch, int n, uint64_t bytes0, uint64_t step
         nvn_gpu_rc r = nvn_gpu_cmd_commit(cs[i], (*fence)++, on_done, NULL, &e);
         CHECK(OK(r), "C202 %s commit %d：%d %s", what, i, r.code, e.why);
     }
-    CHECK(OK(nvn_gpu_fence_wait(*fence - 1, 5000000000ull, &e)), "C202 %s wait：%s", what, e.why);
-    for (int t = 0; t < 500; t++) {   // 放回在完成线程上、可能比围栏晚一点：等这 n 块都放回（留 / 没留 都算）
-        struct stg_stats s = stg_read();
-        if (s.kept + s.rej + s.full >= s0.kept + s0.rej + s0.full + (uint64_t)n) return;
-        sleep_ms(10);
-    }
-    CHECK(0, "C202 %s：5 秒内 %d 个段的暂存块没都放回", what, n);
+    // 下一空段发布时，完成线程已归还前面 n 段的暂存块。
+    nvn_gpu_cmd empty = begin_cmd();
+    if (!empty) return;
+    const uint64_t settled = (*fence)++;
+    CHECK(OK(nvn_gpu_cmd_commit(empty, settled, on_done, NULL, &e)), "C202 %s 空段提交：%s", what, e.why);
+    CHECK(OK(nvn_gpu_fence_wait(settled, 5000000000ull, &e)), "C202 %s 空段等待：%s", what, e.why);
+    struct stg_stats s = stg_read();
+    const uint64_t returned = s.kept + s.rej + s.full - s0.kept - s0.rej - s0.full;
+    CHECK(returned == (uint64_t)n, "C202 %s 归还块数：期望 %d → %llu", what, n, (unsigned long long)returned);
 }
 static void c202_arm(int std_flag, const char *tag) {
     g_stg_std_flag = std_flag;
-    if (!open_backend()) { g_stg_std_flag = -1; return; }
+    if (!open_backend_without_tex_upload_pool()) { g_stg_std_flag = -1; return; }
     nvn_gpu_buf scratch = make_buf(64, NVN_GPU_MEM_SHARED, NULL);
     uint32_t fence = 1; struct stg_stats s, p;
     int std_on = std_flag != 0;   // 缺省档（-1）与显式 1 都是「只留标准块」
@@ -8689,7 +8735,8 @@ static void c202_stg_pool(void) {
 //  段 B：先写 100000 字节到偏移 7000000，再写 300000 字节到偏移 7200000，最后把第一笔的区间用新内容再写一遍（100000 字节，与第一笔重叠：两次写同一段，之间必须有屏障）。
 //        第一笔占一个新块（余 162144）；第二笔 300000 超过一块：当前块余量 162144 在 [4096, 262140) 之内，先写 162144，余下 137856 放进新的标准块（余 124288）；
 //        第三笔 100000 放进这块的余量。→ 暂存块 2 个、拷贝命令 1 + 2 + 1 = 4 条。
-//  每轮：写缓冲 5 笔、其中超过一个标准块 2 笔（6292456 与 300000）、拷贝命令 30 条；暂存块 27 个：
+//  每轮写 5 笔，2 笔超过一块，使用 27 个块。逐条档发 30 条拷贝命令。默认合并档在 A、B 各合并一组同源区域，发 28 条。
+//  B 第三笔覆盖第一笔，仍插入写后写屏障。两档的暂存池期望相同：
 //        第 1 轮 命中 0 / 没命中 27 / 新建 27 个共 27 × 262144 字节，放回 27 块全留（留 27、非标准没留 0、表满没留 0）；
 //        第 2、3 轮 命中 27 / 没命中 0 / 新建 0，放回再留 27、累计 54、81。
 //  内容：每轮写完核对目标缓冲里写入区逐字节等于源（段 B 第一笔的区间要是第三笔的新内容；源每轮换种子，旧内容蒙混不过去），空隙保持开局的哨兵 0xEE（切错偏移 / 越界写会改到它）。
@@ -8724,9 +8771,13 @@ static void c210_wait_returned(uint64_t target, const char *what) {
     }
     CHECK(0, "C210 %s：10 秒内暂存块没都放回（要 %llu 块）", what, (unsigned long long)target);
 }
-static void c210_stg_chunk(void) {
+static void c210_arm(int batch_on) {
     enum { DST = 24 << 20, A1N = 6292456, A1O = 12, A2N = 100, A2O = 6300000, B1N = 100000, B1O = 7000000, B2N = 300000, B2O = 7200000 };
-    if (!open_backend()) return;
+    g_xfer_batch_off = !batch_on;
+    const int opened = open_backend();
+    g_xfer_batch_off = 0;
+    CHECK(opened, "C210 开会话：batch=%d", batch_on);
+    if (!opened) return;
     nvn_gpu_err e;
     nvn_gpu_buf dst = make_buf(DST, NVN_GPU_MEM_SHARED, NULL);
     uint8_t *a1 = malloc(A1N), *a2 = malloc(A2N), *b1 = malloc(B1N), *b2 = malloc(B2N), *b3 = malloc(B1N);
@@ -8752,7 +8803,7 @@ static void c210_stg_chunk(void) {
         const uint64_t blocks = 27;   // 这一轮用到的暂存块（见上面的手算），段完成各放回一次
         c210_wait_returned(p.kept + p.rej + p.full + blocks, "每轮");
         struct stg_wr_stats s = stg_wr_read();
-        const uint64_t wcopies = 30, wnew = r == 1 ? 27 : 0;
+        const uint64_t wcopies = batch_on ? 28 : 30, wnew = r == 1 ? 27 : 0;
         const uint64_t whit = r == 1 ? 0 : 27, wmiss = r == 1 ? 27 : 0;
         const uint64_t wkept = 27, wrej = 0, wbytes = (uint64_t)A1N + A2N + B1N + B2N + B1N;
         CHECK(s.n - p.n == 5 && s.big - p.big == 2 && s.copies - p.copies == wcopies && s.bytes - p.bytes == wbytes,
@@ -8805,6 +8856,10 @@ out:
     free(a1); free(a2); free(b1); free(b2); free(b3);
     if (dst) nvn_gpu_buf_release(dst, NULL, NULL);
     nvn_gpu_err ce; CHECK(OK(nvn_gpu_close(5000000000ull, &ce)), "C210 close：%d %s", ce.rc.code, ce.why);
+}
+static void c210_stg_chunk(void) {
+    c210_arm(1);
+    c210_arm(0);
 }
 
 // ---- C206（#1194）：段内「已引用句柄」备忘 ----
@@ -8996,6 +9051,7 @@ static void c88_make_pipes(const char *sdir) {
         nvn_gpu_layout cl; memset(&cl, 0, sizeof cl); cl.ent = &ce; cl.nent = 1;
         nvn_gpu_shader_src src; memset(&src, 0, sizeof src);
         src.stage = NVN_GPU_SH_CS; src.kind = NVN_GPU_BLOB_SPIRV; src.entry = "main"; src.blob = cm; src.bytes = csz; src.layout = &cl;
+        src.key[0] = g_load_key;
         CHECK(OK(nvn_gpu_shader_load(&src, &cs, &e)), "C88 计算着色器：%d %s", e.rc.code, e.why);
         nvn_gpu_stage_desc sd; memset(&sd, 0, sizeof sd); sd.sh = cs;
         CHECK(OK(nvn_gpu_cpipe_get(&sd, NVN_GPU_PIPE_SYNC, &cp, &e)), "C88 计算管线：%d %s", e.rc.code, e.why);
@@ -9029,7 +9085,7 @@ static void creation_feedback_arm(const char *sdir, struct s2a_vk_device *dev, e
         c88_make_pipes(sdir);
         nvn_gpu_pipe_warm_scope(0);
         CHECK(rp_sync_pipelines_created() == before, "warm pipelines excluded from long-frame counts");
-        g_load_key = 1;   // 预热那三条的图形管线按内容会被直接复用：前台要新建，换键
+        g_load_key = 1;   // 图形和计算管线均按着色器身份复用，前台创建使用独立键
         c88_make_pipes(sdir);
         CHECK(rp_sync_pipelines_created() - before == 3, "long frame counts two foreground graphics pipelines and one compute");
         g_inspect_creation_feedback = 0;
@@ -10365,7 +10421,7 @@ static void c205_pipe_ht(const char *dir) {
     printf("C205：桶 %llu、管线 %llu；再取一遍每次走 %.2f 条、逐字段比 %.3f 条\n", (unsigned long long)nb, (unsigned long long)cnt, avg, cavg);
     CHECK(avg <= 2.5, "C205：每次走过的条数期望 <= 2.5（装填因子 <= 1 + 散列看得见各字段）→ %.2f", avg);
     CHECK(cavg <= 1.01, "C205：每次逐字段比的条数期望 <= 1.01（先比存下的散列，散列相同的才碰 key）→ %.3f", cavg);
-    // 3 退路一：整表逐条比（nvk_pipe_scan 的路）——每 7 条取一回，应当取到同一条；链很长，但先比存下的散列，逐字段比的条数仍约等于取的次数
+    // 3 退路一：表不可用时整表逐条比——每 7 条取一回，应当取到同一条；链很长，但先比存下的散列，逐字段比的条数仍约等于取的次数
     nvn_vk_dbg_pipe_test_mode(1);
     const uint64_t cw0 = nvn_vk_dbg_pipe_stat(2), sw0 = nvn_vk_dbg_pipe_stat(4), nw0 = nvn_vk_dbg_pipe_stat(3);
     int miss1 = 0, tried = 0;
@@ -11219,9 +11275,9 @@ static void test_land_readback(int fail_invalidate, int automatic) {
     memset(&g_desc, 0, sizeof g_desc);
     g_desc.host_device = &g_dev;
     g_desc.app_label = "land-readback";
-    g_land_test_on = automatic ? 2 : 1;
+    g_land_test_on = automatic ? -1 : 1;
     if (!open_backend()) {
-        g_land_test_on = 0;
+        g_land_test_on = -1;
         return;
     }
     nvn_gpu_err err = {0};
@@ -11307,7 +11363,23 @@ static void test_land_readback(int fail_invalidate, int automatic) {
         }
     }
     nvn_gpu_vk_test_land_gate(NULL);
+    g_land_test_on = -1;
+}
+
+static void test_land_explicit_off(void) {
+    memset(&g_desc, 0, sizeof g_desc);
+    g_desc.host_device = &g_dev;
+    g_desc.app_label = "land-explicit-off";
     g_land_test_on = 0;
+    if (open_backend()) {
+        nvn_gpu_cmd c = begin_cmd();
+        CHECK(!nvn_gpu_readback_enabled() && !nvn_gpu_readback_cmd_enabled(c),
+              "land: explicit 0 must disable forced and auto readback");
+        nvn_gpu_cmd_abort(c);
+        nvn_gpu_err err = {0};
+        CHECK(OK(nvn_gpu_close(5000000000ull, &err)), "land: explicit 0 close %s", err.why);
+    }
+    g_land_test_on = -1;
 }
 #endif
 
@@ -11349,12 +11421,27 @@ int main(int argc, char **argv) {
         printf("HIGH_BINDING failures=%d\n", g_fail);
         return g_fail ? 1 : 0;
     }
+    if (argc > 2 && !strcmp(argv[2], "--compute-warm-core")) {
+        g_desc.host_device = &g_dev;
+        g_desc.app_label = "compute-warm-test";
+        if (!open_backend()) {
+            s2a_vk_device_destroy(&g_dev, 1);
+            return 1;
+        }
+        c55_compute(argv[1]);
+        nvn_gpu_err e = {0};
+        CHECK(OK(nvn_gpu_close(5000000000ull, &e)), "C55 close %s", e.why);
+        CHECK(!s2a_vk_device_destroy(&g_dev, 1), "C55 destroy");
+        printf("C55 compute warm failures=%d\n", g_fail);
+        return g_fail ? 1 : 0;
+    }
 #ifdef S2A_LAND_READBACK_TEST
     if (argc > 2 && !strcmp(argv[2], "--land-readback")) {
         test_land_readback(0,0);
         test_land_readback(1,0);
         test_land_readback(0,1);
         test_land_readback(1,1);
+        test_land_explicit_off();
         printf("LAND_READBACK valid and invalidated paths: failures=%d\n", g_fail);
         s2a_vk_device_destroy(&g_dev, 1);
         return g_fail ? 1 : 0;
@@ -11413,9 +11500,7 @@ int main(int argc, char **argv) {
     }
     if (argc > 2 && !strcmp(argv[2], "--ds-upload-only")) {   // 只跑 C1581K（默认档里也跑）；给红 / 绿 / 负控取证用
         memset(&g_desc, 0, sizeof g_desc); g_desc.host_device = &g_dev; g_desc.app_label = "nvn-backend-vk-test";
-        if (!open_backend()) return 1;
         c1581k_ds_upload(argv[1]);
-        nvn_gpu_err e = {0}; CHECK(OK(nvn_gpu_close(5000000000ull, &e)), "C1581K close %s", e.why);
         printf("C1581K failures=%d\n", g_fail);
         s2a_vk_device_destroy(&g_dev, 1);
         return g_fail ? 1 : 0;
@@ -11719,9 +11804,11 @@ int main(int argc, char **argv) {
         if (!open_backend()) return 1;
         c197_bc_upload_in_segment();
         CHECK(OK(nvn_gpu_close(5000000000ull, &e72)), "C197 close：%d %s", e72.rc.code, e72.why);
-        if (!open_backend()) return 1;
-        c198_bc_bulk_upload();
-        CHECK(OK(nvn_gpu_close(5000000000ull, &e72)), "C198 close：%d %s", e72.rc.code, e72.why);
+        for (int pool_on = 0; pool_on <= 1; pool_on++) {
+            if (!(pool_on ? open_backend() : open_backend_without_tex_upload_pool())) return 1;
+            c198_bc_bulk_upload(pool_on);
+            CHECK(OK(nvn_gpu_close(5000000000ull, &e72)), "C198 close：%d %s", e72.rc.code, e72.why);
+        }
         if (!open_backend()) return 1;
         c196_bc_abort_reclaim();   // 以 close 结束
         g_dev.bc_decode_mask = m; }
@@ -11867,9 +11954,7 @@ int main(int argc, char **argv) {
     if (!open_backend()) return 1;   // 自己一个会话：围栏号 1
     c1581o_stencil8(argv[1]);
     CHECK(OK(nvn_gpu_close(5000000000ull, &e18)), "C1581O close：%s", e18.why);
-    if (!open_backend()) return 1;   // 自己一个会话：围栏号 1、2
     c1581k_ds_upload(argv[1]);
-    CHECK(OK(nvn_gpu_close(5000000000ull, &e18)), "C1581K close：%s", e18.why);
     if (!open_backend()) return 1;   // 自己一个会话：围栏号 1、2
     cp06_cube_of_array(argv[1]);
     CHECK(OK(nvn_gpu_close(5000000000ull, &e18)), "P0-6 close：%s", e18.why);
@@ -11950,7 +12035,7 @@ int main(int argc, char **argv) {
     c1581_cmdpool();   // 独立会话：额外命令缓冲随命令池复用
 #endif
     c202_stg_pool();   // 缺省档与对照档各自开 / 关会话（围栏号从各自会话重新算）
-    c210_stg_chunk();  // C210 暂存写分块：一个会话
+    c210_stg_chunk();  // C210 暂存写分块：默认合并与逐条拷贝各开一局
     c206_ref_seen();   // C206 段内已引用句柄备忘：缺省档与对照档各三个会话
 
     c205_all(argv[1]);   // C205 图形管线散列表：每个臂自己一个会话
@@ -11991,6 +12076,7 @@ int main(int argc, char **argv) {
     test_land_readback(1,0);
     test_land_readback(0,1);
     test_land_readback(1,1);
+    test_land_explicit_off();
 #endif
     // C201：整套用例都在 nvk_fbdrop=2（自检档）下跑，视图销毁走快路之后每次再全表扫一遍；反查表漏记过的帧缓冲会在这里留下残留计数。
     CHECK(nvn_vk_dbg_view_stat(3) == 0, "C201 整套用例在自检档下跑完：视图销毁后帧缓冲缓存里扫到的残留期望 0 → %llu", (unsigned long long)nvn_vk_dbg_view_stat(3));

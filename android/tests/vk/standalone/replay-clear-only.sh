@@ -35,22 +35,29 @@ SETTINGS
 export VK_LAYER_SETTINGS_PATH="$out/vk_layer_settings.txt"
 for dq in 0 1; do
     if [ "$dq" = 1 ]; then export S2A_TEST_NVK_DQ=1; else unset S2A_TEST_NVK_DQ; fi
-    for arm in 0 1; do
+    for arm in default 0 1; do
+        expect=1
+        if [ "$arm" = 0 ]; then expect=0; fi
         log="$out/dq$dq-arm$arm.log"
-        if ! timeout 90 "$out/test" "$out/shaders" "$arm" "$arm" > "$log" 2>&1 ||
+        if ! timeout 90 "$out/test" "$out/shaders" "$arm" "$expect" > "$log" 2>&1 ||
            grep -qE 'Validation Error|VUID-|SYNC-HAZARD-' "$log" ||
            ! grep -q 'clear-only Vulkan cases=6 failures=0' "$log"; then
             cat "$log"
             exit 1
         fi
+        grep "^clear-only shape=" "$log"
         echo "clear-only Vulkan: DQ=$dq arm=$arm cases=6 VUID=0 SYNC-HAZARD=0"
     done
-    for arm in default no-cap; do
-        expect=1
-        if [ "$arm" = no-cap ]; then expect=0; fi
-        for mode in fold chain; do
-            cases=10
-            if [ "$mode" = chain ]; then cases=1; fi
+    for mode in fold chain; do
+        cases=10
+        arms=(default no-cap)
+        if [ "$mode" = chain ]; then
+            cases=1
+            arms+=(no-delay)
+        fi
+        for arm in "${arms[@]}"; do
+            expect=1
+            if [ "$arm" = no-cap ]; then expect=0; fi
             log="$out/$mode-dq$dq-arm$arm.log"
             if ! timeout 90 "$out/test" "$out/shaders" "$arm" "$expect" "$mode" > "$log" 2>&1 ||
                grep -qE 'Validation Error|VUID-|SYNC-HAZARD-' "$log" ||

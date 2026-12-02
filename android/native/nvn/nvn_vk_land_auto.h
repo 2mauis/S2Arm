@@ -28,6 +28,7 @@ void nvn_vk_land_auto_report_exit(void);
 #define LA_REASON_OFF_NO_COMPLETED_STAGING "no_completed_staging"
 #define LA_REASON_OFF_STAGING_GROWTH "staging_growth"
 #define LA_REASON_OFF_CHANGED_WORKLOAD "changed_workload"
+#define LA_REASON_OFF_R0_DRIFT "r0_drift"
 #define LA_REASON_OFF_FPS_WITHIN_NOISE "fps_within_noise"
 #define LA_REASON_OFF_TAIL_FPS "tail_fps"
 #define LA_REASON_OFF_PRESENT_PRESSURE "present_pressure"
@@ -145,6 +146,42 @@ static inline const char* la_calibrate(struct la_trial* t) {
   }
   return NULL;
 }
+struct la_r0_band {
+  double lo, hi;
+};
+static inline struct la_r0_band la_r0_band(const struct la_trial* t, const struct la_window* on) {
+  struct la_r0_band band = {.lo = INFINITY};
+  for (int i = 0; i < LA_WINDOWS; i++) {
+    const struct la_window* off = &t->windows[i];
+    if (la_on_window(i) || !la_comparable(off, on))
+      continue;
+    band.lo = fmin(band.lo, off->m[LA_FPS]);
+    band.hi = fmax(band.hi, off->m[LA_FPS]);
+  }
+  return band;
+}
+static inline const char* la_validate_r0(const struct la_trial* t, const struct la_window* on) {
+  const struct la_r0_band band = la_r0_band(t, on);
+  if (!band.hi)
+    return LA_REASON_OFF_CHANGED_WORKLOAD;
+  const double gate = fmax(.05, t->noise[LA_FPS]);
+  // R1 须超过最高可比 R0 加上跨窗漂移量。切回 R0 后的高窗仍参加计算，
+  // 即使 A/A 很平稳也不能借最低 R0 锁定只有小幅增益的变化。
+  const double drift = (band.hi - band.lo) / band.lo;
+  if (on->m[LA_FPS] > band.hi * (1 + fmax(gate, drift)))
+    return NULL;
+  return drift > gate ? LA_REASON_OFF_R0_DRIFT : LA_REASON_OFF_FPS_WITHIN_NOISE;
+}
+static inline int la_r0_retry_pair(const struct la_trial* t, int off_index, int on_index) {
+  const struct la_window* off = &t->windows[off_index];
+  const struct la_window* on = &t->windows[on_index];
+  if (!la_comparable(off, on) || !on->work.staged || !on->work.staged_bytes)
+    return 0;
+  const struct la_r0_band band = la_r0_band(t, on);
+  // 两个 R1 都快于各自的所有可比 R0，且配对收益超过 5%，才值得重采。
+  // 仍回到 R0，下一轮照常检查 A/A、完整漂移量和尾部保护。
+  return on->m[LA_FPS] > fmax(band.hi, off->m[LA_FPS] * 1.05);
+}
 static inline const char* la_compare(const struct la_window* off, const struct la_window* on,
                                      const double* noise, unsigned *prior_wsi_tails) {
   if (!on->work.staged || !on->work.staged_bytes)
@@ -178,6 +215,51 @@ static inline const char* la_compare(const struct la_window* off, const struct l
     *prior_wsi_tails |= tail;
   }
   return NULL;
+}
+static inline void la_complete_window(struct la_trial* t) {
+  const struct la_window* w = &t->windows[t->index];
+  t->qualified++;
+  const char* reason = NULL;
+  if (t->index == LA_AA - 1)
+    reason = la_calibrate(t);
+  if (t->index == LA_WARM && !w->work.staged)
+    reason = LA_REASON_OFF_NO_COMPLETED_STAGING;
+  if ((t->index == LA_ON1 || t->index == LA_ON2) && w->work.allocs)
+    reason = LA_REASON_OFF_STAGING_GROWTH;
+  if (t->index == LA_OFF2) {
+    for (unsigned i = 0; i < LA_AA; i++)
+      if (!la_comparable(&t->windows[i], &t->windows[LA_BASE]))
+        reason = LA_REASON_OFF_AA_WORKLOAD;
+    if (!la_comparable(&t->windows[LA_BASE], w))
+      reason = LA_REASON_OFF_CHANGED_WORKLOAD;
+    unsigned wsi_tails = 0;
+    if (!reason)
+      reason = la_validate_r0(t, &t->windows[LA_ON1]);
+    if (!reason)
+      reason = la_validate_r0(t, &t->windows[LA_ON2]);
+    if (!reason)
+      reason = la_compare(&t->windows[LA_BASE], &t->windows[LA_ON1], t->noise, &wsi_tails);
+    if (!reason)
+      reason = la_compare(w, &t->windows[LA_ON2], t->noise, &wsi_tails);
+    if (!reason) {
+      // 最后一窗属于 R0。通过试测后锁定本会话的回写模式。
+      la_lock(t, 1, LA_REASON_ON_PAIRED_GAIN);
+      t->epoch++;
+    }
+  }
+  if (reason) {
+    if (!strcmp(reason, LA_REASON_OFF_AA_WORKLOAD) || !strcmp(reason, LA_REASON_OFF_CHANGED_WORKLOAD) ||
+        (!strcmp(reason, LA_REASON_OFF_R0_DRIFT) && la_r0_retry_pair(t, LA_BASE, LA_ON1) &&
+         la_r0_retry_pair(t, LA_OFF2, LA_ON2)))
+      la_restart(t, reason);
+    else
+      la_lock(t, 0, reason);
+  } else if (!t->reason) {
+    t->index++;
+    int mode = la_on_window(t->index);
+    t->mode = mode;
+    t->epoch++;
+  }
 }
 static inline void la_finish_window(struct la_trial* t, uint64_t now, uint64_t draws) {
   struct la_window* w = &t->windows[t->index];
@@ -239,39 +321,7 @@ static inline void la_finish_window(struct la_trial* t, uint64_t now, uint64_t d
   LA_DELTA(direct);
   LA_DELTA(allocs);
 #undef LA_DELTA
-  t->qualified++;
-  const char* reason = NULL;
-  if (t->index == LA_AA - 1)
-    reason = la_calibrate(t);
-  if (t->index == LA_WARM && !w->work.staged)
-    reason = LA_REASON_OFF_NO_COMPLETED_STAGING;
-  if ((t->index == LA_ON1 || t->index == LA_ON2) && w->work.allocs)
-    reason = LA_REASON_OFF_STAGING_GROWTH;
-  if (t->index == LA_OFF2) {
-    for (unsigned i = 0; i < LA_AA; i++)
-      if (!la_comparable(&t->windows[i], &t->windows[LA_BASE]))
-        reason = LA_REASON_OFF_AA_WORKLOAD;
-    if (!la_comparable(&t->windows[LA_BASE], w))
-      reason = LA_REASON_OFF_CHANGED_WORKLOAD;
-    unsigned wsi_tails = 0;
-    if (!reason)
-      reason = la_compare(&t->windows[LA_BASE], &t->windows[LA_ON1], t->noise, &wsi_tails);
-    if (!reason)
-      reason = la_compare(w, &t->windows[LA_ON2], t->noise, &wsi_tails);
-    if (!reason)
-      la_lock(t, 1, LA_REASON_ON_PAIRED_GAIN);
-  }
-  if (reason) {
-    if (!strcmp(reason, LA_REASON_OFF_AA_WORKLOAD) || !strcmp(reason, LA_REASON_OFF_CHANGED_WORKLOAD))
-      la_restart(t, reason);
-    else
-      la_lock(t, 0, reason);
-  } else if (!t->reason) {
-    t->index++;
-    int mode = la_on_window(t->index);
-    t->mode = mode;
-    t->epoch++;
-  }
+  la_complete_window(t);
 }
 static inline void la_frame(struct la_trial* t, uint64_t now, uint64_t acquire, uint64_t present,
                             uint64_t draws, int stale) {

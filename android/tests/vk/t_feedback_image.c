@@ -14,7 +14,7 @@
 #include <string.h>
 
 static nvn_gpu_err err;
-static int dq_mode, opt_mode;
+static int dq_mode;
 static volatile uint32_t done_status = 99;
 #define REQUIRE(x) do { if (!(x)) { fprintf(stderr, "fixture failed line %d: %s rc=%d why=%s\n", __LINE__, #x, err.rc.code, err.why); exit(2); } } while (0)
 #define GPU(x) REQUIRE(nvn_gpu_ok(x))
@@ -24,7 +24,6 @@ int nvn_plat_window_size(void *w, uint32_t *x, uint32_t *y) { (void)w; (void)x; 
 void nvn_plat_safepoint(void) {}
 int nvn_plat_flag(const char *n, int d) {
     if (!strcmp(n, "nvk_dq")) return dq_mode;
-    if (!strcmp(n, "nvk_opt_layout")) return opt_mode;
     if (!strcmp(n, "nvk_fb_copy")) return 1;
     return d;
 }
@@ -66,10 +65,10 @@ static unsigned px_bad(const unsigned char *img, unsigned x, unsigned y, unsigne
 }
 
 int main(int argc, char **argv) {
-    if (argc != 4) return 2;
+    if (argc != 3) return 2;
     setvbuf(stdout, NULL, _IOLBF, 0);
-    dq_mode = atoi(argv[2]); opt_mode = atoi(argv[3]);
-    REQUIRE((dq_mode == 0 || dq_mode == 1) && (opt_mode == 0 || opt_mode == 1));
+    dq_mode = atoi(argv[2]);
+    REQUIRE(dq_mode == 0 || dq_mode == 1);
     struct s2a_vk_device device;
     char why[256];
     if (s2a_vk_device_create(&device, why, sizeof why)) { fprintf(stderr, "%s\n", why); return 2; }
@@ -77,7 +76,7 @@ int main(int argc, char **argv) {
     nvn_gpu_open_desc od = {0};
     od.host_device = &device; od.app_label = "feedback-image";
     GPU(nvn_gpu_open(&od, &err));
-    printf("feedback-image begin dq=%d opt=%d\n", dq_mode, opt_mode);
+    printf("feedback-image begin dq=%d\n", dq_mode);
 
     nvn_gpu_layout_ent ent = {0};
     ent.cls = NVN_GPU_RES_IMAGE; ent.access = NVN_GPU_ACC_R | NVN_GPU_ACC_W; ent.count = 1; ent.stages = 1u << NVN_GPU_SH_FS;
@@ -148,8 +147,8 @@ int main(int argc, char **argv) {
     unsigned guard_bad = 0;
     for (unsigned i = 128; i < sizeof sentinel; i++) if (px[i] != 0xa5) guard_bad++;   // 越界哨兵不动
     const unsigned failures = commit_bad + wait_bad + fenced_bad + done_bad + count_bad + pixel_bad + guard_bad;
-    printf("feedback-image dq=%d opt=%d skips=%llu commit-bad=%u wait-bad=%u fence-failed-bad=%u done-bad=%u count-bad=%u pixel-bad=%u guard-bad=%u\n",
-           dq_mode, opt_mode, (unsigned long long)skips, commit_bad, wait_bad, fenced_bad, done_bad, count_bad, pixel_bad, guard_bad);
+    printf("feedback-image dq=%d skips=%llu commit-bad=%u wait-bad=%u fence-failed-bad=%u done-bad=%u count-bad=%u pixel-bad=%u guard-bad=%u\n",
+           dq_mode, (unsigned long long)skips, commit_bad, wait_bad, fenced_bad, done_bad, count_bad, pixel_bad, guard_bad);
     nvn_gpu_buf_release(rb, NULL, NULL);
     nvn_gpu_shader_release(vs); nvn_gpu_shader_release(fs);
     GPU(nvn_gpu_close(5000000000ull, &err));

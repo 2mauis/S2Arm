@@ -44,7 +44,7 @@ int nvn_plat_window_size(void *w, uint32_t *x, uint32_t *y) { return 0; }
 void nvn_plat_safepoint(void) {}
 int nvn_plat_flag(const char *n, int d) {
     if (!strcmp(n, "nvk_dq")) return g_dq_mode;
-    if (!strcmp(n, "nvk_xfer_batch")) return g_xb_flag;
+    if (!strcmp(n, "nvk_xfer_batch") && g_xb_flag >= 0) return g_xb_flag;
     return d;
 }
 void nvn_plat_log(int l, const char *c, const char *s) {
@@ -114,7 +114,8 @@ static void set_scissor_dyn(nvn_gpu_cmd cmd, uint32_t w, uint32_t h, int32_t sx,
 int main(int argc, char **argv) {
     REQUIRE(argc >= 3);
     const char *dir = argv[1];
-    g_xb_flag = atoi(argv[2]);
+    REQUIRE(!strcmp(argv[2], "default") || !strcmp(argv[2], "0") || !strcmp(argv[2], "1"));
+    g_xb_flag = !strcmp(argv[2], "default") ? -1 : atoi(argv[2]);
     g_dq_mode = 1;
 
     struct s2a_vk_device dev = {0};
@@ -192,7 +193,7 @@ int main(int argc, char **argv) {
         CHECK(sw[i] == want, "c1 src[%u]=%#x want=%#x", i, sw[i], want);
         CHECK(sw[64u + i] == want * 2u, "c1 dst[%u]=%#x want=%#x", i, sw[64u + i], want * 2u);
     }
-    if (g_xb_flag) {
+    if (g_xb_flag != 0) {
         CHECK(nvn_vk_dbg_xfer_batch_stat != NULL, "c1(on) stat hook missing");
         CHECK(c1_recs <= 20, "c1(on) dq_recs=%llu want <= 20 (coalesced 64 writes -> 1 bar + 1 copy)",
               (unsigned long long)c1_recs);
@@ -235,7 +236,7 @@ int main(int argc, char **argv) {
     };
     for (int i = 0; i < 6; i++)
         CHECK(ov[i] == want_ov[i], "c2 ov[%d]=%#x want=%#x", i, ov[i], want_ov[i]);
-    if (g_xb_flag) {
+    if (g_xb_flag != 0) {
         CHECK(st2[3] == 2, "c2(on) waw=%llu want=2", (unsigned long long)st2[3]);
     }
 
@@ -295,7 +296,7 @@ int main(int argc, char **argv) {
         CHECK(bc[k * 4] == (0x50500000u + (uint32_t)k), "c3 bufC[%d]=%#x want=%#x",
               k * 4, bc[k * 4], 0x50500000u + (uint32_t)k);
     CHECK(bc[32] == 0x778899AAu && bc[35] == 0x778899AAu, "c3 fill=%#x/%#x", bc[32], bc[35]);
-    if (g_xb_flag) {
+    if (g_xb_flag != 0) {
         CHECK(st3[0] == 12 && st3[1] == 2 && st3[3] == 0,
               "c3(on) w=%llu bar=%llu waw=%llu want 12/2/0",
               (unsigned long long)st3[0], (unsigned long long)st3[1], (unsigned long long)st3[3]);
@@ -331,8 +332,38 @@ int main(int argc, char **argv) {
         nvn_gpu_cmd_abort(ab);
     }
 
-    printf("xfer-batch flag=%d c1_us=%llu c1_recs=%llu c1_bar=%llu c1_cp=%llu c1_gmu=%llu c2_waw=%llu cases=4 failures=%u\n",
-           g_xb_flag, (unsigned long long)burst_us, (unsigned long long)c1_recs,
+    // Fill the 64-entry history, then overwrite one range on each side of the rollover.
+    {
+        uint32_t expected[132];
+        for (unsigned i = 0; i < 132; i++) expected[i] = 0x90123400u + i;
+        nvn_gpu_buf bounded = NULL;
+        GPU(nvn_gpu_buf_create(sizeof expected, NVN_GPU_MEM_SHARED, expected, &bounded, &err));
+        nvn_gpu_cmd cmd = NULL;
+        GPU(nvn_gpu_cmd_begin(NULL, &cmd, &err));
+        if (nvn_vk_dbg_xfer_batch_stat) nvn_vk_dbg_xfer_batch_stat(NULL, 1);
+        for (unsigned i = 0; i < 65; i++) {
+            expected[2*i] = 0xa0b00000u + i;
+            nvn_gpu_buf_write(cmd, bounded, 8u * i, &expected[2*i], 4);
+        }
+        expected[0] = 0x11223344;
+        expected[128] = 0x55667788;
+        nvn_gpu_buf_write(cmd, bounded, 0, &expected[0], 4);
+        nvn_gpu_buf_write(cmd, bounded, 512, &expected[128], 4);
+        submit_and_wait(cmd);
+        uint64_t counts[5] = {0};
+        if (nvn_vk_dbg_xfer_batch_stat) nvn_vk_dbg_xfer_batch_stat(counts, 0);
+        CHECK(!memcmp(nvn_gpu_buf_cpu(bounded), expected, sizeof expected), "range rollover bytes/order");
+        const unsigned barriers = g_xb_flag != 0 ? 3 : 67;
+        CHECK(counts[1] == barriers && counts[3] == (unsigned)(g_xb_flag != 0),
+              "range rollover barriers=%llu overlaps=%llu expected barriers=%u",
+              (unsigned long long)counts[1], (unsigned long long)counts[3], barriers);
+        printf("xfer rollover writes=67 bytes=%zu barriers=%llu overlaps=%llu\n",
+               sizeof expected, (unsigned long long)counts[1], (unsigned long long)counts[3]);
+        nvn_gpu_buf_release(bounded, NULL, NULL);
+    }
+
+    printf("xfer-batch flag=%s c1_us=%llu c1_recs=%llu c1_bar=%llu c1_cp=%llu c1_gmu=%llu c2_waw=%llu cases=5 failures=%u\n",
+           argv[2], (unsigned long long)burst_us, (unsigned long long)c1_recs,
            (unsigned long long)st1[1], (unsigned long long)st1[2], (unsigned long long)st1[4],
            (unsigned long long)st2[3], g_failures);
 

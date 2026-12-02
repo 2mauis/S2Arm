@@ -36,17 +36,15 @@ export VK_LAYER_SETTINGS_PATH="$out/vk_layer_settings.txt"
 printf 'feedback-image validation: sync=1 shader_accesses_heuristic=1 settings=%s\n' "$VK_LAYER_SETTINGS_PATH"
 failed=0
 for dq in 0 1; do
-    for opt in 0 1; do
-        set +e
-        timeout 120 "$out/test" "$out/shaders" "$dq" "$opt" 2>&1 | tee "$out/dq$dq-opt$opt.log"
-        rc=${PIPESTATUS[0]}
-        set -e
-        if [ "$rc" -ne 0 ] || grep -qE 'Validation Error|VUID-' "$out/dq$dq-opt$opt.log" ||
-           ! grep -q 'feedback-image cases=1 failures=0' "$out/dq$dq-opt$opt.log" ||
-           ! grep -q "feedback-image dq=$dq opt=$opt skips=2 commit-bad=0 wait-bad=0 fence-failed-bad=0 done-bad=0 count-bad=0 pixel-bad=0 guard-bad=0" "$out/dq$dq-opt$opt.log"; then
-            echo "【红】feedback-image DQ=$dq OPT=$opt rc=$rc 或校验报错 / 读数不符" >&2; failed=1
-        fi
-    done
+    set +e
+    timeout 120 "$out/test" "$out/shaders" "$dq" 2>&1 | tee "$out/dq$dq.log"
+    rc=${PIPESTATUS[0]}
+    set -e
+    if [ "$rc" -ne 0 ] || grep -qE 'Validation Error|VUID-' "$out/dq$dq.log" ||
+       ! grep -q 'feedback-image cases=1 failures=0' "$out/dq$dq.log" ||
+       ! grep -q "feedback-image dq=$dq skips=2 commit-bad=0 wait-bad=0 fence-failed-bad=0 done-bad=0 count-bad=0 pixel-bad=0 guard-bad=0" "$out/dq$dq.log"; then
+        echo "【红】feedback-image DQ=$dq rc=$rc 或校验报错 / 读数不符" >&2; failed=1
+    fi
 done
 # 改坏项：同一份夹具，只改后端这一处（复制一份 backend_vulkan.c / backend_vulkan_feedback.inc 到 ${mut}，include 先找本目录）。
 mut="$out/mut"; mkdir -p "$mut"
@@ -71,17 +69,17 @@ for kind in sticky noskip; do
     mutate "$kind"
     build "$out/test-$kind" "${msrc[@]}"
     set +e
-    timeout 120 "$out/test-$kind" "$out/shaders" 0 0 > "$out/neg-$kind.log" 2>&1
+    timeout 120 "$out/test-$kind" "$out/shaders" 0 > "$out/neg-$kind.log" 2>&1
     mrc=$?
     set -e
     case "$kind" in
         sticky) want='commit-bad=1 wait-bad=1 fence-failed-bad=1 done-bad=1 count-bad=1' ;;   # 粘性错误：提交报错、时间线失败终态、done 不是 OK、没有计数
         noskip) want='count-bad=0 pixel-bad=[1-9]' ;;                                         # 计了数但没跳：重叠那两列被画上绿色，像素不符
     esac
-    if [ "$mrc" -eq 0 ] || ! grep -qE "feedback-image dq=0 opt=0 .*$want" "$out/neg-$kind.log"; then
+    if [ "$mrc" -eq 0 ] || ! grep -qE "feedback-image dq=0 .*$want" "$out/neg-$kind.log"; then
         echo "【红】feedback-image 改坏项「${kind}」没有按预期判红（rc=${mrc}）" >&2; tail -n 8 "$out/neg-$kind.log" >&2; failed=1
     else
-        echo "feedback-image negative $kind: PASS（$(grep -E 'feedback-image dq=0 opt=0' "$out/neg-$kind.log" | cut -c1-200)）"
+        echo "feedback-image negative $kind: PASS（$(grep -E 'feedback-image dq=0' "$out/neg-$kind.log" | cut -c1-200)）"
     fi
 done
 exit "$failed"

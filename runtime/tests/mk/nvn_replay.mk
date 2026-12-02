@@ -22,6 +22,13 @@ native-test-nvn_replay:
 	  echo "分层扫描：回放核心注释外图形 API / 平台专有 0 处"
 	timeout 30 $(BUILD)/tests/t_nvn_replay docs/直连_Vulkan回放接线表.tsv
 	timeout 30 $(BUILD)/tests/t_nvn_replay --sync-reuse
+	timeout 30 $(BUILD)/tests/t_nvn_replay --ubo-dirty-split
+	timeout 30 $(BUILD)/tests/t_nvn_replay --bindless-inc
+	@out=$$(mktemp); trap 'rm -f "$$out"' EXIT; rc=0; \
+	  S2A_TEST_WITHDRAW_BINDLESS_INC=1 timeout 30 $(BUILD)/tests/t_nvn_replay --bindless-inc > "$$out" 2>&1 || rc=$$?; \
+	  test "$$rc" -eq 1 && grep -qF 'unrelated=16 changed=16 repeat=0 expected=0/1/0' "$$out" && \
+	  grep -qF 'bindless RT wake changed=0 repeated=0 writes=0 expected=1/0/0' "$$out" || { cat "$$out"; exit 1; }; \
+	  echo '✓ 整池增量撤回：异池登记重写 16 槽，RT 首写未触发复核'
 	timeout 30 $(BUILD)/tests/t_nvn_replay --dirtylog-off docs/直连_Vulkan回放接线表.tsv   # 开关 nvk_buf_dirtylog 关那一档整套再跑一遍：逐页退回路径
 	@echo '✓ t_nvn_replay：回放核心状态继承 / 未接命令报名 / 一次提交一段 / 完成后回写 / 接线表与名字表一致 / 分层扫描'
 TEST_TARGETS += native-test-nvn_replay

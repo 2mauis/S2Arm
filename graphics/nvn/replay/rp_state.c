@@ -1,13 +1,20 @@
 // 状态类命令的落地（对齐 nvn_mtl.m state_op @10374、state_reset @7222、bind_stages @7177、bb_fresh / bh_fresh @6478）。
 #include "rp_state.h"
 #include "rp_shader.h"
+#include "nvn_plat.h"
 #include "nvn_unimpl.h"
 #include <string.h>
 
 struct rp_state rp_S;
 uint64_t rp_tex_sep_gen[6];
 struct rp_target rp_R;
-uint8_t rp_pso_dirty, rp_dss_dirty, rp_args_dirty[6];
+uint8_t rp_pso_dirty, rp_dss_dirty, rp_args_dirty[6], rp_args_ubo[6];
+static int ubo_dirty_split = -1;
+
+int rp_ubo_dirty_split_on(void) {
+    if (ubo_dirty_split < 0) ubo_dirty_split = nvn_plat_flag("nvk_ubo_dirty_split", 1) == 1;
+    return ubo_dirty_split;
+}
 static uint64_t g_push_seq;
 
 int nvn_dpool_base(const void *pool, int tex);   // hle_nvn.c：描述符池的编号在宿主表里的起点
@@ -28,6 +35,8 @@ int rp_shader_stage_key(unsigned st, uint8_t key[8]) {
 }
 
 void rp_state_reset(void) {
+    ubo_dirty_split = -1;
+    memset(rp_args_ubo, 0, sizeof rp_args_ubo);
     memset(&rp_S, 0, sizeof rp_S); memset(&rp_R, 0, sizeof rp_R); for (int i = 0; i < 6; i++) rp_tex_sep_gen[i]++;
     for (int i = 0; i < 8; i++) rp_S.blend[i] = (blend_st){.target = (unsigned)i, .src_rgb = NVN_BLEND_FUNC_ONE, .dst_rgb = NVN_BLEND_FUNC_ZERO, .src_a = NVN_BLEND_FUNC_ONE, .dst_a = NVN_BLEND_FUNC_ZERO, .eq_rgb = NVN_BLEND_EQUATION_ADD, .eq_a = NVN_BLEND_EQUATION_ADD};
     rp_S.color = (color_st){0, NVN_LOGIC_OP_COPY, NVN_ALPHA_FUNC_ALWAYS}; rp_S.chmask.mask = 0xffffffffu;
@@ -134,7 +143,12 @@ int rp_state_op(uint32_t op, const void *a, uint32_t size) {
         case OP_BIND_UBO: case OP_BIND_SSBO: { p_bind_buf bt; const p_bind_buf *b = bb_fresh(a, &bt);
             if (b->stage >= 0 && b->stage < 6 && b->index >= 0 && b->index < 16) {
                 p_bind_buf *d = op == OP_BIND_UBO ? &rp_S.ubo[b->stage][b->index] : &rp_S.ssbo[b->stage][b->index];
-                if (memcmp(d, b, sizeof *b)) { *d = *b; rp_args_dirty[b->stage] = 1; }
+                if (memcmp(d, b, sizeof *b)) {
+                    *d = *b;
+                    if (op == OP_BIND_UBO && b->stage < RP_PROG_STAGES && rp_ubo_dirty_split_on())
+                        rp_args_ubo[b->stage] = 1;
+                    else rp_args_dirty[b->stage] = 1;
+                }
             }
             return 1; }
         case OP_BIND_TEX: case OP_BIND_TEX1: { p_bind_handles t1; const p_bind_handles *b = bind_rec(op, a, &t1);
