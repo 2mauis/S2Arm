@@ -292,9 +292,8 @@ static partial class Build   // 影响翻译产物的那段（包记录切片、
         foreach (var k in ms)
         {
             var why = XlSt[k].Why;
-            // 本链不支持的 NVN 结构：整份停住（direct_lib.sh gap 认这几行、退 3，本款走通用）
-            if (why.StartsWith("vertex shader of shader type 0 without a VertexB part", StringComparison.Ordinal) || why.StartsWith("compute code area", StringComparison.Ordinal)) { Say($"[RED] {k}: {why}"); Environment.Exit(1); }
-            if (why.StartsWith("vertex shader without a main0 main function", StringComparison.Ordinal)) { Say($"[RED] {why} ({k})"); Environment.Exit(1); }
+            // 本链不支持的 NVN 结构（VertexA 后找不到 VertexB、计算码区头不为零、MSL 没有 main0）只是这一支翻不了：和其它翻不了的单支一样记进收尾汇总、库照出
+            //   （原先整份停、让 direct_lib 退 3「本款走通用」；10-30 起直连单轨不再退通用，整份停 = 一支着色器挡住整款出包。12-02 D-8H5R：01002EF0180E0000 / 010021801DD26000各 1 支 VertexB 缺口，整款出不了包）
             // 原生库缺导出 / 缺库是出包机环境缺件，不是这一支的内容缺口：整份报红（11-05 Windows 出包机巫师3：Windows 小库 nxgal.dll 没有 nxgal_dmsh_xc_tess，22 支外壳 / 域着色器各记一行缺键、整单照绿）
             if (why.StartsWith("EntryPointNotFoundException", StringComparison.Ordinal) || why.StartsWith("DllNotFoundException", StringComparison.Ordinal)) { Say($"[RED] 原生库缺件（出包机环境，不是游戏内容）：{why}（{k}）"); Environment.Exit(1); }
         }

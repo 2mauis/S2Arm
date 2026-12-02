@@ -390,6 +390,7 @@ lane_native() {
     job dmsh_tess timeout 60 python3 graphics/tools/direct/tests/t_dmsh_tess.py build/dsx/libdsx.dylib build/gal/t_tess
     job dmsh_spill timeout 300 python3 graphics/tools/direct/tests/t_dmsh_spill.py build/dsx/libdsx.dylib
     job dmsh_reuse "${S2A_PY:-python3}" tools/nostall.py 300 -- python3 graphics/tools/direct/tests/t_dmsh_reuse.py   # 按无进展判挂死（原墙钟 180 秒：本机负载下超时退 124 判红，11-23 / 11-24 两次环境红、一次疑误撤）
+    job dsh_struct_gap "${S2A_PY:-python3}" tools/nostall.py 300 -- python3 graphics/tools/direct/tests/t_dsh_struct_gap.py   # 一支本链不支持的 NVN 结构只丢那支、库照出（12-02 D-8H5R）
   fi
   py_items
 }
@@ -805,6 +806,7 @@ rcof vs_pull; vp_=$?; reg $vp_ "直连拉取式顶点输入变体：$(tail -1 "$
 rcof fout_fc; ff_=$?; reg $ff_ "直连片元输出类型常量（#427）：$(tail -1 "$LOG/fout_fc.log")（退出 ${ff_}）" "$LOG/fout_fc.log"
 # 整份直连出库（C# dsh_batch build）缓存复用 / 只出一侧 / 发布形态：真跑翻译器与 metal，计算着色器共享内存改写要 build/dsx/libdsx.dylib，放在上面预编之后（10-30 原先排在预编前，新工作树的 gate-host 上 3 支全失败、出库 0 个库）
 rcof dmsh_reuse; r=$?; reg $r "整份直连出库缓存复用与出库形态：$(tail -1 "$LOG/dmsh_reuse.log")（退出 ${r}）" "$LOG/dmsh_reuse.log"
+rcof dsh_struct_gap; r=$?; reg $r "一支结构缺口不挡整份出库：$(tail -1 "$LOG/dsh_struct_gap.log")（退出 ${r}）" "$LOG/dsh_struct_gap.log"
 rcof se_want; r=$?; reg $r "采样模拟变体请求表：$(tail -1 "$LOG/se_want.log")（退出 ${r}）" "$LOG/se_want.log"   # se_want.py 挑键（缺口族 31）；整份出库按表出 <键>_se 由 t_dmsh_reuse 守
 else reg 0 "直连曲面阶段翻译 / 共享内存溢出 / 只出 iOS 与复用：本批没改到 graphics/metal / graphics/tools / 直连出库脚本，不跑"; fi
 # 直连巨型着色器阶梯压平（S2A.Dsh DshFlat.GiantFix / Flatten，10-27 斯普拉遁3 冷启 31 秒停帧）：深度阈值、return 断链、版式不对原样、压不平退不优化、GPU 差分 24 支逐位相同（约 2 分钟）

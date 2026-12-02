@@ -197,9 +197,6 @@ def which(name):
 
 
 # ---- 失败分类（原 gap / rc127_note / fail_why；单测直接调这几个函数）----
-GAP_RED = re.compile(r'^\[RED\] ([0-9a-f]{16}: (vertex shader of shader type 0 without a VertexB part|compute code area)|vertex shader without a main0 main function)')
-
-
 XLATE_SUM = re.compile(r'^\s+\[([a-zA-Z][a-zA-Z ]*)\]\s+(\d+)\s{2}(.*?)\s*$')   # 行尾空白不进原因（Windows 出包机上 C# 输出带 \r）
 
 
@@ -218,16 +215,13 @@ def all_untranslatable(log):
 def gap(log, step):
     """只认确定的内容缺口形状，认出就打黄、退 3，认不出就返回（调用方照旧报红）：
     · 有 Python 异常栈 → 判不清（脚本异常）
-    · NVN 出库（dsh_batch build）是部分出库：单支翻不了 / 编不过记进 _b_build.json 与 direct_fail.log，库照出；只有三种本链不支持的 NVN 结构整份停住（Build.cs 收尾那三行）
+    · NVN 出库（dsh_batch build）是部分出库：单支翻不了 / 编不过（含本链不支持的 NVN 结构，12-02 起不再整份停）记进 _b_build.json 与 direct_fail.log，库照出，不经这里
     · Vulkan 离线翻译（vk_shaders.py）v0.3.1 起也逐支剔除、照出其余；仍整份停的只剩带那支路径的红行「[RED] /<路径>: <原因>」"""
     ls = lines_of(log) or []
     if any(l.startswith('Traceback ') for l in ls): return
-    hit = [l for l in ls if GAP_RED.search(l)]
-    l = hit[-1] if hit else ''
-    if not l:
-        red = [x for x in ls if x.startswith('[RED] ')]
-        l = red[-1] if red else ''
-        if not re.match(r'\[RED\] /[^:]+: .+', l): l = ''
+    red = [x for x in ls if x.startswith('[RED] ')]
+    l = red[-1] if red else ''
+    if not re.match(r'\[RED\] /[^:]+: .+', l): l = ''
     if not l: return
     l = l[len('[RED] '):]
     why = l.split(': ', 1)[1] if ': ' in l else l
@@ -824,7 +818,6 @@ class Lib:
                 if rc != 0: red('出运行时现编空直连库失败', cmd, rc, run.err + '\n' + o)
                 # 不悄悄过（11-30 维护者）：黄行写明对玩家意味着什么，带支数，玩家帖子和诊断对得上
                 self.done[0] = True; say(f'🟡 {TID} 这款着色器抽取格式未支持，改为游戏内现编，开头会卡（离线 {n} 支全部翻不了：{top[:120]}）'); raise Exit(0)
-            if brc == 1: gap(log, 'NVN 着色器')
             why = fail_why(log)
             red(f'出库失败 rc={brc}{"：" + why if why else ""}{DF}', bcmd, brc, log_text(log), log)
         # 核产物出自本树的翻译器（11-06 时之笛第 49 版：DSH_BATCH_CMD 指到按旧树编的 dsh_batch.exe，41971 支全命中旧缓存、出库照报绿）：
