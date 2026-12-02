@@ -296,8 +296,9 @@ static nvn_gpu_view sampled_view(const struct rp_prog *p, int lib_retry, int *un
     return v;
 }
 
+// 正在计遮挡（rp_occl_want）的笔不可跳：跳了游戏读到的计数偏低，会判「被挡住」不画（远景走近才出来）。同 iOS nvn_mtl.m（fd29da0ed）
 static int rp_fu_skip_safe(const p_set_rt *rt) {
-    if (!rt || rp_fu_storage_write()) return 0;
+    if (!rt || rp_fu_storage_write() || (rp_occl_want && rp_occl_want())) return 0;
     const uint64_t frame = rp_frame();
     int targets = 0;
     for (int i = 0; i < rt->n && i < 8; i++) {
