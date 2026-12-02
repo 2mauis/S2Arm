@@ -22,5 +22,15 @@ ck(f'④ Windows 用户 Temp → $W/tmp（{[pick(t) for t in WT]}）', all(pick(
 src = open(F, encoding='utf-8').read()
 calls = [l for l in src.splitlines() if "'/dsh_batch.py', 'build'" in l]
 ck(f'⑤ 只有一处起 dsh_batch build，带 TMPDIR=BT（{len(calls)} 处）', len(calls) == 1 and 'TMPDIR=BT' in calls[0])
+# ⑥–⑨ Windows 上批量进程异常退出补一行说明（D-K8NM 等 12 份：退出码 4294967295、build.log 一个字没留）。期望手写
+sys.path.insert(0, os.path.join(H, 'translator')); import dsh_batch as db
+want = '[RED] dsh_batch 异常退出：退出码 -1（0xFFFFFFFF，退出码 -1：被别的进程以 -1 结束，或本机代码自己 exit(-1)）；此刻可用物理内存 5300 MB / 共 15360 MB'
+ck(f'⑥ -1 带十六进制、含义、死时内存（{db.exit_note(-1, 5300, 15360)}）', db.exit_note(-1, 5300, 15360) == want)
+ck('⑦ 访问违例 / .NET 未处理异常 / 未登记各认得出，取不到内存就不写那半句',
+   db.exit_note(-1073741819).endswith('（0xC0000005，访问违例：本机代码读写了不该碰的内存）') and '0xE0434352，.NET 未处理异常' in db.exit_note(3762504530)
+   and db.exit_note(4242) == '[RED] dsh_batch 异常退出：退出码 4242（0x00001092，未登记的退出码）')
+ck('⑧ 正常退出码 0 / 1 / 2 / 255 不算异常，-1 / 256 / 0xC0000005 算', not any(db.abnormal(r) for r in (0, 1, 2, 255)) and all(db.abnormal(r) for r in (-1, 256, 3221225477)))
+ds = open(os.path.join(H, 'translator', 'dsh_batch.py'), encoding='utf-8').read(); wb = ds[ds.index("if sys.platform == 'win32':   # Windows 的 execv"):]
+ck('⑨ Windows 那一支异常退出时把说明打到标准错误（进 build.log）、照原退出码退', 'if abnormal(rc): print(exit_note(rc, *win_mem_mb()), file=sys.stderr' in wb and 'sys.exit(rc)' in wb)
 print('dshb_tmp_wire 单测全过' if not bad else 'dshb_tmp_wire 单测有不通'); sys.exit(1 if bad else 0)
 PY
