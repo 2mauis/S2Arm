@@ -5,6 +5,7 @@
 //   19 放大后超过贴图上限的不放大；20 方形：缩小时深度 / 单通道照缩、多通道不缩（Ryujinx 规则），放大时一律不放大；21 以上各项的原因计数；
 //   22 换存储失败（退回原尺寸时新存储建不出）后记录与实际存储尺寸一致（四种模式都跑）；23 读第 1 级（宽 65：各级存储 ÷ 画布的比例不等于设定比例）；
 //   24 存储图像槽上的缩放图退不回原尺寸：每次派发报红，同一份存储换存储只试 3 次。
+//   35 换存储后，按贴图 ID / 视图参数缓存的视图不再拉住换下的旧存储（D-P64B）。
 // 25–29 组——放大时窗口贴图（上屏标志；真机读到的标志是 0xd = 上屏 | 存储图像 | 可压缩）也按倍率建存储，上屏那一段跟着对；缩小 / 关照旧是原尺寸（对照）：
 //   25 第一次当目标时的存储尺寸（2 → 128x96、1.5 → 96x72、0.5 / 1 → 64x48）与内容；26 上屏抓图（mtl_grab_next_present，无窗口）：对外尺寸是游戏尺寸、
 //   内容 = 游戏尺寸期望，带裁剪（偶数 / 奇数坐标）时裁剪按画布 → 存储换算（Ryujinx Window.Present：左上向下、右下向上取整），满屏判据拿到的画面尺寸是游戏尺寸；
@@ -863,6 +864,29 @@ int main(int argc, char **argv) {
         API(nvnTextureFinalize)(&C_long); API(nvnTextureFinalize)(&CZ3); }
       API(nvnTextureFinalize)(&C0); API(nvnTextureFinalize)(&CZ); API(nvnTextureFinalize)(&C_alone); API(nvnTextureFinalize)(&CZ2); API(nvnTextureFinalize)(&C_cpu); API(nvnMemoryPoolFinalize)(&gpu_pool); free(gpu_st);
       printf("  GPU 专用可压缩池 flags==0 渲染目标及同遍深度正常缩放；CPU 可访问池 flags==0 不缩\n"); }
+    done();
+
+    // 35. 换存储后，缓存视图不再拉住换下的旧存储（D-P64B：iPhone 1.5x，每帧放大一份新渲染目标，换下的原尺寸存储被按贴图 ID / 视图参数缓存的视图拉住，
+    //     出了驻留集却没放，约每 300 帧多 1.1 GB）。做法：贴图 V 第一次当目标之前，先给它缓存一个从原尺寸存储做的视图（同游戏先把它绑进贴图 ID 被采样），
+    //     再当目标画一次（缩放 / 放大时换存储），再提交一次（换存储那次提交末尾清视图，缓存视图的延后释放在下一次提交收尾时放）。
+    //     期望（手算）：换了存储的模式（on）原尺寸存储已释放（弱引用变空）、V 的视图缓存里没有从它做的视图；关（off）不换存储，原存储照旧活着（对照）。
+    //     负对照：g_swap_drop_views_on = 0（不清）时 on 模式原尺寸存储仍活着
+    phase = "35 换存储后缓存视图不拉住旧存储";
+    { NVNtexture V, V2; make_tex(&V, NVN_FORMAT_RGBA8, NVN_TEXTURE_FLAGS_COMPRESSIBLE); make_tex(&V2, NVN_FORMAT_RGBA8, NVN_TEXTURE_FLAGS_COMPRESSIBLE);
+      const tex_t *tv = (const tex_t *)&V; __weak id<MTLTexture> wold = nil; vc_key k; memset(&k, 0, sizeof k);
+      @autoreleasepool {
+          id<MTLTexture> b0 = tex_mtl(tv); REQUIRE(b0 != nil); wold = b0;
+          id<MTLTexture> v = [b0 newTextureViewWithPixelFormat:b0.pixelFormat]; REQUIRE(v != nil);
+          k.pf = (uint32_t)b0.pixelFormat; k.nl = 1; k.ns = 1; k.tt = (uint8_t)b0.textureType;
+          rmu_lock(); vc_put(tv->serial, tv->pool, &k, v); rmu_unlock();
+      }
+      begin(); clear_rt(&V, r1, 1, RED); submit();
+      begin(); clear_rt(&V2, r1, 1, RED); submit();
+      begin(); clear_rt(&V2, r1, 1, RED); submit();
+      storage_is(&V, SCALED_ST, SW, SH);
+      int held = 0; rmu_lock(); { vc_set *s = nvn_hm_get(&g_vc, &tv->serial); for (int i = 0; s && i < VC_WAYS; i++) if (s->view[i] && (__bridge id<MTLTexture>)s->view[i] != nil && ((__bridge id<MTLTexture>)s->view[i]).parentTexture != tex_mtl(tv)) held++; } rmu_unlock();
+      printf("  原尺寸存储%s、视图缓存里从旧存储做的视图 %d 个（期望：%s）\n", wold ? "还活着" : "已释放", held, on ? "已释放、0 个" : "还活着（没换存储）、0 个");
+      REQUIRE(held == 0); REQUIRE(on ? wold == nil : wold != nil); }
     done();
     unlink(map); unlink(user);
     if (fails) { printf("t_nvn_rscale %s：%u 组、%u 项里 %u 项不通\n", argv[1], cases, checks, fails); return 1; }
