@@ -8156,6 +8156,10 @@
   "en": "The bundle ID {0} is taken by another signature, so this install used {1} instead"
  },
  {
+  "source": "包名 {0} 在苹果那边已被占用，改用新包名 {1} 再签一次",
+  "en": "The bundle ID {0} is already taken on Apple's side; signing again with the new bundle ID {1}"
+ },
+ {
   "source": "读不到 Impactor 当前账号的团队号，定不了要装的包名，查不了手机上这款的存档",
   "en": "Couldn't read the team ID of Impactor's current account, so the bundle ID couldn't be decided and this game's saves on the phone couldn't be checked"
  },

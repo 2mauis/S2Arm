@@ -2215,6 +2215,57 @@ class WinWidgetInstallTests(unittest.TestCase):
         self.run_install(info=dict(free=True, device="U"))   # 读不到：照旧
         self.assertEqual(self.me.info, dict(free=True, device="U"))
 
+    def run_taken(self, taken, bid=None):
+        """#2370：plumesign 对 taken 里的包名报「标识已被占用」（install_win 归 app_id_taken）→ (交过的包名, 诊断, 作业上下文)"""
+        bundles = []
+        class Fail(Exception):
+            def __init__(self, msg, err=None): super().__init__(msg); self.err = err
+        def install_app(ns, say=None):
+            bundles.append(ns.bundle)
+            if ns.bundle in taken: raise Fail("An App ID with Identifier '%s' is not available." % ns.bundle, "app_id_taken")
+            return ns.bundle
+        W = types.SimpleNamespace(Fail=Fail, install_app=install_app, plumesign_path=lambda x=None: "C:/plumesign.exe",
+                                  impactor=types.SimpleNamespace(bundled=lambda r: {}, select_only_account=lambda exe: None, selected_team=lambda: "ABCDE12345"))
+        c = types.SimpleNamespace(r={}, private=self.tmp, logs=self.tmp / "logs", task="t", emit=lambda *a, **k: None, begin=lambda *a, **k: None,
+                                  last_log=None, diagnostic=um.MagicMock())
+        me = types.SimpleNamespace(W=W, c=c, udid="U", key="dev1", bid=None, backup=lambda g: None, info={})
+        me.bundle_for_signing = lambda: install.WinPhone.bundle_for_signing(me)
+        me.say = lambda m: install.WinPhone.say(me, m)
+        with um.patch.object(install.devcert, "active", return_value=False), um.patch.object(install.layout, "load_device", return_value={}), \
+             um.patch.object(install.layout, "save_device"), um.patch.object(install, "win_cert_gate", lambda *a: None):
+            try:
+                got = install.WinPhone.install(me, self.ipa, [], steps=False, bid=bid)
+            except Failure as e:
+                got = e
+        return bundles, c, got
+
+    def test_taken_bundle_switches_to_s2_and_is_remembered(self):
+        """#2370：原包名被占（带小组件、去掉小组件两次都被拒）→ 换 <原包名>.s2 签成、记下、黄字；之后按团队算的包名就是 .s2（期望手写）"""
+        base = "io.s2arm.games.abcde12345"
+        bundles, c, got = self.run_taken({base})
+        self.assertEqual(bundles, [base, base, base + ".s2"])
+        self.assertEqual(got, base + ".s2")
+        self.assertEqual(install.container_bundle_id("ABCDE12345", c), base + ".s2")
+        self.assertIn("bundle_id_switched", [k.kwargs.get("code") for k in c.diagnostic.call_args_list])
+
+    def test_s2_also_taken_reports_and_does_not_remember(self):
+        base = "io.s2arm.games.abcde12345"
+        bundles, c, got = self.run_taken({base, base + ".s2"})
+        self.assertEqual((type(got), got.code), (Failure, "app_id_taken"))
+        self.assertEqual(bundles, [base, base, base + ".s2", base + ".s2"])
+        self.assertEqual(install.container_bundle_id("ABCDE12345", c), base)   # 没装成不记
+
+    def test_standalone_bid_does_not_switch(self):
+        """独立 App（调用方给了包名）：被占照报，不换、不记"""
+        bundles, c, got = self.run_taken({"io.s2arm.games.abcde12345.0100a00000000000"}, bid="io.s2arm.games.abcde12345.0100a00000000000")
+        self.assertEqual((type(got), got.code, len(bundles)), (Failure, "app_id_taken", 2))
+
+    def test_app_group_taken_text_is_app_id_taken(self):
+        """#2370 plumesign 原文：共享组标识被占（Developer API error 35）→ 两处分类都认成 app_id_taken（原先落到 device_install_failed）"""
+        import impactor
+        raw = "Error: Core error: Developer API error 35 (HTTP Some(200)): An Application Group with Identifier 'group.io.s2arm.games.F9UKWUAL6R.F9UKWUAL6R' is not available. Please enter a different string."
+        self.assertEqual((impactor.explain(raw), install.classify(raw, default="device_install_failed")), ("app_id_taken", "app_id_taken"))
+
     def test_strip_keeps_exec_bit(self):
         out = self.tmp / "o.ipa"
         self.assertTrue(install.ipa_strip_widget(self.ipa, out))
