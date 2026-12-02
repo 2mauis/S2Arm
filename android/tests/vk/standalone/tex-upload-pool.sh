@@ -99,4 +99,33 @@ else
 fi
 echo "【负对照结束】"
 
+# 变异负对照 2：撤掉 512 KiB 桶分配 OOM 后回退精确请求大小的路径，确认 pressure 用例拦截（不回流主输出）。
+echo "【负对照开始】tex-upload-pool：撤掉桶分配 OOM 回退精确大小（预期 pressure 断言拦截，不回流主输出）"
+mut_oom="$out/mut-oom"
+mkdir -p "$mut_oom"
+cp "$repo/android/native/nvn/backend_vulkan_tex_pool.inc" "$mut_oom/backend_vulkan_tex_pool.inc"
+python3 - "$repo/android/native/nvn/backend_vulkan.c" "$mut_oom/backend_vulkan.c" <<'PY'
+import sys
+src = open(sys.argv[1], 'r', encoding='utf-8').read()
+old = 'if (rc_is(result, NVN_GPU_E_OOM) && cap > requested)'
+new = 'if (0 && rc_is(result, NVN_GPU_E_OOM) && cap > requested)'
+assert src.count(old) == 1, 'tex-upload-pool oom fallback mutation anchor missing'
+open(sys.argv[2], 'w', encoding='utf-8').write(src.replace(old, new, 1))
+PY
+build_bin "$mut_oom" "$mut_oom/backend_vulkan.c" "$mut_oom/test"
+set +e
+(timeout 60 "$mut_oom/test" default pressure > "$mut_oom/run.log" 2>&1) 2>/dev/null
+oom_rc=$?
+set -e
+oom_vvl=$(grep -cE 'Validation Error|VUID-|SYNC-HAZARD-' "$mut_oom/run.log" || true)
+oom_fail=$(grep -c 'FAIL rounded bucket refused; requested size must still fit' "$mut_oom/run.log" || true)
+if [ "$oom_rc" -eq 0 ] || [ "$oom_fail" -eq 0 ] || [ "$oom_vvl" -ne 0 ]; then
+    echo "【红】tex-upload-pool 桶回退变异负对照未按预期拦截（rc=${oom_rc}, fail=${oom_fail}, vvl=${oom_vvl}）" >&2
+    cat "$mut_oom/run.log" >&2
+    failed=1
+else
+    echo "tex-upload-pool 桶回退变异负对照 PASS：pressure 断言已拦截（rc=${oom_rc}, 断言命中=${oom_fail}）"
+fi
+echo "【负对照结束】"
+
 exit "$failed"

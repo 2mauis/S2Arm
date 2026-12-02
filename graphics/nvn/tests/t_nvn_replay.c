@@ -47,6 +47,13 @@ static int g_flag_finish_lag;   // 用例设：开关 nvk_finish_lag 的值
 static int g_flag_spill = 1;    // 用例设：开关 nvk_spill（缺省同产品：开）
 static int g_flag_sync_lag;     // 用例设：开关 nvk_sync_lag 的值（产品缺省 1＝允许一格在飞；用例固定 0，测的是「真等」这条契约）
 static int g_flag_binst_hoist = -1;   // 用例设：开关 nvk_binst_hoist（-1 = 缺省）
+static int g_flag_compute_warm = -1;  // 用例设：开关 nvk_compute_warm（-1 = 缺省）
+static int g_cwarm_notes;
+int nvk_pipe_warm_note_prog(const nvn_gpu_pipe_desc *d, const struct rp_prog *p, nvn_gpu_pipe np) {
+    (void)d; (void)np;
+    if (p && p->is_compute) g_cwarm_notes++;
+    return 1;
+}
 static int g_flag_clear_only_attachments = -1;
 static int g_flag_bindless_inc = -1;
 static int g_flag_state_keep = 1, g_flag_rt_cont = 1, g_flag_clear_park = 1, g_flag_pass_area = 1;   // 用例设：开关 nvk_state_keep / nvk_rt_cont / nvk_clear_park / nvk_pass_area 的值（缺省同产品：都开）
@@ -92,6 +99,7 @@ int nvn_plat_flag(const char *name, int dflt) {
     if (!strcmp(name, "nvk_diag_load_dontcare")) return g_flag_diag_load_dc;
     if (!strcmp(name, "nvk_diag_store_dontcare")) return g_flag_diag_store_dc;
     if (!strcmp(name, "nvk_binst_hoist")) return g_flag_binst_hoist < 0 ? dflt : g_flag_binst_hoist;
+    if (!strcmp(name, "nvk_compute_warm")) return g_flag_compute_warm < 0 ? dflt : g_flag_compute_warm;
     return dflt;
 }
 const char *nvn_plat_dir(int which) { (void)which; return NULL; }
@@ -5512,6 +5520,16 @@ static void t_dispatch(void) {
     // 取不到程序：记账跳过，不派发
     g_cresolve_rc = -1; submit1(&s2); fake_complete(NVN_GPU_DONE_OK);
     CHECK(g_ndisp == 2 && nvn_unimpl_count("draw", "compute_program_unresolved") == 1);
+    // 缺省启用计算管线预热登记（rp_draw.c nvk_compute_warm 缺省 1）；显式设 0 时不登记
+    g_cresolve_rc = 0;
+    for (int mode = -1; mode <= 0; mode++) {
+        g_flag_compute_warm = mode;
+        g_cwarm_notes = 0;
+        stream scw = {0}; p_dispatch *dcw = put(&scw, OP_DISPATCH, sizeof *dcw); dcw->x = dcw->y = dcw->z = 1; end(&scw);
+        submit1(&scw); fake_complete(NVN_GPU_DONE_OK);
+        CHECK(g_cwarm_notes == (mode != 0));
+    }
+    g_flag_compute_warm = -1;
     g_cresolve_rc = 0; g_buf_cpu_fake = NULL; nvn_be_pool_del(g_pmem); pass_fresh();
 }
 

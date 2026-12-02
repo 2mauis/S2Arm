@@ -30,12 +30,14 @@
 static int compile_calls;
 static int test_outputs;
 static int test_fout_adapt;
+static int test_fout_adapt_off;
 enum warm_mode { WARM_NONE, WARM_DONOR, WARM_REUSE, WARM_LATE, WARM_ALIGNED, WARM_DIFFERENT };
 static enum warm_mode warm_mode;
 static const char profile_hash[] = "sha256-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 static const char translator_closure[] = "libpack-c0-test";
 static char warm_cache[1024], warm_manifest[1024];
 int nvn_plat_flag(const char *name, int dflt) {
+    if (test_fout_adapt_off && !strcmp(name, "nvk_libpack_fout_adapt")) return 0;
     if (warm_mode == WARM_DONOR && !strcmp(name, "nvk_lp_used_slots")) return 0;
     if (warm_mode && !strcmp(name, "nvk_resolve_check")) return 1;
     return backend_fixture_flag(name, dflt);
@@ -352,7 +354,8 @@ static void test_warm_depth(nvn_gpu_tex depth) {
 
 int main(int argc, char **argv) {
     const int clip_control = argc == 3 && !strcmp(argv[2], "--clip-control");
-    test_fout_adapt = argc == 3 && (!strcmp(argv[2], "mrt-adapt-low") || !strcmp(argv[2], "mrt-adapt-high"));
+    test_fout_adapt_off = argc == 3 && !strcmp(argv[2], "mrt-adapt-low-off");
+    test_fout_adapt = test_fout_adapt_off || (argc == 3 && (!strcmp(argv[2], "mrt-adapt-low") || !strcmp(argv[2], "mrt-adapt-high")));
     test_outputs = test_fout_adapt || (argc == 3 && (!strcmp(argv[2], "mrt-float") || !strcmp(argv[2], "mrt-uint")));
     if (argc != 2 && argc != 3) return 2;
     if (argc == 3 && !clip_control && !test_outputs) {
@@ -368,7 +371,7 @@ int main(int argc, char **argv) {
     size_t vs_n = 0, fs_n = 0;
     snprintf(path, sizeof path, "%s/%s.vert.spv", argv[1], clip_control ? "libpack_clip_control" : "libpack_depth");
     uint8_t *vs_spv = read_file(path, &vs_n);
-    snprintf(path, sizeof path, "%s/%s.spv", argv[1], test_outputs ? argv[2] : "libpack_support.frag"); uint8_t *fs_spv = read_file(path, &fs_n);
+    snprintf(path, sizeof path, "%s/%s.spv", argv[1], test_fout_adapt_off ? "mrt-adapt-low" : test_outputs ? argv[2] : "libpack_support.frag"); uint8_t *fs_spv = read_file(path, &fs_n);
     if (!vs_spv || !fs_spv) return 2;
     memset(&guest_program, 0, sizeof guest_program); guest_program.magic = MAGIC('P','R','O','G'); guest_program.serial = 100; guest_program.nstage = 2;
     memset(guest_stages, 0xff, sizeof guest_stages);
@@ -391,7 +394,7 @@ int main(int argc, char **argv) {
     CHECK(rp_state_op(OP_SET_TEX_POOL, &t, sizeof t) && rp_state_op(OP_SET_SAMP_POOL, &sm, sizeof sm), "descriptor pools accepted");
     if (test_outputs) {
         free(vs_spv); free(fs_spv);
-        int result = test_mrt(test_fout_adapt || !strcmp(argv[2], "mrt-uint"));
+        int result = test_mrt((test_fout_adapt && !test_fout_adapt_off) || !strcmp(argv[2], "mrt-uint"));
         nvk_shader_stop();
         return result;
     }

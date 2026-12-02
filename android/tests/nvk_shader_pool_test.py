@@ -68,6 +68,7 @@ def main():
                               strip, '-lm', '-o', str(exe)], check=True, timeout=120)
         source = out/'fu-image.frag'
         binary = out/'fu-image.spv'
+        readonly_b64 = None
         for qualifier, operation, writes in [
                 ('readonly', 'imageLoad(img, ivec2(0)).r', 0),
                 ('', '1u; imageStore(img, ivec2(0), uvec4(1))', 1),
@@ -76,8 +77,28 @@ def main():
                               f'layout(location=0) out uint color; void main() {{ color = {operation}; }}\n')
             cmd = ['glslc', '--target-env=vulkan1.1'] if shutil.which('glslc') else ['glslangValidator', '-V', '--target-env', 'vulkan1.1']
             subprocess.run([*cmd, str(source), '-o', str(binary)], check=True)
-            subprocess.run([str(exe), base64.b64encode(binary.read_bytes()).decode(), str(writes)], check=True)
-        print('PASS: loaded image read, store, atomic across live and LibPack graphics programs')
+            encoded = base64.b64encode(binary.read_bytes()).decode()
+            if writes == 0:
+                readonly_b64 = encoded
+            subprocess.run([str(exe), encoded, str(writes)], check=True)
+        # 负对照：将 nvk_shader.c 中 nvk_fu_reflect_safe 缺省改回 0，未设属性分支必红
+        old_flag = 'nvn_plat_flag("nvk_fu_reflect_safe", 1) == 1'
+        new_flag = 'nvn_plat_flag("nvk_fu_reflect_safe", 0) == 1'
+        shader_src = original.read_text()
+        assert shader_src.count(old_flag) == 1, 'fu_reflect_safe default anchor'
+        mut_shader = out/'nvk_shader_fu_reflect_off.c'
+        mut_shader.write_text(shader_src.replace(old_flag, new_flag))
+        test_src = (ROOT/'android/tests/graphics_image_layout_test.c').read_text()
+        inc_line = '#include "../native/gfx_plat/nvk_shader.c"'
+        assert test_src.count(inc_line) == 1, 'graphics_image_layout_test include anchor'
+        mut_test = out/'graphics_image_layout_fu_reflect_off.c'
+        mut_test.write_text(test_src.replace(inc_line, f'#include "{mut_shader}"'))
+        mut_exe = out/'graphics-fu-reflection-mut'
+        host_link.run(base + ['-I' + str(ROOT/'android/tests'), str(mut_test), *map(str, libs),
+                              strip, '-lm', '-o', str(mut_exe)], check=True, timeout=120)
+        mut_res = subprocess.run([str(mut_exe), readonly_b64, '0'], capture_output=True, text=True, timeout=30)
+        assert mut_res.returncode != 0 and 'FAIL: final module read-only proof' in mut_res.stderr, (mut_res.returncode, mut_res.stdout, mut_res.stderr)
+        print('PASS: loaded image read, store, atomic across live and LibPack graphics programs (+ default negative control)')
         return 0
 
     if sys.argv[1:] == ['--lp-output']:

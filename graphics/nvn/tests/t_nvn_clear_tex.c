@@ -17,7 +17,7 @@
 
 static int delay_clear;
 int nvn_plat_flag(const char *name, int dflt) {
-    if (!strcmp(name, "nvk_clear_tex_delay")) return delay_clear;
+    if (!strcmp(name, "nvk_clear_tex_delay")) return delay_clear < 0 ? dflt : delay_clear;
     return fixture_plat_flag(name, dflt);
 }
 
@@ -512,9 +512,10 @@ static void c_clear_xfer(enum clear_xfer_case shape) {
 }
 
 static void c_delay_clear(void) {
-    for (int on = 0; on <= 1; on++) {
+    for (int mode = -1; mode <= 1; mode++) {
+        const int on = mode != 0;
         clear_fresh();
-        delay_clear = on;
+        delay_clear = mode;
         stream list = {0};
         q_env(&list);
         tex_t target = mk_tex(630, 0x40000, NVN_FORMAT_RGBA8, 64, 36, 1, 0);
@@ -529,13 +530,49 @@ static void c_delay_clear(void) {
         const int before = g_gdraws;
         submit1(&list);
         fake_complete(NVN_GPU_DONE_OK);
-        printf("delay-clear on=%d transfers=%d loads=%u/%u\n", on, g_cv.n,
+        printf("delay-clear mode=%d transfers=%d loads=%u/%u\n", mode, g_cv.n,
                g_pd[0].color[0].load, g_pd[1].color[0].load);
         CHECK(g_npd == 2 && g_gdraws == before + 2 && !nvn_unimpl_kinds());
         CHECK(g_pd[0].color[0].load == NVN_GPU_LOAD_LOAD);
         CHECK(g_cv.n == !on && g_pd[1].color[0].load == (on ? NVN_GPU_LOAD_CLEAR : NVN_GPU_LOAD_LOAD));
         if (on) CHECK(g_pd[1].color[0].clear.f[0] == 1.0f);
     }
+    delay_clear = 0;
+}
+
+static void c_delay_clear_draw_tex(void) {
+    const uint32_t prev_caps = g_caps_extra;
+    g_caps_extra = NVN_GPU_CAP_DRAW_TEX;
+    for (int mode = -1; mode <= 0; mode++) {
+        const int on = mode != 0;   // -1 = 未设属性，走 rp_exec.c OP_DRAW_TEX 生产缺省（1）；0 = 显式关对照
+        clear_fresh();
+        delay_clear = mode;
+        g_ndt = 0;
+        tex_t target = mk_tex(631, 0x40000, NVN_FORMAT_RGBA8, 64, 36, 1, 0);
+        tex_t src = mk_tex(632, 0x80000, NVN_FORMAT_RGBA8, 8, 4, 1, 0);
+        samp_par sp = {0};
+        memset(target.mem, 0x36, target.L.size);
+        memset(src.mem, 0x55, src.L.size);
+        memset(g_qrt.mem, 0x72, g_qrt.L.size);
+        warm_tex_clear_targets(&target, 1, &g_qrt);
+        nvn_be_tex_init(&src);
+        nvn_be_set_tex_pool_n(16);
+        nvn_be_reg_tex(7, &src, NULL);
+        nvn_be_reg_samp(3, &sp);
+        stream list = {0};
+        put_set_rt(&list, &g_qrt, NULL);
+        append_tex_clear(&list, &target);
+        put_draw_tex(&list, 7, 3, 0, 0, 8, 4, 0, 0, 8, 4);
+        put_set_rt(&list, &target, NULL);
+        q_draw(&list);
+        end(&list);
+        submit1(&list);
+        fake_complete(NVN_GPU_DONE_OK);
+        CHECK(g_ndt == 1 && g_npd == 2 && !nvn_unimpl_kinds());
+        CHECK(g_cv.n == !on && g_pd[1].color[0].load == (on ? NVN_GPU_LOAD_CLEAR : NVN_GPU_LOAD_LOAD));
+        if (on) CHECK(g_pd[1].color[0].clear.f[0] == 1.0f);
+    }
+    g_caps_extra = prev_caps;
     delay_clear = 0;
 }
 
@@ -657,6 +694,7 @@ static void c_delay_clear_multiple(void) {
 
 int main(void) {
     c_delay_clear();
+    c_delay_clear_draw_tex();
     c_delay_clear_access();
     c_delay_clear_multiple();
     c_clear_barrier();

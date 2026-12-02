@@ -8,7 +8,7 @@
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../../../.." && pwd)
 mode=${1:-}
-case "$mode" in ''|--negative-synth|--negative-fetch|--negative-output|--negative-clip-control) ;; *) exit 64 ;; esac
+case "$mode" in ''|--negative-synth|--negative-fetch|--negative-output|--negative-fout-adapt|--negative-clip-control) ;; *) exit 64 ;; esac
 out="$repo/build/vk-libpack-vsdepth"
 mkdir -p "$out/shaders"
 : "${S2A_LAVAPIPE_ICD:?lavapipe required}" "${S2A_VK_LAYER_DIR:?validation required}"
@@ -67,6 +67,9 @@ if mode == '--negative-synth':
 elif mode == '--negative-output':
     path, name = repo / 'android/native/gfx_plat/nvk_shader.c', 'nvk_shader_mutant.c'
     before, after = 'uint32_t written = f->color_writes & e->outputs.components;', 'uint32_t written = 0;'
+elif mode == '--negative-fout-adapt':
+    path, name = repo / 'android/native/gfx_plat/nvk_shader.c', 'nvk_shader_mutant.c'
+    before, after = 'nvn_plat_flag("nvk_libpack_fout_adapt", 1)', 'nvn_plat_flag("nvk_libpack_fout_adapt", 0)'
 elif mode == '--negative-fetch':
     path, name = repo / 'android/native/gfx_plat/nvk_shader.c', 'nvk_shader_mutant.c'
     before, after = '(!ckey && stages != 0x1u && stages != 0x3u && stages != 0x7u)', '(!ckey && stages != 0x3u && stages != 0x7u)'
@@ -81,6 +84,7 @@ PY
         --negative-synth) src[6]="$out/libpack_mutant.c" ;;
         --negative-fetch) src[4]="$out/nvk_shader_mutant.c" ;;
         --negative-output) src[4]="$out/nvk_shader_mutant.c"; args=(mrt-float) ;;
+        --negative-fout-adapt) src[4]="$out/nvk_shader_mutant.c"; args=(mrt-adapt-low) ;;
         --negative-clip-control) src[1]="$out/rp_draw_mutant.c"; args=(--clip-control) ;;
     esac
     binary="$out/test-${mode#--}"; log="$out/${mode#--}.log"
@@ -110,6 +114,7 @@ if [ -n "$mode" ]; then
         if ! grep -qx 'libpack clip control: failures=1' "$log"; then cat "$log"; exit 1; fi
     fi
     if [[ $mode == --negative-output ]]; then expect='MRT admission: compatible=0 rc=0 compiler=0'; fi
+    if [[ $mode == --negative-fout-adapt ]]; then expect='MRT admission: compatible=1 rc=0 compiler=1'; fi
     if [ "$rc" = 0 ] || ! grep -q 'device: llvmpipe' "$log" || ! grep -q "FAIL .*: $expect" "$log" || grep -qE 'Validation Error|VUID-|SYNC-HAZARD-' "$log"; then cat "$log"; exit 1; fi
     echo '【负对照开始】'
     echo "libpack-vsdepth $mode: PASS（撤改后红在「${expect}」）"
@@ -135,6 +140,10 @@ for arm in high low; do
     if grep -qE 'Validation Error|VUID-|SYNC-HAZARD-' "$log"; then cat "$log"; exit 1; fi
     grep -x 'libpack MRT adapter: pixels=64 compiler=0 failures=0' "$log"
 done
+log="$out/mrt-adapt-low-off.log"
+timeout 120 "$binary" "$out/shaders" "mrt-adapt-low-off" > "$log" 2>&1 || { cat "$log"; exit 1; }
+if grep -qE 'Validation Error|VUID-|SYNC-HAZARD-' "$log"; then cat "$log"; exit 1; fi
+grep -x 'libpack MRT compatible=0 compiler=1 integer_pixels=48 failures=0' "$log"
 work=$(mktemp -d "$out/warm.XXXXXX")
 cp "$out/shaders/libpack_depth.vert.spv" "$out/shaders/libpack_support.frag.spv" "$work"
 python3 - "$work" <<'PYWARM'
@@ -156,4 +165,4 @@ for arm in donor late aligned different reuse; do
     if grep -qE 'Validation Error|VUID-|SYNC-HAZARD-|resolve_fast_path_mismatch|快路径给的程序与慢路径不一致' "$log"; then cat "$log"; exit 1; fi
     grep '^libpack warm .*depth_pixels=16 failures=0$' "$log"
 done
-for mutant in synth fetch output clip-control; do bash "$0" "--negative-$mutant"; done
+for mutant in synth fetch output fout-adapt clip-control; do bash "$0" "--negative-$mutant"; done
