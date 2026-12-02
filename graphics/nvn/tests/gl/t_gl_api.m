@@ -205,6 +205,7 @@ static void t_sync(void) {
 static void t_readback(void) {
     printf("C 纹理读回\n");
     G(glGetTexImage, void, GLenum, GLint, GLenum, GLenum, void *) G(glGetCompressedTexImage, void, GLenum, GLint, void *)
+    G(glTexStorage2D, void, GLenum, GLsizei, GLenum, GLsizei, GLsizei) G(glCompressedTexSubImage2D, void, GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLsizei, const void *)
     GLuint t[6]; glGenTextures(6, t); glActiveTexture(0x84C0); glPixelStorei(0x0CF5, 1);
     const uint8_t rgba[16] = {1, 2, 3, 4, 50, 60, 70, 80, 200, 201, 202, 203, 255, 0, 128, 7}; uint8_t out[64];
     glBindTexture(0x0DE1, t[0]); glTexImage2D(0x0DE1, 0, 0x8058, 2, 2, 0, 0x1908, 0x1401, rgba);
@@ -237,6 +238,19 @@ static void t_readback(void) {
     const uint8_t bc1[8] = {0x00, 0xF8, 0xE0, 0x07, 0x1B, 0x6C, 0xB1, 0xC6}; uint8_t cb[8] = {0};
     glBindTexture(0x0DE1, t[5]); glCompressedTexImage2D(0x0DE1, 0, 0x83F1, 4, 4, 0, 8, bc1);
     glGetCompressedTexImage(0x0DE1, 0, cb); CHECK(!memcmp(cb, bc1, 8) && !glGetError(), "BC1 4×4 一块 8 字节原样读回");
+    // ASTC 非正方形块（D-9ETK：0x93D3 = SRGB8_ALPHA8_ASTC_6x5）：12×10 = 2×2 块 × 16 字节 = 64 字节，原样读回；同尺寸 glTexStorage2D + 分两块列 TexSubImage 也一样。
+    //   期望按块尺寸手算：6×5 块，12 宽 2 块、10 高 2 块；长度不对（按 4×4 算的 3×3 块 = 144 字节）→ INVALID_VALUE
+    { uint8_t a[64], ar[64] = {0}; for (int i = 0; i < 64; i++) a[i] = (uint8_t)(i * 37 + 11);
+      GLuint ta[2]; glGenTextures(2, ta); glBindTexture(0x0DE1, ta[0]);
+      glCompressedTexImage2D(0x0DE1, 0, 0x93D3, 12, 10, 0, 64, a); GLenum e1 = glGetError();
+      glGetCompressedTexImage(0x0DE1, 0, ar); CHECK(e1 == 0 && !memcmp(ar, a, 64) && !glGetError(), "ASTC 6×5 sRGB 12×10：4 块 64 字节原样读回（错 %#x）", e1);
+      glCompressedTexImage2D(0x0DE1, 0, 0x93D3, 12, 10, 0, 144, a); CHECK(glGetError() == 0x0501, "ASTC 6×5 按 4×4 算的长度 144 → INVALID_VALUE");
+      glBindTexture(0x0DE1, ta[1]); glTexStorage2D(0x0DE1, 1, 0x93B3, 12, 10); GLenum e2 = glGetError();
+      glCompressedTexSubImage2D(0x0DE1, 0, 0, 0, 6, 10, 0x93B3, 32, a); glCompressedTexSubImage2D(0x0DE1, 0, 6, 0, 6, 10, 0x93B3, 32, a + 32); GLenum e3 = glGetError();
+      uint8_t want[64]; for (int by = 0; by < 2; by++) { memcpy(want + by * 32, a + by * 16, 16); memcpy(want + by * 32 + 16, a + 32 + by * 16, 16); }   // 左列两块、右列两块按行排回
+      memset(ar, 0, 64); glGetCompressedTexImage(0x0DE1, 0, ar);
+      CHECK(e2 == 0 && e3 == 0 && !memcmp(ar, want, 64), "ASTC 6×5 LDR：TexStorage2D 12×10 + 两列 TexSubImage（各 6×10 = 1×2 块）按块行读回（错 %#x / %#x）", e2, e3);
+      glDeleteTextures(2, ta); glBindTexture(0x0DE1, t[5]); }   // 后面的用例仍读 t[5]（BC1）
     glGetTexImage(0x0DE1, 0, 0x1908, 0x1401, out); GLenum e1 = glGetError();
     glBindTexture(0x0DE1, t[0]); glGetCompressedTexImage(0x0DE1, 0, cb); GLenum e2 = glGetError();
     CHECK(e1 == INVALID_OPERATION && e2 == INVALID_OPERATION, "压缩纹理非压缩读 / 非压缩纹理压缩读 → INVALID_OPERATION（%#x %#x）", e1, e2);
