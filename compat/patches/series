@@ -716,3 +716,4 @@
 20261130-2043-snap-domain-id-evicts-stale.patch
 20261201-1432-snap-stale-writable-open.patch
 20261201-1453-snap-stale-writable-log.patch
+20261202-0407-snap-nvmap-guest-handles.patch

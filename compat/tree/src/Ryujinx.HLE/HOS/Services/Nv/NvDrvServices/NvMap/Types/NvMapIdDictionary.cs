@@ -29,6 +29,25 @@ namespace Ryujinx.HLE.HOS.Services.Nv.NvDrvServices.NvMap
             throw new InvalidOperationException("NvMap ID overflow.");
         }
 
+        // S2Arm: instant-snapshot replay puts the direct layer's handles back at the numbers they had when saved (NvMapDeviceFile.S2AGuestBegin)
+        internal int S2ANext => Volatile.Read(ref _id) + 4;
+
+        internal bool S2AAddAt(int id, NvMapHandle handle)
+        {
+            if (!_nvmapHandles.TryAdd(id, handle))
+            {
+                return false;
+            }
+
+            int cur;
+
+            while ((cur = Volatile.Read(ref _id)) < id && Interlocked.CompareExchange(ref _id, id, cur) != cur)
+            {
+            }
+
+            return true;
+        }
+
         public NvMapHandle Get(int id)
         {
             if (_nvmapHandles.TryGetValue(id, out NvMapHandle handle))
