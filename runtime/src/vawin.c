@@ -854,7 +854,21 @@ static int carve_live(uint64_t i) { return !(g_cflip && i < g_gchunk_n && g_cfli
 int s2a_guest_flip_latch(int on, uint64_t avail, uint64_t lo, uint64_t hi) { if (!avail) return on; return on ? avail < hi : avail < lo; }
 static _Atomic int g_flip_on;   // 1 = 挖区里新放开的块走文件
 static uint64_t g_flip_n;       // 本局改走文件的挖区块数（日志）
+static _Atomic uint64_t g_flip_avail_test;   // 单测注入的「本机实时余量」（字节）；0 = 读系统
 void s2a_guest_flip_test(int on) { atomic_store(&g_flip_on, on); }   // 单测：直接设
+void s2a_guest_flip_avail_test(uint64_t avail) { atomic_store(&g_flip_avail_test, avail); }   // 单测：设实时余量（0 = 还原成读系统）
+// 读实时余量、过回差门、翻开关（变了记一行）。挖区块第一次放开时（s2a_guest_commit）和心跳（s2a_guest_backing_log）都调：
+//   只靠心跳（每 10 秒）会漏掉开局读档那一下——一台 iPhone 实测 143 帧里放开约 900 MB 挖区块，余量 2044 → 225 MB，心跳才看到时块已全按匿名定完、之后再没放开新块（改走文件 0 块）
+static void flip_update(void) {
+    if (!(g_anon_hi > g_anon_lo)) return;   // 有挖区才有这件事
+    uint64_t av = atomic_load(&g_flip_avail_test);
+#ifdef __IPHONE_OS_VERSION_MIN_REQUIRED
+    if (!av) av = os_proc_available_memory();
+#endif
+    uint64_t lo = env_mb("S2A_GUEST_CARVE_FLIP_MB", 1536), hi = lo + env_mb("S2A_GUEST_CARVE_FLIP_GAP_MB", 512);
+    int was = atomic_load(&g_flip_on), now = s2a_guest_flip_latch(was, av, lo, hi);
+    if (now != was) { atomic_store(&g_flip_on, now); LOG("客体内存文件后备：余量 %llu MB %s %llu MB，挖区里之后新放开的块%s（本局已改走文件 %llu 块）", (unsigned long long)(av >> 20), now ? "跌破" : "回到", (unsigned long long)((now ? lo : hi) >> 20), now ? "改走文件" : "恢复按匿名", (unsigned long long)g_flip_n); }
+}
 // 布局定下别名区后调（svc_mem.c，那时这段还没放开过）：与窗口的交集按宿主页向内取整，逐块确认仍是不可访问的保留（没有内容）才换成匿名占位
 // 挖不挖（纯函数，单测直接测）：S2A_GUEST_FILE_CARVE=0 / 1 按设的；「物理内存也装不下」那档不挖；剩余（s2a_guest_room_eff：上限剩余与物理内存 − 余量取小）≥ S2A_GUEST_FILE_CARVE_ROOM_MB（缺省 7168）挖——
 //   11-14 实测：写盘几乎全来自物理映射区，而且写回的大多是游戏已经释放、内容作废的页（释放不打洞、重新给出时 memset 清零，内存一紧整段写回）：每次起局加载时一次写 7–17 GB
@@ -944,6 +958,7 @@ void s2a_guest_commit(uint64_t a, uint64_t n) {
     for (i = i0; i <= i1; i++) {
         uint8_t st = g_gchunk[i]; if (st == GC_ANON || st == GC_FILE) continue;
         uint64_t cl, ch; gchunk_span(i, &cl, &ch);
+        if (st == GC_CARVE) flip_update();   // 放开当下按实时余量判（不等心跳）
         if (st == GC_CARVE && atomic_load(&g_flip_on)) {   // 余量逼近上限：挖区里新放开的块走文件（见 s2a_guest_flip_latch）
             int bad = gchunk_to_file(i, 1);
             if (bad) { static int said; if (said++ < 4) LOG("【红】客体内存文件后备：挖区块 %#llx 改走文件时有 %d 段换不成，那几段照旧匿名（errno=%d）", (unsigned long long)cl, bad, errno); }
@@ -1122,12 +1137,8 @@ void s2a_guest_backing_log(void) {
     if (g_gfd < 0 || !g_gchunk) return;
 #ifdef __IPHONE_OS_VERSION_MIN_REQUIRED
     s2a_guest_budget_note(os_proc_available_memory());   // 本局离上限剩余最小值 → 本款预算记录（下一局按它定预算）
-    if (g_anon_hi > g_anon_lo) {   // 有挖区才有这件事
-        uint64_t lo = env_mb("S2A_GUEST_CARVE_FLIP_MB", 1536), hi = lo + env_mb("S2A_GUEST_CARVE_FLIP_GAP_MB", 512), av = os_proc_available_memory();
-        int was = atomic_load(&g_flip_on), now = s2a_guest_flip_latch(was, av, lo, hi);
-        if (now != was) { atomic_store(&g_flip_on, now); LOG("客体内存文件后备：余量 %llu MB %s %llu MB，挖区里之后新放开的块%s（本局已改走文件 %llu 块）", (unsigned long long)(av >> 20), now ? "跌破" : "回到", (unsigned long long)((now ? lo : hi) >> 20), now ? "改走文件" : "恢复按匿名", (unsigned long long)g_flip_n); }
-    }
 #endif
+    flip_update();   // 心跳也判一次：余量回升时恢复按匿名
     uint64_t sum[4]; s2a_guest_backing_sum(sum);
     LOG("[客体后备] %s：匿名块 %llu MB（已计 %llu MB / 预算 %llu MB）、文件块 %llu MB、挖区未放开 %llu MB、未定 %llu MB；本局离上限剩余最小 %lld MB（-1 = 没读过）", g_gwhole ? "整段进文件" : "溢出模式",
         (unsigned long long)(sum[GC_ANON] >> 20), (unsigned long long)(g_anon_used >> 20), (unsigned long long)(g_anon_budget >> 20),

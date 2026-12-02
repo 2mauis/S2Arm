@@ -13,6 +13,7 @@
 //   ⑦ 跨块还页 [B+16, C+16) MB（匿名段 + 文件段）：回 1；两段重新放开都读回 0；C 仍在文件里（写入文件里读得到）、B 仍匿名（写入文件里读不到）
 //   ⑧ 换文件不抹已有内容：块 D 定之前先在里面直接映射一段有内容的匿名可写页（同装载器映射模块数据），预算已用完 → D 进文件；那段内容还在、仍不在文件里，D 别处写入在文件里
 //   ⑭ 余量逼近上限时挖区里新放开的块改走文件（回差门；已定的不动），详见 ⑭ 处
+//   ⑮ 挖区块放开当下按实时余量判（不等心跳），详见 ⑮ 处
 //   ⑨ 挖区（S2A_GUEST_FILE_CARVE=1）：整块落在挖区里的块预算已用完也是匿名（写入文件里读不到）；in_file 0
 //   ⑩ 窗口重置（s2a_window_session_reset）后块状态清回未定、累计清零：原是文件的块 C 再放开 → 匿名（累计 0 < 64）
 //   ⑪ iOS 下一局预算（s2a_guest_next_budget，只用实测量）：显式最优先；上局死掉不另算；有记录 → B + (Hmin − 余量) − 32 MB，限 [0, 剩余 − 余量]；首局 → 剩余 − 余量 − 4096。
@@ -169,6 +170,14 @@ int main(void) {
         int in2 = open_write(K + 96 * MB, 32 * MB, 0x5a);
         CHECK(in2 == 0 && file_byte(K + 96 * MB) == 0 && s2a_guest_in_file(K + 96 * MB, 16384) == 0, "⑭ 关掉后挖区新块照旧匿名（文件字节 %d、in_file %d）", file_byte(K + 96 * MB), s2a_guest_in_file(K + 96 * MB, 16384));
         CHECK(file_byte(K + 32 * MB) == 0 && s2a_guest_in_file(K + 32 * MB, 16384) == 0, "⑭ 之前已按匿名定的挖区块不动（文件字节 %d）", file_byte(K + 32 * MB));
+    }
+    {   // ⑮ 挖区块放开的当下就按实时余量判，不等心跳（12-02：开局读档 143 帧里放开约 900 MB 挖区块，心跳每 10 秒判一次全漏过、改走文件 0 块）。
+        //   期望（按规则手写）：开关关着、不调心跳，实时余量 1000 MB（< 1536）时放开挖区块 K → 进文件（文件字节 0xc3、in_file 1）。反证：去掉 s2a_guest_commit 里的 flip_update → 红
+        void s2a_guest_flip_test(int on); void s2a_guest_flip_avail_test(uint64_t avail);
+        s2a_guest_flip_test(0); s2a_guest_flip_avail_test(1000 * MB);
+        int in3 = open_write(K, 32 * MB, 0xc3);
+        CHECK(in3 == 1 && file_byte(K) == 0xc3 && s2a_guest_in_file(K, 16384) == 1, "⑮ 余量 1000 MB、没经心跳：挖区块放开当下改走文件（文件字节 %#x、in_file %d）", file_byte(K), s2a_guest_in_file(K, 16384));
+        s2a_guest_flip_avail_test(0); s2a_guest_flip_test(0);
     }
     s2a_guest_backing_log();
     {   // ⑩
