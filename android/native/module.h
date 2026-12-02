@@ -46,6 +46,9 @@ int s2a_module_map(const char *dir, const char *name, const uint64_t slot_off[S2
 int s2a_module_map_path(const char *image, const uint64_t slot_off[S2A_KEY_N],
                         struct s2a_module *m, char *err, size_t n);
 void s2a_module_unmap(struct s2a_module *m);
+// 卸了再装同一模块：可写的数据段 / bss 按文件内容复原（代码、补丁区、键页不动），见 module.c
+int s2a_module_reset_writable(const char *what, const char *fixups, size_t fixups_len, const uint8_t *raw, size_t sz,
+                              uint8_t *base, char *err, size_t n);
 
 // The same from bytes already in memory (APK assets: the signed APK is the only copy, nothing
 // is written to storage). what names the source in error messages. The buffers are only read

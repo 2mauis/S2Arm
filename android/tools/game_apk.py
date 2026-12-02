@@ -473,6 +473,7 @@ def main():
     assets = os.path.join(out, 'assets', 'game')
     os.makedirs(os.path.join(assets, 'modules'))
     for p in modules:
+        os.makedirs(os.path.dirname(os.path.join(assets, p)), exist_ok=True)   # modules/nro/：NRO 子模块（make_pack.rewrite_nros）
         shutil.copyfile(os.path.join(pack, p), os.path.join(assets, p))
     for rel, member in cold_guard_assets(rows):
         expected_size, expected_sha = rows[rel]
@@ -494,7 +495,7 @@ def main():
     props = (f'titleId={title_id}\nname={properties_value(name or title_id)}\nversion={properties_value(apk_version(version))}\n'
              f'versionCode={version_code}\n'
              f'launcherIcon={"game" if rendered_icon else "default"}\n'
-             f'modules={",".join(p[len("modules/"):-len(".fixups.tsv")] for p in modules if p.endswith(".fixups.tsv"))}\n')
+             f'modules={",".join(p[len("modules/"):-len(".fixups.tsv")] for p in modules if p.endswith(".fixups.tsv") and "/" not in p[len("modules/"):])}\n')   # 只列起局模块，modules/nro/ 的子模块不算
     for target in (os.path.join(out, 'game.properties'), os.path.join(assets, 'game.properties')):
         with open(target, 'w', encoding='ascii', newline='\n') as f:
             f.write(props)

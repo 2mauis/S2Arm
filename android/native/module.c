@@ -251,7 +251,8 @@ int s2a_module_map_mem(const char *what, const char *fixups, size_t fixups_len, 
             if (up2 > pre) return fail(err, n, EINVAL, "%s: front island does not fit before the base", path);
         }
         span = size;
-        if (l->key_page_off + PAGE16 > size || (uint64_t)l->patch_off >= size)
+        // 补丁区可以是空的：改写不需要补丁的模块（多见于小 NRO）PATCH_OFF 正好等于文件长度
+        if (l->key_page_off + PAGE16 > size || (uint64_t)l->patch_off > size)
             return fail(err, n, EINVAL, "%s: key page or patch area outside the file", path);
     }
     if (span > SIZE_MAX - pre) return fail(err, n, EOVERFLOW, "%s: mapping size overflow", path);
@@ -302,7 +303,7 @@ int s2a_module_map_mem(const char *what, const char *fixups, size_t fixups_len, 
         if (!e && pre > patch_len && mprotect(a + patch_len, pre - patch_len, PROT_NONE)) e = fail(err, n, errno, "mprotect gap");
     } else if (!e) {
         uint64_t po = (uint64_t)l->patch_off & ~(PAGE16 - 1);
-        e = seal_rx(m->base + po, size - po, "patch area", err, n);
+        if (size > po) e = seal_rx(m->base + po, size - po, "patch area", err, n);
     }
     if (!e && l->patch2_off) {   // second island R|X; the rest of its reserved side stays inaccessible
         uint8_t *i2 = m->base + l->patch2_off;
@@ -313,6 +314,48 @@ int s2a_module_map_mem(const char *what, const char *fixups, size_t fixups_len, 
     }
     if (e) s2a_module_unmap(m);
     return e;
+#endif
+}
+
+// 卸了再装同一个 NRO（runtime/src/loader.c 安卓 nro_reset_android）：映像仍在 base，代码 / 补丁区 / 键页不动；
+//   可写的数据段与 bss（与 s2a_module_map_mem 同一组区间：DATA_OFF 起、避开键页、到补丁区或映像末）先放开读写，再按文件内容拷回、超出文件的部分清零。
+//   等同真机 ro 重新映射一份干净的数据段（iOS 的 remap_writable 是换块，同语义）
+int s2a_module_reset_writable(const char *what, const char *fixups, size_t fixups_len, const uint8_t *raw, size_t sz,
+                              uint8_t *base, char *err, size_t n) {
+#if defined(__OHOS__)
+    (void)fixups; (void)fixups_len; (void)raw; (void)sz; (void)base;
+    return fail(err, n, ENOTSUP, "%s: signed modules are not reset in place", what);
+#else
+    struct s2a_module_layout l;
+    int e = s2a_module_layout_mem(fixups, fixups_len, what, &l, err, n);
+    if (e) return e;
+    if (!raw || !sz || !base) return fail(err, n, EINVAL, "%s: invalid reset input", what);
+    if (sz < l.patch2_len) return fail(err, n, EINVAL, "%s shorter than PATCH2_LEN", what);
+    sz -= l.patch2_len;
+    uint64_t size, file_len;
+    if (l.patch_off < 0) {
+        if (sz < l.file_image_len) return fail(err, n, EINVAL, "%s shorter than FILE_IMAGE_LEN", what);
+        size = l.image_size; file_len = l.file_image_len;
+    } else {
+        size = UP16(sz); file_len = sz;
+    }
+    uint64_t shared_lo = l.data_off & ~(PAGE16 - 1);
+    uint64_t text_end = UP16(l.text_end);
+    if (shared_lo < text_end) shared_lo = text_end;
+    uint64_t shared_hi = l.patch_off < 0 ? size : (uint64_t)l.patch_off & ~(PAGE16 - 1);
+    uint64_t key_end = l.key_page_off + PAGE16;
+    uint64_t parts[4] = {shared_lo, l.key_page_off < shared_hi ? l.key_page_off : shared_hi,
+                         key_end > shared_lo ? key_end : shared_lo, shared_hi};
+    for (int i = 0; i < 4; i += 2) {
+        uint64_t lo = parts[i], hi = parts[i + 1];
+        if (lo >= hi) continue;
+        if (mprotect(base + lo, (size_t)(hi - lo), PROT_READ | PROT_WRITE)) return fail(err, n, errno, "%s: mprotect data for reset", what);
+        uint64_t copy_hi = hi < file_len ? hi : file_len;
+        if (lo < copy_hi) memcpy(base + lo, raw + lo, (size_t)(copy_hi - lo));
+        uint64_t zero_lo = lo > copy_hi ? lo : copy_hi;
+        if (zero_lo < hi) memset(base + zero_lo, 0, (size_t)(hi - zero_lo));
+    }
+    return 0;
 #endif
 }
 

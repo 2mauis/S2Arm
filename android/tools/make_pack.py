@@ -231,10 +231,75 @@ def rewrite(exefs, staging):
         if community:
             # 表随模块进 modules/（同宽屏表、同苹果模块目录的 cpatch.tsv）：APK 起局经同一资源读面验签读它（runtime/src/loader.c）
             table = rewrite_community(work, community, rewrite_all, staging)
-    if 'main' not in done:
-        sys.exit(f'no exefs/main in {exefs}')
+        if 'main' not in done:
+            sys.exit(f'no exefs/main in {exefs}')
+        rewrite_nros(os.path.join(os.path.dirname(os.path.abspath(exefs)), 'romfs'), os.path.join(staging, NRO_DIR), command, env, tmp)
     shutil.copy2(os.path.join(exefs, 'main.npdm'), os.path.join(staging, 'main.npdm'))
     return table
+
+
+NRO_DIR = 'nro'   # 包内 modules/nro/：游戏运行中经 nn::ro 装的 NRO 子模块（不是起局模块，不进 artifact.modules）
+NRO_TABLE = 'nro_modules.tsv'
+
+
+def rewrite_nros(romfs, out_dir, command, env, tmp):
+    """NRO 子模块（同苹果 pack/stage_rewrite.sh:165-183）：romfs 里的 NRO 经 runtime/rewriter/nro_to_nso.py 转 NSO（nro0、nro1…），
+    用与 exefs 同一条改写命令、同一套安卓环境改写进 <out_dir>，写 <out_dir>/nro_modules.tsv。
+    表的前 4 列同苹果（名、整份 NRO 的 SHA-256、NRO 大小、bss，运行时 runtime/src/loader.c 按 SHA-256 查），其后逐个列改写产物
+    patched.bin / fixups.tsv / gates.tsv 的 SHA-256 与字节数：安卓准入（GameSession.java）只读这张表登记期望哈希、读到时再验，
+    不在起局时整份算几百个 NRO（一款大型对战游戏 764 个）。一份改写失败不挡整包：跳过、打【黄】，游戏真装它时运行时回「包里没有」。"""
+    if not os.path.isdir(romfs):
+        return
+    nroexe = os.path.join(tmp, 'nroexe')
+    r = subprocess.run([os.environ.get('PY', sys.executable), os.path.join(REPO, 'runtime/rewriter/nro_to_nso.py'), romfs, nroexe],
+                       capture_output=True, text=True)
+    for line in (r.stdout + r.stderr).splitlines():
+        if '【黄】' in line or '【红】' in line:
+            print(line)
+    if r.returncode:
+        sys.exit(f'【红】NRO 转换失败 ({r.returncode}): {(r.stdout + r.stderr).strip().splitlines()[-1:]}')
+    table = os.path.join(nroexe, NRO_TABLE)
+    if not os.path.isfile(table):
+        return   # 本款没有 NRO
+    rows, skipped = [], 0
+    os.makedirs(out_dir, exist_ok=True)
+    for line in open(table, encoding='utf-8'):
+        if not line.strip() or line.startswith('#'):
+            continue
+        cols = line.rstrip('\n').split('\t')
+        name = cols[0]
+        try:
+            rr = subprocess.run(command + [os.path.join(nroexe, name), out_dir, name], env=env, capture_output=True, text=True)
+        except OSError as error:
+            sys.exit(f'【红】rewrite of {name} could not start: {error}')
+        for diag in ('sites.tsv', 'gaps.tsv'):
+            path = os.path.join(out_dir, f'{name}.{diag}')
+            if os.path.lexists(path):
+                os.remove(path)
+        if rr.returncode:
+            print(f'【黄】NRO {name}（{cols[4] if len(cols) > 4 else "?"}）改写失败 ({rr.returncode})，不进包：'
+                  f'{(rr.stdout + rr.stderr).strip().splitlines()[-1:]}')
+            for suffix in ('patched.bin', 'fixups.tsv', 'gates.tsv', 'widen.tsv'):
+                path = os.path.join(out_dir, f'{name}.{suffix}')
+                if os.path.lexists(path):
+                    os.remove(path)
+            skipped += 1
+            continue
+        validate_module(out_dir, name)
+        widen = os.path.join(out_dir, name + '.widen.tsv')
+        if os.path.lexists(widen):
+            os.remove(widen)   # 宽屏点表只给 exefs 模块（同苹果宽屏扫描只扫 exefs）
+        files = []
+        for suffix in ('patched.bin', 'fixups.tsv', 'gates.tsv'):
+            path = os.path.join(out_dir, f'{name}.{suffix}')
+            with open(path, 'rb') as f:
+                files += [hashlib.sha256(f.read()).hexdigest(), str(os.path.getsize(path))]
+        rows.append('\t'.join(cols[:4] + files) + '\n')
+    if not rows:
+        return
+    with open(os.path.join(out_dir, NRO_TABLE), 'w', encoding='utf-8', newline='\n') as f:
+        f.write('# 名\tNRO SHA-256\tNRO 大小\tbss\tpatched.bin SHA-256\t字节\tfixups.tsv SHA-256\t字节\tgates.tsv SHA-256\t字节\n' + ''.join(rows))
+    print(f'NRO 子模块：{len(rows)} 个改写进包' + (f'，{skipped} 个改写失败未进包' if skipped else ''))
 
 
 def rewrite_community(work, community, rewrite_all, out_dir):

@@ -67,18 +67,49 @@ def main():
         objects.append(obj)
     binary = out / "loader-memory"
     run([args.cc, *objects, "-Wl,-dead_strip", "-pthread", "-o", binary], "link")
-    passing = ("widen", "widen-policy", "cpatch", "valid", "missing", "weak", "empty-gates", "zero-bias")
+    passing = ("widen", "widen-policy", "cpatch", "valid", "missing", "weak", "empty-gates", "zero-bias", "nro")
     rejected = ("cpatch-rejected", "cpatch-nul", "widen-overlap", "widen-malformed", "widen-rejected", "nonzero-bias", "apple", "wrong", "missing-abi", "bad-abi", "duplicate-abi", "bad-gates",
                 "outside-gate", "trailing-gate", "missing-sidecar", "hash-rejected", "nul-fixups",
                 "long-fixups", "duplicate-name", "load-twice", "duplicate-gate")
     for name in passing + rejected:
         log = run([binary, name], name, 0 if name in passing else -6)
-        if name in passing:
+        if name == "nro":
+            assert "PASS actual Android NRO map + rebind + reset" in log
+        elif name in passing:
             assert "PASS actual memory-only loader" in log
         else:
             assert "FATAL" in log, (name, "must reject at actual production admission")
+    # 负对照（期望值按语义手写）：NRO 路径改回修前的三种样子，nro 用例必须红（assert 中止 = -6）
+    print("【负对照开始】", flush=True)
+    mutants = [
+        ("nro-no-reset", ROOT / "android/native/module.c",
+         "if (lo < copy_hi) memcpy(base + lo, raw + lo, (size_t)(copy_hi - lo));", "(void)copy_hi;"),
+        ("nro-empty-patch", ROOT / "android/native/module.c",
+         "(uint64_t)l->patch_off > size)", "(uint64_t)l->patch_off >= size)"),
+        ("nro-unsupported", ROOT / "runtime/src/loader.c",
+         "#if defined(__OHOS__)\n    (void)sha; (void)size; (void)bss; (void)base;",
+         "#if defined(__OHOS__) || defined(__ANDROID__)\n    (void)sha; (void)size; (void)bss; (void)base;"),
+    ]
+    for tag, path, old, new in mutants:
+        text = path.read_text()
+        assert text.count(old) == 1, (tag, "negative control anchor moved")
+        mutated = out / (tag + "-" + path.name)
+        mutated.write_text(text.replace(old, new))
+        objs = []
+        for index, source in enumerate(sources):
+            if source != path:
+                objs.append(out / (str(index) + ".o"))
+                continue
+            obj = out / (tag + ".o")
+            defines = ["-D__ANDROID__"] + (["-include", str(HOST_ANDROID_COMPAT), "-Wno-unused-function"] if source.name == "loader.c" else [])
+            run(flags + defines + ["-I" + str(source.parent), "-c", mutated, "-o", obj], "compile-" + tag)
+            objs.append(obj)
+        bad = out / ("loader-" + tag)
+        run([args.cc, *objs, "-Wl,-dead_strip", "-pthread", "-o", bad], "link-" + tag)
+        run([bad, "nro"], tag, -6)
+    print("【负对照结束】", flush=True)
     assert hashes == {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}
-    print("PASS 25 authored APK-memory loader cases; no Android/guest execution")
+    print(f"PASS {len(passing) + len(rejected)} authored APK-memory loader cases; no Android/guest execution")
 
 
 if __name__ == "__main__":

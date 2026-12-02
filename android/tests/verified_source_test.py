@@ -55,6 +55,7 @@ struct AndroidHost {
     std::string asset_root;
     AAssetManager *assets = nullptr;
     std::unordered_map<std::string,std::string> asset_paths;
+    std::string module_root;   // 生产 AndroidHost 同名字段：read_game_asset 按它拼 NRO 子模块路径（nro/…）
 };
 static JavaVM *g_vm;
 static jclass g_bridge;
