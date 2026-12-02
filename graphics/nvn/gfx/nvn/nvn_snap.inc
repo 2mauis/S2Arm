@@ -679,3 +679,22 @@ static void snap_test_zero(id<MTLTexture> t) {
     id<MTLBuffer> b = [g_dev newBufferWithLength:tot options:MTLResourceStorageModeShared]; if (!b) return;
     memset(b.contents, 0, tot); fr_blit_planes(t, &hd, b, 0);
 }
+
+// 即时存档恢复、服务重放之前（游戏内存已写回、布局已转）：直连层给内存池开过的 nvmap 句柄号（池对象 nvmap 字段缓存着）、池存储地址、尺寸。
+//   修复之前存的快照没有 nvmap.bin（服务层 SnapLog.BeginNvGuest），靠这里按原号预占，游戏句柄号才与存档时一致（#29347a）。
+//   池对象没有登记表：从 gfx_texaddr.bin（活着的贴图对象地址）逐个读贴图 → 所属池；只收有存储、非虚拟、句柄号 > 0 的池，按句柄号去重。
+//   回找到的个数（最多 cap 个），读不了地址表回 -1
+int nvn_snap_guest_nvmaps(const char *dir, int32_t *ids, uint64_t *addrs, uint64_t *sizes, int cap) {
+    char p[1200]; snprintf(p, sizeof p, "%s/gfx_texaddr.bin", dir); FILE *f = fopen(p, "rb"); if (!f) return -1;
+    uint64_t r[2]; int n = 0;
+    while (fr_r(f, r, sizeof r)) {
+        const tex_t *t = (const tex_t *)(uintptr_t)r[1];
+        if (!span_readable(t, sizeof *t) || t->magic != MAGIC('T', 'E', 'X', 0) || t->serial != r[0]) continue;
+        const pool_t *o = t->pool;
+        if (!o || !span_readable(o, sizeof *o) || o->magic != MAGIC('P', 'O', 'O', 'L') || (o->flags & 0x200) || !o->mem || o->nvmap <= 0) continue;
+        int dup = 0; for (int i = 0; i < n; i++) dup |= ids[i] == o->nvmap;
+        if (dup || n >= cap) continue;
+        ids[n] = o->nvmap; addrs[n] = (uint64_t)(uintptr_t)o->mem; sizes[n] = o->size; n++;
+    }
+    fclose(f); return n;
+}
