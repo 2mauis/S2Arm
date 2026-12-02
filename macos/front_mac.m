@@ -68,6 +68,7 @@ uint64_t now_ns(void);
 // reads NSApplication/NSWindow. This is separate from input's focused state.
 static _Atomic int display_focused, g_front_shutting_down;
 static _Atomic uint64_t display_focus_since;
+static id g_s2a_no_nap;   // prevents macOS App Nap from throttling render/guest threads to E-cores after window focus loss/idle
 int dm_focus_now(void) { return atomic_load(&display_focused); }
 uint64_t dm_focus_in_since(void) { return atomic_load(&display_focus_since); }
 void s2a_host_focus_set(int focused); int s2a_focus_suspend(void); void s2a_host_sleep_set(int sleeping);   // runtime/src/os.c（接口 v2.15）
@@ -2299,6 +2300,7 @@ void s2a_mic_notice(int reason) {
 }
 - (void)shutdown {
     atomic_store(&g_front_shutting_down, 1);
+    if (g_s2a_no_nap) { [[NSProcessInfo processInfo] endActivity:g_s2a_no_nap]; g_s2a_no_nap = nil; }
     display_focus_publish_ex(NO, NO);
     set_mouse_capture(NO); focused = NO; input_mute_refresh(); s2a_pad_set_active(0); reset_input();
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ s2a_mac_ns2_detach(); s2a_host_shutdown("Mac 窗口关闭"); });
@@ -2454,6 +2456,7 @@ void s2a_front_run(void (*guest_main)(void)) {
         apply_mouse_options();
         NSApplication *app = NSApplication.sharedApplication;
         [app setActivationPolicy:NSApplicationActivationPolicyRegular];
+        if (!g_s2a_no_nap) g_s2a_no_nap = [[NSProcessInfo processInfo] beginActivityWithOptions:(NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical) reason:@"S2Arm real-time game rendering"];
         S2AMacDelegate *delegate = [S2AMacDelegate new]; app.delegate = delegate; g_delegate = delegate;
         // Dock / Cmd+Tab 图标（#994）：启动器起局带 S2A_GAME_COVER（游戏库列表同一张封面，pack/jobs/build.py runtime_env）就换成它；
         //   横图取中央方形（同游戏库卡片裁法）。没带（无封面）/ 读不出：保持宿主包默认图标（compile_host 编进 Resources/S2ArmGame.icns）
