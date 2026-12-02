@@ -142,8 +142,40 @@ struct DevCertSheet: View {
     @State private var adopted: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        // 标题、按钮固定，中间可滚：外窗口矮（设置页约 560 pt）时弹窗被压到约 420 pt，原先整列居中被裁、标题和按钮都看不到
+        VStack(alignment: .leading, spacing: 0) {
             LauncherSheetHeading(sx(loc, "sheet.title"))
+                .padding(LauncherTheme.Space.page)
+            ScrollViewReader { proxy in
+                ScrollView { fields.padding(.horizontal, LauncherTheme.Space.page).padding(.bottom, LauncherTheme.Space.section) }
+                    // 结果（成功 / 失败）写在表单最下面：矮窗口里滚过去，不让人以为没反应
+                    .onChange(of: (adopted ?? "") + (failure ?? "")) { _ in withAnimation { proxy.scrollTo("result", anchor: .bottom) } }
+            }
+            Spacer(minLength: 0)
+            LauncherSheetFooter {
+                if working {
+                    ProgressView().controlSize(.small)
+                    Text(sx(loc, "sheet.working")).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if adopted != nil {   // 已交给 Apple ID 签名、证书已存好：只留「完成」，免得「取消」看着像撤销、「导入」灰着不知道还要干嘛
+                    Button(BackendText.launcherText("install.close", language: loc.lang.sharedCode)) { dismiss() }
+                        .controllerButtonStyle(LauncherPrimaryButtonStyle()).keyboardShortcut(.defaultAction).controllerShortcut(.rightTrigger, .back)
+                        .accessibilityIdentifier("export.sign.sheet.done")
+                } else {
+                    Button(sx(loc, "sheet.cancel")) { dismiss() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).keyboardShortcut(.cancelAction).controllerShortcut(.back)
+                    Button(sx(loc, "sheet.import")) { start() }
+                        .controllerButtonStyle(LauncherPrimaryButtonStyle()).keyboardShortcut(.defaultAction).controllerShortcut(.rightTrigger)
+                        .disabled(working || p12.isEmpty)
+                        .accessibilityIdentifier("export.sign.sheet.import")
+                }
+            }
+        }
+        .launcherSheet(.form, height: 520)
+    }
+
+    private var fields: some View {
+        VStack(alignment: .leading, spacing: 18) {
             pick(sx(loc, "sheet.p12"), path: $p12, types: ["p12", "pfx"], id: "p12")
             pick(sx(loc, "sheet.profile"), path: $profile, types: ["mobileprovision"], id: "profile")
             Text(sx(loc, "sheet.profileNote")).font(LauncherTheme.TypeStyle.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)   // #2015：只选 .p12 也能导入
@@ -164,22 +196,9 @@ struct DevCertSheet: View {
                     DevCertFixActions(request: failureRequest, idPrefix: "export.sign.sheet") { password = ""; onAppleLogin(); dismiss() }
                 }
             }
-            Spacer(minLength: 0)
-            HStack {
-                if working {
-                    ProgressView().controlSize(.small)
-                    Text(sx(loc, "sheet.working")).font(LauncherTheme.TypeStyle.detail).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button(sx(loc, "sheet.cancel")) { dismiss() }.controllerButtonStyle(LauncherSecondaryButtonStyle()).keyboardShortcut(.cancelAction).controllerShortcut(.back)
-                Button(sx(loc, "sheet.import")) { start() }
-                    .controllerButtonStyle(LauncherPrimaryButtonStyle()).keyboardShortcut(.defaultAction).controllerShortcut(.rightTrigger)
-                    .disabled(working || p12.isEmpty || adopted != nil)
-                    .accessibilityIdentifier("export.sign.sheet.import")
-            }
+            Color.clear.frame(height: 0).id("result")
         }
-        .padding(LauncherTheme.Space.page)
-        .launcherSheet(.form, height: 520)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func start() {

@@ -148,7 +148,8 @@ extension View {
 private struct LauncherSheetPresentation: ViewModifier {
     let size: LauncherSheetSize
     let height: CGFloat?
-    @State private var parentHeight: CGFloat?
+    /// 先用弹出时最前面的窗口（就是要挂上的父窗口）定高：原先为 nil，第一帧按整屏高排、挂上后才缩，打开时会跳一下（缩掉的那段内容先出现又不见）
+    @State private var parentHeight: CGFloat? = NSApp.keyWindow?.frame.height
 
     func body(content: Content) -> some View {
         let screen = NSScreen.main?.visibleFrame.size ?? CGSize(width: 1440, height: 900)
