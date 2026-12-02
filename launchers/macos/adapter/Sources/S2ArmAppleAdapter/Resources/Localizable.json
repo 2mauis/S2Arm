@@ -6940,8 +6940,8 @@
   "en": "This computer cannot build for this platform"
  },
  {
-  "source": "游戏照常能玩，只是开头几次进新场景会卡一下（着色器现编，编过的会记住）。请导出诊断反馈给我们，修好后重新出包就能提前编好。",
-  "en": "The game still runs; it just stutters briefly the first few times it reaches a new scene (shaders compile on first use and are remembered). Please export diagnostics and send them to us; after the fix, packaging again prebuilds them."
+  "source": "游戏照常能玩，但着色器都要在游戏里现编，会明显更费电、更卡（编过的会记住）。请导出诊断反馈给我们，修好后重新出包就能提前编好。",
+  "en": "The game still runs, but every shader has to be compiled while you play, so it will use noticeably more power and stutter more (compiled shaders are remembered). Please export diagnostics and send them to us; once it is fixed, packaging again will prebuild them."
  },
  {
   "source": "没说要装到哪台设备：在装机页选好 iPhone / iPad 再装。",
@@ -8456,12 +8456,12 @@
   "en": "The selected package changed"
  },
  {
-  "source": "这款的着色器离线预编 0 支，游戏能玩，但首次遇到的画面要现编、开头会卡顿",
-  "en": "No shaders were precompiled for this game. It's playable, but scenes are compiled the first time they appear, so it will stutter at first"
+  "source": "这款这次只能游戏内现编，会明显更费电更卡",
+  "en": "This time the game can only compile its shaders while you play, so it will use noticeably more power and stutter more"
  },
  {
-  "source": "这款的着色器离线预编 0 支，游戏能玩，但首次遇到的画面要现编、开头会卡顿（{0}）",
-  "en": "No shaders were precompiled for this game. It's playable, but scenes are compiled the first time they appear, so it will stutter at first ({0})"
+  "source": "这款这次只能游戏内现编，会明显更费电更卡，原因：{0}",
+  "en": "This time the game can only compile its shaders while you play, so it will use noticeably more power and stutter more. Reason: {0}"
  },
  {
   "source": "降级表 {0} 有 {1} 行格式不对，已跳过（第 {2} 行）",
@@ -11202,5 +11202,17 @@
  {
   "source": "想接着用原来那个：先不继续，用当初装它的 Apple ID 登录再装。要换到新的：趁原来那个还能打开，先在它的存档管理里导出存档，再点「仍然继续」，装好后在新的里导入。",
   "en": "To keep using the original: do not continue; sign in with the Apple ID that installed it and install again. To move to the new one: while the original still opens, export the saves from its save manager, click \"Continue anyway\", then import them in the new one after installing."
+ },
+ {
+  "source": "这次没能更新着色器库，沿用手机上已有的",
+  "en": "The shader library could not be updated this time, so the one already on your device is kept"
+ },
+ {
+  "source": "这次没能更新着色器库，沿用手机上已有的（{0}）",
+  "en": "The shader library could not be updated this time, so the one already on your device is kept ({0})"
+ },
+ {
+  "source": "不用做什么，照常玩；手机上原来那份着色器库没动。想知道这次为什么没更新成，可以导出诊断反馈给我们。",
+  "en": "Nothing to do; just play as usual. The shader library already on your device was left as it was. If you want to know why it could not be updated this time, export diagnostics and send them to us."
  }
 ]

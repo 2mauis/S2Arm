@@ -46,6 +46,22 @@ def engine_tools():
         sys.path.insert(0, tools)
 
 
+_PKG_SRCS = None
+
+
+def pkg_srcs():
+    """出包侧的资源包清单模块 pack/pkg_srcs.py（作业层在 pack/jobs，它在上一级）：出包完成页（build.warn_offline_empty）与
+    「更新这款」重编库（sgrade_bf.rechain_ios）用它的 keep_previous 判「新库是空库、旧库对当前链仍有效」，和资源包取哪份库同一份判法（D-P744）"""
+    global _PKG_SRCS
+    if _PKG_SRCS is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("s2a_pkg_srcs", Path(__file__).resolve().parents[1] / "pkg_srcs.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _PKG_SRCS = mod
+    return _PKG_SRCS
+
+
 def shared_redact():
     engine_tools()
     import redact

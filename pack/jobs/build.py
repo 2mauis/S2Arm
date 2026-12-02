@@ -694,14 +694,20 @@ def reader_program(c):
     return exe
 
 
-def warn_offline_empty(c, root):
+def warn_offline_empty(c, root, prev=None):
     """直连库只能运行时现编（runtime_only_lib.sh 写 shaders/direct/runtime_only.txt，首行是原因）：出包照常算成功，但完成页要说（#470：
-    抽取红、离线 0 支，完成页却是纯绿的「出包完成」、diagnostics 为空）。Mac 包（build.prepare）与 iPhone 包（ipa.build）共用"""
+    抽取红、离线 0 支，完成页却是纯绿的「出包完成」、diagnostics 为空）。Mac 包（build.prepare）与 iPhone 包（ipa.build）共用。
+    prev = 上一份 iPhone 资源包的直连库目录（ipa.build 给）：资源包沿用了它（pack/pkg_srcs.direct_src 同一判法，D-P744）→ 报「沿用」那条，不报现编"""
     p = Path(root) / "shaders/direct/runtime_only.txt"
     if not p.is_file():
         return
     why = (p.read_text(encoding="utf-8", errors="replace").strip().splitlines() or [""])[0][:300]
-    c.diagnostic("这款的着色器离线预编 0 支，游戏能玩，但首次遇到的画面要现编、开头会卡顿" + (f"（{why}）" if why else ""), code="direct_offline_empty", severity="warning")  # 非玩家句
+    if prev:
+        from core import pkg_srcs
+        if pkg_srcs().direct_src(str(root), prev)[1]:   # 出包侧的同一份判法（pack/pkg_srcs.py）
+            c.diagnostic("这次没能更新着色器库，沿用手机上已有的" + (f"（{why}）" if why else ""), code="direct_kept_previous", severity="warning")  # 非玩家句
+            return
+    c.diagnostic("这款这次只能游戏内现编，会明显更费电更卡" + (f"，原因：{why}" if why else ""), code="direct_offline_empty", severity="warning")  # 非玩家句
 
 
 DEGRADE_HEAD = "# 阶段\t类别\t处数\t玩家提示\t说明"  # 非玩家句

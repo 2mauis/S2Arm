@@ -425,7 +425,7 @@ def rechain_ios(c, gid):
     新库（b-<新链>）整份换掉资源包里的 shaders/direct，改资源包清单（add_to_pack），记新链号与本代 _bf（整份重出已含）。
     资源包号随之变，推送按机上清单只推变了的文件。由玩家对这一款「推到 iPhone」时前台调（install.push_game），不进后台。
     → 'skip'（链号已是本引擎的 / 读不到本引擎链号 / 不是直连包）| 'no_source'（游戏库里没有重编的原料，也没有 Mac 版可借）|
-      'no_tools'（这台电脑没装 Metal 开发工具）| 'updated'。做不了的两种调用方分开说（#1961：前者要重新出包 / 重新添加原件，后者要装工具），都不挡推送"""
+      'no_tools'（这台电脑没装 Metal 开发工具）| 'kept'（重编出空库、旧库对当前链仍有效：不换，D-P744）| 'updated'。做不了的两种调用方分开说（#1961：前者要重新出包 / 重新添加原件，后者要装工具），都不挡推送"""
     import host_update
     import tempfile
     want = host_update.engine_compat(c)
@@ -449,6 +449,14 @@ def rechain_ios(c, gid):
             return "no_tools"
         if lib_dir(new) is None:
             raise Failure("重编的直连着色器库不完整")  # 非玩家句
+        from core import pkg_srcs
+        if pkg_srcs().keep_previous(new, direct):
+            # D-P744（12-02）：重编出的是空库（离线 0 支），资源包里的旧库对当前链仍有效 → 不换（换了手机解包会把旧库当旧文件清掉、之后全部现编）。
+            #   记本版 builtBy：同一原因不再每次推送都重编一遍（下一版引擎 builtBy 变旧，会再试）；链号 / 代数照旧（库没换）
+            why = ((new / "runtime_only.txt").read_text(encoding="utf-8", errors="replace").strip().splitlines() or [""])[0][:300]
+            c.diagnostic("这次没能更新着色器库，沿用手机上已有的" + (f"（{why}）" if why else ""), code="direct_kept_previous", severity="warning")  # 非玩家句
+            layout.update_info(c, gid, ios={**side, "builtBy": host_update.built_by(c)})
+            return "kept"
         staged, old = pack / "shaders/.direct-new", pack / "shaders/.direct-old"
         for d in (staged, old):
             shutil.rmtree(d, ignore_errors=True)

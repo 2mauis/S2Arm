@@ -219,7 +219,8 @@ def check_pack_inputs(w, g):
     if not os.path.isfile(os.path.join(w, 'exefs', 'main.npdm')): raise Red('产物根没有 exefs/main.npdm')
     if not os.path.isfile(os.path.join(w, 'ctl', 'control.nacp')): print(f'【黄】{g} 产物根没有 ctl/control.nacp（游戏标题 / 存档参数读不到，服务层会报红）')
     if not os.path.isdir(os.path.join(w, 'systemdata', 'fonts')): raise Red(f'产物根没有 systemdata/fonts（先 pack/stage_sysdata.sh {g}）')
-    d = os.path.join(w, 'shaders', 'direct')
+    d, kept = pkg_srcs.direct_src(w)   # 这次是空库、上一份资源包的库对当前链有效 → 资源包沿用上一份（D-P744，pkg_srcs.direct_src）
+    if kept: print(f'🟡 {g} 这次没能更新着色器库（离线 0 支），资源包沿用手机上已有的那份（{d}）')
     runtime_only = runtime_only_lib(d)
     if not pkg_srcs.nonempty(os.path.join(d, 'keys.tsv')) and not pkg_srcs.nonempty(os.path.join(d, 'gl', 'gl_shaders.tsv')) and not runtime_only:
         try: dl = [l for l in open(os.path.join(w, 'direct_lib.log'), encoding='utf-8', errors='replace').read().splitlines() if '直连库]' in l]

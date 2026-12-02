@@ -284,6 +284,9 @@ def _build(c):
             if name.startswith('DOTNET_ROOT_'):
                 env.pop(name)
         env.update(S2A_PACK_PLAT="ios", S2A_TARGET="ios", S2A_PY=os.sys.executable)
+        prev_direct = layout.ios_pack(c, gid) / "shaders/direct"   # 电脑上这款现有的 iPhone 资源包（= 手机上那份）的直连库：这次出成空库时资源包沿用它（pack/pkg_srcs.direct_src，D-P744）
+        if prev_direct.is_dir():
+            env["S2A_PREV_DIRECT"] = str(prev_direct)
         for k, v in pso_env(tgt).items():   # 随包管线（计算 / 基础）按目标设备出：不传时 pack/jobs/archs.py 对用户 iPhone 包不猜、管线段整段跳过（0 份）
             env.setdefault(k, v)
         # 存档游戏身份（和 Mac 存档作业 saves.identity 同一份）：一键出包只在「从原件出包」时自己生成，启动器走 --from-extract 一直缺，
@@ -377,7 +380,7 @@ def _build(c):
     notes = []
     if root:
         from build import warn_offline_empty, collect_degrade
-        warn_offline_empty(c, root)   # 离线 0 支（#470）：照常交付，完成页带黄字
+        warn_offline_empty(c, root, layout.ios_pack(c, gid) / "shaders/direct")   # 离线 0 支（#470）：照常交付，完成页带黄字；沿用了上一份库的报「沿用」
         notes = collect_degrade(c, root)   # 降级继续的玩家提示：随结果交给完成卡（v0.3.1）；清理会删产物根，先读
     # 早装先收尾再清理：清理会删它正在读的现行产物根（roots/<款>@现行 指向的版本）与 .early（审计 P1-146：直连命中缓存时出包比早装推得快）
     pre = early.finish() if early else None

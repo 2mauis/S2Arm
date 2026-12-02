@@ -1131,8 +1131,23 @@ class JobsTests(unittest.TestCase):
         build.warn_offline_empty(self.c, root)
         d = self.c.job["diagnostics"]
         self.assertEqual([x["code"] for x in d], ["direct_offline_empty"])
-        self.assertIn("离线预编 0 支", d[0]["summary"] + d[0].get("detail", "") + str(d[0]))
+        self.assertIn("只能游戏内现编", d[0]["summary"] + d[0].get("detail", "") + str(d[0]))
         self.assertIn("没有改写模块目录", str(d[0])); self.assertNotIn("第二行不要", str(d[0]))
+        # D-P744：给了上一份资源包的库目录、它对这次的链有效（pack/pkg_srcs.direct_src，判法单测在 tests/test_ipa_tail.py ⑩）→ 报「沿用」direct_kept_previous，不报现编；
+        #   上一份无效（这里：没有 lib.idx）→ 照报 direct_offline_empty
+        cv = "0be3f28548fd"; (root / f"shaders/direct/b-{cv}").mkdir()
+        prev = self.root / "r470prev"; (prev / f"b-{cv}").mkdir(parents=True)
+        (prev / "keys.tsv").write_text("k\n", encoding="utf-8"); (prev / "shader_map.tsv").write_text("m\n", encoding="utf-8")
+        self.c.job["diagnostics"] = []
+        build.warn_offline_empty(self.c, root, prev)
+        self.assertEqual([x["code"] for x in self.c.job["diagnostics"]], ["direct_offline_empty"])
+        h = b"S2ALIB\0\0" + (1).to_bytes(4, "little") + (2).to_bytes(4, "little") + (1).to_bytes(4, "little") + bytes(4) + cv.encode() + bytes(12)
+        (prev / f"b-{cv}/lib.idx").write_bytes(h + bytes(16) + bytes(48))
+        self.c.job["diagnostics"] = []
+        build.warn_offline_empty(self.c, root, prev)
+        d = self.c.job["diagnostics"]
+        self.assertEqual([x["code"] for x in d], ["direct_kept_previous"])
+        self.assertIn("沿用手机上已有的", str(d[0]))
 
     def test_degrade_notes_and_log(self):
         # v0.3.1 降级继续（开发丙线约定）：产物根 degrade.<阶段>.tsv，五列 阶段 / 类别 / 处数 / 玩家提示 / 说明，# 开头是表头。

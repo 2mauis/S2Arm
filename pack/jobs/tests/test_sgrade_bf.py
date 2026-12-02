@@ -344,6 +344,47 @@ class RechainIos(unittest.TestCase):
                 self.assertEqual(bool(why), want_reason, f"判定 {why}")
                 self.assertEqual(ran != "skip", want_reason, f"更新 {ran}")
 
+    @staticmethod
+    def libidx(chain, n):
+        """手写 lib.idx（graphics/nvn/lib_pack_core.inc 头注）：48 字节头 + 1 个分片 16 字节 + 记录 24 × n"""
+        return b"S2ALIB\0\0" + (1).to_bytes(4, "little") + n.to_bytes(4, "little") + (1).to_bytes(4, "little") + bytes(4) + chain.encode().ljust(12, b"\0") + bytes(12) + bytes(16) + bytes(24 * n)
+
+    def empty_rebuild(self, cv):
+        """重编出空库（runtime_only_lib 的形态）：runtime_only.txt + 空表 + b-<链>/lib.idx 0 条"""
+        d = Path(self.tmp.name) / "empty/shaders/direct"
+        (d / f"b-{cv}").mkdir(parents=True); (d / f"b-{cv}/lib.idx").write_bytes(self.libidx(cv, 0))
+        (d / "keys.tsv").write_text(""); (d / "shader_map.tsv").write_text(""); (d / "runtime_only.txt").write_text("直连库失败：离线翻译 0 支成功\n")
+        return d
+
+    def test_empty_rebuild_keeps_valid_old_lib(self):
+        """D-P744（12-02）：玩家点「更新这款」，因 shaderMiss 重编，出的是空库 → 原来整份换掉了资源包里 1.8 GB 的好库（手机解包清掉旧文件，之后全部现编）。
+        改后：旧库对当前链有效 → 不换（'kept'）、资源包与清单原样、报 direct_kept_previous、记本版 builtBy（shaderMiss 这条原因随之消掉，不每次推都重编）。
+        反例：旧库链号不是本引擎的（宿主会拒载）→ 照换成这次的空库（'updated'）。期望手写"""
+        cv = "0be3f28548fd"
+        shutil.rmtree(self.pack / "shaders/direct/b-old")
+        (self.pack / f"shaders/direct/b-{cv}").mkdir(); (self.pack / f"shaders/direct/b-{cv}/lib.idx").write_bytes(self.libidx(cv, 2))
+        (self.pack / "shaders/direct/shader_map.tsv").write_text("m\n")
+        self.info["ios"].update(dmshChain=cv, builtBy={"version": "0.5.8", "display": "0.5.8"})
+        diags = []; self.c.diagnostic = lambda msg, code=None, severity=None, **k: diags.append((code, msg))
+        before_idx = (self.pack / f"shaders/direct/b-{cv}/lib.idx").read_bytes(); before_index = (self.pack / "index.tsv").read_text(encoding="utf-8")
+        self.assertIn("shaderMiss", self.reasons(cv, ios_miss=3))
+        r, calls = self.run_rechain(chain=cv, ios_miss=3, rebuilt=self.empty_rebuild(cv))
+        self.assertEqual((r, calls), ("kept", ["ios"]))
+        self.assertEqual((self.pack / f"shaders/direct/b-{cv}/lib.idx").read_bytes(), before_idx)
+        self.assertFalse((self.pack / "shaders/direct/runtime_only.txt").exists())
+        self.assertEqual((self.pack / "index.tsv").read_text(encoding="utf-8"), before_index)
+        self.assertEqual([d[0] for d in diags], ["direct_kept_previous"]); self.assertIn("沿用手机上已有的", diags[0][1])
+        self.assertEqual((self.info["ios"]["builtBy"], self.info["ios"]["dmshChain"], self.info["ios"]["pack"]), (self.BUILT, cv, "pid0"))
+        self.assertNotIn("shaderMiss", self.reasons(cv, ios_miss=3))
+        # 反例：旧库头里链号不是本引擎的 → 照换
+        self.setUp(); diags.clear(); self.c.diagnostic = lambda msg, code=None, severity=None, **k: diags.append((code, msg))
+        shutil.rmtree(self.pack / "shaders/direct/b-old")
+        (self.pack / f"shaders/direct/b-{cv}").mkdir(); (self.pack / f"shaders/direct/b-{cv}/lib.idx").write_bytes(self.libidx("111111111111", 2))
+        (self.pack / "shaders/direct/shader_map.tsv").write_text("m\n")
+        self.info["ios"].update(dmshChain=cv, builtBy={"version": "0.5.8", "display": "0.5.8"})
+        r, _ = self.run_rechain(chain=cv, ios_miss=3, rebuilt=self.empty_rebuild(cv))
+        self.assertEqual(r, "updated"); self.assertTrue((self.pack / "shaders/direct/runtime_only.txt").is_file()); self.assertEqual(diags, [])
+
     def test_gl_only_game_never_flagged(self):
         """走查原样：只走 GL（shaders/direct 下只有 gl/）、链号是本引擎的、记录里没有 libGen → 不标「建议更新」，更新也不动它"""
         shutil.rmtree(self.pack / "shaders/direct/b-old"); (self.pack / "shaders/direct/gl").mkdir()
