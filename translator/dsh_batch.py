@@ -140,9 +140,41 @@ def admitted(cmd, argv):   # 整份出库（build）经内存 + 核数准入（t
     return ['bash', admit, 'dsh', key, '--cores', a.get('-j', '1'), '--', *cmd, *argv]
 
 
+# Windows 上批量进程异常退出时补一行说明进 build.log（诊断 D-K8NM 等 12 份：windows/0.6.4～0.6.13 出库退出码 4294967295、build.log 死在「读表 / 键摘要」之后
+#   一个字都没留，看不出是被谁以 -1 结束、本机代码 exit(-1)、栈溢出还是内存不够）。写退出码的十六进制与常见含义、死的那一刻可用物理内存。正常退出码（0～255）不写
+WIN_EXIT = {0xC0000005: '访问违例：本机代码读写了不该碰的内存', 0xC00000FD: '栈溢出', 0xC0000409: '栈缓冲区越界 / 快速失败',
+            0xC0000017: '内存不足（提交失败）', 0xE0434352: '.NET 未处理异常（上面应有异常栈）', 0x80131623: '.NET 主动快速失败（FailFast）',
+            0xC000013A: '被 Ctrl+C / 关窗打断', 0xFFFFFFFF: '退出码 -1：被别的进程以 -1 结束，或本机代码自己 exit(-1)'}
+
+
+def abnormal(rc): return rc < 0 or rc > 255   # Windows 的进程退出码是 32 位：崩溃 / 被结束的都在 0～255 之外
+
+
+def exit_note(rc, avail_mb=None, total_mb=None):
+    u = rc & 0xFFFFFFFF
+    mem = f'；此刻可用物理内存 {avail_mb} MB / 共 {total_mb} MB' if avail_mb is not None else ''
+    return f'[RED] dsh_batch 异常退出：退出码 {rc}（0x{u:08X}，{WIN_EXIT.get(u, "未登记的退出码")}）{mem}'
+
+
+def win_mem_mb():   # → (可用, 总量) MB；取不到 (None, None)
+    try:
+        import ctypes
+        class MS(ctypes.Structure):
+            _fields_ = [('dwLength', ctypes.c_ulong), ('dwMemoryLoad', ctypes.c_ulong), ('ullTotalPhys', ctypes.c_ulonglong), ('ullAvailPhys', ctypes.c_ulonglong),
+                        ('ullTotalPageFile', ctypes.c_ulonglong), ('ullAvailPageFile', ctypes.c_ulonglong), ('ullTotalVirtual', ctypes.c_ulonglong),
+                        ('ullAvailVirtual', ctypes.c_ulonglong), ('ullAvailExtendedVirtual', ctypes.c_ulonglong)]
+        m = MS(); m.dwLength = ctypes.sizeof(MS)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)): return m.ullAvailPhys >> 20, m.ullTotalPhys >> 20
+    except Exception: pass
+    return None, None
+
+
 if __name__ == '__main__':   # 入口：python3 dsh_batch.py <dsh_batch 参数…>（按需编，再以这些参数执行；如 build（direct_lib.py）/ --unity share / --libpack pack，见 Build.cs / Unity.cs / LibPack.cs 文件头）
     if sys.argv[1:] == ['--src-digest']: print(src_digest(os.path.join(DSH, 'batch', 'dsh_batch.csproj'))); sys.exit(0)   # 发版打包按 App 内这份源码写内置件的摘要（bundle_engine.py）
     cmd, _ = get()
     run = admitted(cmd, sys.argv[1:])
-    if sys.platform == 'win32': sys.exit(subprocess.run(run).returncode)   # Windows 的 execv 是新起进程、本进程先退，调用方拿不到退出码
+    if sys.platform == 'win32':   # Windows 的 execv 是新起进程、本进程先退，调用方拿不到退出码
+        rc = subprocess.run(run).returncode
+        if abnormal(rc): print(exit_note(rc, *win_mem_mb()), file=sys.stderr, flush=True)
+        sys.exit(rc)
     os.execvp(run[0], run)
