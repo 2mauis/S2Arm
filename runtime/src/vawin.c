@@ -854,6 +854,7 @@ static int carve_live(uint64_t i) { return !(g_cflip && i < g_gchunk_n && g_cfli
 int s2a_guest_flip_latch(int on, uint64_t avail, uint64_t lo, uint64_t hi) { if (!avail) return on; return on ? avail < hi : avail < lo; }
 static _Atomic int g_flip_on;   // 1 = 挖区里新放开的块走文件
 static uint64_t g_flip_n;       // 本局改走文件的挖区块数（日志）
+static uint64_t g_flip_calls, g_flip_ns, g_flip_ns_max;   // 挖区块放开当下那次判：调用次数、合计 / 最长耗时（纳秒，日志；心跳那次不算）
 static _Atomic uint64_t g_flip_avail_test;   // 单测注入的「本机实时余量」（字节）；0 = 读系统
 void s2a_guest_flip_test(int on) { atomic_store(&g_flip_on, on); }   // 单测：直接设
 void s2a_guest_flip_avail_test(uint64_t avail) { atomic_store(&g_flip_avail_test, avail); }   // 单测：设实时余量（0 = 还原成读系统）
@@ -958,7 +959,10 @@ void s2a_guest_commit(uint64_t a, uint64_t n) {
     for (i = i0; i <= i1; i++) {
         uint8_t st = g_gchunk[i]; if (st == GC_ANON || st == GC_FILE) continue;
         uint64_t cl, ch; gchunk_span(i, &cl, &ch);
-        if (st == GC_CARVE) flip_update();   // 放开当下按实时余量判（不等心跳）
+        if (st == GC_CARVE) {   // 放开当下按实时余量判（不等心跳）；每个挖区块只在首次放开时走到这里，次数有上限（挖区大小 / 32 MB）
+            uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); flip_update(); uint64_t dt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
+            g_flip_calls++; g_flip_ns += dt; if (dt > g_flip_ns_max) g_flip_ns_max = dt;
+        }
         if (st == GC_CARVE && atomic_load(&g_flip_on)) {   // 余量逼近上限：挖区里新放开的块走文件（见 s2a_guest_flip_latch）
             int bad = gchunk_to_file(i, 1);
             if (bad) { static int said; if (said++ < 4) LOG("【红】客体内存文件后备：挖区块 %#llx 改走文件时有 %d 段换不成，那几段照旧匿名（errno=%d）", (unsigned long long)cl, bad, errno); }
@@ -1140,9 +1144,10 @@ void s2a_guest_backing_log(void) {
 #endif
     flip_update();   // 心跳也判一次：余量回升时恢复按匿名
     uint64_t sum[4]; s2a_guest_backing_sum(sum);
-    LOG("[客体后备] %s：匿名块 %llu MB（已计 %llu MB / 预算 %llu MB）、文件块 %llu MB、挖区未放开 %llu MB、未定 %llu MB；本局离上限剩余最小 %lld MB（-1 = 没读过）", g_gwhole ? "整段进文件" : "溢出模式",
+    LOG("[客体后备] %s：匿名块 %llu MB（已计 %llu MB / 预算 %llu MB）、文件块 %llu MB、挖区未放开 %llu MB、未定 %llu MB；本局离上限剩余最小 %lld MB（-1 = 没读过）；放开当下判余量 %llu 次、合计 %.3f ms、最长 %.3f ms", g_gwhole ? "整段进文件" : "溢出模式",
         (unsigned long long)(sum[GC_ANON] >> 20), (unsigned long long)(g_anon_used >> 20), (unsigned long long)(g_anon_budget >> 20),
-        (unsigned long long)(sum[GC_FILE] >> 20), (unsigned long long)(sum[GC_CARVE] >> 20), (unsigned long long)(sum[GC_UNDEC] >> 20), g_hmin == UINT64_MAX ? -1ll : (long long)(g_hmin >> 20));
+        (unsigned long long)(sum[GC_FILE] >> 20), (unsigned long long)(sum[GC_CARVE] >> 20), (unsigned long long)(sum[GC_UNDEC] >> 20), g_hmin == UINT64_MAX ? -1ll : (long long)(g_hmin >> 20),
+        (unsigned long long)g_flip_calls, g_flip_ns / 1e6, g_flip_ns_max / 1e6);
     s2a_guest_heat_log();
 }
 int s2a_window_ok(void) { return g_ok; }
