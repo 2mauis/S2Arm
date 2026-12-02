@@ -12,6 +12,8 @@
 //   ⑥ 文件块还页：s2a_guest_zero(C 前 16 MB) 回 1；重新放开读回全 0；状态仍是文件（in_file 1，再写进去文件里读得到）；还页段外的 C 后半内容不变
 //   ⑦ 跨块还页 [B+16, C+16) MB（匿名段 + 文件段）：回 1；两段重新放开都读回 0；C 仍在文件里（写入文件里读得到）、B 仍匿名（写入文件里读不到）
 //   ⑧ 换文件不抹已有内容：块 D 定之前先在里面直接映射一段有内容的匿名可写页（同装载器映射模块数据），预算已用完 → D 进文件；那段内容还在、仍不在文件里，D 别处写入在文件里
+//   ⑭ 余量逼近上限时挖区里新放开的块改走文件（回差门；已定的不动），详见 ⑭ 处
+//   ⑮ 挖区块放开当下按实时余量判（不等心跳），详见 ⑮ 处
 //   ⑨ 挖区（S2A_GUEST_FILE_CARVE=1）：整块落在挖区里的块预算已用完也是匿名（写入文件里读不到）；in_file 0
 //   ⑩ 窗口重置（s2a_window_session_reset）后块状态清回未定、累计清零：原是文件的块 C 再放开 → 匿名（累计 0 < 64）
 //   ⑪ iOS 下一局预算（s2a_guest_next_budget，只用实测量）：显式最优先；上局死掉不另算；有记录 → B + (Hmin − 余量) − 32 MB，限 [0, 剩余 − 余量]；首局 → 剩余 − 余量 − 4096。
@@ -151,6 +153,31 @@ int main(void) {
         setenv("S2A_GUEST_FILE_CARVE", "1", 1); s2a_guest_file_carve(K, 128 * MB); unsetenv("S2A_GUEST_FILE_CARVE");
         int inK = open_write(K + 32 * MB, 32 * MB, 0x99);
         CHECK(inK == 0 && s2a_guest_in_file(K + 32 * MB, 16384) == 0, "⑨ 挖区里的块预算用完也是匿名（文件字节 %d）、in_file 0", file_byte(K + 32 * MB));
+    }
+    {   // ⑭ 余量逼近上限时挖区改走文件（12-01）。期望（按规则手写）：回差门 lo 1536 / hi 2048 MB——开着时余量 1600 仍开、2100 关；关着时 1600 仍关、1000 开；余量 0（没读到）保持。
+        //   开着时挖区里新放开的块进文件（写入在文件里读得到、in_file 1），关掉后再放开的挖区块照旧匿名（文件字节 0、in_file 0）。反证：去掉 s2a_guest_commit 里改走文件那段 → 第二项红
+        int s2a_guest_flip_latch(int on, uint64_t avail, uint64_t lo, uint64_t hi); void s2a_guest_flip_test(int on);
+        const uint64_t L = 1536 * MB, Hh = 2048 * MB;
+        CHECK(s2a_guest_flip_latch(0, 1000 * MB, L, Hh) == 1 && s2a_guest_flip_latch(0, 1600 * MB, L, Hh) == 0 && s2a_guest_flip_latch(1, 1600 * MB, L, Hh) == 1
+              && s2a_guest_flip_latch(1, 2100 * MB, L, Hh) == 0 && s2a_guest_flip_latch(1, 0, L, Hh) == 1 && s2a_guest_flip_latch(0, 0, L, Hh) == 0,
+              "⑭ 回差门：关 1000→开、关 1600→关、开 1600→开、开 2100→关、余量 0 保持");
+        s2a_guest_flip_test(1);
+        int in1 = open_write(K + 64 * MB, 32 * MB, 0xa5);
+        CHECK(in1 == 1 && file_byte(K + 64 * MB) == 0xa5 && s2a_guest_in_file(K + 64 * MB, 16384) == 1, "⑭ 开着时挖区新块进文件（文件字节 %#x、in_file %d）", file_byte(K + 64 * MB), s2a_guest_in_file(K + 64 * MB, 16384));
+        { int z = s2a_guest_zero(K + 64 * MB, 16384);
+          CHECK(z == 1 && file_byte(K + 64 * MB) == 0 && file_byte(K + 64 * MB + 16384) == 0xa5, "⑭ 改走文件的挖区块还页按文件块处理：返回 %d、还掉那段文件字节 %d、旁边仍 %#x（期望 1 / 0 / 0xa5）", z, file_byte(K + 64 * MB), file_byte(K + 64 * MB + 16384)); }
+        s2a_guest_flip_test(0);
+        int in2 = open_write(K + 96 * MB, 32 * MB, 0x5a);
+        CHECK(in2 == 0 && file_byte(K + 96 * MB) == 0 && s2a_guest_in_file(K + 96 * MB, 16384) == 0, "⑭ 关掉后挖区新块照旧匿名（文件字节 %d、in_file %d）", file_byte(K + 96 * MB), s2a_guest_in_file(K + 96 * MB, 16384));
+        CHECK(file_byte(K + 32 * MB) == 0 && s2a_guest_in_file(K + 32 * MB, 16384) == 0, "⑭ 之前已按匿名定的挖区块不动（文件字节 %d）", file_byte(K + 32 * MB));
+    }
+    {   // ⑮ 挖区块放开的当下就按实时余量判，不等心跳（12-02：开局读档 143 帧里放开约 900 MB 挖区块，心跳每 10 秒判一次全漏过、改走文件 0 块）。
+        //   期望（按规则手写）：开关关着、不调心跳，实时余量 1000 MB（< 1536）时放开挖区块 K → 进文件（文件字节 0xc3、in_file 1）。反证：去掉 s2a_guest_commit 里的 flip_update → 红
+        void s2a_guest_flip_test(int on); void s2a_guest_flip_avail_test(uint64_t avail);
+        s2a_guest_flip_test(0); s2a_guest_flip_avail_test(1000 * MB);
+        int in3 = open_write(K, 32 * MB, 0xc3);
+        CHECK(in3 == 1 && file_byte(K) == 0xc3 && s2a_guest_in_file(K, 16384) == 1, "⑮ 余量 1000 MB、没经心跳：挖区块放开当下改走文件（文件字节 %#x、in_file %d）", file_byte(K), s2a_guest_in_file(K, 16384));
+        s2a_guest_flip_avail_test(0); s2a_guest_flip_test(0);
     }
     s2a_guest_backing_log();
     {   // ⑩
