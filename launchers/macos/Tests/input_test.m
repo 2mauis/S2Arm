@@ -598,8 +598,9 @@ static int fake_reg_burst(uint64_t reg, s2a_pad_motion *out, int max) {
     out[0] = fake_pro_sample(idx);
     return 1;
 }
+static int g_fake_jc_pair;   // 1 = 旁边是一对一代 Joy-Con：默认源左右各一路（左 5、右 6 deg/s）
 static int fake_any_read(s2a_pad_motion *out_l, s2a_pad_motion *out_r) {
-    (void)out_l;
+    if (g_fake_jc_pair) { *out_l = (s2a_pad_motion){.host_timestamp_us = 20001, .acceleration_z = 1.0f, .gyro_x = 5.0f}; *out_r = (s2a_pad_motion){.host_timestamp_us = 20002, .acceleration_z = 1.0f, .gyro_x = 6.0f}; return 3; }
     if (g_fake_pro_live[1]) { *out_r = fake_pro_sample(1); return 2; }   // 模拟旧实现永远先拿到排第一的 Pro1
     if (g_fake_pro_live[2]) { *out_r = fake_pro_sample(2); return 2; }
     if (g_fake_pro_live[3]) { *out_r = fake_pro_sample(3); return 2; }
@@ -612,6 +613,7 @@ static int fake_any_burst(int side, s2a_pad_motion *out, int max) {
     if (g_fake_pro_live[3]) { out[0] = fake_pro_sample(3); return 1; }
     return -1;
 }
+static uint64_t fake_no_parent(GCController *c, uint64_t *service) { (void)c; *service = 0x9999ull; return 0; }
 static void test_multi_pro_hid_motion_routing(void) {
     uint64_t (*old_reg_fn)(GCController *) = pro_registry_id_fn;
     int (*old_reg_read)(uint64_t, s2a_pad_motion *) = jc_imu_read_reg_fn;
@@ -663,6 +665,16 @@ static void test_multi_pro_hid_motion_routing(void) {
            s2a_pad_read_motion_slot(2, pair) == 1 && fabsf(pair[0].gyro_x - 33.0f) < 1e-3f,
            "P3=Pro3 reads Pro3 (33 deg/s) via both burst and slot readers");
 
+    // 场景 1b：拔掉 P2 的 Pro1 —— P1、P3 读数不变，P2 没有体感（不去读别人的）
+    g_fake_pro_live[1] = 0; pad_owner[1] = nil; pad_id[1] = NULL;
+    sample_slot_motion(saved_owner);
+    expect(s2a_pad_read_motion(&single) && fabsf(single.gyro_x - 22.0f) < 1e-3f &&
+           s2a_pad_read_motion_burst(2, 0, buf, 4) == 1 && fabsf(buf[0].gyro_x - 33.0f) < 1e-3f &&
+           s2a_pad_read_motion_slot(1, pair) == 0,
+           "unplugging P2's Pro1 leaves P1 (22) and P3 (33) unchanged and P2 without motion");
+    g_fake_pro_live[1] = 1; pad_owner[1] = (GCController *)g_fake_pro1; pad_id[1] = (__bridge const void *)g_fake_pro1;
+    sample_slot_motion(saved_owner);
+
     // 场景 2：中途把 P1 从 Pro2 切到 Pro3 —— 第一拍先返回清姿态复位帧，下一拍读到 Pro3
     pad_owner[0] = (GCController *)g_fake_pro3; pad_id[0] = (__bridge const void *)g_fake_pro3;
     sample_motion((GCExtendedGamepad *)p3);
@@ -698,6 +710,36 @@ static void test_multi_pro_hid_motion_routing(void) {
            s2a_pad_read_motion_pair(pair) == 0 &&
            !s2a_pad_read_motion(&single),
            "when target Pro2 has no live HID sample, never cross-read peer Pro1");
+
+    // 场景 5：只有一只 Pro、查不到它的父 IOHIDDevice —— 认设备回 0、走默认源，P1 仍有体感（#2425 评审 2）
+    for (int i = 1; i < 4; i++) g_fake_pro_live[i] = 0;
+    g_fake_pro_live[1] = 1;
+    pro_registry_id_fn = gc_pro_hid_registry_id;
+    uint64_t (*old_phys)(GCController *, uint64_t *) = gc_hid_physical_fn;
+    gc_hid_physical_fn = fake_no_parent;
+    pad_owner[1] = nil; pad_id[1] = NULL; pad_owner[2] = nil; pad_id[2] = NULL;
+    pad_owner[0] = (GCController *)g_fake_pro1; pad_id[0] = (__bridge const void *)g_fake_pro1;
+    sample_motion((GCExtendedGamepad *)p1);
+    (void)s2a_pad_read_motion_pair(pair);   // 换手柄那一拍的清姿态
+    expect(atomic_load(&g_slot_pro_registry[0]) == 0 && s2a_pad_read_motion(&single) && fabsf(single.gyro_x - 11.0f) < 1e-3f,
+           "single Pro whose parent IOHIDDevice is not found: identity 0, still reads its HID motion via the default source");
+    expect(gc_hid_registry_id((GCController *)g_fake_pro1) == 0x9999ull, "stick path keeps the service ID fallback");
+    gc_hid_physical_fn = old_phys;
+    pro_registry_id_fn = fake_pro_reg_id;
+
+    // 场景 6：P1 是一对一代 Joy-Con，系统给的是带重力的校准样本 —— pair 仍先给 HID 左右各一路（#2425 评审 1）
+    FakePad *pjc = [FakePad new]; FakeController *jc = fake_controller(pjc); jc.productCategory = @"Joy-Con (L/R)";
+    FakeProSensor *jcs = [FakeProSensor new]; jcs.hasRotationRate = YES; jcs.hasGravityAndUserAcceleration = YES;
+    jcs.gravity = (GCAcceleration){0, 0, -1}; jcs.rotationRate = (GCRotationRate){M_PI, 0, 0}; jc.motion = jcs;
+    pad_owner[0] = (GCController *)jc; pad_id[0] = (__bridge const void *)jc;
+    g_fake_jc_pair = 1;
+    sample_motion((GCExtendedGamepad *)pjc);
+    (void)s2a_pad_read_motion_pair(pair);   // 换手柄那一拍的清姿态
+    int gk = g_motion_known;
+    int n = s2a_pad_read_motion_pair(pair);
+    expect(gk == 2 && n == 2 && fabsf(pair[0].gyro_x - 5.0f) < 1e-3f && fabsf(pair[1].gyro_x - 6.0f) < 1e-3f,
+           "Joy-Con pair with a calibrated system sample: pair reader still gives HID left (5) and right (6) separately");
+    g_fake_jc_pair = 0;
 
     atomic_store(&g_motion_wanted, 0);
     for (int i = 0; i < S2A_MAX_PADS; i++) { pad_owner[i] = saved_owner[i]; pad_id[i] = saved_id[i]; }

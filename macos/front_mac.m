@@ -677,7 +677,7 @@ __attribute__((visibility("default"), used)) int s2a_pad_read_motion_pair(s2a_pa
     g_motion_switched = 0;
     pthread_mutex_unlock(&g_motion_mu);
     if (switched) return 0;
-    if (gc_known == 2) { out[0] = gc_sample; return 1; }
+    // 先 HID（一对 Joy-Con 左右各一路），HID 没数据才用系统给的一份：系统的样本只有一路，先用它左右独立体感会合成一份（#2425 评审）
     s2a_pad_motion l = {0}, r = {0};
     int mask = slot_joycon_imu_read(0, &l, &r);
     if (mask) {
@@ -1192,9 +1192,12 @@ static NSNumber *betop_gc_service_id(GCController *controller) {
     return [entry isKindOfClass:NSNumber.class] ? entry : nil;
 }
 
-static uint64_t gc_hid_registry_id(GCController *controller) {
+// 系统手柄对应的物理 IOHIDDevice 的 ID；查不到父设备回 0。*service_out 给系统给的 service 自己的 ID（摇杆那处旧用法拿它兜底）
+static uint64_t gc_hid_physical_id(GCController *controller, uint64_t *service_out) {
+    *service_out = 0;
     NSNumber *entry = betop_gc_service_id(controller);
     uint64_t service = entry.unsignedLongLongValue;
+    *service_out = service;
     if (!service) return 0;
     // 系统手柄可能给出 AppleGCHIDUserEventDriver 的 ID，IOHIDDevice 拿的是它的父级。
     // 按系统对象和 event service ID 缓存父设备，避免每个输入事件都遍历 I/O Registry。
@@ -1215,6 +1218,11 @@ static uint64_t gc_hid_registry_id(GCController *controller) {
         node = parent;
     }
     if (physical) objc_setAssociatedObject(controller, &registryCacheKey, @[entry, @(physical)], OBJC_ASSOCIATION_RETAIN);
+    return physical;
+}
+static uint64_t (*gc_hid_physical_fn)(GCController *, uint64_t *) = gc_hid_physical_id;   // 单测换成假的（input_test.m）
+static uint64_t gc_hid_registry_id(GCController *controller) {
+    uint64_t service = 0, physical = gc_hid_physical_fn(controller, &service);
     return physical ?: service;
 }
 
@@ -1225,7 +1233,9 @@ static uint64_t betop_pro_registry_id(GCController *controller) {
 
 static uint64_t gc_pro_hid_registry_id(GCController *controller) {
     if (!controller || gen1_rumble_mask(controller) != 4) return 0;
-    return gc_hid_registry_id(controller);
+    // 认 HID 设备用：查不到父设备回 0（走默认源）。service 自己的 ID 在 HID 设备表里匹配不上，回它会让唯一一只 Pro 没了 200 Hz 体感（#2425 评审）
+    uint64_t service = 0;
+    return gc_hid_physical_fn(controller, &service);
 }
 static void sample_sticks(GCController *controller, GCControllerDirectionPad *left, GCControllerDirectionPad *right,
                           float *lx, float *ly, float *rx, float *ry) {
