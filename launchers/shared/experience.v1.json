@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "contract": "s2a.experience.v1",
-  "revision": 100,
+  "revision": 101,
   "languages": ["zh-Hans", "en"],
   "source_language": "zh-Hans",
   "note": "四端（Mac / iOS / Android / 鸿蒙）启动器的「一套体验」规格。状态、文案、错误码、任务事件到界面的映射只在这里定义一次；各端只负责画，不另写一套措辞。错误码的「下一步」不在本文件里写第二份：一律指向 pack/jobs/errors.py 的 RECOVERY（口径见 README.md）。口径号 revision 改动规则见 README.md。",
@@ -814,22 +814,24 @@
 
   "init_fail_page": {
     "source": "runtime/include/s2a_init_fail.h",
-    "note": "iOS 人手局初启失败停在提示页（审计 #1534 P1-4）。上屏只放玩家话术：标题 + 按错误码映射的一句原因 + 下一步；内部摘要、错误码 id、构建号、翻译链、红行只进「复制诊断」的诊断文本（11-02 维护者：内部词不上屏）。游戏进程不读本文件，头文件的宏是实现来源，字面必须逐字一致；codes 与头文件 S2A_INIT_FAIL_CODES 一一对应，码表外的码按 unknown 用通用句。",
+    "strings": "ios/l10n/<语言>.lproj/S2ArmHost.strings",
+    "display": "ios/app.m",
+    "note": "iOS 人手局初启失败提示页（审计 #1534 P1-4）。上屏只放玩家话术：标题 + 按错误码映射的一句原因 + 下一步；内部摘要、错误码 id、构建号、翻译链、红行只进诊断。12-02 起文案只有一份：iOS 字符串表 ios/l10n/<语言>.lproj/S2ArmHost.strings 的 initFail.*（六种界面语言），C 层（runtime/include/s2a_init_fail.h）只交码 id 与「这款要多少、这次给了多少」两个数，ios/app.m init_fail_reason 按码 id 取键；numbers_key 是带数字的句子（%1$@ = 这次给了多少 MB、%2$@ = 这款要多少 MB），两个数都有时用它。items 只登记键，不抄文案。",
     "items": [
-      {"id": "title", "macro": "S2A_INIT_FAIL_TITLE", "zh-Hans": "游戏没能启动", "en": "The game couldn't start"},
-      {"id": "next", "macro": "S2A_INIT_FAIL_NEXT", "zh-Hans": "请从后台划掉本 App 再打开；仍不行请点「复制诊断」把诊断发给我们。", "en": "Swipe this app away in the app switcher and open it again. If it still fails, tap \"Copy diagnostics\" and send it to us."},
-      {"id": "msg_service", "macro": "S2A_INIT_FAIL_MSG_SERVICE", "zh-Hans": "游戏需要的系统功能没能准备好。", "en": "System features the game needs couldn't be prepared."},
-      {"id": "msg_runtime", "macro": "S2A_INIT_FAIL_MSG_RUNTIME", "zh-Hans": "本 App 没能准备好运行游戏。", "en": "This app couldn't get ready to run the game."},
-      {"id": "msg_game", "macro": "S2A_INIT_FAIL_MSG_GAME", "zh-Hans": "游戏程序没能开始运行。", "en": "The game program couldn't start running."},
-      {"id": "msg_generic", "macro": "S2A_INIT_FAIL_MSG_GENERIC", "zh-Hans": "启动过程中出了问题。", "en": "Something went wrong during startup."},
-      {"id": "msg_files", "macro": "S2A_INIT_FAIL_MSG_FILES", "zh-Hans": "游戏文件缺失，请重新导入：在 电脑上的 S2Arm 里对这款游戏再点一次「推到 iPhone」。", "en": "Game files are missing. Import them again: in S2Arm on your computer, choose \"Push to iPhone\" for this game again."},
-      {"id": "msg_device", "macro": "S2A_INIT_FAIL_MSG_DEVICE", "zh-Hans": "这台设备的内存和系统能给 App 的地址范围不够运行这款游戏（和存储空间无关），换一台内存更大的 iPhone / iPad 再试；诊断里有它要多少、这台设备有多少。", "en": "This device doesn't have enough memory and app address range to run this game (this has nothing to do with storage space). Try an iPhone or iPad with more memory; the diagnostics show how much it needs and how much this device has."},
-      {"id": "msg_device_iml", "macro": "S2A_INIT_FAIL_MSG_DEVICE_IML", "zh-Hans": "这次安装缺少「提高内存上限」权限，系统给 App 的地址范围被压小了，装不下这款游戏（和存储空间无关，换设备之前先补上这项权限）。请用电脑上的 S2Arm 点游戏库第一格「S2Arm」里的「续签 S2Arm」重新装一次（会自动带上），或用 AltStore Classic 2.2 以上 / Xcode 个人团队重新安装、用 GetMoreRam 补开这项权限，再打开；诊断里有它要多少、这次给了多少。", "en": "This install of S2Arm is missing the \"Increased Memory Limit\" permission, so the system gives the app a smaller address range and this game doesn't fit (this has nothing to do with storage space; add the permission before trying another device). In S2Arm on your computer, click \"Renew S2Arm\" on the S2Arm card first in the library to reinstall it (the permission is included automatically), or reinstall with AltStore Classic 2.2 or later / an Xcode personal team, or turn it on with GetMoreRam, then open it again. The diagnostics show how much the game needs and how much this install got."},
-      {"id": "msg_exec", "macro": "S2A_INIT_FAIL_MSG_EXEC", "zh-Hans": "系统不允许运行这款游戏的代码：这款游戏程序的签名不被系统认可。请在电脑上的 S2Arm 对这款游戏点「推到 iPhone」重新安装后再打开。", "en": "The system won't let this game's code run: the signature on this game's program isn't accepted. In S2Arm on your computer, choose \"Push to iPhone\" for this game to reinstall it, then open it again."},
-      {"id": "msg_exec_lc", "macro": "S2A_INIT_FAIL_MSG_EXEC_LC", "zh-Hans": "系统不允许运行这款游戏的代码：没取到可用的 LiveContainer 证书。请在 LiveContainer 的设置里重新导入证书后再打开。", "en": "The system won't let this game's code run: no usable LiveContainer certificate was found. Import the certificate again in LiveContainer's settings, then open it again."},
-      {"id": "msg_exec_cert", "macro": "S2A_INIT_FAIL_MSG_EXEC_CERT", "zh-Hans": "安装这个 S2Arm 用的证书缺「调试权限（get-task-allow）」，没有它系统不让游戏运行。请找证书发放人要含这项权限的 Apple Development 开发证书和开发描述文件（在电脑上的 S2Arm 导入证书时会列出全部缺项，并给出可直接复制给发放人的话），或在电脑上的 S2Arm 改用 Apple ID 登录后重新安装。", "en": "The certificate used to install this S2Arm is missing the debugging entitlement (get-task-allow), and without it iOS won't let games run. Ask whoever issued the certificate for an Apple Development certificate and development provisioning profile that include it (importing the certificate in S2Arm on your computer lists everything that's missing and gives you a message to send them), or sign in with an Apple ID in S2Arm on your computer and install again."},
-      {"id": "msg_heap", "macro": "S2A_INIT_FAIL_MSG_HEAP", "zh-Hans": "这款需要更多内存，已经记下，再点一次开始就能进。", "en": "This game needs more memory. It has been noted, so tap Start again and it will run."},
-      {"id": "msg_shaders", "macro": "S2A_INIT_FAIL_MSG_SHADERS", "zh-Hans": "这台设备的图形芯片跑不了 S2Arm（需要 A13 / M1 或更新的芯片）：换一台更新的 iPhone / iPad 再试。", "en": "This device's graphics chip can't run S2Arm (it needs an A13 / M1 or newer chip). Try a newer iPhone or iPad."}
+      {"id": "title", "key": "initFail.title"},
+      {"id": "next", "key": "initFail.next"},
+      {"id": "msg_service", "key": "initFail.reason.service"},
+      {"id": "msg_runtime", "key": "initFail.reason.runtime"},
+      {"id": "msg_game", "key": "initFail.reason.game"},
+      {"id": "msg_generic", "key": "initFail.reason.generic"},
+      {"id": "msg_files", "key": "initFail.reason.files"},
+      {"id": "msg_device", "key": "initFail.reason.device", "numbers_key": "initFail.reason.device.numbers"},
+      {"id": "msg_device_iml", "key": "initFail.reason.deviceIml", "numbers_key": "initFail.reason.deviceIml.numbers"},
+      {"id": "msg_exec", "key": "initFail.reason.exec"},
+      {"id": "msg_exec_lc", "key": "initFail.reason.execLc"},
+      {"id": "msg_exec_cert", "key": "initFail.reason.execCert"},
+      {"id": "msg_heap", "key": "initFail.reason.heap"},
+      {"id": "msg_shaders", "key": "initFail.reason.shaders"}
     ],
     "codes": [
       {"id": "unknown", "enum": "S2A_INIT_FAIL_E_UNKNOWN", "message": "msg_generic"},

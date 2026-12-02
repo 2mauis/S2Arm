@@ -190,19 +190,20 @@ static int start_guest_thread(void) {
 //   不回收半建资源、不在同一进程再起第二局（托管层 / 图形装配 / session.c 三层都按此设计，生命周期代码不为失败改）。
 //   之后只分「怎么告诉人」：iOS 人手局停在提示页（按错误码的玩家话术 +「上传给开发者」+ 划掉重开；内部摘要只进诊断），Mac 与自动化局照旧失败退出码 1。
 //   code = S2A_INIT_FAIL_E_*（调用点一处一个，码表在 s2a_init_fail.h）
-static void failed_session(int code) {
+static void failed_session(int code, unsigned long long need_mb, unsigned long long have_mb) {
     const char *why = s2a_init_fail_summary(code), *cid = s2a_init_fail_code_id(code);
     s2a_session_process_exit(s2a_session_generation());
     if (s2a_init_fail_action(TARGET_OS_IPHONE, s2a_unattended()) == S2A_INIT_FAIL_PAGE) {
 #if TARGET_OS_IPHONE
         LOG("【红】%s（错误码 %s）：初启失败，停在提示页等玩家从后台划掉重开（本进程终局，未宣称完成会话清理）", why, cid);
-        static char diag[8192], body[512]; char lp[1100];
+        static char diag[8192]; char lp[1100];
         snprintf(lp, sizeof lp, "%s/host.log", s2a_launch_ctx_get()->log_dir);   // main 开头已核上下文可用
         s2a_init_fail_diag_file(diag, sizeof diag, code, s2a_main_build_id(), DMSH_CHAIN, lp);
-        s2a_init_fail_screen(body, sizeof body, code);
-        LOG("初启失败诊断（随「上传给开发者」的诊断包带走）：\n%s", diag);
+        LOG("初启失败诊断（随「故障报修」的诊断包带走）：\n%s", diag);
+        if (need_mb || have_mb) LOG("初启失败：这款要 %llu MB，这次给了 %llu MB（提示页原因句带这两个数）", need_mb, have_mb);
         s2a_logcon_flush();
-        void s2a_ios_init_failed(const char *body, const char *diag); s2a_ios_init_failed(body, diag);
+        // 上屏文案在 iOS 字符串表（initFail.*，六种界面语言）：这里只交码 id 和两个数，ios/app.m 按码 id 取句、拼数字
+        void s2a_ios_init_failed(const char *code_id, unsigned long long need_mb, unsigned long long have_mb); s2a_ios_init_failed(cid, need_mb, have_mb);
         s2a_front_run(NULL);   // iOS 一律延后启动，UIKit 已在主线程：立即返回；宿主线程停在这里直到玩家划掉
         for (;;) pause();
 #endif
@@ -215,10 +216,11 @@ static void failed_session(int code) {
 // 宿主别处（svc_mem.c 布局判出设备放不下，#446）走同一个初启失败出口：iOS 人手局停提示页，Mac / 自动化局失败退出。
 //   地址空间不够时按首启复核细分（s2a_init_fail_refine）：确定丢了「提高内存上限」权限就让玩家先补权限，而不是一律换设备（D-437J）
 //   s2a_iml_lost 在 ios/iml_probe.m：按名字取（同 svc_mem.c 取 vawin.c 的做法），Mac / 电视没有就按「不判」
-void s2a_init_failed(int code) {
+void s2a_init_failed_mem(int code, unsigned long long need_mb, unsigned long long have_mb) {
     int (*iml_lost)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, "s2a_iml_lost");
-    failed_session(s2a_init_fail_refine(code, iml_lost ? iml_lost() : 0));
+    failed_session(s2a_init_fail_refine(code, iml_lost ? iml_lost() : 0), need_mb, have_mb);
 }
+void s2a_init_failed(int code) { s2a_init_failed_mem(code, 0, 0); }
 
 // 只由 session.c 在上一局 guest / 服务 / GPU 完整退休后调用。
 int s2a_host_rebuild(void) {
@@ -444,14 +446,14 @@ static int host_run(int argc, char **argv) {
     s2a_mac_slot_hold(dir);   // 起局用显卡之前（工具模式已在上面返回）
 #endif
     if (S2A_InitSession) {
-        if (s2a_session_prepare()) failed_session(S2A_INIT_FAIL_E_SESSION_CTRL);
-        if (S2A_InitSession()) failed_session(s2a_init_fail_service_code(s2a_launch_ctx_get() ? s2a_launch_ctx_get()->game_data : getenv("S2A_GAME_DATA")));   // 资源包缺 main.npdm 单独归 game_files_missing
+        if (s2a_session_prepare()) failed_session(S2A_INIT_FAIL_E_SESSION_CTRL, 0, 0);
+        if (S2A_InitSession()) failed_session(s2a_init_fail_service_code(s2a_launch_ctx_get() ? s2a_launch_ctx_get()->game_data : getenv("S2A_GAME_DATA")), 0, 0);   // 资源包缺 main.npdm 单独归 game_files_missing
     }
     // 只链上老的 void S2A_Init、没有 S2A_InitSession：它把初始化异常报红后吞掉，照常起游戏会在后面别处崩；同工具模式，停下说清楚（审计 P2-268）
     else if (S2A_Init) die("【红】C# 服务层只导出了 S2A_Init、没有 S2A_InitSession：初始化失败报不出来，不起游戏（宿主与服务层版本不配套，重新出包）");
     else LOG("S2A_Init：没链 C#（原生层单独构建），进 C# 的系统调用一律报红");
     // 包里没有直连库也照样起局（11-13「不许堵门」）：gfxmode.c 一律直连、着色器首次遇到时现编；只有设备本身跑不了直连（物理做不下去）才停下
-    if (s2a_gfx_mode() != S2A_GFX_DIRECT) failed_session(S2A_INIT_FAIL_E_DIRECT_LIB);
+    if (s2a_gfx_mode() != S2A_GFX_DIRECT) failed_session(S2A_INIT_FAIL_E_DIRECT_LIB, 0, 0);
     s2a_boot_mark("S2A_Init 返回（C# 运行时 + 服务登记）");
     s2a_window_probe("C# 初始化后");
     { uint64_t ht, hl, fs, fh; int fn; s2a_low_holes(&ht, &hl); s2a_fd_usage(&fn, &fs, &fh);
@@ -480,7 +482,7 @@ static int host_run(int argc, char **argv) {
             static char diag[2048]; s2a_dguard_diag(diag, sizeof diag, s2a_main_build_id(), DMSH_CHAIN);
             LOG("【红】直连安全网：本款直连已连续失败 %d 次，起局前提示玩家更新后重新出包；诊断：\n%s", fails, diag);
             // 自动化 / 开发工具起的局（s2a_unattended.h）不停在提示页：记录留着（出包指纹或宿主提交号变了才从 0 数），本局收掉
-            if (s2a_unattended()) failed_session(S2A_INIT_FAIL_E_DGUARD_LIMIT);
+            if (s2a_unattended()) failed_session(S2A_INIT_FAIL_E_DGUARD_LIMIT, 0, 0);
             void s2a_ios_dguard_prompt(const char *diag, int device); s2a_ios_dguard_prompt(diag, 0);   // 玩家点「仍然启动」才返回
             LOG("直连安全网：玩家选了仍然启动");
         }
@@ -489,7 +491,7 @@ static int host_run(int argc, char **argv) {
 #endif
     { const char *s2a_snap_path(const char *); const char *sr = s2a_snap_path(getenv("S2A_SNAP_RESTORE"));
       if (sr && *sr) { int s2a_snap_restore(const char *);
-          if (s2a_session_guest_begin(s2a_session_generation())) failed_session(S2A_INIT_FAIL_E_GAME_THREAD);
+          if (s2a_session_guest_begin(s2a_session_generation())) failed_session(S2A_INIT_FAIL_E_GAME_THREAD, 0, 0);
           void s2a_snap_result_note(int);
           if (s2a_snap_restore(sr)) {
               void s2a_snap_result_midway(int); void s2a_session_fresh_restart(void);
@@ -506,8 +508,8 @@ static int host_run(int argc, char **argv) {
 #if TARGET_OS_IPHONE
           s2a_load_front_wait();   // 前台激活门（s2a_loadprog.h）：系统弹框盖着时加载照做、到这里才等激活，激活后马上开跑
 #endif
-          if (start_guest_thread()) failed_session(S2A_INIT_FAIL_E_GAME_THREAD); } }
-    if (s2a_session_running(s2a_session_generation())) failed_session(S2A_INIT_FAIL_E_SERVICE_EARLY);
+          if (start_guest_thread()) failed_session(S2A_INIT_FAIL_E_GAME_THREAD, 0, 0); } }
+    if (s2a_session_running(s2a_session_generation())) failed_session(S2A_INIT_FAIL_E_SERVICE_EARLY, 0, 0);
     s2a_boot_mark("S2A 就绪 → 起游戏主线程");
     s2a_front_run(NULL);
     for (;;) pause();

@@ -6,7 +6,7 @@
 
 #define S2AL(key) [NSBundle.mainBundle localizedStringForKey:(key) value:nil table:@"S2ArmHost"]
 
-// 按 App 语言选中英（#316）：与游戏进程 / Mac 端共用的 C 宏文案（runtime/include/s2a_direct_prompt.h、s2a_init_fail.h、s2a_selfcheck_page.h、s2a_dguard.h）
+// 按 App 语言选中英（#316）：与游戏进程 / Mac 端共用的 C 宏文案（runtime/include/s2a_direct_prompt.h、s2a_selfcheck_page.h、s2a_dguard.h；初启失败页 12-02 起改走字符串表 initFail.*）
 //   只有中文原宏 + 英文 <宏>_EN 两份（规格里的由 launchers/shared/check_experience.py 核逐字一致），宿主显示处用 S2APICK(宏) 取一种。
 //   判据：最终生效的界面语言（下面 s2a_l10n_lang）以 zh 开头 = 中文，其余一律英文（开发区域 en）
 // 宿主界面最终生效的语言：zh-Hans / zh-Hant / en / ja / es / fr（11-13 维护者：首次跟随系统；玩家在 App 设置里选过就记住、以后按选的；选「跟随系统」恢复跟随；
