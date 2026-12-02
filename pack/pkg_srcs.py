@@ -54,17 +54,23 @@ def lib_records(d, chain):
     return n
 
 
+def keep_previous(new, prev):
+    """新出的直连库 new 是空库（runtime_only.txt，离线 0 支）、而上一份 prev 对当前链有效（同链号、库头核得过且有记录、keys / shader_map 齐、
+    不是空库）→ True：该沿用 prev。链号取自 new 里唯一的 b-<链>/（空库照样带当前链的 b-<链>/lib.idx）。D-P744（12-02）：一次「更新这款」重编出空库，
+    整份换掉了玩家手机上 1.8 GB 的好库，之后全部现编、稳态 GPU 约 3 倍。出包（direct_src）与「更新这款」重编（pack/jobs/sgrade_bf.rechain_ios）共用"""
+    new, prev = str(new or ''), str(prev or '')
+    if not new or not prev or not os.path.isfile(f'{new}/runtime_only.txt') or os.path.isfile(f'{prev}/runtime_only.txt'): return False
+    chains = [n[2:] for n in ls(new) if n.startswith('b-') and os.path.isdir(f'{new}/{n}')]
+    if len(chains) != 1 or not (nonempty(f'{prev}/keys.tsv') and nonempty(f'{prev}/shader_map.tsv')): return False
+    return lib_records(prev, chains[0]) > 0
+
+
 def direct_src(w, prev=None):
-    """资源包带哪份直连库 → (目录, 是否沿用上一份)。D-P744（12-02）：一次更新出了空库（runtime_only.txt，离线 0 支），玩家原来那份 1.8 GB 的好库
-    在手机解包时被当旧文件清掉，之后全部现编、稳态 GPU 约 3 倍。所以：这次是空库、而调用方给的上一份 iPhone 资源包里的库（S2A_PREV_DIRECT，
-    作业层 pack/jobs/ipa.py 给 = 电脑上这款现有的资源包 = 手机上那份）对当前链有效（同链号、有记录、keys / shader_map 齐、不是空库）→ 资源包沿用它；
-    对不上（换了链号、本来就是空库、没有上一份）→ 照带这次的空库。不改产物根（产物根照实记这次出成什么）"""
+    """资源包带哪份直连库 → (目录, 是否沿用上一份)：这次是空库、调用方给的上一份 iPhone 资源包的库（S2A_PREV_DIRECT，作业层 pack/jobs/ipa.py 给 =
+    电脑上这款现有的资源包 = 手机上那份）对当前链有效 → 资源包沿用它（keep_previous）；否则照带这次的。不改产物根（产物根照实记这次出成什么）"""
     sd = f'{w}/shaders/direct'
     prev = (os.environ.get('S2A_PREV_DIRECT') or '') if prev is None else str(prev)
-    if not prev or not os.path.isfile(f'{sd}/runtime_only.txt') or os.path.isfile(f'{prev}/runtime_only.txt'): return sd, False
-    chains = [n[2:] for n in ls(sd) if n.startswith('b-') and os.path.isdir(f'{sd}/{n}')]
-    if len(chains) != 1 or not (nonempty(f'{prev}/keys.tsv') and nonempty(f'{prev}/shader_map.tsv')): return sd, False
-    return (prev, True) if lib_records(prev, chains[0]) > 0 else (sd, False)
+    return (prev, True) if keep_previous(sd, prev) else (sd, False)
 
 
 def srcs(w, sub=False):

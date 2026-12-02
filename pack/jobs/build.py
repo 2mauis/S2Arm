@@ -703,10 +703,8 @@ def warn_offline_empty(c, root, prev=None):
         return
     why = (p.read_text(encoding="utf-8", errors="replace").strip().splitlines() or [""])[0][:300]
     if prev:
-        spec = importlib.util.spec_from_file_location("pkg_srcs", Path(__file__).resolve().parents[1] / "pkg_srcs.py")   # 出包侧的同一份判法（pack/pkg_srcs.py）
-        pkg_srcs = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(pkg_srcs)
-        if pkg_srcs.direct_src(str(root), prev)[1]:
+        from core import pkg_srcs
+        if pkg_srcs().direct_src(str(root), prev)[1]:   # 出包侧的同一份判法（pack/pkg_srcs.py）
             c.diagnostic("这次没能更新着色器库，沿用手机上已有的" + (f"（{why}）" if why else ""), code="direct_kept_previous", severity="warning")  # 非玩家句
             return
     c.diagnostic("这款这次只能游戏内现编，会明显更费电更卡" + (f"，原因：{why}" if why else ""), code="direct_offline_empty", severity="warning")  # 非玩家句
