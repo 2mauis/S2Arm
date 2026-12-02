@@ -64,9 +64,9 @@ int main(void) {
     //   没开补丁且不在名单 → 1080（不变）；开着补丁、比 16:9 宽的屏（21:9）屏宽照旧过名单门 → 1920（不变）。期望手写，每例 fork（屏宽 / 高只算一次）
     { char vt[700]; snprintf(vt, sizeof vt, "%s/widen_verified.tsv", T); unlink(vt);
       struct { const char *ws, *w, *h; int want_w, want_h; const char *what; } K[] = {
-          {"1", NULL, "1814", 1920, 1814, "补丁开、近方屏：屏高 1814 照报"},
-          {"0", NULL, "1814", 1920, 1080, "补丁关、不在名单：屏高回 1080"},
-          {"1", "2346", NULL, 1920, 1080, "补丁开、21:9 屏：屏宽照旧过名单门回 1920"}};
+          {"1", "1920", "1814", 1920, 1814, "补丁开、近方屏：屏高 1814 照报"},
+          {"0", "1920", "1814", 1920, 1080, "补丁关、不在名单：屏高回 1080"},
+          {"1", "2346", "1080", 1920, 1080, "补丁开、21:9 屏：屏宽照旧过名单门回 1920"}};   // 宽高都显式给：安卓编法下没给就读真屏（宿主单测没有设备）
       for (int k = 0; k < 3; k++) { pid_t ch = fork();
           if (ch == 0) { setenv("T_WS", K[k].ws, 1); unsetenv("S2A_WIDEN_VERIFIED"); unsetenv("S2A_WIDEN_CAPS");
               if (K[k].w) setenv("S2A_SCREEN_W", K[k].w, 1); else unsetenv("S2A_SCREEN_W");

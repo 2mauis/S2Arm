@@ -222,7 +222,8 @@ int s2a_screen_w_after_load(void) {
 int s2a_screen_h(void) {
 #if (defined(__ANDROID__) || defined(__OHOS__))
     if (!getenv("S2A_SCREEN_H")) { int w, h; if (!s2a_android_screen_metrics(&w, &h)) return 0;
-        if (h > 1080) { int ok = widen_gate("屏幕高", h); if (ok < 0) return 1080; if (!ok) h = 1080; }   // F1 #1574：真屏高也过名单门（窄屏 Vert+ 名单外回 16:9）；不缓存
+        if (h > 1080 && ws_yield()) { if (gate_log_new("屏幕高", h, 1)) LOG("宽屏：开着社区宽屏补丁，屏幕高 %d 照报给游戏（补丁按窄屏模板出图，不过名单门）", h); }   // D-THHS，同下面苹果那支
+        else if (h > 1080) { int ok = widen_gate("屏幕高", h); if (ok < 0) return 1080; if (!ok) h = 1080; }   // F1 #1574：真屏高也过名单门（窄屏 Vert+ 名单外回 16:9）；不缓存
         return h; }
 #endif
     int h = g_sh;
