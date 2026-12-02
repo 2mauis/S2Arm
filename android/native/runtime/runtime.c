@@ -266,7 +266,10 @@ static int run_common(const struct s2a_android_runtime_request *r,
         load_modules_from_source(r->module_source, names, (int)count);
     }
     else load_modules(r->module_dir, names, (int)count);
-    if (s2a_unresolved_count()) return failed(S2A_RUNTIME_IMPORT, 0, "unresolved guest imports");
+    // 未解析导入不拦起局（12-02，同苹果 runtime/src/lifecycle.c 只记数）：这些位置起局绑在 unresolved_called 报错桩上，nn::ro 装进 NRO 后
+    //   由 nro_rebind 补绑，真被调到才按桩报错中止、报出真名字。起局就拒等于把只在 NRO 装上后才用的符号判死（大乱斗 main 的
+    //   lua2cpp::create_agent_* 1045 个由运行时装的 NRO 定义，原先一律 -103 起不来）
+    if (s2a_unresolved_count()) fprintf(stderr, "[s2a] 未解析导入 %u 个：已绑报错桩，NRO 装上后补绑，真被调到才中止\n", s2a_unresolved_count());
     if (stop_requested()) return failed(S2A_RUNTIME_STOP, 0, "stop after module loading");
 #if defined(__OHOS__)
     // Same order as the Apple host (runtime/src/host_main.c): widen scanner here. The 60 FPS table

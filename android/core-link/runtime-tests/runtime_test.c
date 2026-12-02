@@ -27,6 +27,21 @@ void s2a_nro_table_load(const char *dir) { assert(dir); }
 void s2a_caps_apply(const char *dir) { (void)dir; }
 void s2a_game_defaults_apply(const char *dir, const char *caps) { (void)dir; (void)caps; }
 void s2a_fps_start(const char *dir) { assert(dir); }
+// 12-02 补齐 runtime.c 后来接上的外部件（原先这里没有替身，本单测在 main 上链接不过）：一律回中性值、不加行为
+int s2a_android_dguard_launch(uint64_t program_id, const char *game_data_dir, unsigned direct_abi) { (void)program_id; (void)game_data_dir; (void)direct_abi; return 0; }
+unsigned s2a_android_fault_unsupported_record(void) { return 0; }
+int s2a_android_host_publish_running(int (*publish)(void)) { return publish ? publish() : 0; }
+int s2a_android_stall_off_apply(const char *docs) { (void)docs; return 0; }
+int s2a_android_vk_nvn_guest(void) { return 0; }
+int s2a_capprobe_ensure(void) { return 0; }
+int s2a_gfx_mode(void) { return 0; }
+void s2a_glslc_tool_maybe(void) {}
+int s2a_host_session_state(void) { return 0; }
+int s2a_npdm_ounce(const char *path) { (void)path; return 0; }
+unsigned s2a_session_generation(void) { return 1; }
+int s2a_session_running(unsigned generation) { (void)generation; return 0; }
+int s2a_session_stop_requested(void) { return 0; }
+uint32_t s2a_thread_current(void) { return 1; }   // 主线程已登记（guest_main 只核非 0）
 
 static const char *mode;
 static char trace[2048];
@@ -351,7 +366,7 @@ int main(int argc,char **argv) {
             assert(s.last_phase==expected_phase); // Failed/StopRequested也必须保留实际进度。
             assert(s2a_android_runtime_status(session+1,&s)==S2A_RUNTIME_ARGUMENT);
             assert(s2a_android_runtime_run(&r)==S2A_RUNTIME_ALREADY_USED && stop_calls==1);
-            if (is("ready") || is("source-ready")) {
+            if (is("ready") || is("source-ready") || is("unresolved")) {   // 未解析导入不拦起局（同苹果）：照常起到 nnMain
                 assert(rc==S2A_RUNTIME_RETURNED && service_calls==1 && guest_calls==1 && !argc_calls);
                 #ifdef S2A_ENTRY_FIXTURE
                 assert(!strcmp(trace,"window selfcheck signals crash term det load memory writers-init track-prepare vm-prepare services thread xstack ordinal acquire switch libc0 nnos libc1 sdk startup libc2 inits nnMain shutdown "));
@@ -364,7 +379,6 @@ int main(int argc,char **argv) {
                 else if (is("selfcheck")) assert(rc==S2A_RUNTIME_SELFCHECK && !service_calls && !strstr(trace,"load"));
                 else if (is("writers-init") || is("track-prepare") || is("vm-prepare")) assert(rc==S2A_RUNTIME_TRACKING && !service_calls);
                 else if (is("signals")) assert(rc==S2A_RUNTIME_SIGNALS && !service_calls && !strstr(trace,"load"));
-                else if (is("unresolved")) assert(rc==S2A_RUNTIME_IMPORT && !service_calls && !strstr(trace,"memory"));
                 else if (is("stack") || is("identity")) assert(rc==S2A_RUNTIME_MEMORY && !service_calls);
                 else if (is("sdk-missing")) assert(rc==S2A_RUNTIME_SDK && !service_calls);
                 else if (is("stop-load") || is("stop-services")) assert(rc==S2A_RUNTIME_STOP && s.state==S2A_RUNTIME_STOP_REQUESTED);
