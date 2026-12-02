@@ -58,7 +58,6 @@ int s2a_cpatch_ws_enabled(const char *dir) { (void)dir; const char *e = getenv("
 int main(void) {
     char T[] = "/tmp/s2a_t_widen_XXXXXX"; if (!mkdtemp(T)) return 1;
     snprintf(g_tmd, sizeof g_tmd, "%s", T);
-    setenv("S2A_CAPS_OWN", "1", 1);
     // 下面这段要在本进程第一次算屏宽 / 屏高之前跑（值只算一次、fork 出去会继承）
     // D-THHS（近方屏 1920×1814，画幅 1.058）：开着社区宽屏补丁时屏高照报给游戏（补丁按窄屏模板出图，满屏来源顺序补丁优先，维护者定），不过我方名单门；
     //   没开补丁且不在名单 → 1080（不变）；开着补丁、比 16:9 宽的屏（21:9）屏宽照旧过名单门 → 1920（不变）。期望手写，每例 fork（屏宽 / 高只算一次）
@@ -135,23 +134,23 @@ int main(void) {
           int on = k == 2 || k == 5 || k == 6;
           CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0, "ⓥ%d %s：期望屏幕宽 %d、点值 %d", k, nm[k], on ? 2346 : 1920, on ? 1564 : 1280);
       } }
-    // 11-15（v0.4.0）我方通用满屏缺省不用：没设 S2A_CAPS_OWN 时，能力清单 widen 1 + 已验证标记都不放，只有社区宽屏补丁（补丁铺满、我方让位）。期望手写：
-    //   ⓦ1 有标记、清单 1、无补丁 → 屏幕宽 1920、点值 1280（不铺满；旧实现 2346 / 1564 → 红）；
+    // 满屏来源顺序（维护者 11-15「两者合成一套」）：社区宽屏补丁 → 我方验过的通用满屏 → 16:9。期望手写：
+    //   ⓦ1 有标记、清单 1、无补丁 → 屏幕宽 2346、点值 1564（我方通用满屏铺满；D-6NJ9：运行时原先多一道 S2A_CAPS_OWN 门，这里是 1920 / 1280 → 撤门前红）；
     //   ⓦ2 同上但显式 S2A_WIDEN_VERIFIED=1（闭环 / 验证局覆盖）→ 2346、1564（照旧放）；
     //   ⓦ3 有标记、清单 1、开着社区宽屏补丁 → 1920、1280（我方让位，画面由补丁按自身画幅铺满）
     { char mk[620]; snprintf(mk, sizeof mk, "%s/widen_verified.tsv", T);
       for (int k = 1; k <= 3; k++) {
           pid_t c = fork();
-          if (c == 0) { unsetenv("S2A_CAPS_OWN"); unsetenv("S2A_WIDESCREEN"); unsetenv("S2A_WIDEN_VERIFIED"); unsetenv("T_WS");
+          if (c == 0) { unsetenv("S2A_WIDESCREEN"); unsetenv("S2A_WIDEN_VERIFIED"); unsetenv("T_WS");
                         FILE *g = fopen(mk, "w"); fprintf(g, "0100000000000000\tabc\n"); fclose(g);
                         setenv("S2A_WIDEN_CAPS", "1", 1);
                         if (k == 2) setenv("S2A_WIDEN_VERIFIED", "1", 1);
                         if (k == 3) setenv("T_WS", "1", 1);
                         uint64_t x = load(0, T); int sw = s2a_screen_w(); unlink(mk);
-                        _exit(k == 2 ? !(sw == 2346 && x == 1564) : !(sw == 1920 && x == 1280)); }
+                        _exit(k != 3 ? !(sw == 2346 && x == 1564) : !(sw == 1920 && x == 1280)); }
           int st = 0; waitpid(c, &st, 0);
-          static const char *nm[] = {"", "有标记、清单 1、无补丁（缺省口径）", "同上、显式 S2A_WIDEN_VERIFIED=1", "有标记、清单 1、开着社区宽屏补丁"};
-          CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0, "ⓦ%d %s：期望屏幕宽 %d、点值 %d", k, nm[k], k == 2 ? 2346 : 1920, k == 2 ? 1564 : 1280);
+          static const char *nm[] = {"", "有标记、清单 1、无补丁", "同上、显式 S2A_WIDEN_VERIFIED=1", "有标记、清单 1、开着社区宽屏补丁"};
+          CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0, "ⓦ%d %s：期望屏幕宽 %d、点值 %d", k, nm[k], k != 3 ? 2346 : 1920, k != 3 ? 1564 : 1280);
       } }
     uint64_t v = load(0, T); CHECK(v == 1564, "① 掌机档（缺省）期望 1564 → %llu", (unsigned long long)v);
     CHECK(s2a_widen_game() == 1, "① 掌机档启用 1 点，s2a_widen_game 期望 1");

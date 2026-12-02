@@ -8,7 +8,6 @@
 // 随包表：widen_enable.*.tsv（出包组装 pack/ship_ext.py 从产物根拷进 App，runtime/build.mk 按这行自动收清单）
 // 随包表：widen_verified.tsv（出包组装 pack/ship_ext.py 从产物根拷进 App，runtime/build.mk 按这行自动收清单）
 // 随包表：widen_full.*.tsv（出包组装 pack/ship_ext.py 从产物根拷进 App，runtime/build.mk 按这行自动收清单）
-#include "caps.h"   // s2a_caps_own：我方通用满屏缺省不用
 #include "native.h"
 #include "patch.h"
 #include <errno.h>
@@ -115,6 +114,10 @@ int s2a_ios_screen_known(void);   // app.m：窗口场景已连上、比例取�
 int s2a_ios_split_active(void) __attribute__((weak_import));   // play_layout.m；旧宿主无入口时为普通整屏模式
 static int g_split_at_load;
 static int split_active(void) { return s2a_ios_split_active && s2a_ios_split_active(); }
+// 弱链接[host]：s2a_ios_split_hinge（ios/play_layout.m；旧宿主没有入口时按非折痕分屏）
+int s2a_ios_split_hinge(void) __attribute__((weak_import));   // play_layout.m：当前分屏按折痕（Duo 半折）；旧宿主没有入口按非折痕
+// 普通竖屏分屏（没有折痕）：起局时这样，我方通用满屏不放（widen_verified）
+static int split_manual(void) { return split_active() && !(s2a_ios_split_hinge && s2a_ios_split_hinge()); }
 #endif
 // 宽屏已验证名单（10-26 维护者 拍板，覆盖同日上午「直连宽屏缺省开」）：没验证过宽屏的游戏一律 16:9 原比例加黑边，验证过的才开宽屏，不出现半宽半窄。
 //   名单在仓库 graphics/widen/tables/verified.tsv（程序号 + main 构建号，入表条件 = Mac 闭环 + 真机截图量化过）；出包改写阶段（pack/stage_rewrite.sh）命中的款
@@ -149,10 +152,16 @@ static int widen_verified(void) {
     if (ws_yield()) return 0;
     const char *e = getenv("S2A_WIDEN_VERIFIED"); if (e) return !strcmp(e, "1");
     if (!widen_setting_on()) return 0;
-    // 11-15（v0.4.0，维护者定）：我方通用满屏缺省不用，只用社区宽屏补丁（上面 ws_yield 那支由补丁铺满）；能力清单 widen 1 / 已验证标记都只在旧口径（S2A_CAPS_OWN=1）认。
-    //   出包侧 tools/caps_policy.py patch_only 11-13 起已写 0，这里是运行时同一个开关：老导出的包清单仍写 widen 1，原先照旧铺满（同 fps60，caps.c）
-    if (!s2a_caps_own()) return 0;
+    // 满屏来源顺序（维护者 11-15「两者合成一套」）：社区宽屏补丁（上面 ws_yield，补丁铺满）→ 我方验过的通用满屏 → 16:9。出包侧 tools/caps_policy.py 只给
+    //   已验证名单里、没有社区满屏补丁的款写 widen 1，其余写 0；这里照能力清单 / 已验证标记放。同日早 4 小时那版（d05d45fb4）在这里加过一道
+    //   「S2A_CAPS_OWN=1 才认」的门，「两者合成一套」之后没撤，已验证名单的款运行时一直 16:9（D-6NJ9，12-01 撤）
     // 包内能力清单（runtime/src/caps.c：1 = 开、0 = 发布包能力卡未验按 16:9）：在用户设置之后、名单之前（审计 #854 F-caps-beats-settings）
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    // 起局时在普通竖屏分屏（没有折痕）：我方通用满屏不放、按 16:9。跨分屏模式起局后不重算屏宽（s2a_screen_reaspect，e82f9a81b），竖着起局按上半区比例
+    //   定的满屏（如 1920×1790）转横屏后跟不上，横屏里左右大黑边，比 16:9 还差（D-6NJ9，12-01）。Duo 半折（按折痕分屏）照旧放开、同模式跟屏；
+    //   社区宽屏补丁那条路（上面 ws_yield）不在这里管
+    if (split_manual()) return 0;
+#endif
     const char *c = getenv("S2A_WIDEN_CAPS"); if (c) return !strcmp(c, "1");
 #if (defined(__ANDROID__) || defined(__OHOS__))
     if (g_android_source) return g_android_policy[4] != NULL;
@@ -166,7 +175,9 @@ static const char *widen_src(void) {
     if (ws_yield()) return "开着社区宽屏补丁（补丁优先）";
     const char *e = getenv("S2A_WIDEN_VERIFIED"); if (e) return !strcmp(e, "1") ? "S2A_WIDEN_VERIFIED=1 覆盖" : "S2A_WIDEN_VERIFIED=0 覆盖";
     if (!widen_setting_on()) return "设置里宽屏关";
-    if (!s2a_caps_own()) return "我方通用满屏不用（只用社区宽屏补丁；S2A_CAPS_OWN=1 才按能力清单 / 已验证名单）";
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    if (split_manual()) return "起局时在竖屏分屏（没有折痕），我方通用满屏按 16:9";
+#endif
     const char *c = getenv("S2A_WIDEN_CAPS"); if (c) return !strcmp(c, "1") ? "包内能力清单开（发布缺省开，未必验证过）" : "包内能力清单关";
     return "已验证名单（graphics/widen/tables/verified.tsv）";
 }

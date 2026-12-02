@@ -9,7 +9,8 @@ typedef NS_ENUM(NSInteger, S2APlaySplitMode) { S2APlaySplitAuto, S2APlaySplitOn,
 typedef NS_ENUM(NSInteger, S2APlayOrientation) { S2APlayOrientationAuto, S2APlayOrientationLandscape, S2APlayOrientationPortrait };
 extern NSString *const S2APlaySplitKey, *const S2APlayOrientationKey, *const S2APlayLayoutChanged;
 // top：画面贴游戏区顶部放（不上下居中）。只在竖屏分屏、游戏区横向放宽到整屏（安全区左右有缩进，iPhone Duo 外屏）时为真，见 S2APlayLayoutMake
-typedef struct { CGRect game, controls, division; BOOL split, top; } S2APlayLayout;
+// hinge：分屏按折痕分（iPhone Duo 半折），不是普通竖屏手动 / 自动分屏；运行时满屏按它区分（runtime/src/widen.c，s2a_ios_split_hinge）
+typedef struct { CGRect game, controls, division; BOOL split, top, hinge; } S2APlayLayout;
 S2APlaySplitMode S2APlayReadSplit(NSUserDefaults *defaults);
 S2APlayOrientation S2APlayReadOrientation(NSUserDefaults *defaults);
 BOOL S2APlaySplitEnabled(S2APlaySplitMode mode, BOOL partiallyOpen);
@@ -19,7 +20,7 @@ S2APlayLayout S2APlayLayoutMake(CGRect bounds, CGRect safe, S2APlaySplitMode mod
 CGRect S2APlayControlsRect(S2APlayLayout layout, CGRect bounds);
 CGSize S2APlayTargetSize(CGSize area);
 // 只发布实际应用到窗口的模式；偏好尚未应用时不提前改变运行时策略。
-void S2APlayPublishSplit(BOOL split);
+void S2APlayPublishSplit(BOOL split, BOOL hinge);
 int s2a_ios_split_active(void);
 CGRect s2a_ios_game_area(void);
 int s2a_ios_game_top(void);

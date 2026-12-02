@@ -86,7 +86,7 @@ int main(void) { @autoreleasepool {
     CK(S2APlayReadSplit(d)==S2APlaySplitAuto && S2APlayReadOrientation(d)==S2APlayOrientationAuto && [d persistentDomainForName:suite].count==0,"非法旧值清理后保持自动");
     [d setObject:@"off" forKey:@"splitScreen"];
     CK(S2APlayReadSplit(d)==S2APlaySplitOff && S2APlayReadSplit(d)==S2APlaySplitOff && ![d objectForKey:@"S2ASplitScreen"],"重复读取不再迁移或改写新选择");
-    S2APlayPublishSplit(NO);
+    S2APlayPublishSplit(NO,NO);
     [d setObject:@"on" forKey:@"splitScreen"]; S2APlayReadSplit(d);
     CGRect phone=CGRectMake(0,0,420,912), phoneSafe=CGRectMake(0,62,420,816);
     l=S2APlayLayoutMake(phone,phoneSafe,S2APlaySplitOff,NO,CGRectNull);
