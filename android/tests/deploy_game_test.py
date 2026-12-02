@@ -14,6 +14,7 @@ import struct
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -33,9 +34,12 @@ class FakeAdb:
                  receive_reply=None, drop_first=0):
         self.calls = []
         self.wrong_hash, self.refused, self.stale_start = wrong_hash, refused, stale_start
-        self.slow_import = slow_import   # 导入一直没做完：logcat 里没有成功行
-        self.import_progress = None   # 非空：导入期间每次读 logcat 依次出这些进度（MiB），出完后进度停住；import_done_after 次后出成功行
-        self.import_done_after = None; self.import_polls = 0
+        self.slow_import = slow_import   # 导入一直没做完：连接上不回结论、也不收尾
+        self.import_progress = None   # 非空：收完后在连接上每隔 progress_gap 秒依次回这些进度（MiB）；import_done 为真时随后回成功行，否则停住
+        self.import_done = True; self.progress_gap = 0.1
+        self.drop_report = False      # 收完回 OK 后不回结论就断开
+        self.logcat_import = False    # 负对照：导入结论只出现在 logcat（连接上不回）
+        self.reported = []            # 连接上回过的结论行（不含 S 前缀）
         self.receive_reply = receive_reply   # 非空：接收端回这一行（如 ERR …）而不是 OK
         self.drop_first = drop_first         # 前几次连接一接上就断（设备端还没监听时 adb forward 的样子）
         self.started = False
@@ -65,6 +69,7 @@ class FakeAdb:
                 if head[0] == 'S2A-INPLACE':
                     self.in_place = head[2]
                     conn.sendall(b'OK in-place\n')
+                    self._report(conn, [self._in_place_line()])
                     continue
                 if head[0] == 'S2A-SAVE':
                     title, size_text = head[2].split(' ')
@@ -87,6 +92,44 @@ class FakeAdb:
                     self.received[path] = f.read(int(size))
                 received_bytes = sum(map(len, self.received.values()))
                 conn.sendall(((self.receive_reply or f'OK {len(self.received)} {received_bytes}') + '\n').encode())
+                if self.receive_reply is None:
+                    self._report(conn, self._import_lines())
+
+    def _in_place_line(self):
+        if self.in_place_refused:
+            return f'Game in-place registration of {self.in_place} refused: in-place file does not match index.tsv (SHA-256): romfs/data'
+        return (f'Game registered in place: test [{TITLE}] -> sha256-0000 (files read where they are, nothing copied)'
+                f' from in-place {self.in_place}')
+
+    def _import_lines(self):
+        """App 收完资源后照 GameLibrary 回报口在连接上回的结论行（与它打进 logcat 的逐字相同）"""
+        if self.refused:
+            return [f'Game import of import/{self.name} refused: missing resource']
+        lines = [f'Game build artifact updated (same files): test [{TITLE}] from import/{self.name}']
+        if self.receipt:
+            proof = ' resourceDelta=1' if self.delta_receipt else ''
+            lines.append(f'Game import receipt: {TITLE} contentRoot={self.receipt[0]}'
+                         f' artifactSha256={self.receipt[1]}{proof} from import/{self.name}')
+        return lines
+
+    def _report(self, conn, lines):
+        """LibraryActivity.relayReport 的样子：「S 文本」逐行、DONE 收尾；按场景停住 / 断开 / 只进 logcat"""
+        if self.drop_report:
+            conn.shutdown(socket.SHUT_RDWR)   # makefile 还持有它，光出 with 不会真断
+            return
+        if self.slow_import or self.logcat_import:
+            time.sleep(30)   # 导入还没做完：连接开着、不回结论（被测方到截止判超时；线程是 daemon）
+            return
+        for d in self.import_progress or ():
+            conn.sendall(f'S Game import progress: {d} / 20000 MiB\n'.encode())
+            time.sleep(self.progress_gap)
+        if self.import_progress is not None and not self.import_done:
+            time.sleep(30)
+            return
+        for line in lines:
+            self.reported.append(line)
+            conn.sendall(f'S {line}\n'.encode())
+        conn.sendall(b'DONE\n')
 
     def call(self, *args, timeout=600):
         self.calls.append(args)
@@ -121,30 +164,14 @@ class FakeAdb:
             if args[1] not in self.remote:
                 raise RuntimeError('adb shell failed: no such file')
             return f'{self.remote[args[1]]}  {args[1]}'
-        if args[0] == 'logcat' and self.in_place:
-            if self.in_place_refused:
-                return f'Game in-place registration of {self.in_place} refused: in-place file does not match index.tsv (SHA-256): romfs/data'
-            imported = (f'Game registered in place: test [{TITLE}] -> sha256-0000 (files read where they are, nothing copied)'
-                        f' from in-place {self.in_place}')
-            accepted = f'Game startup accepted: {TITLE} session 1'
-            return '\n'.join((imported, accepted) if self.started else (imported,))
         if args[0] == 'logcat':
             accepted = f'Game startup accepted: {TITLE} session 1'
-            if self.refused:
-                return f'Game import of import/{self.name} refused: missing resource'
-            if self.import_progress is not None:
-                self.import_polls += 1
-                if self.import_done_after is None or self.import_polls <= self.import_done_after:
-                    seen = self.import_progress[:self.import_polls]
-                    return '\n'.join(f'Game import progress: {d} / 20000 MiB' for d in seen)
-            elif self.slow_import:
-                return ''
-            imported = f'Game build artifact updated (same files): test [{TITLE}] from import/{self.name}'
-            if self.receipt:
-                proof = ' resourceDelta=1' if self.delta_receipt else ''
-                imported += (f'\nGame import receipt: {TITLE} contentRoot={self.receipt[0]}'
-                             f' artifactSha256={self.receipt[1]}{proof} from import/{self.name}')
-            return '\n'.join((accepted, imported) if self.stale_start else ((imported, accepted) if self.started else (imported,)))
+            lines = [accepted] if self.started else []
+            if self.logcat_import:   # 负对照：成功行只在 logcat；部署端不读它，照样判超时
+                lines = [f'Game build artifact updated (same files): test [{TITLE}] from import/{self.name}'] + lines
+            if self.stale_start:
+                lines = [accepted] + [l for l in lines if l != accepted]
+            return '\n'.join(lines)
         return ''
 
 
@@ -536,17 +563,17 @@ class DeployTest(unittest.TestCase):
         # 期望按 30 MB/s、2 倍余量手算：21 GB → 21e9 / 30e6 × 2 = 1400 秒（+1 取整）；小包取下限 120；显式 --push-timeout 照用
         for size, want in ((21_000_000_000, 1401), (1_000_000, 120)):
             seen = []
-            def fake_send(adb, package, resources, name, timeout, log):
+            def fake_send(adb, package, resources, name, timeout, log, wait=None):
                 adb.name = name; seen.append(timeout)
-                return {}
+                return {'report': adb._import_lines()}
             with self.subTest(size=size), patch.object(deploy_game, 'tree_bytes', return_value=size), \
                     patch.object(deploy_game, 'send_tree', fake_send):
                 self.deploy(FakeAdb())
                 self.assertEqual(seen, [want])
         seen = []
-        def fake_send50(adb, package, resources, name, timeout, log):
+        def fake_send50(adb, package, resources, name, timeout, log, wait=None):
             adb.name = name; seen.append(timeout)
-            return {}
+            return {'report': adb._import_lines()}
         with patch.object(deploy_game, 'tree_bytes', return_value=21_000_000_000), \
                 patch.object(deploy_game, 'send_tree', fake_send50):
             self.deploy(FakeAdb(), push_timeout=50)
@@ -558,42 +585,71 @@ class DeployTest(unittest.TestCase):
             with self.subTest(size=size, timeout=timeout), patch.object(deploy_game, 'tree_bytes', return_value=size):
                 self.assertEqual(deploy_game.import_wait_for(self.pack, timeout), want)
 
+    def short_waits(self, wait=0.2, stall=0.3):
+        # 读结论按真钟：等结论 wait 秒、进度停住 stall 秒判超时、每次 recv 最多阻塞 0.02 秒（期望按这几个值手算）
+        return (patch.object(deploy_game, 'import_wait_for', return_value=wait), patch.object(deploy_game, 'IMPORT_STALL_S', stall),
+                patch.object(deploy_game, 'REPORT_POLL_S', 0.02))
+
     def test_import_timeout_leaves_running_import_alone(self):
-        # 等回执超时：不强停应用，报错里说清楚
+        # 连接上一直没有结论：到截止报超时，不强停应用，报错里说清楚
         adb = FakeAdb(slow_import=True)
-        with patch.object(deploy_game, 'import_wait_for', return_value=1), \
-                patch.object(deploy_game, 'send_tree'), \
-                patch.object(deploy_game.time, 'monotonic', side_effect=[0] * 2 + [5] * 50), \
-                patch.object(deploy_game.time, 'sleep'):
-            with self.assertRaisesRegex(RuntimeError, '等待导入超时.*没有强停应用'):
+        w, st, poll = self.short_waits()
+        with w, st, poll:
+            with self.assertRaisesRegex(RuntimeError, '等待导入超时.*也没有进度行.*没有强停应用'):
                 self.deploy(adb)
         started = max(i for i, x in enumerate(adb.calls) if x[:3] == ('am', 'start', '-W') and 'IMPORT_RECEIVE' in ' '.join(map(str, x)))
         self.assertFalse(any(x[:2] == ('am', 'force-stop') for x in adb.calls[started + 1:]))
 
-    def fake_clock(self):
-        # 每次 sleep 时钟前进 100 秒；monotonic 读当前值（期望按这个步长手算）
-        now = [0.0]
-        def sleep(s): now[0] += 100
-        return patch.object(deploy_game.time, 'monotonic', side_effect=lambda: now[0]), patch.object(deploy_game.time, 'sleep', side_effect=sleep)
-
     def test_import_progress_extends_wait_past_size_estimate(self):
-        # 按大小估的等待只有 1 秒；进度每轮都涨（512 → 2560 MiB，5 轮 = 400 秒），第 6 轮出成功行：要等到成功，不能在 1 秒处判超时
+        # 按大小估的等待只有 0.2 秒；进度每 0.1 秒涨一次（512 → 2560 MiB，共约 0.5 秒），随后回成功：每次进度把截止挪到「此刻 + 0.3 秒」，
+        #   要等到成功，不能在 0.2 秒处判超时
         adb = FakeAdb()
-        adb.import_progress, adb.import_done_after = [512, 1024, 1536, 2048, 2560], 5
-        mono, slp = self.fake_clock()
-        with patch.object(deploy_game, 'import_wait_for', return_value=1), mono, slp:   # 走真的直传（替身 adb 记下导入目录名，成功行才对得上）
-            self.deploy(adb)   # 不抛 = 等到了成功行；旧逻辑第 2 轮（100 秒）就过了 1 秒的截止、报超时
-        self.assertGreaterEqual(adb.import_polls, 6)   # 第 6 次读日志才出成功行（之后启动阶段还会再读）
+        adb.import_progress = [512, 1024, 1536, 2048, 2560]
+        w, st, poll = self.short_waits()
+        with w, st, poll:
+            out = self.deploy(adb)
+        self.assertTrue((out / 'deployment.json').is_file())
+        self.assertTrue(any('build artifact updated' in line for line in adb.reported))
 
     def test_import_progress_stalled_times_out(self):
-        # 进度涨到 512 MiB 后停住：截止 = 首次看到进度的时刻 0 + 600 秒；时钟每轮 +100，第 7 轮在 600 秒处出循环，报「进度停在 512 MiB」
+        # 进度回到 512 MiB 后停住：截止挪到收到它的时刻 + 0.3 秒，之后不再涨 → 报「进度停在 512 MiB 已 0.3 秒没涨」
         adb = FakeAdb()
-        adb.import_progress = [512]
-        mono, slp = self.fake_clock()
-        with patch.object(deploy_game, 'import_wait_for', return_value=1), patch.object(deploy_game, 'send_tree'), mono, slp:
-            with self.assertRaisesRegex(RuntimeError, '进度停在 512 MiB 已 600 秒没涨'):
+        adb.import_progress, adb.import_done = [512], False
+        w, st, poll = self.short_waits()
+        with w, st, poll:
+            with self.assertRaisesRegex(RuntimeError, '进度停在 512 MiB 已 0.3 秒没涨'):
                 self.deploy(adb)
-        self.assertEqual(adb.import_polls, 6)
+
+    def test_dropped_logcat_still_succeeds_on_socket_report(self):
+        # 12-02 vivo：手机限流丢了 App 的全部日志（logcat 里一行导入结论都没有），连接上回了成功 → 照常成功（原先读 logcat 判 900 秒超时）
+        adb = FakeAdb()
+        self.assertNotIn('Game build artifact updated', adb.shell('logcat', '-d'))   # 前提：logcat 里确实没有导入结论
+        w, st, poll = self.short_waits()
+        with w, st, poll:
+            out = self.deploy(adb, start=False)
+        self.assertTrue((out / 'deployment.json').is_file())
+
+    def test_logcat_success_alone_is_not_a_conclusion(self):
+        # 负对照：成功行只在 logcat、连接上不回结论 → 判超时（证明结论只认连接，判据不会绿着失效）
+        adb = FakeAdb(); adb.logcat_import = True
+        w, st, poll = self.short_waits()
+        print('【负对照开始】', flush=True)   # 按设计报的超时不进门禁红步摘要
+        try:
+            with w, st, poll:
+                with self.assertRaisesRegex(RuntimeError, '等待导入超时'):
+                    self.deploy(adb, start=False)
+        finally:
+            print('【负对照结束】', flush=True)
+
+    def test_receiver_closing_without_conclusion_is_red(self):
+        # 收完回 OK 后不回结论就断开：当场报红（不等满截止），点明「没给出导入结论就断开」
+        adb = FakeAdb(); adb.drop_report = True
+        w, st, poll = self.short_waits(wait=30, stall=30)
+        with w, st, poll:
+            t0 = time.monotonic()
+            with self.assertRaisesRegex(RuntimeError, '没给出导入结论就断开'):
+                self.deploy(adb, start=False)
+            self.assertLess(time.monotonic() - t0, 10)
 
     def test_resources_current_identity_and_result(self):
         resources = self.root / 'resources'
@@ -653,11 +709,11 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(list((self.root / 'out').glob('*/deployment.json')), [])
 
     def test_startup_before_this_import_is_not_success(self):
-        # 直传换成替身（它也走 time.monotonic）；导入轮询读到回执即停，启动轮询处跳到超过 deadline
+        # 直传换成替身（连同连接上的成功结论）；启动轮询处时钟跳到超过 deadline
         adb0 = FakeAdb(stale_start=True); adb0.name = None
-        def fake_send(adb, package, resources, name, timeout, log):
+        def fake_send(adb, package, resources, name, timeout, log, wait=None):
             adb.name = name
-            return {}
+            return {'report': adb._import_lines()}
         with patch.object(deploy_game, 'send_tree', fake_send), \
                 patch.object(deploy_game.time, 'monotonic', side_effect=[0] * 3 + [5] * 10), \
                 patch.object(deploy_game.time, 'sleep'):

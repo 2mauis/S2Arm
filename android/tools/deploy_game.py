@@ -165,6 +165,47 @@ IMPORT_STALL_S = 600
 IMPORT_PROGRESS = re.compile(r'Game import progress: (\d+) / (\d+) MiB')
 PUSH_PROGRESS_S = 5
 RECEIVE_CONNECT_S = 30      # App 开好套接字的最长等待
+REPORT_POLL_S = 1           # 读导入结论时每次 recv 的最长阻塞：到点回头核截止（单测替成极小值）
+
+
+class ImportStalled(RuntimeError):
+    """导入结论没在截止前到：progressed = 最后看到的进度（MiB），-1 = 一行进度都没有"""
+    def __init__(self, progressed):
+        super().__init__(progressed)
+        self.progressed = progressed
+
+
+def read_report(sock, wait, log):
+    """直传 / 原地登记的同一条连接上读 App 的导入结论（LibraryActivity 转发 GameLibrary 的回报口）：每行「S <文本>」，
+    文本与 App 打进 logcat 的那行逐字相同（进度、installed / refused、回执），「DONE」收尾。返回文本行列表。
+    手机会按应用限流丢日志（12-02 vivo persist.log.ratelimit=1：卡比、王国之泪导入的 App 进程一行 S2Arm 日志都没进 logcat，
+    直传其实已完成，部署端只读 logcat 于是判 900 / 1243 秒超时），所以结论只认这条连接。
+    等待按事件续：截止 = 开始 + wait；进度涨了就挪到「此刻 + IMPORT_STALL_S」，停住到截止抛 ImportStalled。"""
+    deadline = time.monotonic() + wait
+    lines, buf, progressed = [], b'', -1
+    while True:
+        if time.monotonic() >= deadline:
+            raise ImportStalled(progressed)
+        sock.settimeout(REPORT_POLL_S)
+        try:
+            chunk = sock.recv(65536)
+        except socket.timeout:
+            continue
+        if not chunk:
+            raise RuntimeError('App 没给出导入结论就断开了连接' + (f'（最后一行：{lines[-1][-300:]}）' if lines else ''))
+        buf += chunk
+        while b'\n' in buf:
+            raw, buf = buf.split(b'\n', 1)
+            line = raw.decode('utf-8', 'replace')
+            if line == 'DONE':
+                return lines
+            text = line[2:] if line.startswith('S ') else line
+            lines.append(text)
+            m = IMPORT_PROGRESS.search(text)
+            if m and int(m.group(1)) > progressed:   # 导入还在推进：截止往后挪（按事件续等，不拍总时长）
+                progressed = int(m.group(1))
+                deadline = max(deadline, time.monotonic() + IMPORT_STALL_S)
+                log(f'导入中：{m.group(1)} / {m.group(2)} MiB')
 # 原地使用的约定位置（LibraryActivity.IN_PLACE_DIR）：写 canonical 路径（/sdcard 是它的链接），App 登记、回执里都是这条
 IN_PLACE_DIR = '/storage/emulated/0/S2Arm/Games'
 ARTIFACT = 'game-build-artifact.json'
@@ -236,8 +277,8 @@ def push_in_place(adb, resources, title, timeout, log):
     return remote
 
 
-def request_in_place(adb, package, remote):
-    """经同一个本地套接字（只认 adb 的 shell uid）请 App 原地登记 remote。协议见 ImportReceiver.java。"""
+def request_in_place(adb, package, remote, wait, log):
+    """经同一个本地套接字（只认 adb 的 shell uid）请 App 原地登记 remote，再在同一连接上读登记结论（read_report）。协议见 ImportReceiver.java。"""
     port = adb.call('forward', 'tcp:0', 'localabstract:s2arm-import.' + package, timeout=30).strip()
     if not port.isdigit():
         raise RuntimeError('adb forward 没给出端口：' + port[:200])
@@ -247,8 +288,9 @@ def request_in_place(adb, package, remote):
             s.settimeout(60)
             s.sendall(f'S2A-INPLACE 1 {remote}\n'.encode())
             reply = _line(s)
-        if reply != 'OK in-place':
-            raise RuntimeError('App 拒收原地登记请求：' + reply[:300])
+            if reply != 'OK in-place':
+                raise RuntimeError('App 拒收原地登记请求：' + reply[:300])
+            return read_report(s, wait, log)
     finally:
         adb.call('forward', '--remove', 'tcp:' + port, timeout=30)
 
@@ -281,8 +323,9 @@ def _line(sock):
     return b[:-1].decode('utf-8')
 
 
-def send_tree(adb, package, resources, name, timeout, log, *, paths=None, max_bytes=None, delta_marker=None):
-    """经 adb forward 把资源树直传进 App（LibraryActivity 已带 IMPORT_RECEIVE 起好）。协议见 ImportReceiver.java。"""
+def send_tree(adb, package, resources, name, timeout, log, *, paths=None, max_bytes=None, delta_marker=None, wait=None):
+    """经 adb forward 把资源树直传进 App（LibraryActivity 已带 IMPORT_RECEIVE 起好），收到 OK 后在同一连接上读导入结论
+    （read_report，wait = 等结论的秒数；None = 不读，只传）。协议见 ImportReceiver.java。"""
     resources = Path(resources)
     files = sorted(p for p in resources.rglob('*') if p.is_file()) if paths is None else paths
     entries = [(p, p.stat().st_size) for p in files]
@@ -318,13 +361,16 @@ def send_tree(adb, package, resources, name, timeout, log, *, paths=None, max_by
                 sent += len(delta_marker)
             s.sendall(b'END\n')
             reply = _line(s)
-        if not reply.startswith('OK '):
-            raise RuntimeError('App 拒收资源：' + reply[:300])
-        if reply != f'OK {count} {sent}':
-            raise RuntimeError('App 收包文件数或字节数不符：' + reply[:300])
-        elapsed = time.monotonic() - t0
-        log(f'直传完成：{count} 文件 / {sent / 1e6:.0f} MB / {elapsed:.0f}s')
-        return dict(sentFiles=count, sentBytes=sent, transferMs=round(elapsed * 1000))
+            if not reply.startswith('OK '):
+                raise RuntimeError('App 拒收资源：' + reply[:300])
+            if reply != f'OK {count} {sent}':
+                raise RuntimeError('App 收包文件数或字节数不符：' + reply[:300])
+            elapsed = time.monotonic() - t0
+            log(f'直传完成：{count} 文件 / {sent / 1e6:.0f} MB / {elapsed:.0f}s')
+            result = dict(sentFiles=count, sentBytes=sent, transferMs=round(elapsed * 1000))
+            if wait is not None:
+                result['report'] = read_report(s, wait, log)
+            return result
     finally:
         adb.call('forward', '--remove', 'tcp:' + port, timeout=30)
 
@@ -453,67 +499,61 @@ def deploy_resources(apk, resources, adb, work, mode='auto', timeout=180, push_t
         origin = 'in-place ' + remote
     else:
         origin = 'import/' + name
-    since = adb.shell('date', '+%m-%d %H:%M:%S.000')
     start_activity(adb, '-n', library, '--ez', IMPORT_RECEIVE_EXTRA, 'true')
     transfer_mode = 'inPlace' if in_place else 'refresh' if refresh_existing else 'full'
     if delta_marker:
         transfer_mode = 'delta'
     transfer = dict(transferMode=transfer_mode,
                     previousContentRoot=previous_root)
-    if in_place:
-        request_in_place(adb, package, remote)
-    else:
-        files = tree_files(resources) if paths is None else len(paths) + (1 if delta_marker else 0)
-        log(f'资源 {files} 文件直传进 App（超时 {est}s，模式 {transfer["transferMode"]}）')
-        options = {}
-        if paths is not None:
-            options['paths'] = paths
-        if delta_marker:
-            options['delta_marker'] = delta_marker
-        if max_resource_bytes is not None:
-            options['max_bytes'] = max_resource_bytes
-        transfer.update(send_tree(adb, package, resources, name, est, log, **options))
     if delta_marker:
         # The receiver still verifies and places the complete new revision.
         import_wait = max(timeout, transfer_timeout(indexed_bytes))
     else:
         import_wait = import_wait_for(resources, timeout) if paths is None else max(timeout, transfer_timeout(planned_bytes))
-    deadline = time.monotonic() + import_wait
-    progressed = -1
-    while time.monotonic() < deadline:
-        logs = own_lines(adb, package, adb.shell('logcat', '-d', '-v', 'brief', '-T', since, '-s', 'S2Arm:I'))
-        (work / 'deploy.log').write_text(logs + '\n')
-        done_mib = max((int(m.group(1)) for m in IMPORT_PROGRESS.finditer(logs)), default=-1)
-        if done_mib > progressed:   # 导入还在推进：截止往后挪（按事件续等，不拍总时长）
-            progressed = done_mib
-            deadline = max(deadline, time.monotonic() + IMPORT_STALL_S)
-        if in_place and 'Game in-place registration' in logs and 'refused:' in logs:
-            raise RuntimeError('原地登记被拒绝：' + next(line for line in logs.splitlines()
-                                                    if 'Game in-place registration' in line and 'refused:' in line)[-300:])
-        if 'Game import of requested directory refused:' in logs or f'Game import of import/{name} refused:' in logs:
-            raise RuntimeError('资源导入被拒绝' + ('；资源变化或首次部署请去掉 --refresh-existing'
-                                                  if refresh_existing and allow_full_import else ''))
-        imported_ok = any(line.endswith(f'from {origin}') and any(
-            text in line for text in ('Game installed:', 'Game already installed:', 'Game build artifact updated',
-                                      'Game registered in place:'))
-            for line in logs.splitlines())
-        if imported_ok:
-            if require_current or not allow_full_import or delta_marker:
-                # 正式包不可调试，run-as 读不了 current.json；App 导入成功时在 logcat 打完整回执（GameLibrary「Game import receipt」）
-                receipt = next((line for line in logs.splitlines()
-                                if f'Game import receipt: {title} ' in line and line.endswith(f' from {origin}')), None)
-                if receipt is None:
-                    raise RuntimeError('导入成功但设备没打出导入回执，无法核身份。')
-                if f' contentRoot={artifact["contentRoot"]} ' not in receipt or f' artifactSha256={artifact_hash} ' not in receipt:
-                    raise RuntimeError('设备导入身份不匹配。')
-                if delta_marker and ' resourceDelta=1 ' not in receipt:
-                    raise RuntimeError('设备未确认资源差分导入。')
-            break
-        time.sleep(1)
-    else:
+    try:
+        if in_place:
+            report = request_in_place(adb, package, remote, import_wait, log)
+        else:
+            files = tree_files(resources) if paths is None else len(paths) + (1 if delta_marker else 0)
+            log(f'资源 {files} 文件直传进 App（超时 {est}s，模式 {transfer["transferMode"]}）')
+            options = {}
+            if paths is not None:
+                options['paths'] = paths
+            if delta_marker:
+                options['delta_marker'] = delta_marker
+            if max_resource_bytes is not None:
+                options['max_bytes'] = max_resource_bytes
+            transfer.update(send_tree(adb, package, resources, name, est, log, wait=import_wait, **options))
+            report = transfer.pop('report')
+    except ImportStalled as stalled:
         retry = '同一差分命令' if delta_marker else '同一命令加 --refresh-existing'
-        raise RuntimeError(f'等待导入超时（{import_wait} 秒内没有成功回执' + (f'，进度停在 {progressed} MiB 已 {IMPORT_STALL_S} 秒没涨' if progressed >= 0 else '，也没有进度行') + '）：导入可能还在进行，没有强停应用；'
-                           f'等它做完后用{retry}重跑核对')
+        raise RuntimeError(f'等待导入超时（{import_wait} 秒内没有成功回执' + (f'，进度停在 {stalled.progressed} MiB 已 {IMPORT_STALL_S} 秒没涨' if stalled.progressed >= 0 else '，也没有进度行') + '）：导入可能还在进行，没有强停应用；'
+                           f'等它做完后用{retry}重跑核对') from None
+    # 导入结论按 App 在连接上回的行判（read_report；与它打进 logcat 的行逐字相同），不读 logcat
+    logs = '\n'.join(report)
+    (work / 'deploy.log').write_text(logs + '\n')
+    if in_place and any('Game in-place registration' in line and 'refused:' in line for line in report):
+        raise RuntimeError('原地登记被拒绝：' + next(line for line in report
+                                                if 'Game in-place registration' in line and 'refused:' in line)[-300:])
+    if 'Game import of requested directory refused:' in logs or f'Game import of import/{name} refused:' in logs:
+        raise RuntimeError('资源导入被拒绝' + ('；资源变化或首次部署请去掉 --refresh-existing'
+                                              if refresh_existing and allow_full_import else ''))
+    imported_ok = any(line.endswith(f'from {origin}') and any(
+        text in line for text in ('Game installed:', 'Game already installed:', 'Game build artifact updated',
+                                  'Game registered in place:'))
+        for line in report)
+    if not imported_ok:
+        raise RuntimeError('App 导入结束但没有成功结论' + (f'：{report[-1][-300:]}' if report else '（没有回任何结论行）'))
+    if require_current or not allow_full_import or delta_marker:
+        # 正式包不可调试，run-as 读不了 current.json；App 导入成功时回完整回执（GameLibrary「Game import receipt」）
+        receipt = next((line for line in report
+                        if f'Game import receipt: {title} ' in line and line.endswith(f' from {origin}')), None)
+        if receipt is None:
+            raise RuntimeError('导入成功但设备没打出导入回执，无法核身份。')
+        if f' contentRoot={artifact["contentRoot"]} ' not in receipt or f' artifactSha256={artifact_hash} ' not in receipt:
+            raise RuntimeError('设备导入身份不匹配。')
+        if delta_marker and ' resourceDelta=1 ' not in receipt:
+            raise RuntimeError('设备未确认资源差分导入。')
     save_receipt = None
     if save_archive is not None:
         save_receipt = send_save(adb, package, title, save_archive, max(timeout, push_timeout or 0))

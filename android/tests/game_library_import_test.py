@@ -415,8 +415,55 @@ public class W2ImportProbe {
 }
 '''
 
+STUBS['org/s2arm/android/ReportProbe.java'] = r'''package org.s2arm.android;
+import java.io.*; import java.nio.file.*; import java.util.*; import java.util.concurrent.*;
+/** 导入结论回报口（GameLibrary.Report → LibraryActivity.relayReport → 电脑 deploy_game.read_report）：期望按协议手算。 */
+public class ReportProbe {
+ static int checks;
+ static void demand(boolean yes,String message){checks++;if(!yes)throw new AssertionError(message);}
+ static final class Sink implements GameLibrary.Report {
+  final List<String> lines=Collections.synchronizedList(new ArrayList<>()); final CountDownLatch done=new CountDownLatch(1); int doneCalls;
+  public void line(String text){lines.add(text);}
+  public synchronized void done(){doneCalls++;done.countDown();}
+  void await() throws InterruptedException {if(!done.await(10,TimeUnit.SECONDS))throw new AssertionError("report never finished: "+lines);}
+ }
+ public static void main(String[] args) throws Exception {
+  Path root=Paths.get(args[0]); Path target=root.resolve("internal/import/selected"); ImportProbe.stage(target);
+  GameLibrary library=new GameLibrary(new android.content.Context(root.toFile()),text -> {});
+  try {
+   // ① 直传导入：成功行与回执回到回报口，与 logcat 那行逐字相同；恰好收尾一次
+   Sink ok=new Sink(); library.scanImports(target.toString(),ok); ok.await(); Thread.sleep(100);
+   BootContract.Current now=BootContract.readCurrent(root.resolve("internal/games/0100000000ABCDEF").toFile());
+   String receipt="Game import receipt: 0100000000ABCDEF contentRoot="+now.contentRoot+" artifactSha256="+now.artifactSha256+" from import/selected";
+   demand(ok.lines.stream().anyMatch(l->l.startsWith("Game installed: ")&&l.endsWith(" from import/selected")),"installed line missing from report: "+ok.lines);
+   demand(ok.lines.contains(receipt),"receipt missing from report: "+ok.lines);
+   demand(android.util.Log.messages.contains(receipt),"receipt no longer logged as well");
+   demand(ok.doneCalls==1,"done called "+ok.doneCalls+" times");
+   // ② 原地登记被拒：拒绝行回到回报口，收尾一次
+   Sink refused=new Sink(); library.registerInPlace(root.resolve("shared/missing").toFile(),refused); refused.await(); Thread.sleep(100);
+   demand(refused.lines.stream().anyMatch(l->l.startsWith("Game in-place registration refused: ")),"in-place refusal missing from report: "+refused.lines);
+   demand(refused.doneCalls==1,"in-place done called "+refused.doneCalls+" times");
+   // ③ 没有回报口（玩家在手机上自己点导入）：照旧只进 logcat，不抛
+   library.scanImports(target.toString()); Thread.sleep(300);
+  } finally {library.close();}
+  // ④ relayReport：「S 文本」逐行原样写出、DONE 收尾后返回
+  BlockingQueue<String> q=new LinkedBlockingQueue<>(List.of("S a","S Game import progress: 512 / 1024 MiB","DONE"));
+  ByteArrayOutputStream wire=new ByteArrayOutputStream(); LibraryActivity.relayReport(q,wire);
+  demand(wire.toString("UTF-8").equals("S a\nS Game import progress: 512 / 1024 MiB\nDONE\n"),"wire bytes: "+wire);
+  // ⑤ 对端断开（写抛 IOException）：不再写，但照样消费到 DONE 才返回（导入本身照常做完、队列不积压）
+  BlockingQueue<String> q2=new LinkedBlockingQueue<>(List.of("S x","S y","DONE","S after"));
+  int[] writes={0}; OutputStream broken=new OutputStream(){public void write(int b) throws IOException {writes[0]++;throw new IOException("peer gone");}
+   public void write(byte[] b,int o,int n) throws IOException {writes[0]++;throw new IOException("peer gone");}};
+  LibraryActivity.relayReport(q2,broken);
+  demand(writes[0]==1,"kept writing after the peer was gone: "+writes[0]);
+  demand(q2.size()==1&&"S after".equals(q2.peek()),"did not stop exactly at DONE: "+q2);
+  System.out.println("PASS import report: "+checks+" checks");
+ }
+}
+'''
+
 class GameLibraryImportTest(unittest.TestCase):
-    def run_contract(self, automatic_scan=False, missing_receipt=False, missing_fingerprint=False, w2=False, bypass_admission=False, preferences_not_published=False, library_as_status=False):
+    def run_contract(self, automatic_scan=False, missing_receipt=False, missing_fingerprint=False, w2=False, bypass_admission=False, preferences_not_published=False, library_as_status=False, probe=None, report_dropped=False):
         with tempfile.TemporaryDirectory(prefix='s2a-library-import-') as temporary:
             base = Path(temporary)
             sources = []
@@ -454,6 +501,13 @@ class GameLibraryImportTest(unittest.TestCase):
                 self.assertEqual(text.count(original), 1)
                 library = base / 'GameLibrary.java'
                 library.write_text(text.replace(original, 'status(describe());'), encoding='utf-8')
+            if report_dropped:
+                # Effective negative control: conclusions go only to logcat again (pre-fix behaviour).
+                text = GAME_LIBRARY.read_text(encoding='utf-8')
+                original = 'if (r != null) r.line(text);'
+                self.assertEqual(text.count(original), 1)
+                library = base / 'GameLibrary.java'
+                library.write_text(text.replace(original, ''), encoding='utf-8')
             if missing_fingerprint:
                 install = JAVA / 'org/s2arm/android/GameInstall.java'
                 text = install.read_text(encoding='utf-8')
@@ -477,8 +531,20 @@ class GameLibraryImportTest(unittest.TestCase):
             self.assertEqual(compiled.returncode, 0, compiled.stderr)
             return subprocess.run(
                 ['java', '-Djava.io.tmpdir=' + str(base), '-cp', str(base / 'classes'),
-                 'org.s2arm.android.W2ImportProbe' if w2 else 'org.s2arm.android.ImportProbe', str(base / 'data')],
+                 probe or ('org.s2arm.android.W2ImportProbe' if w2 else 'org.s2arm.android.ImportProbe'), str(base / 'data')],
                 capture_output=True, text=True, timeout=20)
+
+    def test_import_report_reaches_the_connection(self):
+        # 导入结论走回报口回给电脑（不靠 logcat）：成功 / 回执 / 原地拒绝 / relayReport 线上字节 / 对端断开都按协议
+        result = self.run_contract(probe='org.s2arm.android.ReportProbe')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS import report:', result.stdout)
+
+    def test_import_report_dropped_negative_control(self):
+        # 负对照：结论只进 logcat、不回报口（修前的样子）→ ReportProbe 必红在「installed line missing from report」
+        result = self.run_contract(probe='org.s2arm.android.ReportProbe', report_dropped=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('installed line missing from report', result.stderr)
 
     def test_preference_apply_negative_control(self):
         result = self.run_contract(preferences_not_published=True)

@@ -878,14 +878,22 @@ public final class LibraryActivity extends Activity {
                             restoreReceivedSave(got, c.getOutputStream());
                             return;
                         }
+                        // 导入 / 登记的进度与结论在同一连接上回给电脑（relayReport），做完才关：部署端不靠 logcat 判结论
+                        java.util.concurrent.BlockingQueue<String> q = new java.util.concurrent.LinkedBlockingQueue<>();
+                        GameLibrary.Report out = new GameLibrary.Report() {
+                            @Override public void line(String text) { q.add("S " + text.replace('\n', ' ').replace('\r', ' ')); }
+                            @Override public void done() { q.add("DONE"); }
+                        };
                         if (got.inPlace) {   // 电脑已把资源目录 adb push 到共享存储：原地登记，不传字节
                             android.util.Log.i("S2Arm", "Game in-place request: " + got.dir);
-                            runOnUiThread(() -> lib.registerInPlace(got.dir));
+                            runOnUiThread(() -> lib.registerInPlace(got.dir, out));
+                            relayReport(q, c.getOutputStream());
                             return;
                         }
                         java.io.File dir = got.dir;
                         android.util.Log.i("S2Arm", "Game import received " + dir.getName() + " in " + (System.nanoTime() - t0) / 1000000 + " ms");
-                        runOnUiThread(() -> lib.scanImports(dir.getAbsolutePath()));
+                        runOnUiThread(() -> lib.scanImports(dir.getAbsolutePath(), out));
+                        relayReport(q, c.getOutputStream());
                         return;
                     } catch (java.io.IOException e) {
                         android.util.Log.e("S2Arm", "Game import of requested directory refused: receive failed: " + e.getMessage());
@@ -896,6 +904,19 @@ public final class LibraryActivity extends Activity {
                 try { srv.close(); } catch (java.io.IOException ignored) { }
             }
         }, "s2a-import-receive").start();
+    }
+    /** GameLibrary 回报口的行（「S 文本」）原样转给电脑，「DONE」收尾后返回；连接断了就不再写，但照样等到 DONE（导入本身照常做完） */
+    static void relayReport(java.util.concurrent.BlockingQueue<String> q, java.io.OutputStream out) {
+        boolean open = true;
+        while (true) {
+            String line;
+            try { line = q.take(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return; }
+            if (open) {
+                try { ImportReceiver.reply(out, line); }
+                catch (java.io.IOException gone) { open = false; }
+            }
+            if ("DONE".equals(line)) return;
+        }
     }
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);

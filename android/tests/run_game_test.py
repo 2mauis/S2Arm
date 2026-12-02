@@ -448,7 +448,12 @@ if cmd == "forward":
             dst = os.path.join(st["received_dir"], rel)
             os.makedirs(os.path.dirname(dst), exist_ok=True); open(dst, "wb").write(data); n += 1
             received_bytes += len(data)
-        c.sendall(("OK %d %d\\n" % (n, received_bytes)).encode()); c.close(); os._exit(0)
+        c.sendall(("OK %d %d\\n" % (n, received_bytes)).encode())
+        # 导入结论在同一连接上回（LibraryActivity.relayReport）：「S 文本」逐行、DONE 收尾；文本取用例给的 import_report 文件
+        rep = st.get("import_report")
+        for ln in (open(rep).read().splitlines() if rep and os.path.exists(rep) else []):
+            c.sendall(("S " + ln + "\\n").encode())
+        c.sendall(b"DONE\\n"); c.close(); os._exit(0)
     srv.close(); out("%d\\n" % port); sys.exit(0)
 if cmd == "exec-out":
     if len(argv) > 2 and argv[1] == "run-as":
@@ -2941,23 +2946,24 @@ class RunGameTest(unittest.TestCase):
         return res, artifact
 
     def _with_receipt(self, artifact):
-        """logcat -d 要含导入成功行 + require_current 回执（staging 名 = deploy-<work> = deploy-deploy）。"""
+        """App 在直传连接上回的导入结论：成功行 + require_current 回执（staging 名 = deploy-<work> = deploy-deploy）。
+        返回结论文件路径，交给 state["import_report"]（替身接收端照它回）。"""
         art_sha = hashlib.sha256(
             (self.tmp / "resources" / "game-build-artifact.json").read_bytes()).hexdigest()
         name = "deploy-deploy"
-        (self.tmp / "logcat_dump.txt").write_text(
-            LOG_HEAD
-            + f"11-09 12:00:02.000  4242  4242 I S2Arm: Game build artifact updated from import/{name}\n"
-            + f"11-09 12:00:02.100  4242  4242 I S2Arm: Game import receipt: {artifact['titleId']} "
-              f"contentRoot={artifact['contentRoot']} artifactSha256={art_sha} from import/{name}\n"
-            + frame_log_text())
+        report = self.tmp / "import_report.txt"
+        report.write_text(
+            f"Game build artifact updated from import/{name}\n"
+            f"Game import receipt: {artifact['titleId']} "
+            f"contentRoot={artifact['contentRoot']} artifactSha256={art_sha} from import/{name}\n")
+        return str(report)
 
     def test_resources_direct_transfer(self):
         """资源直传：经 adb forward 把资源树逐字节送进 App 的接收端（替身起一次性接收端落到 received_dir），不再 push 到共享存储。"""
         res, artifact = self._resources_dir()
-        self._with_receipt(artifact)
+        report = self._with_receipt(artifact)
         rdir = self.tmp / "received"
-        rc, out, state = self.run_tool(state={"received_dir": str(rdir)}, argv=["--resources", str(res)])
+        rc, out, state = self.run_tool(state={"received_dir": str(rdir), "import_report": report}, argv=["--resources", str(res)])
         self.assertEqual(0, rc, (out / "run.log").read_text()[-2000:] if (out / "run.log").exists() else "")
         want = {p.relative_to(res).as_posix(): p.read_bytes() for p in res.rglob("*") if p.is_file()}
         got = {p.relative_to(rdir).as_posix(): p.read_bytes() for p in rdir.rglob("*") if p.is_file()}
