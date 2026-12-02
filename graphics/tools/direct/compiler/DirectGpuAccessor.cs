@@ -497,8 +497,29 @@ namespace S2A.DirectCompiler
 
         public void Log(string message)
         {
-            Diagnostics.Add(message ?? "");
-            Queries.Add(new DirectQuery("Log", "", message ?? "", "translator"));
+            message ??= "";
+            // 顶点 / 曲面阶段读写 ViewportIndex 而本后端不支持：翻译器照 Ryujinx 原语义读回 0、丢掉写入。
+            //   直连回放只建 1 个视口（backend_vulkan.c viewportCount = 1），视口号本来就只能是 0，这样译是对的，
+            //   不当致命诊断拒掉整条管线（12-02 01006A800016E000：一条顶点着色器写视口号被拒，上屏那笔被跳过、整屏黑）。
+            //   几何阶段写视口号仍走 SPIR-V 内建检查具名拒绝（几何阶段多半是真用多视口）。
+            if (IsSingleViewportDrop(message))
+            {
+                ViewportIndexDropped++;
+                Queries.Add(new DirectQuery("Log", "", message, "translator: single viewport, viewport index fixed at 0"));
+                return;
+            }
+            Diagnostics.Add(message);
+            Queries.Add(new DirectQuery("Log", "", message, "translator"));
         }
+
+        public int ViewportIndexDropped { get; private set; }
+
+        // 文案出自 compat 翻译器 AttributeMap.cs 两处「is not supported by the host」，只认 ViewportIndex 与顶点 / 曲面阶段
+        private static bool IsSingleViewportDrop(string message) =>
+            message.StartsWith("Attribute offset 0x", StringComparison.Ordinal) &&
+            message.Contains(" (ViewportIndex) is not supported by the host for stage ", StringComparison.Ordinal) &&
+            (message.EndsWith(" stage Vertex.", StringComparison.Ordinal) ||
+             message.EndsWith(" stage TessellationControl.", StringComparison.Ordinal) ||
+             message.EndsWith(" stage TessellationEvaluation.", StringComparison.Ordinal));
     }
 }

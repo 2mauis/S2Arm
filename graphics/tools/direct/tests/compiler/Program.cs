@@ -1201,6 +1201,39 @@ internal static unsafe class Program
             if (sampledSpvDir != null) File.WriteAllBytes(Path.Combine(sampledSpvDir, "c2-5c.spv"), spv);
         }
 
+        // 顶点阶段写视口号（Maxwell 属性 0x068）：直连后端只有 1 个视口，翻译器读回 0 / 丢写入，整条管线照常出（12-02 01006A800016E000 黑屏）。
+        //   期望手写：编译成功；顶点 SPIR-V 不带 BuiltIn ViewportIndex（内建号 10）；记一条具名的丢写入依赖
+        {
+            ulong astViewport = (Ast(0) & ~(0x7ffUL << 20)) | (0x68UL << 20);
+            byte[] vsViewport = Guest(false, new[] { Ald4(0), Ast4Pos(0), Fadd32i(1, 1.0f), astViewport | 1UL });
+            byte[] fsRedVp = Guest(true, new[] { Fadd32i(0, 1.0f), Fadd32i(1, 0.0f), Fadd32i(2, 0.0f), Fadd32i(3, 1.0f) });
+            try
+            {
+                using JsonDocument doc = ParseResult(DirectShaderCompiler.Compile(RequestJson(profile, "graphics", 1, 1, "vs-viewport-index",
+                    vsViewport, fsRedVp)));
+                JsonElement content = doc.RootElement.GetProperty("content");
+                uint[] words = MemoryMarshal.Cast<byte, uint>(content.GetProperty("stages")[0].GetProperty("spirv").GetBytesFromBase64()).ToArray();
+                bool builtinViewport = false;
+                for (int i = 5; i < words.Length;)
+                {
+                    int count = (int)(words[i] >> 16), opcode = (int)(words[i] & 0xFFFF);
+                    if (count == 0) break;
+                    if ((opcode == 71 && count >= 4 && words[i + 2] == 11 && words[i + 3] == 10) ||
+                        (opcode == 72 && count >= 5 && words[i + 3] == 11 && words[i + 4] == 10)) builtinViewport = true;
+                    i += count;
+                }
+                Check(!builtinViewport, "vertex viewport index write is dropped (single viewport), no ViewportIndex builtin");
+                bool named = content.GetProperty("dependencies").EnumerateArray().Any(d =>
+                    d.GetProperty("method").GetString() == "Log" && (d.GetProperty("value").GetString() ?? "").Contains("(ViewportIndex)"));
+                Check(named, "vertex viewport index drop is recorded as a named dependency");
+            }
+            catch (DirectCompileException ex)
+            {
+                Console.Error.WriteLine("vertex viewport index rejected: " + ex.Code + " " + ex.Message);
+                Check(false, "vertex viewport index write compiles on a single-viewport backend");
+            }
+        }
+
         // A large pool must not prevent a program with constant texture handles from compiling.
         {
             byte[] fsConstant = Guest(true, new[] { Fadd32i(2, 0.5f), Fadd32i(3, 0.5f), Tex2D(0, 2) });
