@@ -316,7 +316,7 @@ struct ExportSheetView: View {
                 }
                 let confirm = row.code.flatMap { S2ArmLauncherModel.confirmCodes[$0] } != nil
                 if model.exportRowChoice(row) == nil {   // 要选用哪个 S2Arm 时不给「重试」：没选之前重试必然再失败
-                    Button(t(confirm ? "install.drop_confirm" : "phone.retry")) { model.retryExportRow(id, device: row.device) }
+                    Button(t(confirm ? S2ArmLauncherModel.confirmAcceptLabel(row.code) : "phone.retry")) { model.retryExportRow(id, device: row.device) }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle()).accessibilityIdentifier("exportsheet.retry." + row.device)
                 }
             }

@@ -433,7 +433,7 @@ struct PhoneJobPanel: View {
                 PhoneJobFact(label: t("phone.next"), text: loc.backend(session.suggestion))
             }
             LauncherFlowRow(spacing: 12, rowSpacing: 10) {
-                Button { if let d = model.dropConfirm { model.confirmDrop(d) } } label: { Label(t("install.drop_confirm"), systemImage: "arrow.right") }
+                Button { if let d = model.dropConfirm { model.confirmDrop(d) } } label: { Label(t(S2ArmLauncherModel.confirmAcceptLabel(pendingConfirm?.code)), systemImage: "arrow.right") }
                     .controllerButtonStyle(LauncherPrimaryButtonStyle(size: .prominent)).controllerID("phone.drop.confirm").controllerShortcut(.rightTrigger)
                 // 这个码有并列的另一条路（共享体验表 alternate，如新建证书确认的「改用已有证书」）：玩家自己选，点了不重发、去那个动作的落点
                 if let d = pendingConfirm, let alt = S2ArmLauncherModel.confirmAlternates[d.code] {

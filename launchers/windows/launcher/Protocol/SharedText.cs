@@ -34,6 +34,8 @@ public sealed class SharedText
                 alt.TryGetProperty("action", out var altAction) && altAction.ValueKind == JsonValueKind.String &&
                 alt.TryGetProperty("label", out var altLabel) && altLabel.ValueKind == JsonValueKind.String)
                 confirmAlternates[code] = (altAction.GetString()!, altLabel.GetString()!);
+            if (item.TryGetProperty("accept_label", out var acceptLabel) && acceptLabel.ValueKind == JsonValueKind.String)
+                confirmAcceptLabels[code] = acceptLabel.GetString()!;
             Flatten(item.GetProperty("title"), "errors." + code + ".title");
             Flatten(item.GetProperty("detail"), "errors." + code + ".detail");
         }
@@ -74,6 +76,11 @@ public sealed class SharedText
     /// <summary>确认页上与「仍然继续」并列的另一条路（共享体验表 errors 的 alternate，同 Mac BackendText.confirmAlternates）：
     /// 码 → (装机前清单动作名：点了走 RunInstallAction 同一个派发、不重发；按钮文案键)</summary>
     public IReadOnlyDictionary<string, (string Action, string Label)> ConfirmAlternates => confirmAlternates;
+
+    private readonly Dictionary<string, string> confirmAcceptLabels = new(StringComparer.Ordinal);
+
+    /// <summary>确认页「继续」按钮的文案键（共享体验表 errors 的 accept_label，同 Mac BackendText.confirmAcceptLabels；12-01 下游旧包「仍装旧版」）；没写的码 → null，用通用的</summary>
+    public string? ConfirmAcceptLabel(string? code) => code is { Length: > 0 } && confirmAcceptLabels.TryGetValue(code, out var key) ? key : null;
 
     /// <summary>「建议更新」原因的文案键（共享体验表 update_reasons）；不认识的原因 → null（不显示）</summary>
     public string? UpdateReasonKey(string reason) => updateReasonKeys.TryGetValue(reason, out var key) ? key : null;

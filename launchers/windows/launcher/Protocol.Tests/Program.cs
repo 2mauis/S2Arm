@@ -96,6 +96,11 @@ Check(shared.Get("absent", "en") == "[absent]", "missing key is placeholder, not
     Check(real.ConfirmAlternates.TryGetValue("cert_revoke_confirm", out var cra) && cra.Action == "devCertSettings" && cra.Label == "confirm.alternate.useExistingCert"
         && real.InstallActionLabel("devCertSettings") is not null && real.Has("confirm.alternate.useExistingCert") && !real.ConfirmAlternates.ContainsKey("save_backup_failed"),
         "shared tables: cert_revoke_confirm offers 'use an existing certificate' (devCertSettings, no resend)");
+    Check(real.ConfirmFlags.TryGetValue("downstream_old_package", out var dop) && dop == "acceptOldPackage"
+        && real.ConfirmAcceptLabel("downstream_old_package") == "confirm.accept.installOldPackage" && real.Has("confirm.accept.installOldPackage")
+        && real.ConfirmAlternates.TryGetValue("downstream_old_package", out var doa) && doa.Action == "openExport" && real.Has(doa.Label)
+        && real.ConfirmAcceptLabel("cert_revoke_confirm") is null,
+        "shared tables: downstream_old_package asks install the old version (acceptOldPackage) or export the new version (openExport); other codes keep the generic button");
     Check(real.ConfirmFlags.TryGetValue("library_in_cloud", out var lic) && lic == "acceptCloud" && !real.ConfirmFlags.ContainsKey("library_bad_format"),
         "shared tables: library confirms come from the same table; accept_ui codes (drive picker) stay out of the generic confirm");
     Check(real.UpdateReasonKey("libGen") == "update.hint.reason.shader" && real.UpdateReasonKey("shaderMiss") == "update.hint.reason.shader" && real.UpdateReasonKey("other") is null,
