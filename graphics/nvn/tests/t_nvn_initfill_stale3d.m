@@ -4,9 +4,11 @@
 // 背景：FF Resonance（0100B8A026F14000）64 MB 3D R8 贴图有 13,008 段旧 GPU 写区间，旧实现释放 CPU 掩码副本后改走
 //   tex_bytes_gobs + gpw_zero_rect 逐段发 3D 整深度 blit（卡死 GPU 12.9 秒），且把未被覆盖的其它 Z 层整柱清零。
 // 期望（按 Switch 块线性 GOB 语义手写，不由被测实现推出）：
-//   ① 3D 64×16×16 R8 贴图仅首 GOB [0, 512) 有旧 GPU 写：z=0 前 8 行（512 纹素）清 0，z=1..15 全部 15,360 纹素保持 CPU 初值 0x55
-//   ② 3D 64×16×16 R8 贴图含 8 段不连续旧 GOB（共 4,096 字节）：精确清零 4,096 纹素，其余 12,288 纹素保持 0x55
-//   ③ 2D 64×256 R8 贴图含 16 段交替旧 GOB（偶数 8 行带）：偶数带 8,192 纹素清 0，奇数带 8,192 纹素保持 0x33
+//   旧 GOB 的内容（12-02 gpu_land，两端判据「CPU 可访问池里 GPU 写过的内容先落回游戏内存」）：是写它的 GPU 贴图清成的 0xAA——真机上那段内存就是 GPU 写进去的字节；
+//   此前按「旧字节不当初始内容、清 0」（CPU_NO_ACCESS 池仍是，见 t_nvn_stale_fill）
+//   ① 3D 64×16×16 R8 贴图仅首 GOB [0, 512) 有旧 GPU 写：z=0 前 8 行（512 纹素）是 0xAA，z=1..15 全部 15,360 纹素保持 CPU 初值 0x55
+//   ② 3D 64×16×16 R8 贴图含 8 段不连续旧 GOB（共 4,096 字节）：恰好 4,096 纹素是 0xAA，其余 12,288 纹素保持 0x55，没有别的值
+//   ③ 2D 64×256 R8 贴图含 16 段交替旧 GOB（偶数 8 行带）：偶数带 8,192 纹素是 0xAA，奇数带 8,192 纹素保持 0x33
 #include "nvn_protos.h"
 #import <Foundation/Foundation.h>
 #include <stdint.h>
@@ -72,7 +74,7 @@ static void mark_gob_stale(const size_t *offs, int n) {
     for (int i = 0; i < n; i++) API(nvnTextureFinalize)(&ts[i]);
 }
 static void test_3d_single_stale_gob(void) {
-    phase = "① 3D 64×16×16 R8 仅首 GOB 旧字节：只清 z=0 前 8 行，z=1..15 保持 0x55";
+    phase = "① 3D 64×16×16 R8 仅首 GOB 旧字节：z=0 前 8 行是 GPU 写的 0xAA，z=1..15 保持 0x55";
     enum { W = 64, H = 16, D = 16 };
     NVNtextureBuilder b; API(nvnTextureBuilderSetDefaults)(&b); API(nvnTextureBuilderSetDevice)(&b, &device);
     API(nvnTextureBuilderSetTarget)(&b, NVN_TEXTURE_TARGET_3D); API(nvnTextureBuilderSetSize3D)(&b, W, H, D);
@@ -92,15 +94,15 @@ static void test_3d_single_stale_gob(void) {
 
     const uint8_t *p = (const uint8_t *)storage + READ_OFFSET;
     int bad_z0_stale = 0, bad_other_z = 0;
-    for (int y = 0; y < 8; y++) for (int x = 0; x < W; x++) bad_z0_stale += p[y * W + x] != 0x00;
+    for (int y = 0; y < 8; y++) for (int x = 0; x < W; x++) bad_z0_stale += p[y * W + x] != 0xAA;
     for (int z = 1; z < D; z++) for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) bad_other_z += p[(z * H + y) * W + x] != 0x55;
     checks += 2;
-    if (bad_z0_stale) { fails++; printf("FAIL %s：z=0 前 8 行 %d/512 纹素未清零（首纹素 0x%02x）\n", phase, bad_z0_stale, p[0]); }
+    if (bad_z0_stale) { fails++; printf("FAIL %s：z=0 前 8 行 %d/512 纹素不是 GPU 写的 0xAA（首纹素 0x%02x）\n", phase, bad_z0_stale, p[0]); }
     if (bad_other_z) { fails++; printf("FAIL %s：z=1..15 共 %d/15360 纹素被误改（z=1 首纹素 0x%02x，期望 0x55）\n", phase, bad_other_z, p[W * H]); }
     API(nvnTextureFinalize)(&t); cases++;
 }
 static void test_3d_fragmented_stale_gobs(void) {
-    phase = "② 3D 64×16×16 R8 含 8 段不连续旧 GOB：精确清零 4,096 纹素、保留 12,288 纹素";
+    phase = "② 3D 64×16×16 R8 含 8 段不连续旧 GOB：恰好 4,096 纹素是 0xAA、保留 12,288 纹素";
     enum { W = 64, H = 16, D = 16 };
     NVNtextureBuilder b; API(nvnTextureBuilderSetDefaults)(&b); API(nvnTextureBuilderSetDevice)(&b, &device);
     API(nvnTextureBuilderSetTarget)(&b, NVN_TEXTURE_TARGET_3D); API(nvnTextureBuilderSetSize3D)(&b, W, H, D);
@@ -121,15 +123,15 @@ static void test_3d_fragmented_stale_gobs(void) {
 
     const uint8_t *p = (const uint8_t *)storage + READ_OFFSET;
     int zeros = 0, kept = 0, other = 0;
-    for (int i = 0; i < W * H * D; i++) { if (p[i] == 0x00) zeros++; else if (p[i] == 0x55) kept++; else other++; }
+    for (int i = 0; i < W * H * D; i++) { if (p[i] == 0xAA) zeros++; else if (p[i] == 0x55) kept++; else other++; }
     checks++;
     if (zeros != 4096 || kept != 12288 || other != 0) {
-        fails++; printf("FAIL %s：清零 %d（期望 4096）、保留 %d（期望 12288）、杂值 %d（期望 0）\n", phase, zeros, kept, other);
+        fails++; printf("FAIL %s：0xAA %d（期望 4096）、保留 %d（期望 12288）、杂值 %d（期望 0）\n", phase, zeros, kept, other);
     }
     API(nvnTextureFinalize)(&t); cases++;
 }
 static void test_2d_fragmented_stale_gobs(void) {
-    phase = "③ 2D 64×256 R8 含 16 段交替旧 GOB：偶数 8 行带清 0、奇数带保持 0x33";
+    phase = "③ 2D 64×256 R8 含 16 段交替旧 GOB：偶数 8 行带是 0xAA、奇数带保持 0x33";
     enum { W = 64, H = 256 };
     NVNtextureBuilder b; API(nvnTextureBuilderSetDefaults)(&b); API(nvnTextureBuilderSetDevice)(&b, &device);
     API(nvnTextureBuilderSetTarget)(&b, NVN_TEXTURE_TARGET_2D); API(nvnTextureBuilderSetSize2D)(&b, W, H);
@@ -151,11 +153,11 @@ static void test_2d_fragmented_stale_gobs(void) {
     const uint8_t *p = (const uint8_t *)storage + READ_OFFSET;
     int bad_even = 0, bad_odd = 0;
     for (int y = 0; y < H; y++) {
-        uint8_t want = ((y / 8) & 1) ? 0x33 : 0x00;
-        for (int x = 0; x < W; x++) if (p[y * W + x] != want) { if (want) bad_odd++; else bad_even++; }
+        uint8_t want = ((y / 8) & 1) ? 0x33 : 0xAA;
+        for (int x = 0; x < W; x++) if (p[y * W + x] != want) { if (want == 0x33) bad_odd++; else bad_even++; }
     }
     checks += 2;
-    if (bad_even) { fails++; printf("FAIL %s：偶数旧带 %d/8192 纹素未清零\n", phase, bad_even); }
+    if (bad_even) { fails++; printf("FAIL %s：偶数旧带 %d/8192 纹素不是 GPU 写的 0xAA\n", phase, bad_even); }
     if (bad_odd) { fails++; printf("FAIL %s：奇数有效带 %d/8192 纹素被误改\n", phase, bad_odd); }
     API(nvnTextureFinalize)(&t); cases++;
 }
@@ -166,6 +168,6 @@ int main(void) { @autoreleasepool {
     test_2d_fragmented_stale_gobs();
     API(nvnCommandBufferFinalize)(&commands); API(nvnQueueFinalize)(&queue); API(nvnMemoryPoolFinalize)(&pool); API(nvnDeviceFinalize)(&device); free(storage);
     if (fails) { printf("✗ t_nvn_initfill_stale3d：%u 项检查里 %u 项不符\n", checks, fails); return 1; }
-    printf("✓ t_nvn_initfill_stale3d：%u 例 %u 项检查全过（3D / 2D 碎片旧字节精确按 GOB 清零、不误清其余 Z 层）\n", cases, checks);
+    printf("✓ t_nvn_initfill_stale3d：%u 例 %u 项检查全过（3D / 2D 碎片旧 GOB 精确落回 GPU 写的内容、不误改其余 Z 层）\n", cases, checks);
     return 0;
 }}
