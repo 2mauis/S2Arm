@@ -56,6 +56,8 @@ int s2a_android_layout_requirements_read(const char *path, uint64_t program_id, 
             for (size_t i = 0; i < n; i++) if (!isxdigit((unsigned char)value[i])) BAD("需求表构建号无效");
         } else if (!strcmp(line, "别名区上限")) { bit = 32; if (strcmp(value, "不定")) BAD("别名区上限只认「不定」"); }
         else if (!strcmp(line, "上限不定原因")) { bit = 64; if (!*value) BAD("上限不定原因为空"); }
+        // tools/addr_need.py：静态大区经分配器初始化申请的款多这一行（语义由共用 svc_mem.c alias_first_hint 读，布局不用）
+        else if (!strcmp(line, "大区来源")) { bit = 128; if (strcmp(value, "分配器初始化")) BAD("大区来源只认「分配器初始化」"); }
         else BAD("需求表包含未知字段");
         if (seen & bit) BAD("需求表包含重复字段");
         seen |= bit;
