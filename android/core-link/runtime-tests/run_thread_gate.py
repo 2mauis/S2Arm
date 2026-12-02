@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-# 门禁手动：只能 Linux（runtime_test.c 的 mkdtemp 等 glibc 声明，macOS 编不过），本机跑不了，门禁 Linux 路径本轮没实跑验证
+# 只能 Linux（GNU 工具链 + glibc 声明）；-D__ANDROID__ 分支要 android/log.h 等真头，取固定 NDK 29 的 sysroot 头（同 run_save_running.py）
 """真实runtime+共享Android入口；managed/fault provider为明确合成端点。"""
 import argparse,json,pathlib,subprocess
-p=argparse.ArgumentParser();p.add_argument('--out',type=pathlib.Path,required=True);p.add_argument('--cc',default='cc');a=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('--out',type=pathlib.Path,required=True);p.add_argument('--cc',default='cc');p.add_argument('--ndk-include',type=pathlib.Path,required=True);a=p.parse_args()
 root=pathlib.Path(__file__).resolve().parents[3];out=a.out.resolve();out.mkdir(parents=True,exist_ok=True)
-exe=out/'thread-gate';flags=[a.cc,'-D__ANDROID__','-std=gnu11','-pthread','-Wall','-Wextra','-Werror']
+exe=out/'thread-gate';flags=[a.cc,'-D_GNU_SOURCE','-D__ANDROID__','-std=gnu11','-pthread','-Wall','-Wextra','-Werror']
 for d in ['runtime/include','runtime/src','android/native','android/native/runtime']:flags+=['-I',str(root/d)]
+flags+=['-idirafter',str(a.ndk_include)]
 objects=[]
 sources=[(root/'android/native/runtime/runtime.c', []),
          (root/'runtime/src/guest_main.c', []),
