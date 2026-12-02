@@ -10079,7 +10079,7 @@ typedef struct { tex_t t; int ok; view_t v; int has_v; void *view; uint64_t view
                  void *alt, *alt_of; uint64_t alt_rid, alt_made; uint8_t alt_type, alt_copy;   // alt: compatible view used when the shader's declared type differs from view (tex_fit), alt_of = the view it was built from
                  void *ar, *ar_of; uint64_t ar_rid;                         // ar: the alpha-from-red view for the profile's alpha_from_red shaders (tex_alpha_red), ar_of = the view it was built from
                  void *im, *im_of; uint64_t im_rid; uint8_t im_buf;                         // im: the view an image slot reads in the shader's pixel class (img_fit), im_of = the view it was built from; im_buf: im is a texture-buffer view (made over the pool buffer, res_add'ed), set where im is made
-                 uint8_t tt1, gone;   // tt1: Metal texture type + 1 a pool walk found here (0 = not looked; pool_gpu skips the ID in tables of another type); gone: its memory pool was finalized (treg_drop_pool_views), until registered again
+                 uint8_t tt1, gone, was_seen;   // tt1: Metal texture type + 1 a pool walk found here (0 = not looked; pool_gpu skips the ID in tables of another type); gone: its memory pool was finalized (treg_drop_pool_views), until registered again; was_seen: recently read by a shader before re-registration (keeps priority on immediate reload)
                  int ser_next, ser_prev;
                  uint64_t used; } treg_t;   // used: g_fence + 1 when a binding last resolved this ID (tex_fast / tex_fast_rid / tex_by_id_ptr); tex_idle_reclaim lets go of the textures idle longest   // the other IDs registered with the same texture serial (g_treg_ser), as ID + 1, 0 = none
 static treg_t *g_treg; static int g_ntreg;
@@ -10525,7 +10525,14 @@ enum { POOL_SEEN_WORDS = (1u << 20) / 32 };
 static __strong id<MTLBuffer> g_seen_buf; static uint32_t g_seen_done[POOL_SEEN_WORDS], g_seen_todo[POOL_SEEN_WORDS]; static uint64_t g_seen_sub = ~0ull;
 static uint16_t g_seen_words[POOL_SEEN_WORDS]; static uint32_t g_seen_listed[POOL_SEEN_WORDS / 32], g_nseen_words;   // compact list of non-zero g_seen_done words for fast recheck scans
 static inline int pool_seen(int id_) { return id_ >= 0 && id_ < (int)(POOL_SEEN_WORDS * 32) && (g_seen_done[(unsigned)id_ >> 5] >> (id_ & 31) & 1); }
-static void pool_seen_clear_slices(int id_);   // pool tables below
+static void pool_seen_clear_slices(int id_); static int pool_seen_any_slices(int id_);   // pool tables below
+static int pool_seen_any(int id_) {
+    if (id_ < 0 || id_ >= (int)(POOL_SEEN_WORDS * 32)) return 0;
+    if (pool_seen(id_)) return 1;
+    uint32_t b = 1u << (id_ & 31);
+    if (g_seen_buf && (atomic_load_explicit((_Atomic uint32_t *)g_seen_buf.contents + ((unsigned)id_ >> 5), memory_order_relaxed) & b)) return 1;
+    return pool_seen_any_slices(id_);
+}
 static void pool_seen_clear(int id_) {   // an ID given another texture has not been read as that texture
     if (id_ < 0 || id_ >= (int)(POOL_SEEN_WORDS * 32)) return;
     uint32_t b = 1u << (id_ & 31);
@@ -10540,7 +10547,7 @@ void nvn_be_unreg_tex_range(int base, int n) {
     uint64_t *olds = end > base ? malloc((size_t)(end - base) * sizeof *olds) : NULL; int nolds = 0;   // serials that may have lost their last registration (pool_held_check)
     for (int id_ = base; id_ < end; id_++) { treg_t *rr = &g_treg[id_]; if (!rr->ok && !rr->view && !rr->alt && !rr->ar && !rr->im) continue;
         if (rr->ok && olds) olds[nolds++] = rr->t.serial;
-        ptba_drop_tid(id_); treg_drop_views(rr); if (rr->ok) treg_ser_unlink(id_); rr->ok = 0; rr->tt1 = rr->gone = 0; pool_seen_clear(id_); pool_dirty(0, id_); any = 1;
+        ptba_drop_tid(id_); treg_drop_views(rr); if (rr->ok) treg_ser_unlink(id_); rr->ok = 0; rr->tt1 = rr->gone = rr->was_seen = 0; pool_seen_clear(id_); pool_dirty(0, id_); any = 1;
         if (id_ < (1 << 20)) atomic_store_explicit(&g_tser[id_], 0, memory_order_release); }
     if (any) g_reg_gen++;
     rmu_unlock();
@@ -10574,6 +10581,8 @@ void nvn_be_reg_tex(int tid, const tex_t *t, const view_t *v) {
         if (id_ < (1 << 20)) atomic_store_explicit(&g_tser[id_], t->serial, memory_order_release);
         ptba_rebind_serial(id_, t->serial);
     } else if (!same) {
+        int ws = (t != NULL) && (rr->was_seen || pool_seen_any(id_));
+        rr->was_seen = (uint8_t)ws;
         g_reg_gen++; pool_seen_clear(id_); pool_dirty(0, id_); rr->tt1 = 0;
         ptba_drop_tid(id_); treg_drop_views(rr);
         if (rr->ok) { olds = rr->t.serial; treg_ser_unlink(id_); }
@@ -14068,6 +14077,13 @@ static void pool_seen_clear_slices(int id_) {   // id_'s bit in the slices of ta
     for (int k = 0; k < POOL_TABS; k++) { const pool_tab *t = &g_ptab[k]; if (!t->used || t->samp || !t->base || id_ < t->base || (uint32_t)(id_ - t->base) >= POOL_SEEN_WORDS * 32) continue;
         uint32_t l = (uint32_t)(id_ - t->base); atomic_fetch_and((_Atomic uint32_t *)g_seen_buf.contents + (size_t)(1 + k) * POOL_SEEN_WORDS + (l >> 5), ~(1u << (l & 31))); }
 }
+static int pool_seen_any_slices(int id_) {
+    if (!g_seen_buf) return 0;
+    for (int k = 0; k < POOL_TABS; k++) { const pool_tab *t = &g_ptab[k]; if (!t->used || t->samp || !t->base || id_ < t->base || (uint32_t)(id_ - t->base) >= POOL_SEEN_WORDS * 32) continue;
+        uint32_t l = (uint32_t)(id_ - t->base);
+        if (atomic_load_explicit((_Atomic uint32_t *)g_seen_buf.contents + (size_t)(1 + k) * POOL_SEEN_WORDS + (l >> 5), memory_order_relaxed) & (1u << (l & 31))) return 1; }
+    return 0;
+}
 static uint64_t g_psnap_gen = 1;   // bumped when a table's address changes (made, grown, dropped): an argument block holding a pool address is not reused past it (encode_args_ ab_pgen)
 // Counters (t_nvn_pool_tex reads them): whole walks, buffers made, entries looked up again by cause
 static uint64_t g_pool_walks, g_pool_made, g_pool_upd_dirty, g_pool_upd_ret, g_pool_upd_seen, g_pool_upd_left, g_pool_calls; static double g_pool_ms, g_pool_walk_ms;
@@ -14485,11 +14501,13 @@ static void *pool_tex_obj(int id_, uint64_t limit, int *left, uint64_t *rid, int
     if (id_ <= 0 || id_ >= g_ntreg || !g_treg[id_].ok) return NULL;
     treg_t *r = &g_treg[id_];
     if (!r->view && !tex_storage_live(r)) { pool_miss_set(id_, PM_STORAGE); return NULL; }
-    if (!r->view && !write && pool_unwritten_target(&r->t)) { *left = 2; pool_miss_set(id_, PM_UNWRITTEN); return NULL; }   // a target: the dummy until a pass writes it (tracked in g_punwritten so the next pool_gpu after the pass populates it immediately, #674)
+    if (!r->view && !write && pool_unwritten_target(&r->t)) { r->was_seen = 0; *left = 2; pool_miss_set(id_, PM_UNWRITTEN); return NULL; }   // a target: the dummy until a pass writes it (tracked in g_punwritten so the next pool_gpu after the pass populates it immediately, #674)
     int made = r->view || tex_get(r->t.serial);
-    if (!made && pool_tex_size(&r->t) > limit && !(pool_seen(id_) && g_walk_req < POOL_REQ_BYTES)) { *left = 1; pool_miss_set(id_, PM_LEFT); return NULL; }
+    int seen = pool_seen(id_), hot_rereg = !seen && r->was_seen;
+    if (!made && pool_tex_size(&r->t) > limit && !((seen || hot_rereg) && g_walk_req < POOL_REQ_BYTES)) { *left = 1; pool_miss_set(id_, PM_LEFT); return NULL; }
+    if (hot_rereg) r->was_seen = 0;
     void *tv = NULL; uint64_t tr = tex_fast_rid(id_, &tv);
-    if (!made && tv) { g_walk_spent += pool_tex_size(&r->t); if (pool_seen(id_)) g_walk_req += pool_tex_size(&r->t); }
+    if (!made && tv) { g_walk_spent += pool_tex_size(&r->t); if (seen || hot_rereg) g_walk_req += pool_tex_size(&r->t); }
     if (!tv || !tr) { pool_miss_set(id_, PM_FAILED); return NULL; }
     pool_miss_set(id_, PM_MADE);
     r->tt1 = (uint8_t)((__bridge id<MTLTexture>)tv).textureType + 1;
