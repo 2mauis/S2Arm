@@ -12,7 +12,7 @@
 // 三种情形各判 CopyTextureToBuffer 读回的块字节 + 64 个像素：
 //   A 无人深空次序：BC 贴图的存储里先有 CPU 留下的旧字节（0xA5），GPU 写 RG32UI 之后 BC 贴图才第一次被用 → 应 = 已知块
 //   B 增量：BC 贴图先被用过一次（存储全 0，读回全 0），之后 GPU 写 RG32UI，再用 → 应 = 已知块（第一次读回应全 0）
-//   C 负对照：关掉同步（g_bcal_off），按 A 的次序 → 读回不等于已知块（说明 A 的通过靠的是同步，不是巧合）
+//   C 负对照：关掉同步（g_bcal_off，连同上传前落回 gpu_land），按 A 的次序 → 读回不等于已知块（说明 A 的通过靠的是同步，不是巧合）
 //   E 写入者早已出了已释放贴图环：GPU 写 RG32UI 后 Finalize，再过 600 张贴图，BC 贴图才第一次用 → 应 = 已知块（#951 菜单缩略图）
 //   F 写入者 Finalize 后存储被另一张贴图 GPU 覆写 → 记账放掉留住的写入者贴图（不再延长它的寿命）；G 对照：没被覆写的仍留着
 //   D CPU 后写为准：GPU 写 RG32UI 之后，CPU 往同一段存储写进另外 4 个块（8x8 BC1 只占一个 GOB，块 (bx, by) 在 GOB 内偏移 8·(2·by + bx)），BC 贴图再第一次被用 → 应 = CPU 写的块
@@ -114,8 +114,9 @@ int main(void) { @autoreleasepool {
       CHECK(!memcmp(got, want, 32), "B 之后 GPU 写 RG32UI、再用：读回 = 4 个块（增量同步）");
       int bad = sample(&bc); CHECK(!bad, "B 64 个像素与手算一致（不符 %d）", bad); }
     // C：负对照
-    { static NVNtexture bc, rg; g_bcal_off = 1; memset(mem + (6 << 20), 0xA5, 4096); tex(&bc, NVN_FORMAT_RGBA_DXT1, W, 6 << 20); tex(&rg, NVN_FORMAT_RG32UI, 2, 6 << 20);
-      gpu_write(&rg); read_blocks(&bc, got); int bad = sample(&bc); g_bcal_off = 0;
+    // gpu_land（上传前落回 GPU 内容）是到同一结果的另一条路，负对照一并关掉
+    { static NVNtexture bc, rg; g_bcal_off = 1; g_land_off = 1; memset(mem + (6 << 20), 0xA5, 4096); tex(&bc, NVN_FORMAT_RGBA_DXT1, W, 6 << 20); tex(&rg, NVN_FORMAT_RG32UI, 2, 6 << 20);
+      gpu_write(&rg); read_blocks(&bc, got); int bad = sample(&bc); g_bcal_off = 0; g_land_off = 0;
       CHECK(memcmp(got, want, 32) != 0 && bad > 0, "C 负对照（关掉同步）：读回不是那 4 个块、像素不符 %d 个（同步确实是 A 通过的原因）", bad); }
     // D：CPU 后写为准
     { static NVNtexture bc, rg; uint8_t cpu[32]; for (int i = 0; i < 32; i++) cpu[i] = (uint8_t)(0x11 * (i % 8) + 3);
