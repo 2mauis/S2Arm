@@ -214,7 +214,7 @@ static void sample(const char *dir, nvn_gpu_view one, nvn_gpu_view array) {
         const uint64_t pending = rp_sub_fence();
         CHECK(!rp_fence_done(pending), "1D pending fence completed before submit");
         const uint64_t fence = rp_side_commit(active);
-        const int retired = fence && OK(nvn_gpu_fence_wait(fence, 5000000000ull, &err));
+        const int retired = fence && OK(nvn_gpu_fence_wait(fence, S2A_TEST_FENCE_NS, &err));
         CHECK(fence == pending && retired && rp_fence_done(fence), "1D sample completion: %s", err.why);
         const float *pixels = retired ? (const float *)buf_cpu(output) : NULL;
         unsigned next = 0, matches = 0;

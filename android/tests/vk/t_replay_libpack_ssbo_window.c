@@ -259,7 +259,7 @@ static int draw_and_land(const char *tag, uint8_t *pixels, int prim, int count) 
         static uint64_t fence_no; rp_pass_flush(active);
         if (pixels) nvn_gpu_copy_tex_buf(active, target_tex_backend, 0, 0, NULL, rb, 0, 16, 64);
         nvn_gpu_rc rc = nvn_gpu_cmd_commit(active, ++fence_no, on_done, NULL, &e); CHECK(OK(rc), "%s: commit %d %s", tag, rc.code, e.why);
-        rc = nvn_gpu_fence_wait(fence_no, 5000000000ull, &e); CHECK(OK(rc), "%s: wait %d %s", tag, rc.code, e.why);
+        rc = nvn_gpu_fence_wait(fence_no, S2A_TEST_FENCE_NS, &e); CHECK(OK(rc), "%s: wait %d %s", tag, rc.code, e.why);
         for (int k = 0; k < nw; k++) rp_buf_gpu_write_land(wkey[k], wid[k], 1);
         if (pixels) memcpy(pixels, buf_cpu(rb), 64);
     } else { rp_pass_flush(active); nvn_gpu_cmd_abort(active); }
@@ -404,7 +404,7 @@ static struct result run_cs_case(const char *tag, uint32_t dev_align, uint32_t r
     {
         static uint64_t fence_no = 100000; rp_pass_flush(active);
         nvn_gpu_rc rc = nvn_gpu_cmd_commit(active, ++fence_no, on_done, NULL, &e); CHECK(OK(rc), "%s: commit %d %s", tag, rc.code, e.why);
-        rc = nvn_gpu_fence_wait(fence_no, 5000000000ull, &e); CHECK(OK(rc), "%s: wait %d %s", tag, rc.code, e.why);
+        rc = nvn_gpu_fence_wait(fence_no, S2A_TEST_FENCE_NS, &e); CHECK(OK(rc), "%s: wait %d %s", tag, rc.code, e.why);
         for (int k = 0; k < nw; k++) rp_buf_gpu_write_land(wkey[k], wid[k], 1);
     }
     res.hit = (int)(s2a_libpack_hits() - h0); res.rej = (int)(s2a_libpack_rejects() - j0);

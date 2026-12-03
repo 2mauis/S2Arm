@@ -34,7 +34,7 @@ static int test_mrt(int compatible) {
     nvn_gpu_pass_end(cmd);
     const int check_slot0 = test_fout_adapt && !test_fout_adapt_off;
     for (int i=check_slot0 ? 0 : 1;i<4;i++) nvn_gpu_copy_tex_buf(cmd,tex[i],0,0,NULL,pixels,i*64,16,64);
-    if (!OK(nvn_gpu_cmd_commit(cmd,1,on_done,NULL,&err)) || !OK(nvn_gpu_fence_wait(1,5000000000ull,&err))) return 2;
+    if (!OK(nvn_gpu_cmd_commit(cmd,1,on_done,NULL,&err)) || !OK(nvn_gpu_fence_wait(1,S2A_TEST_FENCE_NS,&err))) return 2;
     const uint8_t expected[4][4]={{255,0,255,255},{13,37,69,255},{21,58,95,121},{1,1,1,2}};
     for (int slot=check_slot0 ? 0 : 1;slot<4;slot++) for (int pixel=0;pixel<16;pixel++)
         CHECK(!memcmp(buf_cpu(pixels)+slot*64+pixel*4,expected[slot],4), "MRT slot %d pixel %d",slot,pixel);

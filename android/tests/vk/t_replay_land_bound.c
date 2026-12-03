@@ -91,7 +91,7 @@ static void run_arm(const char* shaders, const char* arm) {
   rp_dispatch(active, &dp, NULL);
   REQUIRE(nw == 1 && nvn_unimpl_kinds() == 0);
   GPU(nvn_gpu_cmd_commit(active, 1, done, NULL, &err));
-  GPU(nvn_gpu_fence_wait(1, 5000000000ull, &err));
+  GPU(nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &err));
   rp_buf_gpu_write_land(wkey[0], wid[0], 1);
   REQUIRE(!memcmp(guest, expected, sizeof guest));
   size_t want = bound_bytes;

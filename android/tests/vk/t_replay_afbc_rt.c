@@ -141,7 +141,7 @@ static void attachment_sample(nvn_gpu_pipe pipeline, nvn_gpu_samp sampler, int n
 
     nvn_gpu_err e = {0};
     const uint64_t fence = rp_side_commit(active);
-    const int retired = fence && OK(nvn_gpu_fence_wait(fence, 5000000000ull, &e));
+    const int retired = fence && OK(nvn_gpu_fence_wait(fence, S2A_TEST_FENCE_NS, &e));
     CHECK(retired, "AFBC render/sample completion: %s", e.why);
     active = NULL;
 
@@ -298,7 +298,7 @@ static void test_storage_upgrade(int graphic, unsigned round) {
     }
     nvn_gpu_err err = {0};
     const uint64_t fence = rp_side_commit(active);
-    const int retired = fence && OK(nvn_gpu_fence_wait(fence, 5000000000ull, &err));
+    const int retired = fence && OK(nvn_gpu_fence_wait(fence, S2A_TEST_FENCE_NS, &err));
     CHECK(retired, "AFBC storage upgrade commands completed: %s", err.why);
     active = NULL;
     unsigned matched = 0, total = 0;
@@ -370,7 +370,7 @@ static void test_cross_format(nvn_gpu_pipe pipeline, nvn_gpu_samp sampler, int p
     }
     nvn_gpu_err err = {0};
     const uint64_t fence = rp_side_commit(active);
-    const int retired = fence && OK(nvn_gpu_fence_wait(fence, 5000000000ull, &err));
+    const int retired = fence && OK(nvn_gpu_fence_wait(fence, S2A_TEST_FENCE_NS, &err));
     active = NULL;
     const uint32_t want[] = {0xb8003400u, 0x30004000u, 0, 1};
     const int exact = view && retired && !memcmp(buf_cpu(output), want, sizeof want);

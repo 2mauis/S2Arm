@@ -19,6 +19,7 @@
 #include <time.h>
 
 #include "nvn_backend.h"
+#include "vk_die.h"
 #include "nvn_plat.h"
 #include "vk_device.h"
 #include "rp_gpu_time.h"
@@ -183,7 +184,7 @@ int main(int argc, char **argv) {
             if (k == SEGS - 1) atomic_store(&adpf_seq, frame + 1);
             GPU(rp_gt_commit(cmd, ++signal, on_done, &rec[f][k], frame, &err));
         }
-        GPU(nvn_gpu_fence_wait(signal, 5000000000ull, &err));   // done 先于已完成值发布：等到了，这一帧每段的回调都已调过
+        GPU(nvn_gpu_fence_wait(signal, S2A_TEST_FENCE_NS, &err));   // done 先于已完成值发布：等到了，这一帧每段的回调都已调过
         wall_ms[f] = (double)(mono_ns() - t0) / 1e6;
         ms[f] = rp_gt_frame_ms(frame);
     }

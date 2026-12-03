@@ -114,7 +114,7 @@ static void run_case(struct s2a_vk_device *d,const char *dir,int mode){
  GPU(nvn_gpu_cmd_begin(NULL,&active,&err));serial++;
  pass(active,1);unsigned before=emitted;
  p_draw a={0};a.prim=4;a.count=6;a.instances=1;rp_draw(active,&a,NULL,&a);
- rp_pass_flush(active);nvn_gpu_copy_tex_buf(active,tex,0,0,NULL,rb,0,256,16384);GPU(nvn_gpu_cmd_commit(active,1,done,NULL,&err));GPU(nvn_gpu_fence_wait(1,5000000000ull,&err));
+ rp_pass_flush(active);nvn_gpu_copy_tex_buf(active,tex,0,0,NULL,rb,0,256,16384);GPU(nvn_gpu_cmd_commit(active,1,done,NULL,&err));GPU(nvn_gpu_fence_wait(1,S2A_TEST_FENCE_NS,&err));
  const uint8_t *q=nvn_gpu_buf_cpu(rb);unsigned bad=0;for(unsigned i=0;i<4096;i++)if(q[i*4]!=255||q[i*4+1]||q[i*4+2]||q[i*4+3]!=255)bad++;
  failures+=bad;
  printf("zero-attr mode=%d：画了 %u 笔，未接 %u 种，首像素 %u,%u,%u,%u，不符像素 %u（期望 location 3 读到 0 → 全红）\n",mode,emitted-before,nvn_unimpl_kinds(),q[0],q[1],q[2],q[3],bad);
@@ -260,7 +260,7 @@ static void run_ui2f_case(struct s2a_vk_device *dev, const char *dir, const stru
     rp_pass_flush(active);
     nvn_gpu_copy_tex_buf(active, tex, 0, 0, NULL, rb, 0, 64 * 4, 64 * 64 * 4);
     GPU(nvn_gpu_cmd_commit(active, 1, done, NULL, &err));
-    GPU(nvn_gpu_fence_wait(1, 5000000000ull, &err));
+    GPU(nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &err));
 
     const uint8_t *pixels = nvn_gpu_buf_cpu(rb);
     unsigned bad = 0;

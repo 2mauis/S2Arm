@@ -149,7 +149,7 @@ static void run_case(struct s2a_vk_device *d,const char *dir,int index,int mdi){
   else{p_draw a={0};a.prim=4;a.ind=direct?0:(uint64_t)(uintptr_t)(guest+32);a.count=direct?6:0;a.first=direct?0:INT32_MAX;a.instances=direct?1:0;a.base_instance=direct?0:INT32_MAX;if(mdi==2||mdi==4){a.mdi_cnt=(uint64_t)(uintptr_t)(guest+16);a.mdi_i=mdi==4?2:0;}if(neg){a.prim=badprim;if(badind)a.ind=badind;}rp_draw(active,&a,NULL,&a);}
   if(neg){expect_no_draw=0;REQUIRE(emitted==before);REQUIRE(nvn_unimpl_count("draw",reason)==1);REQUIRE(nvn_unimpl_count("buf","address_outside_pools")== (unsigned)(mdi==10||mdi==11));REQUIRE(nvn_unimpl_kinds()==((mdi==10||mdi==11)?2:1));}
  }
- rp_pass_flush(active);nvn_gpu_copy_tex_buf(active,tex,0,0,NULL,rb,0,256,16384);GPU(nvn_gpu_cmd_commit(active,1,done,NULL,&err));GPU(nvn_gpu_fence_wait(1,5000000000ull,&err));
+ rp_pass_flush(active);nvn_gpu_copy_tex_buf(active,tex,0,0,NULL,rb,0,256,16384);GPU(nvn_gpu_cmd_commit(active,1,done,NULL,&err));GPU(nvn_gpu_fence_wait(1,S2A_TEST_FENCE_NS,&err));
  if(drv){const uint8_t *out=nvn_gpu_buf_cpu(rb);const uint8_t expected[3][4]={{255,0,255,255},{0,255,0,255},{255,255,255,255}};for(unsigned y=2;y<62;y++)for(unsigned x=2;x<62;x++){if(x==20||x==21||x==41||x==42)continue;unsigned k=x<21?0:x<42?1:2;if(memcmp(out+(y*64+x)*4,expected[k],4))failures++;}}
  else if(neg){const uint8_t *q=nvn_gpu_buf_cpu(rb);for(unsigned i=0;i<4096;i++)if(q[i*4]||q[i*4+1]||q[i*4+2]||q[i*4+3]!=255)failures++;}
  else pixels(nvn_gpu_buf_cpu(rb),!mdi);
@@ -177,7 +177,7 @@ static void run_null_storage(struct s2a_vk_device *d,const char *dir) {
  GPU(nvn_gpu_cmd_begin(NULL,&active,&err));serial++;pass(active,1);rp_pass_flush(active);
  unsigned before=emitted;p_draw draw={0};draw.prim=4;draw.count=3;draw.instances=1;rp_draw(active,&draw,NULL,&draw);
  REQUIRE(emitted==before+1);REQUIRE(!nvn_unimpl_kinds());rp_pass_flush(active);
- nvn_gpu_copy_tex_buf(active,tex,0,0,NULL,rb,0,256,16384);GPU(nvn_gpu_cmd_commit(active,1,done,NULL,&err));GPU(nvn_gpu_fence_wait(1,5000000000ull,&err));
+ nvn_gpu_copy_tex_buf(active,tex,0,0,NULL,rb,0,256,16384);GPU(nvn_gpu_cmd_commit(active,1,done,NULL,&err));GPU(nvn_gpu_fence_wait(1,S2A_TEST_FENCE_NS,&err));
  const uint8_t *out=nvn_gpu_buf_cpu(rb);for(unsigned j=0;j<4096;j++)REQUIRE(out[j*4]==0&&out[j*4+1]==255&&out[j*4+2]==0&&out[j*4+3]==255);
  for(unsigned j=16384;j<sizeof sentinel;j++)REQUIRE(out[j]==0xa5);
  rp_draw_reset();rp_buf_reset();nvn_gpu_shader_release(prog.sh[0]);nvn_gpu_shader_release(prog.sh[1]);nvn_gpu_view_release(target_view);nvn_gpu_tex_release(tex);nvn_gpu_buf_release(rb,NULL,NULL);GPU(nvn_gpu_close(5000000000ull,&err));
@@ -212,7 +212,7 @@ static void run_depth_state_restore(struct s2a_vk_device *d,const char *dir) {
  NVNcopyRegion source={0,0,0,4,4,1},destination={1,1,0,2,2,1};nvn_gpu_blit(active,dsview[0],&source,dsview[1],&destination,0);
  rp_draw(active,&draw,NULL,&draw);REQUIRE(emitted==before+2);rp_pass_flush(active);
  for(unsigned i=0;i<2;i++){nvn_gpu_view_release(dsview[i]);nvn_gpu_tex_release(dsimage[i]);}
- nvn_gpu_copy_tex_buf(active,tex,0,0,NULL,rb,0,256,16384);GPU(nvn_gpu_cmd_commit(active,1,done,NULL,&err));GPU(nvn_gpu_fence_wait(1,5000000000ull,&err));
+ nvn_gpu_copy_tex_buf(active,tex,0,0,NULL,rb,0,256,16384);GPU(nvn_gpu_cmd_commit(active,1,done,NULL,&err));GPU(nvn_gpu_fence_wait(1,S2A_TEST_FENCE_NS,&err));
  const uint8_t *out=nvn_gpu_buf_cpu(rb);for(unsigned j=0;j<4096;j++)REQUIRE(out[j*4]==0&&out[j*4+1]==255&&out[j*4+2]==0&&out[j*4+3]==255);
  for(unsigned j=16384;j<sizeof sentinel;j++)REQUIRE(out[j]==0xa5);
  rp_draw_reset();rp_buf_reset();nvn_gpu_shader_release(prog.sh[0]);nvn_gpu_shader_release(prog.sh[1]);nvn_gpu_view_release(target_view);nvn_gpu_tex_release(tex);nvn_gpu_buf_release(rb,NULL,NULL);GPU(nvn_gpu_close(5000000000ull,&err));
@@ -239,7 +239,7 @@ static void run_front_origin(struct s2a_vk_device *d,const char *dir) {
   if(rp_S.poly.front!=api){rp_S.poly.front=api;rp_pso_dirty=1;}s2a_nvn_rast_flip=(int)flip;fixture_origin=(int)ll;
   GPU(nvn_gpu_cmd_begin(NULL,&active,&err));serial++;pass(active,1);rp_pass_flush(active);
   p_draw draw={0};draw.prim=4;draw.count=3;draw.instances=1;rp_draw(active,&draw,NULL,&draw);rp_pass_flush(active);REQUIRE(!nvn_unimpl_kinds());
-  nvn_gpu_copy_tex_buf(active,tex,0,0,NULL,rb,0,256,16384);GPU(nvn_gpu_cmd_commit(active,1000+cases,done,NULL,&err));GPU(nvn_gpu_fence_wait(1000+cases,5000000000ull,&err));
+  nvn_gpu_copy_tex_buf(active,tex,0,0,NULL,rb,0,256,16384);GPU(nvn_gpu_cmd_commit(active,1000+cases,done,NULL,&err));GPU(nvn_gpu_fence_wait(1000+cases,S2A_TEST_FENCE_NS,&err));
   const uint8_t *out=nvn_gpu_buf_cpu(rb);unsigned bad=0;for(unsigned i=0;i<4096;i++)if(out[4*i]||out[4*i+1]!=(visible[api][flip][ll]?255:0)||out[4*i+2]||out[4*i+3]!=255)bad++;
   printf("front-origin api=%u queue-flip=%u origin-ll=%u expected=%s wrong-pixels=%u\n",api,flip,ll,visible[api][flip][ll]?"green":"culled",bad);if(bad)wrong++;cases++;
  }
@@ -289,7 +289,7 @@ static void run_hoist(struct s2a_vk_device *d,const char *dir,int mode){
   rp_draw_stream=rec[i];rp_draw(active,NULL,(const p_draw_idx*)(const void*)(rec[i]+8),rec[i]);rp_draw_stream=NULL;
  }
  cut_count_on=0;
- rp_pass_flush(active);nvn_gpu_copy_tex_buf(active,tex,0,0,NULL,rb,0,256,16384);GPU(nvn_gpu_cmd_commit(active,1,done,NULL,&err));GPU(nvn_gpu_fence_wait(1,5000000000ull,&err));
+ rp_pass_flush(active);nvn_gpu_copy_tex_buf(active,tex,0,0,NULL,rb,0,256,16384);GPU(nvn_gpu_cmd_commit(active,1,done,NULL,&err));GPU(nvn_gpu_fence_wait(1,S2A_TEST_FENCE_NS,&err));
  const uint8_t *out=nvn_gpu_buf_cpu(rb);unsigned bad=0;uint8_t seen[4][2]={{0}};
  for(unsigned y=0;y<64;y++)for(unsigned x=0;x<64;x++){unsigned c=x/16;uint8_t want=(uint8_t)((mode==1||mode==2)&&c==2?99:11*(c+1));const uint8_t *v=out+(y*64+x)*4;if(y==32&&x%16==8){seen[c][0]=v[0];seen[c][1]=v[1];}if(v[0]!=want||v[1]!=want||v[2]||v[3]!=255)bad++;}
  const unsigned want_cuts=mode==3?3:mode==2?1:0;
@@ -342,7 +342,7 @@ static void run_land_noresync(struct s2a_vk_device *d, const char *dir, int enab
  rp_draw(active,&draw,NULL,&draw);
  cut_count_on=0;
  rp_pass_flush(active); nvn_gpu_copy_tex_buf(active,tex,0,0,NULL,rb,0,256,16384);
- GPU(nvn_gpu_cmd_commit(active,1,done,NULL,&err)); GPU(nvn_gpu_fence_wait(1,5000000000ull,&err));
+ GPU(nvn_gpu_cmd_commit(active,1,done,NULL,&err)); GPU(nvn_gpu_fence_wait(1,S2A_TEST_FENCE_NS,&err));
  const uint8_t *out=nvn_gpu_buf_cpu(rb); unsigned bad=0;
  for (unsigned i=0;i<4096;i++) if (out[4*i]!=255 || out[4*i+1] || out[4*i+2] || out[4*i+3]!=255) bad++;
  rp_buf_gpu_write_land(key,id,1);

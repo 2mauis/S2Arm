@@ -187,7 +187,7 @@ static int run_case(const char *tag, const char *fs_json_fmt, const uint8_t *vs_
         static uint64_t fence_no;   // 提交的信号值必须严格递增
         nvn_gpu_pass_end(cmd); nvn_gpu_copy_tex_buf(cmd, target_tex_backend, 0, 0, NULL, rb, 0, 16, 64);
         nvn_gpu_rc rc = nvn_gpu_cmd_commit(cmd, ++fence_no, on_done, NULL, &e); CHECK(OK(rc), "%s: commit %d %s", tag, rc.code, e.why);
-        rc = nvn_gpu_fence_wait(fence_no, 5000000000ull, &e); CHECK(OK(rc), "%s: wait %d %s", tag, rc.code, e.why);
+        rc = nvn_gpu_fence_wait(fence_no, S2A_TEST_FENCE_NS, &e); CHECK(OK(rc), "%s: wait %d %s", tag, rc.code, e.why);
     } else nvn_gpu_cmd_abort(cmd);   // 没画：没有可提交的内容
     uint64_t d1 = 0, k1 = 0; rp_draw_stats(&d1, &k1);
     memcpy(pixels, buf_cpu(rb), 64); nvn_gpu_buf_release(rb, NULL, NULL);

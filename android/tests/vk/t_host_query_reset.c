@@ -17,6 +17,7 @@
 #include <time.h>
 
 #include "nvn_backend.h"
+#include "vk_die.h"
 #include "nvn_plat.h"
 #include "vk_device.h"
 
@@ -214,7 +215,7 @@ static int run_query_seg_n(nvn_gpu_tex tex, nvn_gpu_view view, nvn_gpu_buf rb, n
     nvn_gpu_copy_tex_buf(cmd, tex, 0, 0, &reg, rb, 0, W * 4, BYTES);
     memset(out_rec, 0, sizeof *out_rec);
     GPU(nvn_gpu_cmd_commit(cmd, signal, on_done, out_rec, &err));
-    GPU(nvn_gpu_fence_wait(signal, 5000000000ull, &err));
+    GPU(nvn_gpu_fence_wait(signal, S2A_TEST_FENCE_NS, &err));
     memcpy(rgba, nvn_gpu_buf_cpu(rb), BYTES);
     { struct timespec ts = {0, 20000000}; nanosleep(&ts, NULL); }   // 栅栏到了之后完成线程才把段的查询池放回回收表：留 20 ms，下一段才取得到（复用断言要确定）
     return 0;

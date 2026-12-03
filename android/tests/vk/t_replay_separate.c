@@ -124,7 +124,7 @@ int main(int argc, char **argv) {
         nvn_gpu_rc rc = nvn_gpu_cmd_commit(cmd, (uint64_t)round + 1, on_done, NULL, &e);
         CHECK(OK(rc), "commit round %d: code=%d %s", round, rc.code, e.why);
         if (!OK(rc)) break;
-        rc = nvn_gpu_fence_wait((uint64_t)round + 1, 5000000000ull, &e);
+        rc = nvn_gpu_fence_wait((uint64_t)round + 1, S2A_TEST_FENCE_NS, &e);
         CHECK(OK(rc), "wait round %d: code=%d %s", round, rc.code, e.why);
         if (!OK(rc)) break; // 未完成时读回是旧数据，不能当本轮像素结果
         for (int i = 0; i < 16; ++i) {

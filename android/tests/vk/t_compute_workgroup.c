@@ -133,7 +133,7 @@ static void run_case(const char *name, const uint32_t *words, size_t bytes, cons
         }
         nvn_gpu_dispatch(cmd, pipe, 2, 1, 1, NULL, 0);
         GPU(nvn_gpu_cmd_commit(cmd, ++signal_value, done, NULL, &error));
-        GPU(nvn_gpu_fence_wait(signal_value, 5000000000ull, &error));
+        GPU(nvn_gpu_fence_wait(signal_value, S2A_TEST_FENCE_NS, &error));
         if (buffer) { memcpy(&result, nvn_gpu_buf_cpu(buffer), 4); nvn_gpu_buf_release(buffer, NULL, NULL); }
         bad = result != expected_threads * 2 || modules != m0 + 1 || pipelines != p0 + 1;
         printf("workgroup case=%s expected_threads=%u actual_threads=%u modules=%u pipelines=%u bad=%u\n",

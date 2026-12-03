@@ -62,7 +62,7 @@ static void draw(const char *shaders,const char *dir,const char *tag,float out[1
     if(has_fb){nvn_gpu_binding b={0};b.cls=NVN_GPU_RES_TEX_SAMP;b.u.ts.view=sample;b.u.ts.samp=sampler;nvn_gpu_bind(cmd,NVN_GPU_SH_FS,&b,1);}
     nvn_gpu_draw_args a={0};a.prim=4;a.count=3;a.instances=1;nvn_gpu_draw(cmd,&a);
     nvn_gpu_pass_end(cmd);nvn_gpu_copy_tex_buf(cmd,img,0,0,NULL,rb,0,64,256);
-    GPU(nvn_gpu_cmd_commit(cmd,1,done,NULL,&err));GPU(nvn_gpu_fence_wait(1,5000000000ull,&err));
+    GPU(nvn_gpu_cmd_commit(cmd,1,done,NULL,&err));GPU(nvn_gpu_fence_wait(1,S2A_TEST_FENCE_NS,&err));
     REQUIRE(nvn_gpu_fence_failed()==0);
     memcpy(out,nvn_gpu_buf_cpu(rb),256);
     nvn_gpu_buf_release(rb,NULL,NULL);nvn_gpu_samp_release(sampler);nvn_gpu_view_release(sample);nvn_gpu_view_release(att);nvn_gpu_tex_release(img);

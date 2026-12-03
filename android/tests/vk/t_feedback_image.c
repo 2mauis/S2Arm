@@ -131,7 +131,7 @@ int main(int argc, char **argv) {
 
     // 提交 / 等待不用 GPU() 包：时间线失败时要走到下面的读数，不能在这里直接退出
     nvn_gpu_rc rc_commit = nvn_gpu_cmd_commit(cmd, 1, on_done, NULL, &err);
-    nvn_gpu_rc rc_wait = nvn_gpu_fence_wait(1, 5000000000ull, &err);
+    nvn_gpu_rc rc_wait = nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &err);
     const unsigned commit_bad = !nvn_gpu_ok(rc_commit), wait_bad = !nvn_gpu_ok(rc_wait);
     const unsigned fenced_bad = nvn_gpu_fence_failed() != 0, done_bad = done_status != NVN_GPU_DONE_OK;
     const uint64_t skips = nvn_unimpl_count("draw", "graphics_image_feedback_overlap");

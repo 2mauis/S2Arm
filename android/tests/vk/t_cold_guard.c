@@ -292,7 +292,7 @@ static struct comparison run_case(nvn_gpu_pipe a, nvn_gpu_pipe b, nvn_gpu_pipe p
     if (alt) nvn_gpu_buf_release(alt, NULL, NULL);
     if (pre) GPU(nvn_gpu_cmd_commit(pre, ++*signal, done, NULL, &err));
     GPU(nvn_gpu_cmd_commit(c, ++*signal, done, NULL, &err));
-    GPU(nvn_gpu_fence_wait(*signal, 5000000000ull, &err));
+    GPU(nvn_gpu_fence_wait(*signal, S2A_TEST_FENCE_NS, &err));
     r.selector_dispatch = dispatches;
     r.indirect = indirects;
     r.paired_binds = epoch_binds;

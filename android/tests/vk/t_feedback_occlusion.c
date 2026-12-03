@@ -206,7 +206,7 @@ static void run_case(struct s2a_vk_device *device, const char *dir, const struct
     unsigned bad = 0;
     // 整段必须成功：续不下去 / 没读到的只是那一个查询按未完成处理，不是整段失败
     GPU(r);
-    GPU(nvn_gpu_fence_wait(1, 5000000000ull, &err));
+    GPU(nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &err));
     for (int i = 0; i < 5000 && !atomic_load(&g_done.n); i++) { struct timespec ts = {0, 1000000}; nanosleep(&ts, NULL); }
     (void)nvn_gpu_vk_test_occl_declared_miss(0);
     if (!atomic_load(&g_done.n) || g_done.status != NVN_GPU_DONE_OK) { bad++; EXPECT(0, "回调应为 OK，实为 n=%d status=%u why=%s", atomic_load(&g_done.n), g_done.status, g_done.why); }

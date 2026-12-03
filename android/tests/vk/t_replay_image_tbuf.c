@@ -132,7 +132,7 @@ static int run_arm(const char *dir, const char *shader, uint32_t off, int atomic
     CHECK(OK(rc), "%s @%u commit: %d %s", shader, off, rc.code, e.why);
     int bad = 0;
     if (OK(rc)) {
-        rc = nvn_gpu_fence_wait(g_fence_no, 5000000000ull, &e); CHECK(OK(rc), "%s @%u wait: %d %s", shader, off, rc.code, e.why);
+        rc = nvn_gpu_fence_wait(g_fence_no, S2A_TEST_FENCE_NS, &e); CHECK(OK(rc), "%s @%u wait: %d %s", shader, off, rc.code, e.why);
         const uint8_t *p = buf_cpu(rb);
         for (int i = 0; i < 16; i++) if (p[i] != 0xa5 || p[32 + i] != 0xa5) bad++;
         CHECK(bad == 0, "%s @%u: guard bytes changed (%d)", shader, off, bad);

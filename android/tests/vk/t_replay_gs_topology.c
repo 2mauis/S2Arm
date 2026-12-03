@@ -202,7 +202,7 @@ static void run_case(const struct topology_case *tc, nvn_gpu_shader gs, uint64_t
     rp_pass_end(cmd);
     nvn_gpu_copy_tex_buf(cmd, tex, 0, 0, NULL, rb, 0, WIDTH * 4, WIDTH * HEIGHT * 4);
     if (!OK(nvn_gpu_cmd_commit(cmd, signal, on_done, NULL, &err)) ||
-        !OK(nvn_gpu_fence_wait(signal, 5000000000ull, &err))) {
+        !OK(nvn_gpu_fence_wait(signal, S2A_TEST_FENCE_NS, &err))) {
         CHECK(0, "%s: commit or fence %d %s", tc->name, err.rc.code, err.why);
         goto release;
     }

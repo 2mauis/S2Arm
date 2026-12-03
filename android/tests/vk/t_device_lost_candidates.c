@@ -251,7 +251,7 @@ int main(int argc, char **argv) {
         nvn_gpu_rc commit = nvn_gpu_cmd_commit(cmd, i + 1, done, NULL, &err);
         if (i == 2 && mode == SUBMIT_LOSS) REQUIRE(commit.code == NVN_GPU_E_DEVICE);
         else GPU(commit);
-        if (i == 0) GPU(nvn_gpu_fence_wait(1, UINT64_C(5000000000), &err));
+        if (i == 0) GPU(nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &err));
     }
     REQUIRE(vkDeviceWaitIdle(device.device) == VK_SUCCESS);
     release_wait();

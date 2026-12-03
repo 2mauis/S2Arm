@@ -178,7 +178,7 @@ static void run_case(struct s2a_vk_device *device,const char *dir,int which) {
     if(which==5)REQUIRE(attached(0)==3); // no zero-attachment capability: preserve existing real draw
     if(which==6)REQUIRE(attached(0)==0 && passes[0].depth.view && passes[0].stencil.view);
     for(int i=0;i<2;i++)nvn_gpu_copy_tex_buf(active,images[i],0,0,NULL,readback,(uint64_t)i*BYTES,W*4,BYTES);
-    GPU(nvn_gpu_cmd_commit(active,1,done,NULL,&err));GPU(nvn_gpu_fence_wait(1,5000000000ull,&err));completed=1;
+    GPU(nvn_gpu_cmd_commit(active,1,done,NULL,&err));GPU(nvn_gpu_fence_wait(1,S2A_TEST_FENCE_NS,&err));completed=1;
     const uint8_t *bytes=nvn_gpu_buf_cpu(readback);unsigned bad=0;
     for(unsigned i=0;i<2;i++)for(unsigned p=0;p<W*H;p++)if(memcmp(bytes+i*BYTES+p*4,expected[i],4))bad++;
     for(unsigned i=BYTES*2;i<sizeof sentinel;i++)if(bytes[i]!=0xa5)bad++;

@@ -37,7 +37,7 @@ static void release_clear_case(nvn_gpu_view all, nvn_gpu_buf rb) {
 static int clear_case_wait(nvn_gpu_cmd cmd, uint64_t signal) {
     nvn_gpu_err err = {0};
     nvn_gpu_rc rc = nvn_gpu_cmd_commit(cmd, signal, on_done, NULL, &err);
-    if (OK(rc)) rc = nvn_gpu_fence_wait(signal, 5000000000ull, &err);
+    if (OK(rc)) rc = nvn_gpu_fence_wait(signal, S2A_TEST_FENCE_NS, &err);
     CHECK(OK(rc), "CLEAR_TEX case %llu completion: %s", (unsigned long long)signal, err.why);
     return OK(rc);
 }
@@ -212,7 +212,7 @@ int main(void) {
     rp_op_clear_tex(c, &p, &p);
     for (uint32_t layer = 0; layer < 3; layer++) nvn_gpu_copy_tex_buf(c, g_image, 1, layer, NULL, rb, 64 * layer, 16, 64);
     r = nvn_gpu_cmd_commit(c, 1, on_done, NULL, &e); CHECK(OK(r), "commit：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(1, 5000000000ull, &e); CHECK(OK(r), "wait：%d %s", r.code, e.why);
+    r = nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &e); CHECK(OK(r), "wait：%d %s", r.code, e.why);
     uint8_t *pixels = buf_cpu(rb);
     for (int layer = 0; layer < 3; layer++) for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) {
         const uint8_t *q = pixels + layer * 64 + (y * 4 + x) * 4;

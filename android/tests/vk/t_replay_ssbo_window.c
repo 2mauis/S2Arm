@@ -128,7 +128,7 @@ static int run_case(struct s2a_vk_device *d,const char *dir,uint64_t addr_off,ui
  *drew=(int)(emitted-before);
  rp_pass_flush(active);nvn_gpu_copy_tex_buf(active,tex,0,0,NULL,rb,0,256,16384);
  nvn_gpu_rc rc=nvn_gpu_cmd_commit(active,1,done,NULL,&err);int ok=nvn_gpu_ok(rc);
- if(ok){GPU(nvn_gpu_fence_wait(1,5000000000ull,&err));
+ if(ok){GPU(nvn_gpu_fence_wait(1,S2A_TEST_FENCE_NS,&err));
   const uint8_t *q=nvn_gpu_buf_cpu(rb);const uint8_t px[4]={17,34,51,255};unsigned bad=0;
   for(unsigned i=0;i<64*64;i++)if(memcmp(q+i*4,px,4))bad++;
   if(bad){fprintf(stderr,"FAIL off=%#llx size=%#llx: %u pixels differ, pixel 0 = %u,%u,%u,%u\n",(unsigned long long)addr_off,(unsigned long long)size,bad,q[0],q[1],q[2],q[3]);failures+=bad;}}

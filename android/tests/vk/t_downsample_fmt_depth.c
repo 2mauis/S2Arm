@@ -108,7 +108,7 @@ static void readback_tex(const tex_t *t, nvn_gpu_buf out, uint64_t row_bytes, ui
 static void commit_and_wait(void) {
     nvn_gpu_err err = {0};
     const uint64_t f = rp_side_commit(active);
-    CHECK(f && OK(nvn_gpu_fence_wait(f, 5000000000ull, &err)), "wait fence %llu: %s", (unsigned long long)f, err.why);
+    CHECK(f && OK(nvn_gpu_fence_wait(f, S2A_TEST_FENCE_NS, &err)), "wait fence %llu: %s", (unsigned long long)f, err.why);
     active = begin_cmd();
 }
 
@@ -250,7 +250,7 @@ static void test_packed16_blit(void) {
         const uint64_t fence = ++fence_signal;
         nvn_gpu_rc result = nvn_gpu_cmd_commit(active, fence, on_done, NULL, &err);
         active = NULL;
-        if (OK(result)) result = nvn_gpu_fence_wait(fence, 5000000000ull, &err);
+        if (OK(result)) result = nvn_gpu_fence_wait(fence, S2A_TEST_FENCE_NS, &err);
         CHECK(OK(result), "packed16 %s replay submit: rc=%d %s", name, result.code, err.why);
         if (!OK(result)) { nvn_gpu_buf_release(rb, NULL, NULL); break; }
         const uint8_t *pixels = buf_cpu(rb);

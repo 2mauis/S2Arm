@@ -102,7 +102,7 @@ static void c1501_capacity_arm(const char *dir, unsigned keys) {
         if (i == 1) nvn_gpu_cmd_abort(cmd[2]);
         nvn_gpu_rc r = nvn_gpu_cmd_commit(cmd[i], i + 1, on_done, NULL, &e);
         CHECK(OK(r), "C1501 keys=%u segment=%u commit must continue: rc=%d %s", keys, i, r.code, e.why);
-        r = nvn_gpu_fence_wait(i + 1, 5000000000ull, &e);
+        r = nvn_gpu_fence_wait(i + 1, S2A_TEST_FENCE_NS, &e);
         CHECK(OK(r), "C1501 keys=%u segment=%u completion: rc=%d %s", keys, i, r.code, e.why);
         if (OK(r)) c1501_pixels(&target[i], keys, i);
     }
