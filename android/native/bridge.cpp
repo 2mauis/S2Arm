@@ -1000,6 +1000,39 @@ Java_org_s2arm_android_NativeBridge_configureHighQuality(JNIEnv *, jclass, jbool
 #endif
 }
 
+// 金手指（同 iOS 金手指面板）：宿主创建前登记金手指宿主，设这款的私有目录 S2A_CHEATS_DIR（runtime/src/loader.c s2a_cheats_dir）。
+//   服务层 services/S2A.Services/Cheats.cs 的线程只在登记过的宿主上起；没登记就是空串、不起线程。玩家入口，发布包也认
+#ifdef S2A_ANDROID_GAME_RUNTIME
+extern "C" void s2a_cheats_host_enable(void);    // runtime/src/loader.c
+extern "C" const char *s2a_main_build_id(void);  // runtime/src/loader.c：主程序构建号（十六进制，装载前空串）
+#endif
+extern "C" JNIEXPORT jint JNICALL
+Java_org_s2arm_android_NativeBridge_configureCheats(JNIEnv *env, jclass, jstring dir) {
+#ifdef S2A_ANDROID_GAME_RUNTIME
+    if (g_game_host) return EBUSY;
+    const char *chars = dir ? env->GetStringUTFChars(dir, nullptr) : nullptr;
+    if (!chars) return EINVAL;
+    int rc = chars[0] == '/' ? (::setenv("S2A_CHEATS_DIR", chars, 1) == 0 ? 0 : errno) : EINVAL;
+    env->ReleaseStringUTFChars(dir, chars);
+    if (rc == 0) s2a_cheats_host_enable();
+    return rc;
+#else
+    (void)env; (void)dir;
+    return ENOSYS;
+#endif
+}
+
+// 金手指面板页脚与版本对照：本局主程序构建号（装载前、诊断包是空串）
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_s2arm_android_NativeBridge_mainBuildId(JNIEnv *env, jclass) {
+#ifdef S2A_ANDROID_GAME_RUNTIME
+    const char *b = s2a_main_build_id();
+    return env->NewStringUTF(b ? b : "");
+#else
+    return env->NewStringUTF("");
+#endif
+}
+
 extern "C" JNIEXPORT jint JNICALL
 Java_org_s2arm_android_NativeBridge_configureReadonlyRangeCheck(JNIEnv *, jclass, jboolean enabled) {
 #ifdef S2A_ANDROID_GAME_RUNTIME

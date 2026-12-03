@@ -60,6 +60,26 @@ language is not in the game's list, a line says which one the game starts in
 (same fallback as the host: wanted, then English, then the game's first
 language). Takes effect at the next launch; not verified on a device.
 
+Cheats work as on iOS, from the in-game four-finger menu ("Cheats"); the library
+has no cheats entry (the maintainers keep the game page to Update and Export).
+Before the host starts, the `:game` process registers as a cheats host
+(`NativeBridge.configureCheats` → `s2a_cheats_host_enable`) and sets
+`S2A_CHEATS_DIR` to `cheats/` in this game's state directory, next to `mods/`;
+only then does the shared engine (`services/S2A.Services/Cheats.cs`) start its
+thread. The panel (`CheatsPanel`, logic in `Cheats`) only handles files: it
+imports `.txt` files as they are (system file picker, several at once), switches
+entries on and off in `enabled.txt` (applied in about a second, no restart),
+shows the engine's `status.txt` once a second, and deletes whole files. Entry
+splitting matches `Cheats.cs Parse`. Like the Mac launcher (#2489), files whose
+`sources.json` source is the public library (`from == "library"`) and whose
+build ID differs are not listed; build IDs are compared for exact equality
+(first `BID=` on the first line, else a 16-digit hex file name, against the
+first 16 digits of the running build, upper case). A file the player imported
+for another build is listed but cannot be switched on. Not done here: sharing
+uploads, seeding the cheat files a pack carries (the maintainers want that next,
+via the shared `seed_cheats`), and building code-changing cheats into packs.
+Not verified on a device.
+
 Shared shader-cache location, reset, write and periodic counter diagnostics are
 off by default on every platform. Set `S2A_SHADER_CACHE_DIAG=1` in the host
 process environment before starting it to enable them; failure reports remain
