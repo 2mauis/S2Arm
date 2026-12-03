@@ -79,6 +79,16 @@ namespace S2A.Services.Tests
                 }
             }
 
+            public void InjectBacklog(long frames)
+            {
+                long played = (long)((Clock.NowNs() - _t0) * _speed * Rate / 1_000_000_000L);
+
+                lock (this)
+                {
+                    _given = Math.Max(_given, played) + frames;
+                }
+            }
+
             public override void Dispose() { }
             public override void PrepareToClose() { }
             public override void SetVolume(float volume) { }
@@ -212,6 +222,36 @@ namespace S2A.Services.Tests
             Row("④ 设备钟快 2%、渲染 1400 拍后最后 100 拍在途中位数", "≥ 240（追设备，不被吃光）", $"{m4}（追设备 {cu4} 拍）", m4 >= 240 && cu4 > 0);
             p4.Stop();
             chain4.Dispose();
+
+            // ⑤ 积压排空：输出端堆积 74400 帧（1.55 s，对应卡顿 / AudioQueue 重启后的高在途）。有界等待（4 拍 = 20 ms）后把 _s2aVirt 同步到墙钟，
+            //   此后每 20 ms 渲染 1 拍（5 ms），净排空 15 ms/拍：150 拍足够回到目标 30 ms（1440 帧）附近；未修前每拍只进 1 拍（0 净排空），150 拍后仍剩约 73680 帧
+            var drv5 = new FakeDriver(false);
+            var p5 = new AudioProcessor();
+            IHardwareDeviceDriver chain5 = Chain(drv5);
+            p5.Start(chain5);
+            RenderN(p5, 66, drv5.Session0);
+            drv5.Session0.InjectBacklog(74400);
+            RenderN(p5, 130, drv5.Session0);
+            var d5 = new System.Collections.Generic.List<long>();
+            RenderN(p5, 20, drv5.Session0, d5);
+            d5.Sort();
+            long m5 = d5.Count > 0 ? d5[d5.Count / 2] : -1;
+            Row("⑤ 注入 74400 帧积压、渲染 150 拍后最后 20 拍在途中位数", "960–1920（排空回 30 ms）", $"{m5}（最小 {d5[0]}、最大 {d5[^1]}）", m5 >= 960 && m5 <= 1920);
+            p5.Stop();
+            chain5.Dispose();
+
+            // ⑥ 设备停排（speed=0）且超深：bounded wait 照常生效，每拍封顶等 4 拍 = 20 ms（10 拍 ≈ 200 ms，不死等不空转）
+            var drv6 = new FakeDriver(false, 0.0);
+            var p6 = new AudioProcessor();
+            IHardwareDeviceDriver chain6 = Chain(drv6);
+            p6.Start(chain6);
+            Render(p6);
+            drv6.Session0.InjectBacklog(10000);
+            Render(p6);
+            double ms6 = RenderN(p6, 10);
+            Row("⑥ 设备停排且超深时渲染 10 拍用时（有界等待）", "160–240 ms", $"{ms6:F1} ms", ms6 >= 160 && ms6 <= 240);
+            p6.Stop();
+            chain6.Dispose();
 
             AudioProcessor.S2ATestClock = null;
             return bad == 0 ? 0 : 1;

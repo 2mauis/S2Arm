@@ -351,6 +351,7 @@ namespace Ryujinx.Audio.Renderer.Dsp
             _s2aVirt = Math.Max(_s2aVirt, timeNow - 8 * increment);
 
             bool catchUp = false;
+            bool overDepth = false;
 
             if (++_s2aCatchUpTick >= S2ACatchUpEvery)
             {
@@ -376,8 +377,15 @@ namespace Ryujinx.Audio.Renderer.Dsp
                 }
 
                 // Wall clock: the output is near the target (a device a little slower than the clock), or it stopped draining (bounded wait)
-                if ((timeNow >= _s2aVirt && buffered < S2ADepthFrames + 2 * period) || timeNow >= _s2aVirt + 4 * increment)
+                if (timeNow >= _s2aVirt && buffered < S2ADepthFrames + 2 * period)
                 {
+                    break;
+                }
+
+                if (timeNow >= _s2aVirt + 4 * increment)
+                {
+                    overDepth = true;
+
                     break;
                 }
 
@@ -409,6 +417,13 @@ namespace Ryujinx.Audio.Renderer.Dsp
             {
                 _s2aCatchUp--;
                 Interlocked.Increment(ref S2ACatchUps);
+            }
+            else if (overDepth)
+            {
+                // Bounded wait exited while output is still well above target (e.g. backlog left by a stall or AudioQueue recovery):
+                // rebase _s2aVirt to timeNow so subsequent periods also wait up to 4 * increment and drain at 3/4 real-time,
+                // instead of advancing +1 * increment (which kept every following wait at 5 ms = 0 net drain forever).
+                _s2aVirt = timeNow;
             }
             else
             {
