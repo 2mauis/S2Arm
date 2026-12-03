@@ -1046,6 +1046,17 @@ if [ "$mode" = "" ]; then
     elif [ "$cr_rc" -ne 0 ]; then exit "$cr_rc"; fi
 fi
 
+# 另外三遍（两级回放开 / 描述符组备忘关 / 描述符组回收关）与缺省这遍互不依赖：先放后台同时跑，日志各写各的，
+#   下面原位置等它跑完、原样打出日志、按原判据判（12-02：四遍串行各约 35 秒）。用例的临时目录都是 mkdtemp 各建各的，不互相踩。
+#   中途红退出时 EXIT 收掉还在跑的（timeout 收到 TERM 会转给用例），再照旧删临时目录。
+suite_pids=
+suite_bg() { local name=$1; shift; env "$@" timeout 600 "$out/t_backend_vk" "$out/shaders" > "$out/$name" 2>&1 & suite_pids="$suite_pids $!"; printf -v "pid_$name" '%s' "$!"; }
+suite_wait() { local p="pid_$1"; set +e; wait "${!p}"; rc=$?; set -e; cat "$out/$1"; }
+#   陷阱里每条都兜住失败：set -e 下陷阱里 kill 一个已收掉的进程会让整步以 1 退出（12-02 影子跑全绿却 rc=1）。
+trap 'for p in $suite_pids; do kill "$p" 2> /dev/null || true; done; wait 2> /dev/null || true; rm -rf "$out"' EXIT
+suite_bg log_dq S2A_TEST_NVK_DQ=1
+suite_bg log_memo S2A_TEST_DESC_MEMO=0
+suite_bg log_dset0 S2A_TEST_DSET_REC=0
 set +e
 # 整套三遍的超时只用来发现卡死，不量性能：负载高的机器（列车机同时跑多份同类用例，软件渲染）上单遍已接近原先的 180 / 240 秒，
 # 主线自己也会被误判超时。放到 600 秒。
@@ -1110,10 +1121,7 @@ if [ "$bad" -ne 0 ]; then
 fi
 
 # 同一套用例在「两级回放开」（vkCmd* 调用交给录制线程）下再跑一遍：像素期望和校验层判据不变。
-set +e
-S2A_TEST_NVK_DQ=1 timeout 600 "$out/t_backend_vk" "$out/shaders" 2>&1 | tee "$out/log_dq"
-rc=${PIPESTATUS[0]}
-set -e
+suite_wait log_dq
 if [ "$rc" -ne 0 ]; then
     echo "【红】两级回放开着的那一遍用例失败（rc=${rc}）" >&2
     exit 1
@@ -1128,10 +1136,7 @@ fi
 # 描述符组备忘关掉（开关 nvk_desc_memo=0：UBO 用静态偏移、不备忘，回到 #1233 之前的老路径）再跑一遍：像素期望不变、校验层 0 条。
 # 缺省那几遍跑的是备忘开着（缺省开，管线的 UBO 不超设备上限就走动态偏移）；C208 在这一遍里核「备忘关则一律静态」，
 # 并保留按「分配了几组」写的那几条期望（备忘开着时内容相同的组不再分配，那几条在缺省遍里不比）。
-set +e
-S2A_TEST_DESC_MEMO=0 timeout 600 "$out/t_backend_vk" "$out/shaders" 2>&1 | tee "$out/log_memo"
-rc=${PIPESTATUS[0]}
-set -e
+suite_wait log_memo
 bad=$(grep -cE "Validation Error|VUID-" "$out/log_memo" || true)
 if [ "$rc" -ne 0 ] || [ "$bad" -ne 0 ]; then
     echo "【红】描述符组备忘关着的那一遍：rc=${rc}，validation 报错 $bad 条" >&2
@@ -1141,10 +1146,7 @@ fi
 
 # 描述符组按布局回收关掉（开关 nvk_dset_rec=0，回到每笔向驱动分配）再跑一遍：像素期望不变、校验层 0 条。
 # C204 各臂自带开关值，这一遍管的是其余用例走老路径（缺省那三遍跑的是回收开着）。
-set +e
-S2A_TEST_DSET_REC=0 timeout 600 "$out/t_backend_vk" "$out/shaders" 2>&1 | tee "$out/log_dset0"
-rc=${PIPESTATUS[0]}
-set -e
+suite_wait log_dset0
 bad=$(grep -cE "Validation Error|VUID-" "$out/log_dset0" || true)
 if [ "$rc" -ne 0 ] || [ "$bad" -ne 0 ]; then
     echo "【红】描述符组回收关着的那一遍：rc=${rc}，validation 报错 $bad 条" >&2
