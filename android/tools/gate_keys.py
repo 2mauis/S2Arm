@@ -43,10 +43,18 @@ def _open_quote(s):
 
 
 def steps(path=TEST_SH):
+    return [(ln, c) for ln, c, _ in steps_plat(path)]
+
+
+_PLAT_IF = re.compile(r'^if \[ "\$\(uname -s\)" = (Linux|Darwin) \]; then$')
+
+
+def steps_plat(path=TEST_SH):
     """test.sh 里静态写出的每个 s2a_gate_step：(行号, 归一化命令)。续行与跨行引号拼起来、整行注释与 here 文档正文跳过、引号去掉、
     $android_dir/ → android/、$repo_dir/ → 仓库根相对；与 gate_step.sh 运行时的归一化（绝对仓库根前缀去掉、$out 写回字面）对得上"""
     L = open(path, encoding='utf-8').read().split('\n')
     out, buf, start, heredoc = [], '', 0, None
+    stack = []   # 每层 if：所在平台（Linux / Darwin；不是平台判断的 if 继承外层）；if 里出现 else / elif → 那层平台不定（None，两边都算）
     for i, l in enumerate(L, 1):
         if heredoc is not None:
             if l.strip() == heredoc: heredoc = None
@@ -57,6 +65,17 @@ def steps(path=TEST_SH):
         if _open_quote(buf): continue   # 引号跨行（bash -c '…多行…'）：接着拼
         s = buf.strip(); buf = ''
         if s.startswith('#'): continue
+        plat = stack[-1] if stack else None
+        mp = _PLAT_IF.match(s)
+        if mp: stack.append(mp.group(1)); continue
+        if re.match(r'^if\b.*;\s*then$', s): stack.append(plat); continue
+        if s == 'else' or s.startswith('elif '):
+            if stack: stack[-1] = None
+            continue
+        if s == 'fi':
+            if stack: stack.pop()
+            continue
+        plat = stack[-1] if stack else None
         m = re.search(r"<<-?\s*['\"]?(\w+)['\"]?", s)
         if m: heredoc = m.group(1)
         for m in re.finditer(r's2a_gate_step\s+(.*)', s):
@@ -64,7 +83,7 @@ def steps(path=TEST_SH):
             t = re.sub(r'\$\{?android_dir\}?/', 'android/', t)
             t = re.sub(r'\$\{?repo_dir\}?/', '', t)
             t = re.sub(r'\s*;;\s*$', '', t)
-            out.append((start, ' '.join(t.split())))
+            out.append((start, ' '.join(t.split()), plat))
     return out
 
 
@@ -106,7 +125,15 @@ def check(tsv=TABLE, test_sh=TEST_SH):
 def main(argv):
     cmd = argv[0] if argv else ''
     if cmd == 'keys':
-        print('\n'.join(KEYS)); return 0
+        # 缺省只列本平台至少有一步的键（12-03：dq 键唯一一步在 Linux 块里，macOS 门禁按全 9 键拆子步，dq 子步 0 步判红）；
+        #   --platform Linux|Darwin 指定平台；--all 列全部（认键校验用：认得但本平台没步的键照样认得）
+        if argv[1:] == ['--all']:
+            print('\n'.join(KEYS)); return 0
+        import platform as _pf
+        want = argv[2] if len(argv) == 3 and argv[1] == '--platform' else _pf.system()
+        rules = load_table()
+        have = {key_of(c, rules)[0] for _, c, pl in steps_plat() if pl is None or pl == want}
+        print('\n'.join(k for k in KEYS if k in have)); return 0
     if cmd == 'plan':
         rules = load_table()
         for ln, c in steps(): print(f'{ln}\t{key_of(c, rules)[0] or "?"}\t{c}')

@@ -29,7 +29,7 @@ if [ -n "${GATE_HOOK_ONLY:-}" ]; then
     GATE_ONLY=$GATE_HOOK_ONLY
 fi
 if [ -n "${GATE_ONLY:-}" ]; then
-    keys=$(python3 android/tools/gate_keys.py keys)
+    keys=$(python3 android/tools/gate_keys.py keys --all)   # 认键按全部键；拆子步列键（GATE_HOOK_LIST）只列本平台有步的
     for k in $GATE_ONLY; do grep -qx -- "$k" <<< "$keys" || { echo "🔴 安卓钩子：子项键 $k 认不得（只认 $(tr '\n' ' ' <<< "$keys")）" >&2; exit 1; }; done
     export GATE_ONLY
 fi

@@ -3,10 +3,10 @@
   ① 真 test.sh：每步恰好一个键、没有陈旧规则、生产 / 消费 $out 产物同键、9 键都有步；
   ② gate_step.sh 的 bash 归键与 gate_keys.py 逐步一致（运行时与静态枚举同一口径）；
   ③ 负对照：没登记的步、陈旧规则、产物跨键各自被 check 点名；
-  ④ GATE_HOOK_LIST=inputs 每键一行、输入 = 钩子路由；gate.sh 认不得的键红；
+  ④ GATE_HOOK_LIST=inputs 本平台有步的键各一行、输入 = 钩子路由；keys --platform / --all；gate.sh 认不得的键红；
   ⑤ GATE_ONLY 运行时：只跑名单里的键的步、没登记的步红、认不得的键红。
 在仓库根跑。"""
-import os, subprocess, sys, tempfile
+import os, platform, subprocess, sys, tempfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 os.chdir(ROOT)
@@ -78,12 +78,28 @@ with tempfile.TemporaryDirectory() as t:
     ok('生产它的步在 app' in txt, '负对照：$out 产物生产步与消费步跨键被点名', txt)
 print('【负对照结束】')
 
-# ④ GATE_HOOK_LIST=inputs：9 键各一行，触发前缀 = 钩子路由（门禁按子步算输入）
+# ④ GATE_HOOK_LIST=inputs：本平台有步的键各一行（dq 键唯一一步在 Linux 块：macOS 列 8 键、Linux 列 9 键），触发前缀 = 钩子路由
 r = subprocess.run(['bash', 'android/gate.sh'], capture_output=True, text=True, env=dict(CLEAN, GATE_HOOK_LIST='inputs'))
 route = ' '.join(l.split('：', 1)[1].strip() for l in open('android/gate.sh', encoding='utf-8') if l.startswith('# 门禁路由：'))
 rows = [l.split('\t') for l in r.stdout.strip().split('\n')]
-ok(r.returncode == 0 and [x[0] for x in rows] == list(g.KEYS) and all(x[1] == route.strip() for x in rows),
-   f'GATE_HOOK_LIST=inputs：9 键各一行、输入 = 钩子路由（{route.strip()}）', r.stdout + r.stderr)
+want_keys = [k for k in g.KEYS if k != 'dq'] if platform.system() == 'Darwin' else list(g.KEYS)   # 手算：test.sh 里 dq 键只有 Linux 块那一步
+ok(r.returncode == 0 and [x[0] for x in rows] == want_keys and all(x[1] == route.strip() for x in rows),
+   f'GATE_HOOK_LIST=inputs：本平台有步的键各一行（{" ".join(want_keys)}）、输入 = 钩子路由（{route.strip()}）', r.stdout + r.stderr)
+for plat, want in (('Linux', list(g.KEYS)), ('Darwin', [k for k in g.KEYS if k != 'dq'])):
+    got = subprocess.run([sys.executable, 'android/tools/gate_keys.py', 'keys', '--platform', plat], capture_output=True, text=True).stdout.split()
+    ok(got == want, f'keys --platform {plat}：{" ".join(want)}', ' '.join(got))
+got = subprocess.run([sys.executable, 'android/tools/gate_keys.py', 'keys', '--all'], capture_output=True, text=True).stdout.split()
+ok(got == list(g.KEYS), 'keys --all：全部 9 键（认键校验用）', ' '.join(got))
+# 反证：dq 那步挪出 Linux 块 → Darwin 列表必须多出 dq（平台判定确实生效，不是写死排除 dq）
+print('【负对照开始】')
+with tempfile.TemporaryDirectory() as td:
+    src = open(g.TEST_SH, encoding='utf-8').read()
+    blk = 'if [ "$(uname -s)" = Linux ]; then\n    s2a_gate_step bash "$android_dir/tests/run_dq_queue.sh"\nfi\n'
+    ok(src.count(blk) == 1, '反证锚点：test.sh 里 dq 步在 Linux 块')
+    alt = os.path.join(td, 'test.sh'); open(alt, 'w', encoding='utf-8').write(src.replace(blk, 's2a_gate_step bash "$android_dir/tests/run_dq_queue.sh"\n'))
+    have = {g.key_of(c, g.load_table())[0] for _, c, pl in g.steps_plat(alt) if pl is None or pl == 'Darwin'}
+    ok('dq' in have, '反证：dq 步不在平台块时 Darwin 也列 dq', ' '.join(sorted(have)))
+print('【负对照结束】')
 r = subprocess.run(['bash', 'android/gate.sh'], capture_output=True, text=True, env=dict(CLEAN, GATE_ONLY='no-such-key'))
 ok(r.returncode != 0 and '认不得' in r.stderr, 'gate.sh：认不得的 GATE_ONLY 键 → 红', r.stdout + r.stderr)
 
