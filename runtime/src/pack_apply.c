@@ -767,6 +767,52 @@ static char g_img_noshaders[256];
 const char *s2a_img_scan_noshaders(void) { return g_img_noshaders; }
 static char g_img_skipped[256];   // 这次扫描跳过（和当前游戏版本不配套）的着色器更新包文件名（空串 = 没有）
 const char *s2a_img_scan_skipped(void) { return g_img_skipped; }
+// ---- game.img 与 .s2arm 程序包配对（D-87BR：玩家各款导入别人分享的 .s2arm、game.img 另从「文件」认领，两份不是同一次导出时
+//   游戏读资源读到对不上的字节，虚幻引擎「Serial size mismatch」中止、每局必崩，日志里却看不出配错）----
+//   导入 .s2arm 时记下它配对的资源包号（电脑端导出：pack/index.tsv 里 game.img 那行第 3 列；手机端导出：那列是「-」，
+//   pack/manifest.json 的 index_sha256 就是资源包号，见 img_place 写清单），连同程序版本目录写进资源包根的 .s2arm_pair；
+//   认领 game.img（或导入 .s2arm 时 game.img 已在）拿 game.img 头里的资源包号比。只比现成的号，不读文件内容、不拖慢认领。
+//   对不上：打黄行、库上提示一次，照常继续（维护者 11-17「校验不过就拒绝的方案全撤」）；对得上也打一行两边的号，诊断里直接能定因。
+//   程序已换成别的版本（电脑推送 / 另一份 .s2arm）时那条记录不算数，不比
+#define S2A_PAIR_MARK ".s2arm_pair"   // 「程序版本目录 \t 配对资源包号 \t .s2arm 文件名」；点开头：解开时清旧文件不删它
+static char g_img_pairmiss[256];
+const char *s2a_img_scan_pairmiss(void) { return g_img_pairmiss; }   // 这次扫描里配错的文件名（空串 = 没有）
+static int idx_img_pid(const char *path, char *out, size_t n) {   // index.tsv 里 game.img 那行的第 3 列；没有 / 是「-」→ -1
+    FILE *f = fopen(path, "r"); if (!f) return -1; char line[512]; int rc = -1;
+    while (rc && fgets(line, sizeof line, f)) {
+        if (strncmp(line, "game.img\t", 9)) continue;
+        char *c3 = strchr(line + 9, '\t'); if (!c3) break; c3++; c3[strcspn(c3, "\t\r\n")] = 0;
+        if (*c3 && strcmp(c3, "-") && strlen(c3) < n) { memcpy(out, c3, strlen(c3) + 1); rc = 0; }
+        break;
+    }
+    fclose(f); return rc;
+}
+static int img_hdr_pid(const char *path, char *out, size_t n) {   // game.img 头里的资源包号；头里没写的（老工具）按长度给，同 img_place
+    int fd = open(path, O_RDONLY); if (fd < 0) return -1; uint8_t h[136]; int ok = pread(fd, h, sizeof h, 0) == (ssize_t)sizeof h && !memcmp(h, "S2AIMG01", 8); close(fd);
+    if (!ok) return -1; char pid[65]; memcpy(pid, h + 32, 64); pid[64] = 0; uint64_t total; memcpy(&total, h + 128, 8);
+    if (!pid[0]) snprintf(pid, sizeof pid, "img-%llx", (unsigned long long)total);
+    snprintf(out, n, "%s", pid); return 0;
+}
+static int prog_cur_dir(const char *root, char *out, size_t n) {   // 资源包根同级 program/catalogue.json 的 "dir"（当前在用的程序版本目录）
+    char p[2400]; snprintf(p, sizeof p, "%s", root); char *sl = strrchr(p, '/'); if (!sl) return -1;
+    snprintf(sl, sizeof p - (size_t)(sl - p), "/program/catalogue.json");
+    FILE *f = fopen(p, "r"); if (!f) return -1; char b[4096]; size_t k = fread(b, 1, sizeof b - 1, f); fclose(f); b[k] = 0;
+    char *q = strstr(b, "\"dir\""); if (!q || !(q = strchr(q + 5, '"'))) return -1;
+    char *e = strchr(++q, '"'); if (!e || (size_t)(e - q) >= n) return -1; memcpy(out, q, (size_t)(e - q)); out[e - q] = 0; return 0;
+}
+// 比一次、打日志；配错时把 label（玩家认得的文件名）记进 g_img_pairmiss，库界面提示一次（ios/app.m img_scan_report）
+static void pair_note(const char *root, const char *gid, const char *img_pid, const char *label) {
+    char mp[2400], m[1024] = "", cur[128] = ""; snprintf(mp, sizeof mp, "%s/" S2A_PAIR_MARK, root);
+    FILE *f = fopen(mp, "r"); if (f) { size_t k = fread(m, 1, sizeof m - 1, f); m[k] = 0; fclose(f); }
+    char *vd = m, *pp = strchr(m, '\t'), *nm = pp ? strchr(pp + 1, '\t') : NULL;
+    if (!pp) { LOG("资源导入：%s 的 game.img 资源包号 %s；程序包没有 .s2arm 记的配对资源包号，不比对", gid, img_pid); return; }
+    *pp++ = 0; if (nm) { *nm++ = 0; nm[strcspn(nm, "\r\n")] = 0; }
+    if (prog_cur_dir(root, cur, sizeof cur) || strcmp(cur, vd)) { LOG("资源导入：%s 的 game.img 资源包号 %s；在用的程序是 %s、不是 .s2arm 导入的 %s，不比对", gid, img_pid, cur[0] ? cur : "（没有）", vd); return; }
+    int same = !strcmp(pp, img_pid);
+    LOG("%s资源导入：%s 的 game.img 资源包号 %s；程序包 %s（%s）配对资源包号 %s——%s", same ? "" : "【黄】", gid, img_pid, vd, nm && *nm ? nm : "?", pp,
+        same ? "一致" : "不一致：这份 game.img 和程序包不是同一次导出，可能进不去或崩（照常继续，提示玩家）");
+    if (!same) snprintf(g_img_pairmiss, sizeof g_img_pairmiss, "%s", label);
+}
 const char *s2a_img_scan_failure(void) { return g_img_err; }
 // 认领失败给码（同 s2a_install_code）：格式号不认识 = ios_install_img_format，挪 / 写时空间满 = ios_install_no_space，其余 ios_import_img_failed
 const char *s2a_img_scan_code(void) { return g_img_code; }
@@ -1126,6 +1172,7 @@ static int img_place(const char *proc_docs, const char *path, int pass) {   // 0
     tx_done(tx); tx_free(tx);
     mf_aside(root, 2);
     LOG("资源导入：%s → %s/game.img（%llu MB），等游戏库解开", strrchr(path, '/') ? strrchr(path, '/') + 1 : path, root, (unsigned long long)(total >> 20));
+    pair_note(root, gid, pid, strrchr(path, '/') ? strrchr(path, '/') + 1 : path);
     return 0;
 }
 // ---- 小游戏包 .s2arm 导入（0.6.0 通用壳，手机侧；电脑端 pack/jobs/install.py export_s2arm 出）----
@@ -1200,7 +1247,7 @@ static int s2arm_import(const char *proc_docs, const char *src, char *gid_out, s
     if (rc) { close(out); unlink(tarp); return rc; }
     // ② 读 tar：第一个条目必须是 s2arm.json
     char gid[17] = "", sha[80] = "", root[1400], prog[1400], vdir[64], fmt[32] = "", *cat = NULL; size_t catn = 0; unsigned nprog = 0, npack = 0; uint64_t off = 0;
-    char kind[16] = "", ifp[24] = "", *imf = NULL; unsigned long long isize = 0; int romfs = 0;   // img_kind "romfs"：.img 是资源包的 romfs.img（手机导出，见 romfs_claim）
+    char kind[16] = "", ifp[24] = "", *imf = NULL; unsigned long long isize = 0; int romfs = 0, has_idx = 0, has_mf = 0;   // img_kind "romfs"：.img 是资源包的 romfs.img（手机导出，见 romfs_claim）
     for (int first = 1;; first = 0) {
         unsigned char h[512]; if (pread(out, h, 512, (off_t)off) != 512) { rc = s2arm_fail(-1, "ios_install_pack_truncated", ".s2arm 里的 tar 截短了（第 %llu 字节）", (unsigned long long)off); break; }
         int zero = 1; for (int i = 0; i < 512 && zero; i++) zero = !h[i]; if (zero) break;
@@ -1236,7 +1283,7 @@ static int s2arm_import(const char *proc_docs, const char *src, char *gid_out, s
             if (!cat || pread(out, cat, catn, (off_t)data) != (ssize_t)catn) { rc = s2arm_fail(-1, "ios_install_pack_truncated", "程序包清单读不全"); break; } cat[catn] = 0; continue;
         }
         if (!strncmp(name, "program/", 8)) { rel = name + 8; if (!s2arm_safe(rel)) { rc = s2arm_fail(-2, "ios_install_manifest_bad", "条目路径不对：%s", name); break; } snprintf(dst, sizeof dst, "%s/%s/%s", prog, vdir, rel); nprog++; }
-        else if (!strncmp(name, "pack/", 5)) { rel = name + 5; if (!s2arm_safe(rel) || !strcmp(rel, "game.img")) { rc = s2arm_fail(-2, "ios_install_manifest_bad", "条目路径不对：%s", name); break; } snprintf(dst, sizeof dst, "%s/%s", root, rel); npack++;
+        else if (!strncmp(name, "pack/", 5)) { rel = name + 5; has_idx |= !strcmp(rel, "index.tsv"); has_mf |= !strcmp(rel, "manifest.json"); if (!s2arm_safe(rel) || !strcmp(rel, "game.img")) { rc = s2arm_fail(-2, "ios_install_manifest_bad", "条目路径不对：%s", name); break; } snprintf(dst, sizeof dst, "%s/%s", root, rel); npack++;
             if (romfs && !strcmp(rel, "manifest.json")) {   // romfs 布局：清单先留在内存，认领镜像时才写（同推送契约：清单最后到）
                 if (size > 65536) { rc = s2arm_fail(-2, "ios_install_manifest_bad", "manifest.json 太大（%llu 字节）", (unsigned long long)size); break; }
                 free(imf); imf = malloc((size_t)size + 1);
@@ -1261,6 +1308,16 @@ static int s2arm_import(const char *proc_docs, const char *src, char *gid_out, s
     free(cat); free(imf);
     if (rc) return rc;   // 原因已在 s2arm_fail 记过
     if (gid_out && gid_n) snprintf(gid_out, gid_n, "%s", gid);
+    if (!romfs) {   // 配对资源包号（见 S2A_PAIR_MARK）：只认本包带来的 index.tsv / manifest.json，旧的不算
+        char pr[160] = "", ip[1500], mk[400], gi[1500]; const char *sn = strrchr(src, '/') ? strrchr(src, '/') + 1 : src;
+        snprintf(ip, sizeof ip, "%s/index.tsv", root);
+        if (!(has_idx && !idx_img_pid(ip, pr, sizeof pr)) && has_mf) { snprintf(ip, sizeof ip, "%s/manifest.json", root); if (manifest_sha(ip, pr, sizeof pr)) pr[0] = 0; }
+        snprintf(ip, sizeof ip, "%s/" S2A_PAIR_MARK, root);
+        if (pr[0]) { snprintf(mk, sizeof mk, "%s\t%s\t%s\n", vdir, pr, sn); if (write_atomic(root, S2A_PAIR_MARK, mk)) LOG("【黄】.s2arm 导入：配对记录写不进 %s（不影响导入）", ip); else LOG(".s2arm 导入：%s 程序 %s 配对资源包号 %s", gid, vdir, pr); }
+        else { unlink(ip); LOG(".s2arm 导入：%s 程序 %s 没带配对资源包号（index.tsv / manifest.json 里都没有），认领 game.img 时不比对", gid, vdir); }
+        snprintf(gi, sizeof gi, "%s/game.img", root); char ipd[80];
+        if (pr[0] && !img_hdr_pid(gi, ipd, sizeof ipd)) pair_note(root, gid, ipd, sn);   // game.img 先认领、.s2arm 后到：这时比
+    }
     LOG(".s2arm 导入：%s → 程序 %s（%u 个文件）、资源包派生件 %u 个；%s照常放「放这里导入」认领", gid, vdir, nprog, npack, romfs ? "romfs 镜像（.img）" : "game.img ");
     return 0;
 }
@@ -1326,7 +1383,7 @@ static int img_scan_dir(const char *proc_docs, const char *dir, int depth, int p
 const char *const s2a_img_import_dirs[2] = {"放这里导入", "Import Here"};
 static pthread_mutex_t g_scan_mu = PTHREAD_MUTEX_INITIALIZER;   // 认领（导入文件夹）与外部来源链接共用：同一款的资源包根一次只一边改
 int s2a_img_scan(const char *proc_docs) {   // 回前台 / 「重新检查」可能同时调：一把锁串起来，免得两边抢着挪同一个文件
-    pthread_mutex_lock(&g_scan_mu); int placed = 0; g_img_err[0] = 0; g_img_code[0] = 0; g_img_noshaders[0] = 0; g_img_skipped[0] = 0;
+    pthread_mutex_lock(&g_scan_mu); int placed = 0; g_img_err[0] = 0; g_img_code[0] = 0; g_img_noshaders[0] = 0; g_img_skipped[0] = 0; g_img_pairmiss[0] = 0;
     for (int pass = 0; pass < 2; pass++)   // 先完整包、后更新包（img_place）
         for (int i = 0; i < 2; i++) { char dir[2200]; snprintf(dir, sizeof dir, "%s/%s", proc_docs, s2a_img_import_dirs[i]); img_scan_dir(proc_docs, dir, 0, pass, &placed); }
     pthread_mutex_unlock(&g_scan_mu); return placed;
