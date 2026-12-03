@@ -181,10 +181,14 @@ void s2a_ios_settings_layers(NSUserDefaults *__strong *game, NSUserDefaults *__s
     *app = layered ? [(S2AGameLayeredDefaults *)d appLayer] : nil;
 }
 
-// 某款的随行目录（s2a_caps.tsv / widen_verified.tsv / cpatch.tsv 所在）：正在跑的这款 = 启动上下文的 caps_dir；
-//   游戏库里还没进游戏的那款 = 多款容器 <App 包>/Games/<游戏号>（runtime/src/launchctx.c 同一约定）
+// 某款的随行目录（s2a_caps.tsv / widen_verified.tsv / cpatch.tsv / sgrade_state.json 所在）：正在跑的这款 = 启动上下文的 caps_dir；
+//   游戏库里还没进游戏的那款：先按通用壳（0.6.0 起）的程序包找——<资源根>/games/<游戏号>/program/<清单 dir 指的版本目录>/Games/<游戏号>
+//   （runtime/src/launchctx.c s2a_program_game_paths，起局解析随行目录同一判法）；没有程序包再按多款容器老布局 <App 包>/Games/<游戏号>。
+//   原先只认老布局：通用壳装的款在游戏库详情页（进游戏前的设置）读不到补丁表 / 能力清单，社区画面补丁、帧率那几行都不出，只剩满屏和 SDR 转 HDR（#2457）
 NSString *s2a_ios_game_dir(NSString *gid) {
     if (!gid.length || [gid isEqualToString:current_gid() ?: @""]) return caps_dir();
+    char md[S2A_LCTX_PATH], img[S2A_LCTX_PATH], why[256];
+    if (s2a_program_game_paths(getenv("HOME"), gid.UTF8String, md, img, why, sizeof why) == 1) return @(md);
     return [[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Games"] stringByAppendingPathComponent:gid];
 }
 static int caps_value_in(NSString *dir, const char *cap) {
