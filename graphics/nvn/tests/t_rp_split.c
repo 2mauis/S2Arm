@@ -16,15 +16,22 @@ static void check(int ok, const char *red, const char *what) {
     fflush(stdout);
 }
 
+static void put(rp_split_cmd *c, unsigned *n, unsigned op, int top) {
+    c[*n].op = (unsigned char)op;
+    rp_split_classify(op, &c[*n].pass_close, &c[*n].hazard, &c[*n].defer);
+    c[*n].toplevel = (unsigned char)top;
+    c[*n].off = *n * 8u;
+    (*n)++;
+}
 // 每 pass = 4 笔绘制 + 一个关通道命令（SET_RT）；npass 个 pass。
 static unsigned mk_stream(rp_split_cmd *c, unsigned npass, int hazard_at_pass) {
     unsigned n = 0;
     for (unsigned p = 0; p < npass; p++) {
-        for (int d = 0; d < 4; d++) { c[n].op = OP_DRAW; rp_split_classify(c[n].op, &c[n].pass_close, &c[n].hazard, &c[n].defer); n++; }
-        if (hazard_at_pass >= 0 && (unsigned)hazard_at_pass == p) { c[n].op = OP_COPY_T2B; rp_split_classify(c[n].op, &c[n].pass_close, &c[n].hazard, &c[n].defer); n++; }
-        c[n].op = OP_SET_RT; rp_split_classify(c[n].op, &c[n].pass_close, &c[n].hazard, &c[n].defer); n++;
+        for (int d = 0; d < 4; d++) put(c, &n, OP_DRAW, 1);
+        if (hazard_at_pass >= 0 && (unsigned)hazard_at_pass == p) put(c, &n, OP_COPY_T2B, 1);
+        put(c, &n, OP_SET_RT, 1);
     }
-    c[n].op = OP_END; rp_split_classify(c[n].op, &c[n].pass_close, &c[n].hazard, &c[n].defer); n++;
+    put(c, &n, OP_END, 1);
     return n;
 }
 
@@ -79,11 +86,27 @@ int main(void) {
         rp_split_classify(OP_CLEAR_TEX, &pc, &hz, &df); check(pc == 0 && hz == 0, "T7-classify", "CLEAR_TEX=传输类、非 hazard");
         rp_split_classify(OP_CLEAR_COLOR, &pc, &hz, &df); check(pc == 1 && hz == 0, "T7-classify", "CLEAR_COLOR=关通道候选");
         rp_split_classify(OP_FENCE_SYNC, &pc, &hz, &df); check(pc == 0 && hz == 0 && df == 1, "T7-classify", "FENCE_SYNC=延迟位、可拆");
+        rp_split_classify(OP_REPORT_COUNTER, &pc, &hz, &df); check(pc == 1 && hz == 0 && df == 1, "T7-classify", "REPORT_COUNTER=延迟位+关通道");
+        rp_split_classify(OP_CALL, &pc, &hz, &df); check(pc == 0 && hz == 0 && df == 0, "T7-classify", "CALL=递归扁平化、非 hazard");
     }
     // T9：K 由 pass 下限算（P=20、min 8 → K=2），不是 max_chunks
     n = mk_stream(cmds, 19, -1);
     k = rp_split_plan_make(cmds, n, 8, 4, &pl);
     check(k == 2 && pl.passes[0] >= 8 && pl.passes[1] >= 8, "T9-kcalc", "K 应按 pass 下限算成 2 块");
+    // T10：切点不落在嵌套列表内部（嵌套的关通道只计数不作切点）
+    {
+        rp_split_cmd nc[16];
+        unsigned m = 0;
+        put(nc, &m, OP_DRAW, 1); put(nc, &m, OP_SET_RT, 1);          // 顶层 pass1
+        put(nc, &m, OP_CALL, 1);                                      // 顶层调用（自身不关通道）
+        put(nc, &m, OP_DRAW, 0); put(nc, &m, OP_SET_RT, 0);           // 嵌套 pass2（不可切）
+        put(nc, &m, OP_DRAW, 0); put(nc, &m, OP_SET_RT, 0);           // 嵌套 pass3（不可切）
+        put(nc, &m, OP_DRAW, 1); put(nc, &m, OP_SET_RT, 1);           // 顶层 pass4
+        put(nc, &m, OP_END, 1);
+        rp_split_plan q;
+        unsigned kk = rp_split_plan_make(nc, m, 1, 2, &q);
+        check(kk == 2 && q.start[1] == 9 && q.passes[0] == 4 && q.passes[1] == 1, "T10-nested", "切点必须跳过嵌套关通道、落在顶层 pass 边界（下标 9）");
+    }
     // T8：命令数超上限 → 不拆且记 capped
     {
         static rp_split_cmd big[RP_SPLIT_MAX_CMDS + 2];

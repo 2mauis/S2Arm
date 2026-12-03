@@ -19,6 +19,7 @@ MUTANTS = [
     ('hazard 不累计（整条不拆判据失效）', 'H |= cmds[i].hazard ? 1u : 0u;', 'H |= 0u;', 'RED T2-hazard'),
     ('K 不按 pass 下限算（小块可小于下限）', 'unsigned K = P / min_passes;', 'unsigned K = max_chunks;', 'RED T9-kcalc'),
     ('max_chunks 钳制失效', 'if (K > max_chunks) K = max_chunks;', 'if (0) K = max_chunks;', 'RED T4-max'),
+    ('切点落到嵌套列表内部', 'if (!cmds[i].toplevel) continue;', 'if (0) continue;', 'RED T10-nested'),
 ]
 
 

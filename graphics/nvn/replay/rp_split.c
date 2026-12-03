@@ -15,15 +15,19 @@ void rp_split_classify(unsigned op, unsigned char *pass_close, unsigned char *ha
     // CPU 侧顺序语义才是不拆的理由：回读（CPU 读 GPU 结果）、同步对象发布时间、嵌套命令列表（扁平化序）、
     // 条件渲染状态——任一出现整条提交不拆。计算派发 / 清贴图的 GPU 写登记按 chunk 序在提交末合并（后续轮），
     // 提交内 GPU 顺序由同队列顺序提交保证，不构成 hazard。
-    case OP_COPY_T2B: case OP_REPORT_COUNTER: case OP_RESET_COUNTER:
+    case OP_COPY_T2B: case OP_RESET_COUNTER:
     case OP_WAIT_SYNC: case OP_SIGNAL_EVENT:
-    case OP_CALL: case OP_JUMP: case OP_RENDER_COND:
+    case OP_JUMP: case OP_RENDER_COND:
         hz = 1;
         break;
+    // OP_CALL 不是 hazard：预扫递归扁平化数通道，切点只落顶层；执行器在 chunk 区间内照旧递归执行被调列表。
     // 段栅栏发布：串行回放在走到处发布，平行录制时推迟到提交末（vkQueueSubmit 前）由主线程按序补发；
     // 消费方（游戏线程等栅栏）只会在提交返回后才看到新值，比串行时机更晚，方向安全。
-    case OP_FENCE_SYNC:
+    // 计数器报告：CPU 可见效果本就在提交末回写段按序做（post_report 的回写表），walk 时只发时间戳查询命令
+    // 与关通道——两者都是 chunk 局部 / 通道边界语义，故同为延迟位而非 hazard。
+    case OP_FENCE_SYNC: case OP_REPORT_COUNTER:
         df = 1;
+        pc = (op == OP_REPORT_COUNTER);
         break;
     default:
         break;
@@ -62,7 +66,8 @@ unsigned rp_split_plan_make(const rp_split_cmd *cmds, unsigned n, unsigned min_p
         cum++;
         cur++;
         out->passes[c]++;
-        // 切点：本块已攒够均分目标、且剩下的通道还够后面每 chunk 的下限。
+        // 切点：只许落在顶层命令的通道关闭后（嵌套列表内部不切），本块已攒够均分目标、且剩下的通道还够后面每 chunk 的下限。
+        if (!cmds[i].toplevel) continue;
         if (c + 1 < K && cur >= target && (P - cum) >= (K - c - 1) * min_passes) {
             c++;
             out->start[c] = i + 1;

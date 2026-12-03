@@ -1010,52 +1010,77 @@ out:
 // ---------- 并行回放切 chunk 规划（开关 debug.s2a.nvk_split，缺省 0 = 关；>1 = chunk 数上限）----------
 // 预扫本提交的命令头（只读命令号、不解参数、不执行），按 rp_split 规划 chunk；本轮只落规划与覆盖率统计，
 // 执行仍走串行 exec_list（chunk 并行录制在后续轮接）。含 hazard（回读 / 同步 / 嵌套列表 / 计算写回）的提交整条不拆。
-static struct rp_split_stat { uint64_t subs, split, hazard, capped, passes, chunks, defer; } g_spst;
+static struct rp_split_stat { uint64_t subs, split, hazard, capped, passes, chunks, defer, calls; } g_spst;
 static __thread rp_split_cmd g_sp_cmds[RP_SPLIT_MAX_CMDS];
+static __thread unsigned g_sp_n;
+static __thread const uint8_t *g_sp_base;
+static __thread int g_sp_stop, g_sp_defer;
+static __thread uint64_t g_sp_seen;
+static __thread uint32_t g_sp_hz[64];   // 含该 hazard 命令的提交数（归因用）
 static rp_split_plan g_sp_plan;
 static unsigned g_sp_plan_n;   // 本提交规划出的 chunk 数；0 = 没规划 / 串行
 const rp_split_plan *rp_split_current_plan(void) { return g_sp_plan_n > 1 ? &g_sp_plan : NULL; }
+// 递归走命令流（与 exec_list 的 OP_CALL 解析同一套 nvn_cmd_call_resolve）：顶层记字节偏移与 toplevel 位，
+// 被调列表的命令照记（toplevel=0）但不作切点。深度上限同 exec（64）；JUMP / 坏记录 / 超长按不拆记。
+static void rp_split_walk(const uint8_t *q, unsigned depth, int top) {
+    for (;;) {
+        op_hdr h;
+        memcpy(&h, q, sizeof h);
+        if (rec_bad(h)) { g_sp_stop = 1; return; }
+        if (g_sp_n >= RP_SPLIT_MAX_CMDS) { g_sp_stop = 2; return; }
+        rp_split_cmd *c = &g_sp_cmds[g_sp_n++];
+        c->op = (unsigned char)h.op;
+        rp_split_classify(h.op, &c->pass_close, &c->hazard, &c->defer);
+        c->toplevel = (unsigned char)top;
+        c->off = top ? (uint32_t)(q - g_sp_base) : 0u;
+        if (c->defer) g_sp_defer = 1;
+        if (c->hazard && h.op < 64 && !(g_sp_seen >> h.op & 1)) { g_sp_hz[h.op]++; g_sp_seen |= 1ull << h.op; }
+        if (h.op == OP_END) return;
+        if (h.op == OP_JUMP) { g_sp_stop = 1; return; }
+        if (h.op == OP_CALL) {
+            uint64_t t;
+            memcpy(&t, q + 8, 8);
+            uint64_t to;
+            int ck = nvn_cmd_call_resolve(t, &to);
+            if (ck == 2) t = to;
+            if (ck >= 0) {
+                g_spst.calls++;
+                if (depth + 1 >= 64) { g_sp_stop = 1; return; }
+                rp_split_walk((const uint8_t *)(uintptr_t)t, depth + 1, 0);
+                if (g_sp_stop) return;
+            }
+            q += h.size;
+            continue;
+        }
+        q += h.size;
+    }
+}
 static void rp_split_prescan(const uint8_t *p) {
     g_sp_plan_n = 0;
     const int k = nvn_plat_flag("nvk_split", 0);
     if (k <= 1 || !p) return;
-    unsigned n = 0;
-    int stop = 0, defer = 0;
-    uint64_t seen = 0;
-    static __thread uint32_t hz_sub[64];   // 含该 hazard 命令的提交数（归因用）
-    for (const uint8_t *q = p;;) {
-        op_hdr h;
-        memcpy(&h, q, sizeof h);
-        if (rec_bad(h)) { stop = 1; break; }
-        if (n < RP_SPLIT_MAX_CMDS) {
-            rp_split_cmd *c = &g_sp_cmds[n];
-            c->op = (unsigned char)h.op;
-            rp_split_classify(h.op, &c->pass_close, &c->hazard, &c->defer);
-            if (c->defer) defer = 1;
-            if (c->hazard && h.op < 64 && !(seen >> h.op & 1)) { hz_sub[h.op]++; seen |= 1ull << h.op; }
-        }
-        n++;
-        if (h.op == OP_END) break;
-        if (h.op == OP_JUMP || h.op == OP_CALL) { stop = 1; break; }   // 嵌套 / 跳转移交：v1 不扁平化，整条不拆
-        q += h.size;
-    }
+    g_sp_n = 0;
+    g_sp_base = p;
+    g_sp_stop = 0;
+    g_sp_defer = 0;
+    g_sp_seen = 0;
+    rp_split_walk(p, 0, 1);
     g_spst.subs++;
-    if (defer) g_spst.defer++;
-    if (stop && n > RP_SPLIT_MAX_CMDS) g_spst.capped++;
-    else if (stop) g_spst.hazard++;
+    if (g_sp_defer) g_spst.defer++;
+    if (g_sp_stop == 2) g_spst.capped++;
+    else if (g_sp_stop == 1) g_spst.hazard++;
     rp_split_plan pl;
-    const unsigned nc = n > RP_SPLIT_MAX_CMDS ? RP_SPLIT_MAX_CMDS : n;
-    const unsigned kc = rp_split_plan_make(g_sp_cmds, nc, RP_SPLIT_MIN_PASSES, (unsigned)k, &pl);
+    const unsigned kc = rp_split_plan_make(g_sp_cmds, g_sp_n, RP_SPLIT_MIN_PASSES, (unsigned)k, &pl);
     g_spst.passes += pl.total_passes;
     if (kc > 1) { g_spst.split++; g_spst.chunks += kc; g_sp_plan = pl; g_sp_plan_n = kc; }
     if (!(g_spst.subs & 511)) {
         unsigned t1 = 0, t2 = 0;
-        for (unsigned i = 0; i < 64; i++) if (hz_sub[i] > (t1 ? hz_sub[t1] : 0)) { t2 = t1; t1 = i; } else if (t1 && hz_sub[i] > hz_sub[t2]) t2 = i;
+        for (unsigned i = 0; i < 64; i++) if (g_sp_hz[i] > (t1 ? g_sp_hz[t1] : 0)) { t2 = t1; t1 = i; } else if (t1 && g_sp_hz[i] > g_sp_hz[t2]) t2 = i;
         char b[260];
-        snprintf(b, sizeof b, "split: 提交 %llu 可拆 %llu（hazard %llu、超长/坏 %llu、含延迟栅栏 %llu）、通道合计 %llu、可拆提交平均 chunk %.2f；hazard 归因 top2 %s %u / %s %u",
-                 (unsigned long long)g_spst.subs, (unsigned long long)g_spst.split, (unsigned long long)g_spst.hazard, (unsigned long long)g_spst.capped, (unsigned long long)g_spst.defer,
+        snprintf(b, sizeof b, "split: 提交 %llu 可拆 %llu（hazard %llu、超长/坏 %llu、含延迟项 %llu、嵌套调用 %llu）、通道合计 %llu、可拆提交平均 chunk %.2f；hazard 归因 top2 %s %u / %s %u",
+                 (unsigned long long)g_spst.subs, (unsigned long long)g_spst.split, (unsigned long long)g_spst.hazard, (unsigned long long)g_spst.capped, (unsigned long long)g_spst.defer, (unsigned long long)g_spst.calls,
                  (unsigned long long)g_spst.passes, g_spst.split ? (double)g_spst.chunks / (double)g_spst.split : 0.0,
-                 t1 ? rp_op_name(t1) : "-", t1 ? hz_sub[t1] : 0, t2 ? rp_op_name(t2) : "-", t2 ? hz_sub[t2] : 0);
+                 t1 ? rp_op_name(t1) : "-", t1 ? g_sp_hz[t1] : 0, t2 ? rp_op_name(t2) : "-", t2 ? g_sp_hz[t2] : 0);
         nvn_plat_log(NVN_PLAT_LOG_INFO, "split", b);
     }
 }
