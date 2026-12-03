@@ -415,6 +415,7 @@
 "gfx.fpsLimit" = "フレームレート上限";
 "gfx.fpsLimit.none" = "無制限";
 "gfx.fpsLimit.native.note" = "このゲームは60fpsパッチを使っていないため、ゲーム本来のフレームレートで動作します。今回の30上限は適用されません（30に抑えるとゲームが遅くなります）。";
+"gfx.fpsLimit.note" = "60fpsパッチで引き上げたフレームレートだけを制限します。ゲーム本来のフレームレートは抑えません（30に抑えるとゲームが遅くなります）。";
 "gfx.resolution" = "レンダリング解像度";
 "gfx.brightness" = "明るさ";
 "gfx.brightness.system" = "システムに従う";

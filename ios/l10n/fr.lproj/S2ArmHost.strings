@@ -415,6 +415,7 @@
 "gfx.fpsLimit" = "Limite de fréquence d'images";
 "gfx.fpsLimit.none" = "Illimitée";
 "gfx.fpsLimit.native.note" = "Ce jeu n'utilise pas de correctif 60 FPS : il tourne à sa propre fréquence. La limite de 30 ne s'applique pas pour cette session (la brider ralentirait le jeu).";
+"gfx.fpsLimit.note" = "Ne limite que la fréquence relevée par un correctif 60 FPS ; la fréquence propre du jeu n’est jamais bridée (la brider à 30 ralentirait le jeu).";
 "gfx.resolution" = "Résolution de rendu";
 "gfx.brightness" = "Luminosité";
 "gfx.brightness.system" = "Suivre le système";

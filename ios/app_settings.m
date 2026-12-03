@@ -611,10 +611,13 @@ static NSString *recommended_note(NSString *key, NSString *note) {
         // PR3d HDR 开关联动（照 nxnative Upscaling 行 needs=DM_HDR=0 形态映射，S2A_HDR 是启动环境开关、无设置页行）：
         //   HDR 管线接手时上屏增强一族对 HDR 窗口旁路（8 位感知缩放不适配 PQ 码值）——行下写产品限制提示，不置灰：
         //   SDR 窗口（排空帧：先缩放后 mode 2 转换）照常用这两行，置灰会谎报「设置无效」
-        // 帧率上限（row 3，11-25 #502）：显示 = 生效。局内选了 30、而这局帧率没被补丁抬高（没开 60 帧补丁）→ 直连层不压游戏原生出图率
-        //   （graphics/nvn/gfx/nvn/nvn_fps.c，压下去按帧推进的款就慢），行下写明这一局上限 30 不生效；不在局内（s2a_fps_raised 拿不到局况）不写
+        // 帧率上限（row 3，11-25 #502）：显示 = 生效。上限只压补丁抬高的帧率，不压游戏原生出图率
+        //   （graphics/nvn/gfx/nvn/nvn_fps.c，压下去按帧推进的款就慢）。局内选了 30、这局帧率没被补丁抬高 → 写明这一局上限 30 不生效；
+        //   不在局内（s2a_fps_raised 拿不到局况）选了 30 → 常驻写这个上限管什么（#2461：游戏外选 30 看不到局内那句，以为会锁 30）
         if (row == 3) { NSString *cap = s2a_ios_graphics_snapshot(s2a_ios_settings_defaults())[option[@"key"]];
-            return [self sliderCell:option note:recommended_note(option[@"key"], [cap isEqual:@"30"] && s2a_host_session_state && s2a_fps_raised && s2a_host_session_state() == S2A_SESSION_RUNNING && !s2a_fps_raised() ? S2AL(@"gfx.fpsLimit.native.note") : nil)]; }
+            BOOL running = s2a_host_session_state && s2a_fps_raised && s2a_host_session_state() == S2A_SESSION_RUNNING;
+            NSString *note = ![cap isEqual:@"30"] ? nil : !running ? S2AL(@"gfx.fpsLimit.note") : !s2a_fps_raised() ? S2AL(@"gfx.fpsLimit.native.note") : nil;
+            return [self sliderCell:option note:recommended_note(option[@"key"], note)]; }
         if (row != 2) return [self sliderCell:option note:recommended_note(option[@"key"], row == 1 && s2a_ios_hdr_upscale_bypassed() ? S2AL(@"gfx.hdrUpscaleBypass.note") : nil)];
         NSArray *values = option[@"values"];
         NSInteger selected = [values indexOfObject:s2a_ios_graphics_snapshot(s2a_ios_settings_defaults())[option[@"key"]]];
