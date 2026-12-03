@@ -1687,6 +1687,7 @@
       {"id": "welcome.sheet.result.inLibrary", "zh-Hans": "已导入的游戏可以在库中查看", "en": "Imported games are available in your library"},
       {"id": "welcome.sheet.result.view", "zh-Hans": "查看详情", "en": "View details"},
       {"id": "import.noBase", "zh-Hans": "「{0}」只放了更新或 DLC，还缺游戏本体：把这款的本体 NSP / XCI 也添加进来才能出包", "en": "Add the base NSP or XCI for “{0}” before exporting; only an update or DLC is present"},
+      {"id": "import.nothingAdded", "zh-Hans": "导入做完了，但没有认出可以加进库的游戏。如果选的确实是 Switch 游戏文件（NSP / XCI / NSZ / XCZ 或解包好的文件夹），请点「故障报修」，把显示的诊断码发给我们。", "en": "The import finished, but no game could be added to the library. If you did pick a Switch game file (NSP / XCI / NSZ / XCZ or an extracted folder), click Report a problem and send us the code it shows."},
       {"id": "welcome.sheet.result.back", "zh-Hans": "返回", "en": "Back"},
       {"id": "welcome.sheet.result.retry", "zh-Hans": "重试", "en": "Retry"},
       {"id": "welcome.sheet.result.fileName", "zh-Hans": "文件名", "en": "File name"},

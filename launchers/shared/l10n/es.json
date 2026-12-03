@@ -757,6 +757,7 @@
   "welcome.sheet.result.inLibrary": "Los juegos importados están disponibles en tu biblioteca.",
   "welcome.sheet.result.view": "Ver detalles",
   "import.noBase": "\"{0}\" solo tiene una actualización o DLC; falta el juego base. Añade también su NSP / XCI base antes de exportar.",
+  "import.nothingAdded": "La importación terminó, pero no se pudo añadir ningún juego a la biblioteca. Si elegiste un archivo de juego de Switch (NSP / XCI / NSZ / XCZ o una carpeta extraída), pulsa Informar de un problema y envíanos el código que aparece.",
   "welcome.sheet.result.back": "Atrás",
   "welcome.sheet.result.retry": "Reintentar",
   "welcome.sheet.result.fileName": "Nombre del archivo",

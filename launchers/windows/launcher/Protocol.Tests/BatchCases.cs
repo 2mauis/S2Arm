@@ -107,5 +107,13 @@ public static class BatchCases
         check(ImportOutcome.AfterImport(Json("""{"imports":[{"id":"0100bbbb00000000"}]}"""), libAB, wasEmpty: false) == ("0100BBBB00000000", null), "after import: id case follows the catalogue");
         check(ImportOutcome.AfterImport(importB, new[] { G("0100AAAA00000000"), G("0100BBBB00000000", hidden: true) }, wasEmpty: false) == (null, null), "after import: imported game hidden → nothing chosen");
         check(ImportOutcome.AfterImport(Json("""{"imports":[]}"""), libAB, wasEmpty: true) == (null, null), "after import: nothing imported → nothing chosen");
+        // #2390：导入回成功却一款可见的都没加进来 → 弹窗写明、不静默关；有可见的 / 有认不出的 / 只缺本体的都不算
+        check(ImportOutcome.NothingAdded(Json("""{"imports":[]}"""), libAB), "nothing added: no imports at all");
+        check(ImportOutcome.NothingAdded(importB, new[] { G("0100AAAA00000000"), G("0100BBBB00000000", hidden: true) }), "nothing added: the imported game is hidden in the library");
+        check(!ImportOutcome.NothingAdded(importB, libAB), "nothing added: the imported game is visible → not nothing");
+        check(!ImportOutcome.NothingAdded(Json("""{"imports":[],"sources":[{"fileName":"x.bin","status":"failed","reason":"认不出","code":"input_type_unsupported"}]}"""), libAB),
+              "nothing added: a file it could not recognise is reported by its own reason, not as nothing added");
+        check(!ImportOutcome.NothingAdded(Json("""{"imports":[{"id":"0100CCCC00000000","missingBase":true}]}"""), new[] { G("0100AAAA00000000") }),
+              "nothing added: an update without its base is reported as missing base, not as nothing added");
     }
 }
