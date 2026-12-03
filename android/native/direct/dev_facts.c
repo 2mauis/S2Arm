@@ -464,6 +464,7 @@ static void query_vulkan(VkPhysicalDevice physical, struct s2a_dev_facts *f) {
     VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT vp = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES_EXT };
     VkPhysicalDeviceExternalMemoryHostPropertiesEXT hp = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT };
     VkPhysicalDeviceMapMemoryPlacedPropertiesEXT pp = { .sType = S2A_FSTYPE_PLACED_PROPERTIES };
+    f->fc = (VkPhysicalDeviceFloatControlsProperties){ .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES };
     chain = NULL;
     // driverProperties 是 1.2 核心 / VK_KHR_driver_properties：有效版本 ≥ 1.2 或列了扩展才挂（同 vk_device.c）；没有 = 驱动身份未知（null）
     f->have_driver = f->have_core11 && (api >= VK_API_VERSION_1_2 || listed(f, "VK_KHR_driver_properties"));
@@ -475,11 +476,14 @@ static void query_vulkan(VkPhysicalDevice physical, struct s2a_dev_facts *f) {
         if (f->have_vdiv) LINK(chain, &vp);
         if ((f->have_host_import = listed(f, "VK_EXT_external_memory_host"))) LINK(chain, &hp);
         if (f->have_placed) LINK(chain, &pp);
+        // 浮点控制属性：1.2 核心或列了 VK_KHR_shader_float_controls 才挂（同 driverProperties 的挂法）
+        if ((f->have_fc = api >= VK_API_VERSION_1_2 || listed(f, "VK_KHR_shader_float_controls"))) LINK(chain, &f->fc);
     }
     if (chain) {
         VkPhysicalDeviceProperties2 q = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = chain };
         vkGetPhysicalDeviceProperties2(physical, &q);
     }
+    f->fc.pNext = NULL;   // 挂链时指向本函数栈上的其他属性结构，查完不留
     f->driver_id = (int)driver.driverID;
     snprintf(f->driver_name, sizeof f->driver_name, "%s", driver.driverName);
     f->max_alloc = m3.maxMemoryAllocationSize; f->max_per_set = m3.maxPerSetDescriptors;
@@ -938,6 +942,17 @@ void s2a_dev_facts_summary(const struct s2a_dev_facts *f, const char *digest_hex
              VK_API_VERSION_MAJOR(api), VK_API_VERSION_MINOR(api), VK_API_VERSION_PATCH(api), ext, feat_on, feat_n, fmt_n, fmt_rt,
              f->memory.memoryHeapCount, f->memory.memoryTypeCount, f->n_queue,
              f->sdk, f->page_size, f->ncpu, tiers, f->kgsl, f->adpf, f->vsync_api);
+    // 浮点控制（12-03）：FTZ = shaderDenormFlushToZeroFloat16/32/64，保留 = shaderDenormPreserveFloat16/32/64，
+    //   独立性 = denormBehaviorIndependence（0 仅 32 位 / 1 全部独立 / 2 全部绑定）；没查（< 1.2 且没列扩展）写「未查」
+    size_t used = strlen(out);
+    if (used < cap) {
+        if (f->have_fc)
+            snprintf(out + used, cap - used, "｜浮点控制 FTZ16/32/64=%d/%d/%d 保留16/32/64=%d/%d/%d 非规格化独立性=%d 舍入独立性=%d",
+                     f->fc.shaderDenormFlushToZeroFloat16 ? 1 : 0, f->fc.shaderDenormFlushToZeroFloat32 ? 1 : 0, f->fc.shaderDenormFlushToZeroFloat64 ? 1 : 0,
+                     f->fc.shaderDenormPreserveFloat16 ? 1 : 0, f->fc.shaderDenormPreserveFloat32 ? 1 : 0, f->fc.shaderDenormPreserveFloat64 ? 1 : 0,
+                     (int)f->fc.denormBehaviorIndependence, (int)f->fc.roundingModeIndependence);
+        else snprintf(out + used, cap - used, "｜浮点控制 未查（设备 < 1.2 且没列 VK_KHR_shader_float_controls）");
+    }
 }
 
 // ---------------- vk_device.c 的挂点 ----------------
