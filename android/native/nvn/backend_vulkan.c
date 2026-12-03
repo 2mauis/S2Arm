@@ -3478,16 +3478,18 @@ static void xfb_pause(struct nvn_gpu_cmd_s *c) {
 }
 static void xfb_resume(struct nvn_gpu_cmd_s *c) {
     if (!c->xfb_want || c->xfb_active) return;
-    VkBuffer ctr[4]; VkDeviceSize co[4];
+    VkBuffer ctr[4], bb[4]; VkDeviceSize co[4], bo[4], bn[4];
     for (int i = 0; i < 4; i++) {
         const int bound = c->xfb_mask >> i & 1;
-        VkBuffer b = bound ? c->xfb.buf[i]->buffer : c->xfb_scratch->buffer;   // 没绑的槽绑占位：计数范围里每个槽都要有捕获缓冲
-        VkDeviceSize o = bound ? c->xfb.off[i] : XFB_SCRATCH_DUMMY, n = bound ? c->xfb.size[i] : XFB_SCRATCH_BYTES - XFB_SCRATCH_DUMMY;
-        vkCmdBindTransformFeedbackBuffersEXT(c->cb, (uint32_t)i, 1, &b, &o, &n);
+        bb[i] = bound ? c->xfb.buf[i]->buffer : c->xfb_scratch->buffer;   // 没绑的槽绑占位：计数范围里每个槽都要有捕获缓冲
+        bo[i] = bound ? c->xfb.off[i] : XFB_SCRATCH_DUMMY; bn[i] = bound ? c->xfb.size[i] : XFB_SCRATCH_BYTES - XFB_SCRATCH_DUMMY;
         const int cont = bound && !(c->xfb_fresh >> i & 1);   // 接着上次写；否则读占位缓冲里的 0 = 从绑定起点写
         ctr[i] = cont ? c->xfb.ctr->buffer : c->xfb_scratch->buffer;
         co[i] = cont ? c->xfb.ctr_off + 8u * (unsigned)i : 8u * (unsigned)i;
     }
+    // 一次调用绑满 4 个槽：规范 VUID-vkCmdBeginTransformFeedbackEXT-firstCounterBuffer-09630 要求计数范围 ≤ 已绑的捕获缓冲个数，
+    //   校验层按最近一次绑定调用的 first + count 算；逐槽各绑一次时它只认最后一次，照样报（宿主 m4 lavapipe + VVL 1.4.341 实测 5 条）
+    vkCmdBindTransformFeedbackBuffersEXT(c->cb, 0, 4, bb, bo, bn);
     vkCmdBeginTransformFeedbackEXT(c->cb, 0, 4, ctr, co);
     c->xfb_fresh = 0; c->xfb_active = 1; c->xfb_bar = 1;
 }
