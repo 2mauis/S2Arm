@@ -314,8 +314,13 @@ namespace S2A.Services
             //   网络连接请求 nifm IRequest 的取结果（1）：只回结果码。取请求状态（0）只有 Submit 之后第一次改状态（清挂起、发事件），由 NifmLast 按对象只留最后一对；
             //   取事件句柄（2）、取消（3）、提交（4）、设选项（11）照常记（D-NXYJ：哈迪斯离线轮询 nifm，开局 40 秒请求日志 128 MB / 63.8 万条，托管堆每 30 秒涨约 200 MB 到 abort）
             if (NifmRulesOn && n.EndsWith("Nifm.StaticService.IRequest") && c == 1) return true;
+            //   好友服务的纯查询：CheckFriendListAvailability（10120）等只往回复写值，不改状态、不建句柄。
+            //   有的游戏进联机后高频轮询 CheckFriendListAvailability（实测 01000BF0152FA000 几分钟 4000–7000 次），
+            //   持续撑大请求日志并触发原生层句柄检查。GetCompletionEvent（0，建句柄）与在线会话状态修改（10600 / 10601）照常记
+            if (FriendQueryRulesOn && n.EndsWith("FriendService") && (c == 10100 || c == 10101 || c == 10120 || c == 10400 || c == 10420 || c == 20100 || c == 20101)) return true;
             return false;
         }
+        internal static bool FriendQueryRulesOn = true;   // 单测负对照用：关掉就 FriendService 的纯查询照常进日志
         internal static bool NifmRulesOn = true;   // 单测负对照用：关掉就 nifm IRequest 的提交 / 查询照常进主日志
         internal const string NifmRequest = "Nifm.StaticService.IRequest";
         // nifm IRequest 每个对象只留最后一对「提交（4）+ 其后第一次取请求状态（0）」，存档时接在日志末尾（同 _lastMm）。离线时提交把请求置「挂起」，

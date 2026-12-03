@@ -302,6 +302,143 @@ void s2a_snap_hctx(int seq) { t_snap_ctx = seq; thr_t *t = thread_current_or_nul
 //   恢复期间不记日志（s2a_snap_live_set(saving && !restoring)），早接、晚接接到的是同一份
 static snap_hlog_t *g_rhlog; static int g_nrhlog;   // 快照里读进来的句柄日志（s2a_snap_hlog_load）
 static int g_hlog_taken = 1;   // 0 = 读进了快照日志、还没接
+#ifdef S2A_UNIT_TEST
+static uint64_t g_hlog_scan_steps;
+uint64_t s2a_test_hlog_scans(void) { return g_hlog_scan_steps; }
+void s2a_test_hlog_scans_reset(void) { g_hlog_scan_steps = 0; }
+#define HLOG_SCAN_STEP() (g_hlog_scan_steps++)
+#else
+#define HLOG_SCAN_STEP() ((void)0)
+#endif
+// 请求号 / 活跃句柄索引（全在持 G 下与 g_hlog 同步维护）：
+//   g_hseq 按请求序号（ctx >= 0）记仍留在 g_hlog 里的建项数（total）与未关项数（live）；
+//   g_hopen 按句柄值 h 记当前尚未关闭的请求号（-1 = 非请求创建）。
+//   ReqTable 每收掉一个关闭对象就对每个关联请求调 s2a_snap_seq_live / s2a_snap_hlog_forget，原先每次持 G 全表线性扫 g_hlog，
+//   在高频请求下引发 O(M*N) 全局锁争抢；查索引后未建句柄或无活句柄的请求 O(1) 返回。
+enum { HIDX_EMPTY = 0, HIDX_USED = 1, HIDX_TOMB = 2 };
+typedef struct { int32_t seq; uint32_t total, live; uint8_t state; } hseq_ent_t;
+typedef struct { uint32_t h; int32_t ctx; uint8_t state; } hopen_ent_t;
+static hseq_ent_t *g_hseq; static size_t g_hseq_cap, g_hseq_cnt, g_hseq_used;
+static hopen_ent_t *g_hopen; static size_t g_hopen_cap, g_hopen_cnt, g_hopen_used;
+static inline uint32_t hidx_hash(uint32_t k) { return k * 2654435761u; }
+static void hseq_rehash(size_t new_cap) {
+    hseq_ent_t *nt = calloc(new_cap, sizeof *nt);
+    if (!nt) die("句柄请求索引分配失败");
+    size_t mask = new_cap - 1;
+    for (size_t i = 0; i < g_hseq_cap; i++) {
+        if (g_hseq[i].state != HIDX_USED) continue;
+        size_t pos = hidx_hash((uint32_t)g_hseq[i].seq) & mask;
+        while (nt[pos].state == HIDX_USED) pos = (pos + 1) & mask;
+        nt[pos] = g_hseq[i];
+    }
+    free(g_hseq); g_hseq = nt; g_hseq_cap = new_cap; g_hseq_used = g_hseq_cnt;
+}
+static hseq_ent_t *hseq_find(int32_t seq) {
+    if (!g_hseq_cnt || !g_hseq) return NULL;
+    size_t mask = g_hseq_cap - 1, pos = hidx_hash((uint32_t)seq) & mask;
+    for (;;) {
+        if (g_hseq[pos].state == HIDX_EMPTY) return NULL;
+        if (g_hseq[pos].state == HIDX_USED && g_hseq[pos].seq == seq) return &g_hseq[pos];
+        pos = (pos + 1) & mask;
+    }
+}
+static hseq_ent_t *hseq_get_or_add(int32_t seq) {
+    if (!g_hseq) hseq_rehash(256);
+    else if ((g_hseq_used + 1) * 2 >= g_hseq_cap) hseq_rehash(g_hseq_cnt * 4 < g_hseq_cap ? g_hseq_cap : g_hseq_cap * 2);
+    size_t mask = g_hseq_cap - 1, pos = hidx_hash((uint32_t)seq) & mask, first_tomb = (size_t)-1;
+    for (;;) {
+        if (g_hseq[pos].state == HIDX_EMPTY) {
+            size_t dst = first_tomb != (size_t)-1 ? first_tomb : pos;
+            if (g_hseq[dst].state == HIDX_EMPTY) g_hseq_used++;
+            g_hseq[dst] = (hseq_ent_t){.seq = seq, .total = 0, .live = 0, .state = HIDX_USED};
+            g_hseq_cnt++;
+            return &g_hseq[dst];
+        }
+        if (g_hseq[pos].state == HIDX_USED && g_hseq[pos].seq == seq) return &g_hseq[pos];
+        if (g_hseq[pos].state == HIDX_TOMB && first_tomb == (size_t)-1) first_tomb = pos;
+        pos = (pos + 1) & mask;
+    }
+}
+static void hseq_del_if_empty(hseq_ent_t *e) {
+    if (e && e->state == HIDX_USED && e->total == 0 && e->live == 0) { e->state = HIDX_TOMB; if (g_hseq_cnt) g_hseq_cnt--; }
+}
+static void hopen_rehash(size_t new_cap) {
+    hopen_ent_t *nt = calloc(new_cap, sizeof *nt);
+    if (!nt) die("活跃句柄索引分配失败");
+    size_t mask = new_cap - 1;
+    for (size_t i = 0; i < g_hopen_cap; i++) {
+        if (g_hopen[i].state != HIDX_USED) continue;
+        size_t pos = hidx_hash(g_hopen[i].h) & mask;
+        while (nt[pos].state == HIDX_USED) pos = (pos + 1) & mask;
+        nt[pos] = g_hopen[i];
+    }
+    free(g_hopen); g_hopen = nt; g_hopen_cap = new_cap; g_hopen_used = g_hopen_cnt;
+}
+static void hopen_set(uint32_t h, int32_t ctx) {
+    if (!g_hopen) hopen_rehash(256);
+    else if ((g_hopen_used + 1) * 2 >= g_hopen_cap) hopen_rehash(g_hopen_cnt * 4 < g_hopen_cap ? g_hopen_cap : g_hopen_cap * 2);
+    size_t mask = g_hopen_cap - 1, pos = hidx_hash(h) & mask, first_tomb = (size_t)-1;
+    for (;;) {
+        if (g_hopen[pos].state == HIDX_EMPTY) {
+            size_t dst = first_tomb != (size_t)-1 ? first_tomb : pos;
+            if (g_hopen[dst].state == HIDX_EMPTY) g_hopen_used++;
+            g_hopen[dst] = (hopen_ent_t){.h = h, .ctx = ctx, .state = HIDX_USED};
+            g_hopen_cnt++;
+            return;
+        }
+        if (g_hopen[pos].state == HIDX_USED && g_hopen[pos].h == h) { g_hopen[pos].ctx = ctx; return; }
+        if (g_hopen[pos].state == HIDX_TOMB && first_tomb == (size_t)-1) first_tomb = pos;
+        pos = (pos + 1) & mask;
+    }
+}
+static int hopen_take(uint32_t h, int32_t *out_ctx) {
+    if (!g_hopen_cnt || !g_hopen) return 0;
+    size_t mask = g_hopen_cap - 1, pos = hidx_hash(h) & mask;
+    for (;;) {
+        if (g_hopen[pos].state == HIDX_EMPTY) return 0;
+        if (g_hopen[pos].state == HIDX_USED && g_hopen[pos].h == h) {
+            *out_ctx = g_hopen[pos].ctx; g_hopen[pos].state = HIDX_TOMB; if (g_hopen_cnt) g_hopen_cnt--; return 1;
+        }
+        pos = (pos + 1) & mask;
+    }
+}
+static void hopen_clear_if(uint32_t h, int32_t ctx) {
+    if (!g_hopen_cnt || !g_hopen) return;
+    size_t mask = g_hopen_cap - 1, pos = hidx_hash(h) & mask;
+    for (;;) {
+        if (g_hopen[pos].state == HIDX_EMPTY) return;
+        if (g_hopen[pos].state == HIDX_USED && g_hopen[pos].h == h) {
+            if (g_hopen[pos].ctx == ctx) { g_hopen[pos].state = HIDX_TOMB; if (g_hopen_cnt) g_hopen_cnt--; }
+            return;
+        }
+        pos = (pos + 1) & mask;
+    }
+}
+static void hseq_clear(void) {
+    if (g_hseq && g_hseq_cap) memset(g_hseq, 0, g_hseq_cap * sizeof *g_hseq);
+    if (g_hopen && g_hopen_cap) memset(g_hopen, 0, g_hopen_cap * sizeof *g_hopen);
+    g_hseq_cnt = g_hseq_used = 0; g_hopen_cnt = g_hopen_used = 0;
+}
+static void hseq_on_create(uint32_t h, int32_t ctx) {
+    hseq_ent_t *e = hseq_get_or_add(ctx);
+    e->total++; e->live++;
+    hopen_set(h, ctx);
+}
+static void hseq_on_non_cs_create(uint32_t h) { int32_t dummy = 0; (void)hopen_take(h, &dummy); }
+static void hseq_on_close(uint32_t h) {
+    int32_t ctx = -1;
+    if (!hopen_take(h, &ctx) || ctx < 0) return;
+    hseq_ent_t *e = hseq_find(ctx);
+    if (e && e->live > 0) e->live--;
+}
+static void hseq_rebuild(void) {
+    hseq_clear();
+    for (int i = 0; i < g_nhlog; i++) {
+        const snap_hlog_t *x = &g_hlog[i];
+        if (x->op == 0) { if (x->cs && x->ctx >= 0) hseq_on_create(x->h, x->ctx); else hseq_on_non_cs_create(x->h); }
+        else hseq_on_close(x->h);
+    }
+}
 static void hlog_take_restored(void) {   // 持 G
     if (g_hlog_taken) return;
     g_hlog_taken = 1;
@@ -309,23 +446,43 @@ static void hlog_take_restored(void) {   // 持 G
     if (g_nrhlog) memcpy(g_hlog, g_rhlog, sizeof *g_hlog * (size_t)g_nrhlog);
     g_nhlog = g_nrhlog; int last = -1; for (int i = 0; i < g_nrhlog; i++) { if (g_rhlog[i].ctx > last) last = g_rhlog[i].ctx; if (g_rhlog[i].uid > g_huid) g_huid = g_rhlog[i].uid; }
     if (last >= 0) atomic_store(&g_snap_lastseq, last);
+    hseq_rebuild();
 }
 // 请求日志要删第 seq 条之前问：它建的句柄还有活着的吗（活着的要靠重放这条建，不能删）
 int s2a_snap_seq_live(int seq) {
-    glock(); hlog_take_restored(); int live = 0;
-    for (int i = 0; i < g_nhlog && !live; i++) if (g_hlog[i].op == 0 && g_hlog[i].cs && g_hlog[i].ctx == seq) {
-        live = 1; for (int j = i + 1; j < g_nhlog; j++) if (g_hlog[j].op == 1 && g_hlog[j].h == g_hlog[i].h) { live = 0; break; } }
+    glock(); hlog_take_restored();
+    int live = 0;
+    if (seq >= 0) {
+        hseq_ent_t *e = hseq_find(seq);
+        live = (e && e->live > 0) ? 1 : 0;
+    } else {
+        for (int i = 0; i < g_nhlog && !live; i++) {
+            HLOG_SCAN_STEP();
+            if (g_hlog[i].op == 0 && g_hlog[i].cs && g_hlog[i].ctx == seq) {
+                live = 1; for (int j = i + 1; j < g_nhlog; j++) if (g_hlog[j].op == 1 && g_hlog[j].h == g_hlog[i].h) { live = 0; break; }
+            }
+        }
+    }
     pthread_mutex_unlock(&G); return live;
 }
 // 请求日志删掉了第 seq 条：它建的句柄（都已关）建 / 关两条一起删
 void s2a_snap_hlog_forget(int seq) {
     glock(); hlog_take_restored();
+    hseq_ent_t *e = seq >= 0 ? hseq_find(seq) : NULL;
+    if (seq >= 0 && (!e || e->total == 0)) { pthread_mutex_unlock(&G); return; }
     for (int i = 0; i < g_nhlog; ) {
+        HLOG_SCAN_STEP();
         if (g_hlog[i].op == 0 && g_hlog[i].cs && g_hlog[i].ctx == seq && !g_hlog[i].pin) {
             uint32_t h = g_hlog[i].h; hlog_del(i);
-            for (int j = i; j < g_nhlog; j++) if (g_hlog[j].op == 1 && g_hlog[j].h == h) { hlog_del(j); break; }
+            int closed = 0;
+            for (int j = i; j < g_nhlog; j++) if (g_hlog[j].op == 1 && g_hlog[j].h == h) { hlog_del(j); closed = 1; break; }
+            if (e) {
+                if (e->total > 0) e->total--;
+                if (!closed) { hopen_clear_if(h, seq); if (e->live > 0) e->live--; }
+            }
         } else i++;
     }
+    hseq_del_if_empty(e);
     pthread_mutex_unlock(&G);
 }
 // 一条要留在请求日志里的请求在消息里递了句柄 h（复制 / 移交）：钉住建 h 的那条（之后 h 关了也不成对删，重放这条时要靠它把 h 建出来）。
@@ -347,6 +504,11 @@ void s2a_snap_handle_unuse(uint32_t uid) {
     }
     pthread_mutex_unlock(&G);
 }
+#else   // 没有即时存档句柄日志的构建（安卓等）：空实现，有的平台用不到 hseq_clear，标 unused 免 -Werror=unused-function
+static inline __attribute__((unused)) void hseq_clear(void) {}
+static inline void hseq_on_create(uint32_t h, int32_t ctx) { (void)h; (void)ctx; }
+static inline void hseq_on_non_cs_create(uint32_t h) { (void)h; }
+static inline void hseq_on_close(uint32_t h) { (void)h; }
 #endif
 void s2a_snap_hcommit(int seq) { if (seq >= 0) atomic_store(&g_snap_lastseq, seq); }   // C# 请求完成、追加进日志时设：此后的关闭记在它之后（日志按完成先后，SnapLog.cs）
 void s2a_snap_force(const uint32_t *v, int n) { t_force = v; t_nforce = n; t_iforce = 0; }        // 恢复重放：本线程接下来服务层建的句柄按这串值分
@@ -365,6 +527,8 @@ static void hlog_add(int op, uint32_t h, uint32_t kind, int cs, void *obj) {   /
     if (op == 0 && (kind & 15) == S2A_OBJ_TMEM && obj) { tmem_t *tm = obj; x.a = tm->addr; x.b = tm->size; x.c = tm->perm; }
     if (op == 0 && ((kind & 15) == S2A_OBJ_EVENT_R || (kind & 15) == S2A_OBJ_EVENT_W)) x.a = (uint64_t)(uintptr_t)obj;   // 事件：A 里的事件对象身份
     g_hlog[g_nhlog++] = x;
+    if (op == 0) { if (x.cs && x.ctx >= 0) hseq_on_create(x.h, x.ctx); else hseq_on_non_cs_create(x.h); }
+    else hseq_on_close(x.h);
 }
 static uint32_t h_new_raw(uint32_t kind, void *obj, uint64_t cookie);
 static uint32_t h_new(uint32_t kind, void *obj, uint64_t cookie) {
@@ -2749,7 +2913,7 @@ static uint32_t *g_rforce; static int g_nrforce;
 static int snap_last_create_cs(uint32_t h) { for (int i = g_nrhlog - 1; i >= 0; i--) if (g_rhlog[i].op == 0 && g_rhlog[i].h == h) return g_rhlog[i].cs; return -1; }
 // 即时存档：进程内重建开新一局时（开着快照才调），句柄代数与句柄日志归全新进程的初值——新一局的日志从开局记起、重放出的句柄值与冷启动相同
 //   （进程内「回到快照」：上一局用到第 300 代，重放建的句柄成了第 301 代起，与快照里的第 2 代起对不上 → 恢复失败）
-void s2a_snap_kernel_fresh(void) { glock(); g_gen = 0; g_gen_async = 0; g_nhlog = 0; atomic_store(&g_snap_lastseq, -1); pthread_mutex_unlock(&G); }
+void s2a_snap_kernel_fresh(void) { glock(); g_gen = 0; g_gen_async = 0; g_nhlog = 0; hseq_clear(); atomic_store(&g_snap_lastseq, -1); pthread_mutex_unlock(&G); }
 void s2a_snap_hlog_continue(void) { glock(); hlog_take_restored(); pthread_mutex_unlock(&G); }
 int s2a_snap_hlog_load(FILE *f) {
     if (fread(&g_nrhlog, sizeof g_nrhlog, 1, f) != 1 || g_nrhlog < 0) return -1;
