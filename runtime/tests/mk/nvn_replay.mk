@@ -99,3 +99,14 @@ native-test-rp_prefix:
 	timeout 30 $(BUILD)/tests/t_rp_prefix
 	@echo '✓ t_rp_prefix：前缀走+skip_defer 与串行全量等价（状态/条件渲染账/回写账/同步校验）'
 TEST_TARGETS += native-test-rp_prefix
+
+
+# native-test-rp_state：回放长期状态跨线程延续守卫（游戏两队列两线程交替提交时，绑定/计数必须延续）。
+.PHONY: native-test-rp_state
+native-test-rp_state:
+	@mkdir -p $(BUILD)/tests
+	$(CC) $(CFLAGS) -DS2A_TEST_TS_ALLOC -DS2A_GPU_LAND_TEST -DS2A_TEST_TREG_SCRUB -DS2A_RP_STATE_TEST -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -I. -Igraphics/nvn/gfx/nvn -Igraphics/nvn/gfx/nvn/include -Igraphics/nvn/gfx/tex -I$(NVN_REPLAY_DIR) \
+	  -o $(BUILD)/tests/t_rp_state graphics/nvn/tests/t_rp_state.c graphics/nvn/tests/nvn_clear_view_unused.c $(NVN_REPLAY_CORE) $(NVN_REPLAY_WEAK) -lm -lpthread
+	timeout 30 $(BUILD)/tests/t_rp_state
+	@echo '✓ t_rp_state：长期回放状态跨线程延续（换线程接手续提交仍见前一线程的绑定与计数）'
+TEST_TARGETS += native-test-rp_state
