@@ -3882,6 +3882,43 @@ static void c47_case(const char *dir, unsigned op, unsigned fmt, unsigned mask,
 done:
     nvn_gpu_shader_release(vs);nvn_gpu_shader_release(fs);free(vm);free(fm);
 }
+// C1301 丢弃光栅化（rasterizerDiscardEnable）的管线不带片元阶段：游戏的描述里 FS 照给（NVN 不管），
+// 但 Vulkan 规定没有片元着色器状态时 pStages 不得含片元阶段（VUID-VkGraphicsPipelineCreateInfo-pStages-06894）；
+// 带上它，校验层还会把这条管线当成没声明模板动态状态，绘制前设模板量再报 VUID-vkCmdDraw-None-08608。
+// 判据：建管线成功；满屏四边形画完目标仍是清屏色（一个片元都不该写）；本用例日志里没有校验层报错（run.sh 见 VUID 即红）。
+static void c1301_rast_discard(const char *dir) {
+    void *vm=NULL,*fm=NULL; nvn_gpu_shader vs=NULL,fs=NULL;
+    CHECK(load_shader_pair(dir,"quad.vert","logic_float.frag",NULL,NULL,&vs,&fs,&vm,&fm),"C1301 shader");
+    if(!vs||!fs) goto done;
+    nvn_gpu_pipe_desc pd={0}; pd.poly.mode=NVN_POLYGON_MODE_FILL; pd.origin_ll=(uint8_t)!g_tri_origin_ul;
+    pd.st[NVN_GPU_SH_VS].sh=vs; pd.st[NVN_GPU_SH_FS].sh=fs; pd.rast_discard=1;
+    pd.cfmt[0]=NVN_FORMAT_RGBA8; pd.samples=1; pd.prim=5; pd.chmask.mask=15; pd.color.logic_op=NVN_LOGIC_OP_COPY;
+    pd.attr[0].fmt=NVN_FORMAT_RGBA32F;pd.attr[1].fmt=NVN_FORMAT_RGBA32F;pd.attr[1].offset=16;pd.stream[0].stride=32;
+    nvn_gpu_pipe pipe=NULL;nvn_gpu_err e={0};nvn_gpu_rc rc=nvn_gpu_pipe_get(&pd,NVN_GPU_PIPE_SYNC,&pipe,&e);
+    CHECK(OK(rc),"C1301 丢弃光栅化管线：%d %s",rc.code,e.why);
+    if(!OK(rc)) goto done;
+    nvn_gpu_tex t=make_tex(64,64,NVN_FORMAT_RGBA8,NVN_GPU_TEX_RENDER); nvn_gpu_view v=make_view(t);
+    uint8_t zero[64*64*4]={0}; nvn_gpu_buf rb=make_buf(sizeof zero,NVN_GPU_MEM_SHARED,zero);
+    float verts[4][8]={{-1,-1,0,1,0,0,0,1},{-1,1,0,1,0,0,0,1},{1,-1,0,1,0,0,0,1},{1,1,0,1,0,0,0,1}};
+    nvn_gpu_buf vb=make_buf(sizeof verts,NVN_GPU_MEM_SHARED,verts);
+    nvn_gpu_cmd c=begin_cmd();nvn_gpu_pass_desc pass={0};pass.ncolor=1;
+    pass.color[0].view=v;pass.color[0].load=NVN_GPU_LOAD_CLEAR;pass.color[0].store=NVN_GPU_STORE_STORE;
+    for(int j=0;j<4;j++)pass.color[0].clear.f[j]=60.0f/255.0f;
+    pass.w=64;pass.h=64;pass.layers=1;nvn_gpu_pass_begin(c,&pass);nvn_gpu_set_pipe(c,pipe);
+    nvn_gpu_dyn dyn={0};dyn.origin_ll=(uint8_t)!g_tri_origin_ul;dyn.nvp=1;dyn.vp[0][2]=64;dyn.vp[0][3]=64;dyn.vp[0][5]=1;
+    dyn.st_vmask[0]=dyn.st_vmask[1]=0xff;dyn.st_wmask[0]=dyn.st_wmask[1]=0xff;   // 绘制路径照常发模板三量
+    nvn_gpu_set_dyn(c,&dyn);nvn_gpu_set_vbuf(c,0,vb,0);
+    nvn_gpu_draw_args draw={0};draw.prim=5;draw.count=4;draw.instances=1;nvn_gpu_draw(c,&draw);nvn_gpu_pass_end(c);
+    nvn_gpu_copy_tex_buf(c,t,0,0,NULL,rb,0,256,16384);
+    rc=nvn_gpu_cmd_commit(c,1301,on_done,NULL,&e);CHECK(OK(rc),"C1301 commit: %d %s",rc.code,e.why);
+    if(OK(rc)){rc=nvn_gpu_fence_wait(1301,S2A_TEST_FENCE_NS,&e);CHECK(OK(rc),"C1301 wait");}
+    if(OK(rc)){const uint8_t *out=buf_cpu(rb);int bad=0;for(int i=0;i<64*64*4;i++)if(out[i]!=0x3c)bad++;
+        CHECK(bad==0,"C1301 丢弃光栅化仍写了片元：%d 字节不是清屏值 0x3c",bad);
+        if(!bad)printf("C1301 丢弃光栅化：管线不带片元阶段，目标 16384 字节保持清屏值\n");}
+    nvn_gpu_view_release(v);nvn_gpu_tex_release(t);nvn_gpu_buf_release(rb,NULL,NULL);nvn_gpu_buf_release(vb,NULL,NULL);
+done:
+    nvn_gpu_shader_release(vs);nvn_gpu_shader_release(fs);free(vm);free(fm);
+}
 static void c47_logic(const char *dir) {
     // CLEAR, AND, AND_REVERSE, COPY, AND_INVERTED, NOOP, XOR, OR,
     // NOR, EQUIVALENT, INVERT, OR_REVERSE, COPY_INVERTED, OR_INVERTED, NAND, SET.
@@ -11896,6 +11933,7 @@ int main(int argc, char **argv) {
     c44_prims(argv[1]);
     c46_blend_const(argv[1]);
     c47_logic(argv[1]);
+    c1301_rast_discard(argv[1]);
     c48_fan(argv[1]);
     c49_restart(argv[1]);
     c50_list_restart(argv[1]);
