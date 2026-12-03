@@ -466,6 +466,7 @@ struct nvn_gpu_cmd_s {
     // 变换反馈（v30 nvn_gpu_xfb_set）：want = 游戏要求捕获；active = 本通道里 vkCmdBeginTransformFeedbackEXT 生效中；
     //   bar = 本通道捕获过，结束通道后补屏障；fresh = 下次开始时从绑定起点写的槽；mask = 绑了的槽
     nvn_gpu_xfb_desc xfb;
+    struct nvn_gpu_buf_s *xfb_scratch;   // 计数占位缓冲（xfb_set 时取、已 cmd_ref）
     uint8_t xfb_want, xfb_active, xfb_bar;
     uint32_t xfb_fresh, xfb_mask;
     struct { nvn_gpu_binding b; } binds[6][64];   // 每阶段一张表，bind 只替换该阶段
@@ -2972,6 +2973,7 @@ static void dtx_close(void);          // backend_vulkan_draw_tex.inc
 static void depth_blit_close(void);   // backend_vulkan_depth_blit.inc
 static void cold_guard_close(void);
 static void easu_close(void);   // backend_vulkan_easu.inc
+static void xfb_scratch_release_locked(void);   // 变换反馈计数占位缓冲（xfb_* 一节）
 nvn_gpu_rc nvn_gpu_close(uint64_t timeout_ns, nvn_gpu_err *err) {
     if (!g_open) return rc(NVN_GPU_OK);
     if (g_in_callback) return fail(err, NVN_GPU_E_ORDER, "回调里不许 close");
@@ -3006,6 +3008,7 @@ nvn_gpu_rc nvn_gpu_close(uint64_t timeout_ns, nvn_gpu_err *err) {
             // 先销毁视图、放下其持有的底层缓冲引用，再由 worker 完成退休回调。
             while (g.pools) pool_destroy_locked(g.pools);
             while (g.views) destroy_view_locked(&g, g.views);
+            xfb_scratch_release_locked();   // 变换反馈计数占位缓冲（没用过就是空）：随会话退休
             if (!g.rhead) break;
         }
         uint64_t now = now_ns();
@@ -3427,10 +3430,46 @@ static void mem_barrier(struct nvn_gpu_cmd_s *c, VkPipelineStageFlags src_stage,
 // ---- 变换反馈（v30，契约见 nvn_backend.h nvn_gpu_xfb_set）----
 // Vulkan 不许在捕获进行中换图形管线、重绑捕获缓冲，也不许捕获跨渲染通道：这几处之前先暂停（四个绑了的槽把写到的位置存进计数缓冲），
 // 下一笔游戏绘制前再续上（读计数缓冲接着写）。同 Ryujinx PipelineBase.Pause / ResumeTransformFeedbackInternal，只是它续上不带计数缓冲、从头重写。
+// 计数槽不传空句柄：规范允许 pCounterBuffers 里放 VK_NULL_HANDLE（开始 = 从绑定起点写、暂停 = 不存），但 Adreno 830 原厂驱动
+//   照样去读句柄指向的对象，读地址 0x4 崩在录制线程（12-03 真机异度神剑 3 局，崩在 vkCmdBegin/EndTransformFeedbackEXT 内）。
+//   改用会话自备的 64 字节占位缓冲：[0,32) 恒为 0，给「从起点写」的槽当计数来源；[32,64) 给没绑的槽暂停时当垃圾桶。
+//   0 计数与空句柄语义相同（续写位置 = 绑定起点 + 计数），所以行为不变，只是不再把空句柄交给驱动。
+#define XFB_SCRATCH_BYTES 64u
+#define XFB_SCRATCH_SINK 32u
+static struct nvn_gpu_buf_s *g_xfb_scratch;
+static pthread_mutex_t g_xfb_scratch_mu = PTHREAD_MUTEX_INITIALIZER;
+static struct nvn_gpu_buf_s *xfb_scratch(void) {
+    pthread_mutex_lock(&g_xfb_scratch_mu);
+    struct nvn_gpu_buf_s *r = __atomic_load_n(&g_xfb_scratch, __ATOMIC_ACQUIRE);
+    if (!r) {
+        static const uint8_t zero[XFB_SCRATCH_BYTES];
+        nvn_gpu_buf b = NULL; nvn_gpu_err e;
+        if (rc_is(nvn_gpu_buf_create(XFB_SCRATCH_BYTES, NVN_GPU_MEM_SHARED, zero, &b, &e), NVN_GPU_OK)) {
+            r = b;
+            __atomic_store_n(&g_xfb_scratch, r, __ATOMIC_RELEASE);
+        }
+    }
+    pthread_mutex_unlock(&g_xfb_scratch_mu);
+    return r;
+}
+// close 里持 g_mu 时调：和 nvn_gpu_buf_release 同一套退休（不能再拿 g_mu）
+//   不拿 g_xfb_scratch_mu：创建路径是 g_xfb_scratch_mu → g_mu，这里已持 g_mu，再拿就是反序死锁；用原子交换摘走
+static void xfb_scratch_release_locked(void) {
+    struct nvn_gpu_buf_s *b = __atomic_exchange_n(&g_xfb_scratch, NULL, __ATOMIC_ACQ_REL);
+    if (b && !b->released) {
+        b->released = 1;
+        rel_epoch_bump();
+        if (b->refs == 0) queue_retire_locked(&g, b);
+    }
+}
 static void xfb_pause(struct nvn_gpu_cmd_s *c) {
     if (!c->xfb_active) return;
     VkBuffer ctr[4]; VkDeviceSize co[4];
-    for (int i = 0; i < 4; i++) { ctr[i] = (c->xfb_mask >> i & 1) ? c->xfb.ctr->buffer : VK_NULL_HANDLE; co[i] = c->xfb.ctr_off + 8u * (unsigned)i; }
+    for (int i = 0; i < 4; i++) {
+        const int bound = c->xfb_mask >> i & 1;
+        ctr[i] = bound ? c->xfb.ctr->buffer : c->xfb_scratch->buffer;
+        co[i] = bound ? c->xfb.ctr_off + 8u * (unsigned)i : XFB_SCRATCH_SINK + 8u * (unsigned)i;
+    }
     vkCmdEndTransformFeedbackEXT(c->cb, 0, 4, ctr, co);
     c->xfb_active = 0;
 }
@@ -3443,8 +3482,9 @@ static void xfb_resume(struct nvn_gpu_cmd_s *c) {
             VkBuffer b = c->xfb.buf[i]->buffer; VkDeviceSize o = c->xfb.off[i], n = c->xfb.size[i];
             vkCmdBindTransformFeedbackBuffersEXT(c->cb, (uint32_t)i, 1, &b, &o, &n);
         }
-        ctr[i] = bound && !(c->xfb_fresh >> i & 1) ? c->xfb.ctr->buffer : VK_NULL_HANDLE;   // 空句柄 = 从绑定起点写
-        co[i] = c->xfb.ctr_off + 8u * (unsigned)i;
+        const int cont = bound && !(c->xfb_fresh >> i & 1);   // 接着上次写；否则读占位缓冲里的 0 = 从绑定起点写
+        ctr[i] = cont ? c->xfb.ctr->buffer : c->xfb_scratch->buffer;
+        co[i] = cont ? c->xfb.ctr_off + 8u * (unsigned)i : 8u * (unsigned)i;
     }
     vkCmdBeginTransformFeedbackEXT(c->cb, 0, 4, ctr, co);
     c->xfb_fresh = 0; c->xfb_active = 1; c->xfb_bar = 1;
@@ -3476,10 +3516,13 @@ void nvn_gpu_xfb_set(nvn_gpu_cmd ch, const nvn_gpu_xfb_desc *d) {
         mask |= 1u << i;
     }
     if (!mask) { set_sticky(c, NVN_GPU_E_ARG, "xfb_set：四个槽都没绑"); return; }
+    struct nvn_gpu_buf_s *scratch = xfb_scratch();
+    if (!scratch) { set_sticky(c, NVN_GPU_E_OOM, "xfb_set：计数占位缓冲建不出"); return; }
+    cmd_ref(c, scratch, REF_BUF);
     cmd_ref(c, d->ctr, REF_BUF);
     for (int i = 0; i < 4; i++) if (mask >> i & 1) cmd_ref(c, d->buf[i], REF_BUF);
     if (!rc_is(c->sticky, NVN_GPU_OK)) return;
-    c->xfb = *d; c->xfb_mask = mask; c->xfb_fresh = d->fresh & mask; c->xfb_want = 1;
+    c->xfb = *d; c->xfb_scratch = scratch; c->xfb_mask = mask; c->xfb_fresh = d->fresh & mask; c->xfb_want = 1;
 }
 static void full_barrier(struct nvn_gpu_cmd_s *c) {
     mem_barrier(c, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
