@@ -15245,6 +15245,7 @@ static void pool_session_reset(void) {
 // Snapshot substitution for same-pass feedback sampling (registered by fb_prepare, used by encode_args; see the notes before draw)
 static uint64_t g_draw_seq, g_fb_seq, g_fb_count; static int g_fb_n, g_fb_rebind;
 static uint64_t g_fb_depth, g_fb_depth_reuse;   // draws that sampled their own pass's depth attachment and read a new copy / an earlier copy of unchanged depth (#387)
+static uint64_t g_dsnap_unused;   // 读本遍深度但读出的值没有去处（tex_color_only + 本遍不写颜色）：绑占位深度，不断遍不拷
 static uint64_t g_fb_hits, g_fb_bytes;   // draws found sampling a color attachment of their own pass / bytes copied into snapshots (fb_report)
 static __unsafe_unretained id<MTLTexture> g_fb_src[4]; static __strong id<MTLTexture> g_fb_use[4]; static uint64_t g_fb_rid[4];
 static uint8_t g_args_dirty[6] = {1, 1, 1, 1, 1, 1};
@@ -18715,6 +18716,11 @@ static void fb_report(uint64_t frame) {   // every 300 frames: hits per layer an
     {   static uint64_t q0[FB4_N]; char line[512]; int at = 0; uint64_t tot = 0;
         for (int i = 0; i < FB4_N; i++) { uint64_t d = g_fb4[i] - q0[i]; q0[i] = g_fb4[i]; tot += d; if (d) at += snprintf(line + at, sizeof line - (size_t)at, "%s%s %llu", at ? ", " : "", g_fb4_name[i], (unsigned long long)d); if (at >= (int)sizeof line) break; }
         if (tot) MLOG("same-pass feedback sampling up to frame %llu: ④ snapshots by case: %s", (unsigned long long)frame, line); }
+    {   static uint64_t dd0, dr0, du0; uint64_t dd = g_fb_depth - dd0;   // 同遍深度采样：新拷 / 读旧拷 / 读出的值没去处、绑占位（每 300 帧）
+        if (dd || g_fb_depth_reuse != dr0 || g_dsnap_unused != du0)
+            MLOG("same-pass depth sampling up to frame %llu: %llu copies, %llu reads of an earlier copy, %llu unused reads given a placeholder",
+                 (unsigned long long)frame, (unsigned long long)dd, (unsigned long long)(g_fb_depth_reuse - dr0), (unsigned long long)(g_dsnap_unused - du0));
+        dd0 = g_fb_depth; dr0 = g_fb_depth_reuse; du0 = g_dsnap_unused; }
     {   static uint64_t ev0; MLOG("same-pass feedback sampling up to frame %llu: snapshot pool keeps %.1f MB (cap %u MB), %llu released at the cap since the last report",
                                   (unsigned long long)frame, g_fbsnap_bytes / 1048576.0, FB_SNAP_CAP >> 20, (unsigned long long)(g_fbsnap_cap_evict - ev0)); ev0 = g_fbsnap_cap_evict; }
 }
@@ -18827,7 +18833,27 @@ static void tex3d_prepare(NvProg *pr) {
 }
 // Copy a depth attachment before a fragment shader samples it. Called for both
 // ordinary texture slots and texture IDs held in a uniform buffer.
-static void fb_prepare_depth_tid(int tid, uint64_t ser, NvShader *fs, int reg, int *settled) {
+// 占位深度（fb_prepare_depth_tid 读出的值没有去处时绑它）：同格式、同类型（2D / 2D 多重采样）、1x1，按 (格式, 类型, 采样数) 留 4 份
+static id<MTLTexture> dsnap_placeholder(MTLPixelFormat pf, MTLTextureType tt, NSUInteger samples) {
+    static __strong id<MTLTexture> slot[4]; static int next;
+    if (!samples) samples = 1;
+    for (int i = 0; i < 4; i++) if (slot[i] && slot[i].pixelFormat == pf && slot[i].textureType == tt && slot[i].sampleCount == samples) return slot[i];
+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pf width:1 height:1 mipmapped:NO];
+    if (tt == MTLTextureType2DMultisample) { d.textureType = tt; d.sampleCount = samples; }
+    d.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView; d.storageMode = MTLStorageModePrivate;
+    id<MTLTexture> n = [g_dev newTextureWithDescriptor:d]; if (!n) { static int once; if (!once++) MLOG("【红】 same-pass depth sampling: cannot create the placeholder depth (format %lu); the draw keeps the copy path", (unsigned long)pf); return nil; }
+    res_add(n); if (slot[next]) defer_obj_release(slot[next]); slot[next] = n; next = (next + 1) & 3; return n;
+}
+// 深度 / 模板格式每像素字节（mtl_pf_bytes 只管颜色格式、深度给 0：原先按 1 计，日志里深度快照的「MB copied」其实是像素数，少算 4–5 倍）。模板平面按 1 字节另算
+static uint64_t dsnap_px_bytes(MTLPixelFormat pf) {
+    switch (pf) { case MTLPixelFormatDepth16Unorm: return 2; case MTLPixelFormatDepth32Float: return 4; case MTLPixelFormatDepth32Float_Stencil8: return 5;
+        case MTLPixelFormatStencil8: return 1;
+#if TARGET_OS_OSX
+        case MTLPixelFormatDepth24Unorm_Stencil8: return 4;
+#endif
+        default: return (uint64_t)MAX(mtl_pf_bytes(pf), 1u); }
+}
+static void fb_prepare_depth_tid(NvProg *pr, int tid, uint64_t ser, NvShader *fs, int reg, int texu, int *settled) {
     rmu_lock(); void *tv = NULL; tex_fast_rid(tid, &tv); id<MTLTexture> t = (__bridge id<MTLTexture>)tv; rmu_unlock();
     int dup = 0; for (int q = 0; q < g_fb_n; q++) dup |= g_fb_src[q] == t;
     if (!t || dup) return;
@@ -18835,7 +18861,18 @@ static void fb_prepare_depth_tid(int tid, uint64_t ser, NvShader *fs, int reg, i
     if (!dsnap_copyable(t.textureType, t.sampleCount, base.parentTexture != nil)) { RED_ONCE(179, "same-pass depth sampling: the sampled view cannot be copied whole (type %lu samples %lu, shader %s); left as is", (unsigned long)t.textureType, (unsigned long)t.sampleCount, fs->key); return; }
     int ms = t.textureType == MTLTextureType2DMultisample;
     NSUInteger nl = t.mipmapLevelCount;
-    if (g_dsnap.valid && g_dsnap.ser == ser && g_dsnap.src == t && g_dsnap.use) {   // the same view of an unchanged depth: read the copy made for an earlier draw, the pass stays open
+    if (!texu && reg >= 0 && reg < 256 && (fs->rf.tex_color_only[reg >> 6] >> (reg & 63) & 1) && fs->rf.color_known) {   // 读出的值只进颜色 RGB（翻译器 Taint.cs）
+        int wr = 0; for (int i = 0; i < R.rt.n && i < 8 && !wr; i++) wr = R.rt.color[i] && (fs->rf.color_mask >> i & 1) && ((S.chmask.mask >> (4 * i)) & 0xf);
+        if (!wr) {   // 本遍一个颜色都不写：读出的值没有去处。绑同格式同类型的 1x1 占位深度（不是本遍附件，不算同遍读写），不断遍、不拷
+            //   12-02 01006BB00C6F0000：特效粒子在 2048² 阴影图那遍按槽 15 做阴影比较采样、只写颜色 RGB，每笔断遍 + 拷 2048²（D-TWYG / D-FNBJ 尖峰窗）
+            id<MTLTexture> ph = dsnap_placeholder(base.pixelFormat, t.textureType, t.sampleCount);
+            if (ph) {
+            if (g_fb_use[g_fb_n] && g_fb_use[g_fb_n] != ph) defer_obj_unref(g_fb_use[g_fb_n]);
+            g_fb_src[g_fb_n] = t; g_fb_use[g_fb_n] = ph; g_fb_rid[g_fb_n] = ph.gpuResourceID._impl; g_fb_n++; g_fb_hits++; g_dsnap_unused++;
+            if (g_dsnap_unused == 1) MLOG("same-pass depth sampling: draw %llu (shader %s slot %d) reads its pass's depth %lux%lu but writes no color in this pass and the read only feeds color RGB: bound a placeholder, no copy, the pass stays open (first case)",
+                                        (unsigned long long)g_draw_seq, fs->key, reg, (unsigned long)base.width, (unsigned long)base.height);
+                return; } } }   // 占位建不出：照旧拷
+    if (g_dsnap.valid && g_dsnap.ser == ser && g_dsnap.src == t && g_dsnap.use) {   // the same view of an unchanged depth: read the copy made for an earlier draw, the pass stays open   // the same view of an unchanged depth: read the copy made for an earlier draw, the pass stays open
         if (g_fb_use[g_fb_n] && g_fb_use[g_fb_n] != g_dsnap.use) defer_obj_unref(g_fb_use[g_fb_n]);
         g_fb_src[g_fb_n] = t; g_fb_use[g_fb_n] = g_dsnap.use; g_fb_rid[g_fb_n] = g_dsnap.use.gpuResourceID._impl; g_fb_n++; g_fb_hits++; g_fb_depth_reuse++;
         return; }
@@ -18845,10 +18882,10 @@ static void fb_prepare_depth_tid(int tid, uint64_t ser, NvShader *fs, int reg, i
     if (!*settled) { int pend = g_nlc || R.clear_d || R.clear_s; for (int c = 0; c < 8; c++) pend |= R.clear_c[c];
         *settled = 1; if (pend) { lc_land(); rp_flush(); memset(g_fb_dirty, 0, sizeof g_fb_dirty); } }
     if (g_enc) rp_end();
-    id<MTL4ComputeCommandEncoder> e = blit();
+    id<MTL4ComputeCommandEncoder> e = blit(); uint64_t pb = dsnap_px_bytes(base.pixelFormat);
     for (NSUInteger l = 0; l < nl; l++) { NSUInteger w = mip_extent(base.width, tl + l), h = mip_extent(base.height, tl + l);
         enc_b_copy_texture(e, base, ts, tl + l, MTLOriginMake(0, 0, 0), MTLSizeMake(w, h, 1), snap, 0, l, MTLOriginMake(0, 0, 0));   // the view's own layer (audit P2-247: was layer 0)
-        g_fb_bytes += (uint64_t)w * h * (uint64_t)MAX(mtl_pf_bytes(base.pixelFormat), 1u); }
+        g_fb_bytes += (uint64_t)w * h * pb; }
     id<MTLTexture> use = fb_narrow_view(snap, t, ms ? MTLTextureType2DMultisample : MTLTextureType2D, 0, nl, 0, 1);
     if (!use) { RED_ONCE(180, "same-pass depth sampling: cannot create the snapshot view (format %lu); left as is", (unsigned long)t.pixelFormat); return; }
     if (g_fb_use[g_fb_n] && g_fb_use[g_fb_n] != use) defer_obj_unref(g_fb_use[g_fb_n]);
@@ -18859,6 +18896,18 @@ static void fb_prepare_depth_tid(int tid, uint64_t ser, NvShader *fs, int reg, i
         || vf == MTLPixelFormatX24_Stencil8
 #endif
         ; }
+    {   // 每种深度快照（底图尺寸 / 格式 / 读的级与层 / 挂着的级与层）记一次，最多 16 种：玩家日志里只有第 1 / 100 次，尖峰窗每次约 4 Mi 像素的那张（D-TWYG / D-FNBJ）没留下是谁、读哪层
+        static struct { NSUInteger w, h, tl, ts; MTLPixelFormat pf; int lv, sl; } seen[16]; static int nseen;
+        uint64_t s9; int alv = 0, asl = 0; rt_sub(&R.rt, 8, &s9, &alv, &asl); int known = 0;
+        for (int i = 0; i < nseen && !known; i++) known = seen[i].w == base.width && seen[i].h == base.height && seen[i].pf == base.pixelFormat && seen[i].tl == tl && seen[i].ts == ts && seen[i].lv == alv && seen[i].sl == asl;
+        if (!known && nseen < 16) { seen[nseen++] = (typeof(seen[0])){base.width, base.height, tl, ts, base.pixelFormat, alv, asl};
+            unsigned att = 0, wr = 0; for (int i = 0; i < R.rt.n && i < 8; i++) if (R.rt.color[i]) { att |= 1u << i; if ((fs->rf.color_mask >> i & 1) && ((S.chmask.mask >> (4 * i)) & 0xf)) wr |= 1u << i; }
+            int sw = 0; for (int st = 0; st < 6 && pr; st++) { __unsafe_unretained NvShader *sh = pr->sh[st]; if (!sh) continue; for (int i = 0; i < sh->rf.nb; i++) if (sh->rf.b[i].rw) sw = 1; }
+            MLOG("same-pass depth sampling: new kind %d: depth %lux%lu format %lu (base type %lu, %lu layers, %lu levels), the draw reads view type %lu level %lu+%lu layer %lu, the pass draws level %d layer %d%s; shader %s slot %d (draw %llu); "
+                 "pass colors %#x, this draw writes colors %#x (color list %s), may discard %d, writes sample mask %d, depth test %d write %d, writable storage bindings %d",
+                 nseen, (unsigned long)base.width, (unsigned long)base.height, (unsigned long)base.pixelFormat, (unsigned long)base.textureType, (unsigned long)base.arrayLength, (unsigned long)base.mipmapLevelCount,
+                 (unsigned long)t.textureType, (unsigned long)tl, (unsigned long)nl, (unsigned long)ts, alv, asl, g_rp_layered ? " (layered pass)" : "", fs->key, reg, (unsigned long long)g_draw_seq,
+                 att, wr, fs->rf.color_known ? "known" : "not recorded", fs->rf.may_discard, fs->rf.writes_smask, S.ds.dt, S.ds.dw, sw); } }
     if (g_fb_depth == 1 || g_fb_depth == 100 || g_fb_depth % 100000 == 0) MLOG("same-pass depth sampling: draw %llu (shader %s) samples its pass's depth attachment ser=%llu (%lux%lu format %lu); the pass ends and it reads a copy (%llu so far)",
         (unsigned long long)g_draw_seq, fs->key, (unsigned long long)ser, (unsigned long)base.width, (unsigned long)base.height, (unsigned long)base.pixelFormat, (unsigned long long)g_fb_depth);
     PD("N %llu same-pass depth sampling: depth attachment ser=%llu sampled at slot %d; the pass ends and this draw reads a copy", g_stat_pass, (unsigned long long)ser, reg);
@@ -18945,7 +18994,7 @@ static void fb_prepare(NvProg *pr) {
             rmu_lock();
             if (tid >= 0 && tid < g_ntreg && g_treg[tid].ok) { ser = g_treg[tid].t.serial; alias_key_of(&sampled, &g_treg[tid].t); ok = 1; }
             rmu_unlock();
-            if (ser && ok && fb_depth_alias_match(tid, ser, &sampled)) fb_prepare_depth_tid(tid, ser, fs, b->reg, &settled);
+            if (ser && ok && fb_depth_alias_match(tid, ser, &sampled)) fb_prepare_depth_tid(pr, tid, ser, fs, b->reg, 1, &settled);
         }
     }
     // 贴图槽表是 0..NTEX-1（256）：原先只查 128 号以下，从 128 号以上读自己附件的绘制（#839：一款动作游戏的 FXAA 从 128 号槽读正在写的场景图）不换快照、原地边读边写，
@@ -18957,7 +19006,7 @@ static void fb_prepare(NvProg *pr) {
         //   The colour checks below never looked at the depth attachment, so these draws read it in place (Diablo III's street-lamp halos, 1600x900 Depth32Float_Stencil8:
         //   tile-shaped black blocks that moved between replays, gone once the pass was split). Same as a colour attachment's snapshot: end the pass, copy the sampled view, read the copy
         if (datt && g_fb_n < 4 && fb_depth_alias_match(tid, ser, &sampled)) {
-            fb_prepare_depth_tid(tid, ser, fs, b->reg, &settled);
+            fb_prepare_depth_tid(pr, tid, ser, fs, b->reg, 0, &settled);
             continue;
         }
         for (int k = 0; k < R.rt.n && k < 8 && g_fb_n < 4; k++) {

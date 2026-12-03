@@ -242,6 +242,7 @@ int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
             for (NSNumber *r in fe[@"mixed_regs"]) if (r.intValue >= 0 && r.intValue < 256) o->fc_mixed[r.intValue >> 6] |= 1ull << (r.intValue & 63);
             for (NSDictionary *u in fe[@"outputs"]) { if (o->nfo >= 8) FAIL("more than 8 fetch outputs"); o->fo_color[o->nfo++] = (uint8_t)[u[@"color"] intValue]; }
         }
+        for (NSNumber *r in [j[@"tex_color_only"] isKindOfClass:[NSArray class]] ? j[@"tex_color_only"] : @[]) if ([r isKindOfClass:[NSNumber class]] && r.intValue >= 0 && r.intValue < 256) o->tex_color_only[r.intValue >> 6] |= 1ull << (r.intValue & 63);   // 见 nvn_refl.h
         for (NSDictionary *u in j[@"first_store"]) { if (![u isKindOfClass:[NSDictionary class]]) FAIL("first_store entry is not an object"); if (o->nfirst >= 4) FAIL("more than 4 first-invocation stores");
             int reg = [u[@"reg"] intValue], word = [u[@"word"] intValue];
             // 反射里的 reg 是着色器内存储缓冲的序号（绑定项的 index，graphics/tools/direct/dsh/Dsh.cs first_store），宿主派发时按 NVN 存储槽取缓冲（S.ssbo[5][reg]）：
