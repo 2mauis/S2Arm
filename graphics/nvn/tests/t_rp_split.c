@@ -75,7 +75,8 @@ int main(void) {
         rp_split_classify(OP_END, &pc, &hz);      check(pc == 1 && hz == 0, "T7-classify", "END=关通道");
         rp_split_classify(OP_BARRIER, &pc, &hz);  check(pc == 1 && hz == 0, "T7-classify", "BARRIER=关通道");
         rp_split_classify(OP_WAIT_SYNC, &pc, &hz); check(pc == 0 && hz == 1, "T7-classify", "WAIT_SYNC=hazard");
-        rp_split_classify(OP_DISPATCH, &pc, &hz); check(pc == 0 && hz == 1, "T7-classify", "DISPATCH=hazard");
+        rp_split_classify(OP_DISPATCH, &pc, &hz); check(pc == 0 && hz == 0, "T7-classify", "DISPATCH=GPU 写、非 hazard（登记提交末按 chunk 序合并）");
+        rp_split_classify(OP_CLEAR_TEX, &pc, &hz); check(pc == 0 && hz == 0, "T7-classify", "CLEAR_TEX=传输类、非 hazard");
         rp_split_classify(OP_CLEAR_COLOR, &pc, &hz); check(pc == 1 && hz == 0, "T7-classify", "CLEAR_COLOR=关通道候选");
     }
     // T9：K 由 pass 下限算（P=20、min 8 → K=2），不是 max_chunks

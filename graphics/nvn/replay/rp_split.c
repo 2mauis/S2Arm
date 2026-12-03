@@ -12,11 +12,12 @@ void rp_split_classify(unsigned op, unsigned char *pass_close, unsigned char *ha
     case OP_SET_RT: case OP_CLEAR_COLOR: case OP_CLEAR_DS: case OP_BARRIER: case OP_END:
         pc = 1;
         break;
-    // CPU 侧顺序语义：回读（CPU 读 GPU 结果）、同步对象发布时间、嵌套命令列表（扁平化序）、
-    // 计算写回的登记序、条件渲染状态——任一出现整条提交不拆。
+    // CPU 侧顺序语义才是不拆的理由：回读（CPU 读 GPU 结果）、同步对象发布时间、嵌套命令列表（扁平化序）、
+    // 条件渲染状态——任一出现整条提交不拆。计算派发 / 清贴图的 GPU 写登记按 chunk 序在提交末合并（后续轮），
+    // 提交内 GPU 顺序由同队列顺序提交保证，不构成 hazard。
     case OP_COPY_T2B: case OP_REPORT_COUNTER: case OP_RESET_COUNTER:
     case OP_WAIT_SYNC: case OP_SIGNAL_EVENT: case OP_FENCE_SYNC:
-    case OP_DISPATCH: case OP_CLEAR_TEX: case OP_CALL: case OP_JUMP: case OP_RENDER_COND:
+    case OP_CALL: case OP_JUMP: case OP_RENDER_COND:
         hz = 1;
         break;
     default:
