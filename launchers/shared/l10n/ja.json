@@ -757,6 +757,7 @@
   "welcome.sheet.result.inLibrary": "インポートしたゲームはライブラリで確認できます。",
   "welcome.sheet.result.view": "詳細を表示",
   "import.noBase": "「{0}」はアップデートまたは DLC のみです。本体が不足しています。エクスポートする前に本体の NSP / XCI も追加してください。",
+  "import.nothingAdded": "インポートは完了しましたが、ライブラリに追加できるゲームが見つかりませんでした。Switch のゲームファイル（NSP / XCI / NSZ / XCZ または展開済みフォルダー）を選んだ場合は、「問題を報告」を押して表示されるコードを送ってください。",
   "welcome.sheet.result.back": "戻る",
   "welcome.sheet.result.retry": "再試行",
   "welcome.sheet.result.fileName": "ファイル名",

@@ -790,6 +790,7 @@
   "welcome.sheet.result.inLibrary": "已匯入的遊戲可以在庫中檢視。",
   "welcome.sheet.result.view": "檢視詳情",
   "import.noBase": "「{0}」只放了更新或 DLC，還缺遊戲本體：把這款的本體 NSP / XCI 也新增進來才能出包。",
+  "import.nothingAdded": "匯入做完了，但沒有認出可以加進庫的遊戲。如果選的確實是 Switch 遊戲檔案（NSP / XCI / NSZ / XCZ 或解包好的資料夾），請點「故障報修」，把顯示的診斷碼發給我們。",
   "welcome.sheet.result.back": "返回",
   "welcome.sheet.result.retry": "重試",
   "welcome.sheet.result.fileName": "檔名",

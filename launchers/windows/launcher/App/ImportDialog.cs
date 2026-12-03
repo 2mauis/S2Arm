@@ -320,9 +320,13 @@ public sealed partial class EnvironmentWindow
             // 成功：重查目录，更新欢迎页状态
             var listing = await LibraryJobClient.RunAsync(paths, privateRoot, connectedFolder, libraryId,
                 "catalog", null, front.Token, jobId: front.Next(), startup: TakeStartupCatalog());
-            if (listing.Report.Succeeded)
+            // #2390：重查目录没成，原先照样「成功自动关」、欢迎页原地不动；现在把原因写在弹窗里
+            if (!listing.Report.Succeeded) { importError = listing.Report.Message; return; }
             {
                 var listed = catalog = LibraryCatalog.Parse(listing.Report.Result); ClearCovers();
+                // #2390：导入回成功、可一款可见的游戏都没加进来（没有游戏号 / 导入的那款在库里是隐藏的），也没有认不出的、只缺本体的：
+                //   原先「成功自动关」，玩家看到点了添加游戏就回到主界面、什么也没发生；现在写明、不关窗
+                if (ImportOutcome.NothingAdded(result.Report.Result, listed.Games)) { importError = T("import.nothingAdded"); return; }
                 // 选中的是这次导入的那一款（玩家反馈：Windows 添加游戏后总跳到上一款的出包页——原先欢迎页取目录里排第一的可见游戏、
                 //   记过一款后就不再换，「一键出包」带去的是上一款）。同 Mac：选中新导入的；只有导入前是空库才进欢迎页
                 var (selected, welcome) = ImportOutcome.AfterImport(result.Report.Result, listed.Games, wasEmpty);
