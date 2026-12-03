@@ -396,6 +396,27 @@ int main(int argc, char **argv) {
                           && eq(out, "/H/Library/Application Support/S2Arm/games/G1/program/catalogue.json"), "程序清单位置 = 资源包根的上一级 /program/catalogue.json");
         unlink(pc); unlink(ac);
     }
+    // 10) 出包版本 / 运行版本两行（12-03，纯函数）：期望按 s2a_launch_ctx.h 约定手写——清单里这款的 packed_by_* 原样进第一行；没记 / 程序在 App 包里 / 读不了各一句；
+    //     构建号前 9 位不同时运行版本行尾标「与出包版本不同」，App 的 S2ACommit 整串只显示前 9 位
+    {
+        char pc[500], body[600], pk[400], rn[300], gone[520];
+        snprintf(pc, sizeof pc, "%s/ver_prog.json", dir); snprintf(gone, sizeof gone, "%s/ver_none.json", dir);
+        write_file(pc, "{\"dir\": \"v-1\",\"schema\":1,\"title_id\":\"G1\",\"name\":\"x\",\"packed_by_version\":\"v0.6.12\",\"packed_by_build\":\"abc123456\"}");
+        s2a_version_lines(pc, "G1", "v0.6.13", "def4567890123456789012345678901234567890", pk, sizeof pk, rn, sizeof rn);
+        ck(eq(pk, "出包版本：v0.6.12（构建 abc123456）") && eq(rn, "运行版本：v0.6.13（构建 def456789），与出包版本不同"), "版本两行：旧启动器出的包 → 两行各自的版本，运行行标不同");
+        s2a_version_lines(pc, "G1", "v0.6.12", "abc1234567777", pk, sizeof pk, rn, sizeof rn);
+        ck(eq(rn, "运行版本：v0.6.12（构建 abc123456）"), "版本两行：同一次构建 → 不标不同");
+        snprintf(body, sizeof body, "{\"schema\":1,\"title_id\":\"G1\",\"host_abi\":1}"); write_file(pc, body);
+        s2a_version_lines(pc, "G1", "v0.6.13", "def456789", pk, sizeof pk, rn, sizeof rn);
+        ck(eq(pk, "出包版本：未记（出这款程序包的启动器早于记出包版本的那一版）") && eq(rn, "运行版本：v0.6.13（构建 def456789）"), "版本两行：清单没记 → 未记，运行行不标不同");
+        s2a_version_lines(gone, "G1", "", "", pk, sizeof pk, rn, sizeof rn);
+        ck(eq(pk, "出包版本：同运行版本（程序在 App 包里，和 App 一起出）") && eq(rn, "运行版本：?（构建 ?）"), "版本两行：没有程序清单 → 程序在 App 包里；运行版本取不到写 ?");
+        s2a_version_lines(NULL, "G1", "v1", "b", pk, sizeof pk, rn, sizeof rn);
+        ck(eq(pk, "出包版本：同运行版本（程序在 App 包里，和 App 一起出）"), "版本两行：清单路径 NULL 同不在");
+        s2a_version_lines(pc, "G9", "v1", "b", pk, sizeof pk, rn, sizeof rn);
+        ck(eq(pk, "出包版本：读不了（清单里没有 G9）"), "版本两行：清单不是这一款 → 读不了并写原因");
+        unlink(pc);
+    }
     { char b[400]; snprintf(b, sizeof b, "rm -rf '%s/App' '%s'", dir, home); if (system(b)) printf("  （清理 %s 失败）\n", dir); }
 
     unlink(f1); rmdir(dir);

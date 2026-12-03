@@ -1526,7 +1526,8 @@ def export_s2arm(c, gid, *, folder=None, sign=True, step=0, total=3):
         head = dict(format=S2ARM_FORMAT, schema=1, title_id=gid, name=cat["name"], display_version=cat["display_version"],
                     host_abi=cat["host_abi"], chain=cat["chain"], rewriter_id=cat["rewriter_id"], image=cat["image"],
                     image_sha256=cat["image_sha256"], source_sha256=source_sha, pack=(manifest or {}).get("index_sha256", ""),
-                    bytes=nbytes, signer=dict(mode=signed_with["mode"], team=signed_with["team"]) if signed_with else None)
+                    bytes=nbytes, signer=dict(mode=signed_with["mode"], team=signed_with["team"]) if signed_with else None,
+                    **{k: cat[k] for k in program_pack.PACKED_BY if cat.get(k)})   # 出包版本（同程序包清单）
         buf = _io.BytesIO()
         with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as t:
             def add(name, data=None, path=None):

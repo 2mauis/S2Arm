@@ -6,7 +6,7 @@
   Library/Application Support/S2Arm/games/<游戏号>/program/   （与 资源包/ 同级）
     S2AImages-<游戏号>.dylib    团队签名（同一团队才过宿主的库校验 F_CHECK_LV）
     Games/<游戏号>/             随行表 + main.npdm + icon.jpg（同容器里的 Games/<游戏号>/）
-    catalogue.json              {schema, title_id, name, display_version, icon, banner, host_abi, chain, rewriter_id, image, image_sha256, team, dir}
+    catalogue.json              {schema, title_id, name, display_version, icon, banner, host_abi, chain, rewriter_id, image, image_sha256, team, dir, packed_by_version, packed_by_build}
   推送顺序：dylib → Games/<游戏号>/ → 最后写 catalogue.json（临时名再改名）；手机上没有 catalogue.json = 这款程序没装好，宿主不拿去加载。
 本模块（电脑端第 1 段）：
   build(c, gid)                       常驻程序件（programs.kit_dir）→ 未签名程序包，缓存在 <工具缓存>/cache/programs/<号>/package/
@@ -31,6 +31,7 @@ import programs
 SCHEMA = 1
 # 0.6.0 起通用壳是唯一的装机方式（维护者 11-18 定）：装 App 只装壳，各款程序包推进手机 program/（install.push_programs）
 PACKAGE, SIGNED, CATALOGUE, KEY, META = "package", "signed", "catalogue.json", ".key", "meta.json"
+PACKED_BY = ("packed_by_version", "packed_by_build")   # 清单里的出包版本两项（core.packed_by）；手机 launchctx.c s2a_program_packed_by 读，诊断卡头对照运行版本
 REASONS = ("missing", "abi", "rewriter", "sha", "team", "cert", "look")
 # Apple TV 也走通用壳（11-19）：同一份程序件，只是镜像包按 tvOS 平台标（ios/embed.py 看 S2A_APPLE_OS）、用 tvOS 壳的随包表；缓存与 iPhone 分开放
 PLATFORMS = ("ios", "tvos")
@@ -116,8 +117,9 @@ def build(c, gid, *, kit=None, shell=None, info=None, banner=None, platform="ios
         got = json.loads(log.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-1])
         if got.get("gid") != gid:
             raise Failure(f"程序件 {kit} 的程序号是 {got.get('gid')}，不是 {gid}", code="job_failed")  # 非玩家句
+        import core
         (out / META).write_text(json.dumps(dict(info, name=got.get("name", ""), display_version=got.get("display_version", ""),
-                                                image_sha256=_sha(out / image_name(gid))), ensure_ascii=False), encoding="utf-8")
+                                                image_sha256=_sha(out / image_name(gid)), **core.packed_by(c.engine)), ensure_ascii=False), encoding="utf-8")   # 出包版本记在出程序的这一刻：键没变复用的旧包照旧是当初那版出的
         (out / KEY).write_text(key, encoding="utf-8")
         if dest.exists():
             import layout
@@ -134,6 +136,7 @@ def catalogue(gid, meta, image, team):
     out = dict(schema=SCHEMA, title_id=gid, name=meta.get("name", ""), display_version=meta.get("display_version", ""),
                host_abi=meta["host_abi"], chain=meta["chain"], rewriter_id=meta.get("rewriter_id", ""),
                image=image_name(gid), image_sha256=_sha(image), team=team)
+    out.update({k: meta[k] for k in PACKED_BY if meta.get(k)})   # 出包版本（build 时记的；没记 = 本字段之前出的包，手机起局写「未记」）
     if (Path(image).parent / "Games" / gid / "icon.jpg").is_file():
         out["icon"] = f"Games/{gid}/icon.jpg"
     if (Path(image).parent / "Games" / gid / "banner.jpg").is_file():
