@@ -37,10 +37,12 @@ void rp_split_classify(unsigned op, unsigned char *pass_close, unsigned char *ha
 }
 
 unsigned rp_split_plan_bounds(const rp_split_bound *b, unsigned nb, unsigned total_passes, unsigned min_passes, unsigned max_chunks, rp_split_plan *out) {
+    if (!out) return 0;                       // 判空在最前：下面先解引用 out
+    memset(out, 0, sizeof *out);               // 整体清零：start_ptr / capped / hazard_seen 不给调用方留未初始化的栈值（clang 下单测会红）
     out->n = 1;
     out->passes[0] = total_passes;
     out->total_passes = total_passes;
-    if (!b || !out) return 1;
+    if (!b || nb == 0) return 1;
     if (max_chunks > RP_SPLIT_MAX_CHUNKS) max_chunks = RP_SPLIT_MAX_CHUNKS;
     if (min_passes == 0 || max_chunks < 2 || total_passes < 2 * min_passes) return 1;
     unsigned K = total_passes / min_passes;

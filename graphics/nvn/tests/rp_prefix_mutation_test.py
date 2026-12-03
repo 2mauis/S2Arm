@@ -18,6 +18,10 @@ FLAGS = ['-O1', '-g', '-std=c11', '-D_DEFAULT_SOURCE', '-DS2A_TEST_TS_ALLOC', '-
          '-Wall', '-Wextra', '-Wno-unused-parameter',
          '-I.', '-Igraphics/nvn/gfx/nvn', '-Igraphics/nvn/gfx/nvn/include', '-Igraphics/nvn/gfx/tex', '-Igraphics/nvn/replay']
 
+# Darwin 的 ld64 不接受未定义弱引用：按源码登记（弱链接[replay]）逐个放行（与 native-test-nvn_* 同款）
+WEAK = subprocess.run([sys.executable, str(REPO / 'tools/weak_link_decl.py'), 'flags', 'replay'],
+                      check=True, capture_output=True, text=True).stdout.split() if sys.platform == 'darwin' else []
+
 MUTANTS = [
     ('前缀走漏掉条件渲染注记', 'if (s2a_nvn_render_cond()) rc_note(ad, t == NVN_COUNTER_TYPE_TIMESTAMP || t == NVN_COUNTER_TYPE_TIMESTAMP_TOP);\n                break; }',
      'if (0) rc_note(ad, 1);\n                break; }', 'RED P2-rc'),
@@ -30,7 +34,7 @@ MUTANTS = [
 
 def build(work: pathlib.Path, exec_src: pathlib.Path, out: pathlib.Path, werror: bool):
     srcs = [str(exec_src) if p == 'graphics/nvn/replay/rp_exec.c' else p for p in CORE]
-    cmd = ['cc', *FLAGS, *(['-Werror'] if werror else ['-w']), '-o', str(out), *TEST, *srcs, '-lm']
+    cmd = ['cc', *FLAGS, *(['-Werror'] if werror else ['-w']), '-o', str(out), *TEST, *srcs, *WEAK, '-lm']
     return subprocess.run(cmd, cwd=work, capture_output=True, text=True)
 
 

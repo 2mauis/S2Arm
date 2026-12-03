@@ -9,7 +9,7 @@
 #include "nvn_backend.h"
 #include "nvn_mtl.h"   // 上沿声明（nvn_be_* 与 NVN_EV_WAIT；文件名是历史名，内容与 Metal 无关）
 #include "rp_gpu_time.h"   // 逐帧 GPU 时间：各交段处经 rp_gt_commit 记帧号，完成回调的时长累计到那一帧（nvn_be_gpu_ms）
-#include "rp_split.h"   // 并行回放切 chunk 规划（nvk_split 开关，缺省关）
+#include "rp_split.h"   // 并行回放切 chunk 规划（nvk_par_chunks 开关，缺省关）
 #include <limits.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -1012,7 +1012,7 @@ out:
 }
 
 // 前端（hle_nvn.c → nvn_be_submit）的唯一入口：每次提交的每条命令列表调一次，g_ret_n 为 0，也就是「最外层」。
-// ---------- 并行回放切 chunk 规划（开关 debug.s2a.nvk_split，缺省 0 = 关；>1 = chunk 数上限）----------
+// ---------- 并行回放切 chunk 规划（开关 debug.s2a.nvk_par_chunks，缺省 0 = 关；>1 = chunk 数上限）----------
 // 预扫本提交（沿 JUMP 链、递归 CALL，与 exec_list 同套解析）：数通道、记顶层关通道边界（指针 + 累计通道数）、
 // 记 hazard / defer 归因；再按 rp_split_plan_bounds 规划 chunk。本轮只落规划与覆盖率统计，执行仍串行。
 // 前缀走 rp_prefix_walk：把 defer 类命令的 CPU 侧效果（段栅栏发布、事件回写登记、同步校验、条件渲染判定、
@@ -1076,7 +1076,7 @@ static void rp_split_bound_at(const uint8_t *next) {
 
 static void rp_split_prescan(const uint8_t *p) {
     g_sp_plan_n = 0;
-    const int k = nvn_plat_flag("nvk_split", 0);
+    const int k = nvn_plat_flag("nvk_par_chunks", 0);   // 注意：nvk_split 已被「中途交段每段笔数」占用（sub_split），并行 chunk 数另用本开关
     if (k <= 1 || !p) return;
     g_sp_nb = 0;
     g_sp_passes = 0;
