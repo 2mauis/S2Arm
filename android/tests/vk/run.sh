@@ -1025,7 +1025,6 @@ if [ "$mode" = "" ]; then bash "$repo/android/tests/vk/run_replay_read_texels.sh
 if [ "$mode" = "" ]; then bash "$repo/android/tests/vk/run_replay_clear_tex.sh"; fi
 if [ "$mode" = "" ]; then bash "$repo/android/tests/vk/run_replay_draw_tex.sh"; fi
 if [ "$mode" = "" ]; then bash "$repo/android/tests/vk/run_replay_ssbo_window.sh"; fi
-if [ "$mode" = "" ]; then bash "$repo/android/tests/vk/run_replay_xfb.sh"; fi   # 变换反馈捕获（nvn_gpu_xfb_set + rp_draw xfb_prepare）
 # 计算读回要求校验层声明 syncval_shader_accesses_heuristic；共享镜像的层（Ubuntu noble 1.3.275）没有，夹具退 75（环境验不了）。
 # 原先在 set -e 下直接调，75 让整个默认档就此退出：其后的主套件（t_backend_vk 三遍、上屏、BC 解码等）在任何门禁机上都没跑过，
 # 每次 10 分钟左右只换来「环境未就绪」。改为记下这一项未证、其余照跑；其余全绿时末尾仍退 75（不把未证的一项判绿），其余有红照常报红。

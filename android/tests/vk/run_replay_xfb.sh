@@ -6,7 +6,7 @@ set -euo pipefail
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
 if [ "$(uname -s)" = Darwin ]; then
     export S2A_VULKAN_CACHE="$repo/build/vulkan-cache"
-    exec bash "$repo/tests/vulkan/run.sh" android/tests/vk/run.sh
+    exec bash "$repo/android/tests/vk/run.sh" --xfb   # 只跑本夹具（standalone/xfb.sh），不拉起整套
 fi
 icd=
 for f in /usr/share/vulkan/icd.d/lvp_icd.json /usr/share/vulkan/icd.d/lvp_icd.*.json "$HOME"/.local/share/vulkan/icd.d/lvp_icd*.json; do

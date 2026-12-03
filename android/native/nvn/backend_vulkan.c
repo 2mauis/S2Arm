@@ -3430,12 +3430,15 @@ static void mem_barrier(struct nvn_gpu_cmd_s *c, VkPipelineStageFlags src_stage,
 // ---- 变换反馈（v30，契约见 nvn_backend.h nvn_gpu_xfb_set）----
 // Vulkan 不许在捕获进行中换图形管线、重绑捕获缓冲，也不许捕获跨渲染通道：这几处之前先暂停（四个绑了的槽把写到的位置存进计数缓冲），
 // 下一笔游戏绘制前再续上（读计数缓冲接着写）。同 Ryujinx PipelineBase.Pause / ResumeTransformFeedbackInternal，只是它续上不带计数缓冲、从头重写。
-// 计数槽不传空句柄：规范允许 pCounterBuffers 里放 VK_NULL_HANDLE（开始 = 从绑定起点写、暂停 = 不存），但 Adreno 830 原厂驱动
-//   照样去读句柄指向的对象，读地址 0x4 崩在录制线程（12-03 真机异度神剑 3 局，崩在 vkCmdBegin/EndTransformFeedbackEXT 内）。
-//   改用会话自备的 64 字节占位缓冲：[0,32) 恒为 0，给「从起点写」的槽当计数来源；[32,64) 给没绑的槽暂停时当垃圾桶。
-//   0 计数与空句柄语义相同（续写位置 = 绑定起点 + 计数），所以行为不变，只是不再把空句柄交给驱动。
-#define XFB_SCRATCH_BYTES 64u
+// 开始 / 暂停带满 4 个计数槽时，4 个槽都要绑着捕获缓冲：Adreno 830 原厂驱动对计数范围里的每个槽都去取已绑的捕获缓冲，
+//   游戏没绑的槽取到空指针，读地址 0x4 崩在录制线程（12-03 真机 010074F013262000 局，vkCmdBegin/EndTransformFeedbackEXT 内 +128；
+//   计数句柄传空或传占位都一样崩，只有槽本身绑没绑是共同点）。lavapipe 给没绑的槽传了计数缓冲同样段错误。
+//   所以没绑的槽也绑上会话自备的占位缓冲，计数句柄也一律不传空（同上一条）。占位缓冲 256 字节：
+//   [0,32) 恒为 0：「从绑定起点写」的槽与没绑的槽开始时的计数来源（0 计数与空句柄语义相同）；
+//   [32,64)：没绑的槽暂停时存计数的垃圾桶；[64,256)：没绑的槽的捕获目标（游戏没绑就不会读，写满即止，不越界）。
+#define XFB_SCRATCH_BYTES 256u
 #define XFB_SCRATCH_SINK 32u
+#define XFB_SCRATCH_DUMMY 64u
 static struct nvn_gpu_buf_s *g_xfb_scratch;
 static pthread_mutex_t g_xfb_scratch_mu = PTHREAD_MUTEX_INITIALIZER;
 static struct nvn_gpu_buf_s *xfb_scratch(void) {
@@ -3478,10 +3481,9 @@ static void xfb_resume(struct nvn_gpu_cmd_s *c) {
     VkBuffer ctr[4]; VkDeviceSize co[4];
     for (int i = 0; i < 4; i++) {
         const int bound = c->xfb_mask >> i & 1;
-        if (bound) {
-            VkBuffer b = c->xfb.buf[i]->buffer; VkDeviceSize o = c->xfb.off[i], n = c->xfb.size[i];
-            vkCmdBindTransformFeedbackBuffersEXT(c->cb, (uint32_t)i, 1, &b, &o, &n);
-        }
+        VkBuffer b = bound ? c->xfb.buf[i]->buffer : c->xfb_scratch->buffer;   // 没绑的槽绑占位：计数范围里每个槽都要有捕获缓冲
+        VkDeviceSize o = bound ? c->xfb.off[i] : XFB_SCRATCH_DUMMY, n = bound ? c->xfb.size[i] : XFB_SCRATCH_BYTES - XFB_SCRATCH_DUMMY;
+        vkCmdBindTransformFeedbackBuffersEXT(c->cb, (uint32_t)i, 1, &b, &o, &n);
         const int cont = bound && !(c->xfb_fresh >> i & 1);   // 接着上次写；否则读占位缓冲里的 0 = 从绑定起点写
         ctr[i] = cont ? c->xfb.ctr->buffer : c->xfb_scratch->buffer;
         co[i] = cont ? c->xfb.ctr_off + 8u * (unsigned)i : 8u * (unsigned)i;
