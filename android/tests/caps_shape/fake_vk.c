@@ -263,8 +263,16 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance i, con
     if (!strcmp(name, "vkGetPhysicalDeviceProperties2")) return (PFN_vkVoidFunction)vkGetPhysicalDeviceProperties2;
     return NULL;
 }
-// 下面这些只为链接（主机内存导入探针 / 等栅栏）：本测试不走到，走到就是测试自己错了
+// 档案未记录 GPL 特性，因此独立布局探针不应被调用。其它未覆盖入口也在误调用时报错。
 #define NOT_HERE(name) do { fprintf(stderr, "fake_vk: %s 不该被调到\n", name); abort(); } while (0)
+VKAPI_ATTR VkResult VKAPI_CALL vkCreatePipelineLayout(VkDevice d, const VkPipelineLayoutCreateInfo *c, const VkAllocationCallbacks *a, VkPipelineLayout *l) {
+    (void)d; (void)c; (void)a; (void)l;
+    NOT_HERE("vkCreatePipelineLayout");
+}
+VKAPI_ATTR void VKAPI_CALL vkDestroyPipelineLayout(VkDevice d, VkPipelineLayout l, const VkAllocationCallbacks *a) {
+    (void)d; (void)l; (void)a;
+    NOT_HERE("vkDestroyPipelineLayout");
+}
 VKAPI_ATTR VkResult VKAPI_CALL vkCreateBuffer(VkDevice d, const VkBufferCreateInfo *c, const VkAllocationCallbacks *a, VkBuffer *b) { (void)d; (void)c; (void)a; (void)b; NOT_HERE("vkCreateBuffer"); }
 VKAPI_ATTR void VKAPI_CALL vkDestroyBuffer(VkDevice d, VkBuffer b, const VkAllocationCallbacks *a) { (void)d; (void)b; (void)a; NOT_HERE("vkDestroyBuffer"); }
 VKAPI_ATTR void VKAPI_CALL vkGetBufferMemoryRequirements(VkDevice d, VkBuffer b, VkMemoryRequirements *r) { (void)d; (void)b; (void)r; NOT_HERE("vkGetBufferMemoryRequirements"); }
