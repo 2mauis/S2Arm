@@ -27,6 +27,7 @@ static uint64_t afbc_generation(void) { return rp_tex_afbc_generation ? rp_tex_a
 #include "nvn_fmt_info.h"
 #include "nvn_dirty.h"   // 写跟踪：暂存片的逐页写代号（nvk_slc_gen 用）
 #include "nvn_first_use.h"   // iOS pso_pend 语义共用件：fresh/seen 历史 / 帧预算 / wait_decide
+#include "nvn_longframe.h"
 #include "nvn_pso_retry.h"   // iOS 暂时性建管线失败的退避节奏（图形管线失败表用）
 #include <stddef.h>
 #include <stdio.h>
@@ -526,6 +527,16 @@ static nvn_gpu_rc rp_draw_pipe_async(const nvn_gpu_pipe_desc *pd, const p_set_rt
     uint32_t unsafe_ms = nvk_fu_unsafe_ms ? nvk_fu_unsafe_ms() : 10000;
     int64_t left = s2a_fu_budget_left_ms(&g_fu_budget, frame, frame_ms);
     struct s2a_fu_verdict v = s2a_fu_wait_decide(0, late, stuck, may_skip, item_ms, frame_ms, left, unsafe_ms);
+#if NVN_LONGFRAME_DIAG
+    const int measure = nvn_longframe_on();
+    const enum nvn_lf_event event = measure ? nvn_longframe_wait_event(v.timeout) : NVN_LF_FU_LATE;
+    if (measure && v.action == S2A_FU_SKIP) {
+        (void)nvn_longframe_begin(event, 1);
+        nvn_longframe_note(event, 0, 1);
+    }
+    const int traced = measure && v.action == S2A_FU_WAIT ? nvn_longframe_begin(event, 0) : 0;
+    uint64_t total_waited = 0;
+#endif
     if (v.action == S2A_FU_SKIP) { *skip = v.timeout; return rp_fu_ok(); }
     // wait_ms == 0 = 不设限（nvn_first_use.h；fu_unsafe_ms = 0）：按 250 ms 分片一直等到有结果，分片超时不当终局。
     const uint32_t slice = v.wait_ms ? v.wait_ms : 250;
@@ -534,8 +545,17 @@ static nvn_gpu_rc rp_draw_pipe_async(const nvn_gpu_pipe_desc *pd, const p_set_rt
         uint64_t t0 = rp_fu_now();
         w = nvn_vk_pipe_demand_wait(pd, ident, slice, out, err ? err->why : NULL, err ? sizeof err->why : 0);
         uint64_t waited = rp_fu_now() - t0;
+#if NVN_LONGFRAME_DIAG
+        if (measure) total_waited += waited;
+#endif
         if (may_skip) s2a_fu_budget_spend(&g_fu_budget, frame, waited);
     } while (w == 1 && !v.wait_ms);
+#if NVN_LONGFRAME_DIAG
+    if (measure) {
+        nvn_longframe_end(traced);
+        nvn_longframe_note(event, total_waited, w == 1);
+    }
+#endif
     if (w == 0) return rp_fu_ok();
     if (w == 2 || w == 3)   // 后台失败 / 待定项消失：回退现场建（拿真实结果/错误，不丢笔，也不按未实现报红）
         return nvn_gpu_pipe_get(pd, NVN_GPU_PIPE_SYNC, out, err);
