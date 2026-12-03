@@ -4,8 +4,8 @@
 #include "rp_split.h"
 #include "nvn_obj.h"
 
-void rp_split_classify(unsigned op, unsigned char *pass_close, unsigned char *hazard) {
-    unsigned char pc = 0, hz = 0;
+void rp_split_classify(unsigned op, unsigned char *pass_close, unsigned char *hazard, unsigned char *defer) {
+    unsigned char pc = 0, hz = 0, df = 0;
     switch (op) {
     // 通道关闭候选点（与 rp_pass.c 的通道结束原因对照：换目标 / 中途整屏清除 / 屏障 / 收尾）。
     // 中途清除若并没真关通道，这里只是多给一个切点：通道开闭状态随 chunk 起点快照带走，语义不变。
@@ -16,15 +16,21 @@ void rp_split_classify(unsigned op, unsigned char *pass_close, unsigned char *ha
     // 条件渲染状态——任一出现整条提交不拆。计算派发 / 清贴图的 GPU 写登记按 chunk 序在提交末合并（后续轮），
     // 提交内 GPU 顺序由同队列顺序提交保证，不构成 hazard。
     case OP_COPY_T2B: case OP_REPORT_COUNTER: case OP_RESET_COUNTER:
-    case OP_WAIT_SYNC: case OP_SIGNAL_EVENT: case OP_FENCE_SYNC:
+    case OP_WAIT_SYNC: case OP_SIGNAL_EVENT:
     case OP_CALL: case OP_JUMP: case OP_RENDER_COND:
         hz = 1;
+        break;
+    // 段栅栏发布：串行回放在走到处发布，平行录制时推迟到提交末（vkQueueSubmit 前）由主线程按序补发；
+    // 消费方（游戏线程等栅栏）只会在提交返回后才看到新值，比串行时机更晚，方向安全。
+    case OP_FENCE_SYNC:
+        df = 1;
         break;
     default:
         break;
     }
     *pass_close = pc;
     *hazard = hz;
+    *defer = df;
 }
 
 unsigned rp_split_plan_make(const rp_split_cmd *cmds, unsigned n, unsigned min_passes, unsigned max_chunks, rp_split_plan *out) {

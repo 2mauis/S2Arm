@@ -15,6 +15,7 @@ typedef struct rp_split_cmd {
     unsigned char op;          // OP_* 命令号（nvn_obj.h）
     unsigned char pass_close;  // 1 = 该命令后当前通道保证已关（切点候选：切在该命令之后）
     unsigned char hazard;      // 1 = CPU 侧顺序语义命令，整条提交不拆
+    unsigned char defer;       // 1 = 可拆，但该命令的 CPU 侧效果要推迟到提交末由主线程按序补做（段栅栏发布）
 } rp_split_cmd;
 
 typedef struct rp_split_plan {
@@ -27,7 +28,7 @@ typedef struct rp_split_plan {
 } rp_split_plan;
 
 // 分类：命令号 → pass_close / hazard 两位。表与回放语义同源，改 OP 语义要同改这里与单测。
-void rp_split_classify(unsigned op, unsigned char *pass_close, unsigned char *hazard);
+void rp_split_classify(unsigned op, unsigned char *pass_close, unsigned char *hazard, unsigned char *defer);
 
 // 规划：cmds[0..n) 一次提交的分类序列；min_passes = 每 chunk 通道数下限；max_chunks = chunk 数上限（<= RP_SPLIT_MAX_CHUNKS）。
 // 返回 chunk 数并填 *out；不拆时 n=1、start[0]=0、passes[0]=total_passes。贪心：按通道数均分、只在 pass_close 后切。

@@ -20,11 +20,11 @@ static void check(int ok, const char *red, const char *what) {
 static unsigned mk_stream(rp_split_cmd *c, unsigned npass, int hazard_at_pass) {
     unsigned n = 0;
     for (unsigned p = 0; p < npass; p++) {
-        for (int d = 0; d < 4; d++) { c[n].op = OP_DRAW; rp_split_classify(c[n].op, &c[n].pass_close, &c[n].hazard); n++; }
-        if (hazard_at_pass >= 0 && (unsigned)hazard_at_pass == p) { c[n].op = OP_COPY_T2B; rp_split_classify(c[n].op, &c[n].pass_close, &c[n].hazard); n++; }
-        c[n].op = OP_SET_RT; rp_split_classify(c[n].op, &c[n].pass_close, &c[n].hazard); n++;
+        for (int d = 0; d < 4; d++) { c[n].op = OP_DRAW; rp_split_classify(c[n].op, &c[n].pass_close, &c[n].hazard, &c[n].defer); n++; }
+        if (hazard_at_pass >= 0 && (unsigned)hazard_at_pass == p) { c[n].op = OP_COPY_T2B; rp_split_classify(c[n].op, &c[n].pass_close, &c[n].hazard, &c[n].defer); n++; }
+        c[n].op = OP_SET_RT; rp_split_classify(c[n].op, &c[n].pass_close, &c[n].hazard, &c[n].defer); n++;
     }
-    c[n].op = OP_END; rp_split_classify(c[n].op, &c[n].pass_close, &c[n].hazard); n++;
+    c[n].op = OP_END; rp_split_classify(c[n].op, &c[n].pass_close, &c[n].hazard, &c[n].defer); n++;
     return n;
 }
 
@@ -68,16 +68,17 @@ int main(void) {
     }
     // T7：分类表抽查
     {
-        unsigned char pc, hz;
-        rp_split_classify(OP_SET_RT, &pc, &hz);   check(pc == 1 && hz == 0, "T7-classify", "SET_RT=关通道");
-        rp_split_classify(OP_COPY_T2B, &pc, &hz); check(pc == 0 && hz == 1, "T7-classify", "COPY_T2B=hazard");
-        rp_split_classify(OP_DRAW, &pc, &hz);     check(pc == 0 && hz == 0, "T7-classify", "DRAW=普通");
-        rp_split_classify(OP_END, &pc, &hz);      check(pc == 1 && hz == 0, "T7-classify", "END=关通道");
-        rp_split_classify(OP_BARRIER, &pc, &hz);  check(pc == 1 && hz == 0, "T7-classify", "BARRIER=关通道");
-        rp_split_classify(OP_WAIT_SYNC, &pc, &hz); check(pc == 0 && hz == 1, "T7-classify", "WAIT_SYNC=hazard");
-        rp_split_classify(OP_DISPATCH, &pc, &hz); check(pc == 0 && hz == 0, "T7-classify", "DISPATCH=GPU 写、非 hazard（登记提交末按 chunk 序合并）");
-        rp_split_classify(OP_CLEAR_TEX, &pc, &hz); check(pc == 0 && hz == 0, "T7-classify", "CLEAR_TEX=传输类、非 hazard");
-        rp_split_classify(OP_CLEAR_COLOR, &pc, &hz); check(pc == 1 && hz == 0, "T7-classify", "CLEAR_COLOR=关通道候选");
+        unsigned char pc, hz, df;
+        rp_split_classify(OP_SET_RT, &pc, &hz, &df);   check(pc == 1 && hz == 0, "T7-classify", "SET_RT=关通道");
+        rp_split_classify(OP_COPY_T2B, &pc, &hz, &df); check(pc == 0 && hz == 1, "T7-classify", "COPY_T2B=hazard");
+        rp_split_classify(OP_DRAW, &pc, &hz, &df);     check(pc == 0 && hz == 0, "T7-classify", "DRAW=普通");
+        rp_split_classify(OP_END, &pc, &hz, &df);      check(pc == 1 && hz == 0, "T7-classify", "END=关通道");
+        rp_split_classify(OP_BARRIER, &pc, &hz, &df);  check(pc == 1 && hz == 0, "T7-classify", "BARRIER=关通道");
+        rp_split_classify(OP_WAIT_SYNC, &pc, &hz, &df); check(pc == 0 && hz == 1, "T7-classify", "WAIT_SYNC=hazard");
+        rp_split_classify(OP_DISPATCH, &pc, &hz, &df); check(pc == 0 && hz == 0, "T7-classify", "DISPATCH=GPU 写、非 hazard（登记提交末按 chunk 序合并）");
+        rp_split_classify(OP_CLEAR_TEX, &pc, &hz, &df); check(pc == 0 && hz == 0, "T7-classify", "CLEAR_TEX=传输类、非 hazard");
+        rp_split_classify(OP_CLEAR_COLOR, &pc, &hz, &df); check(pc == 1 && hz == 0, "T7-classify", "CLEAR_COLOR=关通道候选");
+        rp_split_classify(OP_FENCE_SYNC, &pc, &hz, &df); check(pc == 0 && hz == 0 && df == 1, "T7-classify", "FENCE_SYNC=延迟位、可拆");
     }
     // T9：K 由 pass 下限算（P=20、min 8 → K=2），不是 max_chunks
     n = mk_stream(cmds, 19, -1);
@@ -86,7 +87,7 @@ int main(void) {
     // T8：命令数超上限 → 不拆且记 capped
     {
         static rp_split_cmd big[RP_SPLIT_MAX_CMDS + 2];
-        for (unsigned i = 0; i < RP_SPLIT_MAX_CMDS + 2; i++) { big[i].op = OP_DRAW; rp_split_classify(big[i].op, &big[i].pass_close, &big[i].hazard); }
+        for (unsigned i = 0; i < RP_SPLIT_MAX_CMDS + 2; i++) { big[i].op = OP_DRAW; rp_split_classify(big[i].op, &big[i].pass_close, &big[i].hazard, &big[i].defer); }
         k = rp_split_plan_make(big, RP_SPLIT_MAX_CMDS + 2, 8, 4, &pl);
         check(k == 1 && pl.capped == 1, "T8-cap", "超命令上限必须不拆并记 capped");
     }

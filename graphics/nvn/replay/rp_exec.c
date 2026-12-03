@@ -1010,7 +1010,7 @@ out:
 // ---------- 并行回放切 chunk 规划（开关 debug.s2a.nvk_split，缺省 0 = 关；>1 = chunk 数上限）----------
 // 预扫本提交的命令头（只读命令号、不解参数、不执行），按 rp_split 规划 chunk；本轮只落规划与覆盖率统计，
 // 执行仍走串行 exec_list（chunk 并行录制在后续轮接）。含 hazard（回读 / 同步 / 嵌套列表 / 计算写回）的提交整条不拆。
-static struct rp_split_stat { uint64_t subs, split, hazard, capped, passes, chunks; } g_spst;
+static struct rp_split_stat { uint64_t subs, split, hazard, capped, passes, chunks, defer; } g_spst;
 static __thread rp_split_cmd g_sp_cmds[RP_SPLIT_MAX_CMDS];
 static rp_split_plan g_sp_plan;
 static unsigned g_sp_plan_n;   // 本提交规划出的 chunk 数；0 = 没规划 / 串行
@@ -1020,7 +1020,9 @@ static void rp_split_prescan(const uint8_t *p) {
     const int k = nvn_plat_flag("nvk_split", 0);
     if (k <= 1 || !p) return;
     unsigned n = 0;
-    int stop = 0;
+    int stop = 0, defer = 0;
+    uint64_t seen = 0;
+    static __thread uint32_t hz_sub[64];   // 含该 hazard 命令的提交数（归因用）
     for (const uint8_t *q = p;;) {
         op_hdr h;
         memcpy(&h, q, sizeof h);
@@ -1028,8 +1030,9 @@ static void rp_split_prescan(const uint8_t *p) {
         if (n < RP_SPLIT_MAX_CMDS) {
             rp_split_cmd *c = &g_sp_cmds[n];
             c->op = (unsigned char)h.op;
-            rp_split_classify(h.op, &c->pass_close, &c->hazard);
-            if (c->hazard) { n++; stop = 1; break; }   // 见过 hazard 就够判不拆，不必扫完
+            rp_split_classify(h.op, &c->pass_close, &c->hazard, &c->defer);
+            if (c->defer) defer = 1;
+            if (c->hazard && h.op < 64 && !(seen >> h.op & 1)) { hz_sub[h.op]++; seen |= 1ull << h.op; }
         }
         n++;
         if (h.op == OP_END) break;
@@ -1037,17 +1040,22 @@ static void rp_split_prescan(const uint8_t *p) {
         q += h.size;
     }
     g_spst.subs++;
+    if (defer) g_spst.defer++;
     if (stop && n > RP_SPLIT_MAX_CMDS) g_spst.capped++;
     else if (stop) g_spst.hazard++;
     rp_split_plan pl;
-    const unsigned kc = rp_split_plan_make(g_sp_cmds, n > RP_SPLIT_MAX_CMDS ? RP_SPLIT_MAX_CMDS : n, RP_SPLIT_MIN_PASSES, (unsigned)k, &pl);
+    const unsigned nc = n > RP_SPLIT_MAX_CMDS ? RP_SPLIT_MAX_CMDS : n;
+    const unsigned kc = rp_split_plan_make(g_sp_cmds, nc, RP_SPLIT_MIN_PASSES, (unsigned)k, &pl);
     g_spst.passes += pl.total_passes;
     if (kc > 1) { g_spst.split++; g_spst.chunks += kc; g_sp_plan = pl; g_sp_plan_n = kc; }
     if (!(g_spst.subs & 511)) {
-        char b[220];
-        snprintf(b, sizeof b, "split: 提交 %llu 可拆 %llu（hazard %llu、超长/坏 %llu）、通道合计 %llu、可拆提交平均 chunk %.2f",
-                 (unsigned long long)g_spst.subs, (unsigned long long)g_spst.split, (unsigned long long)g_spst.hazard, (unsigned long long)g_spst.capped,
-                 (unsigned long long)g_spst.passes, g_spst.split ? (double)g_spst.chunks / (double)g_spst.split : 0.0);
+        unsigned t1 = 0, t2 = 0;
+        for (unsigned i = 0; i < 64; i++) if (hz_sub[i] > (t1 ? hz_sub[t1] : 0)) { t2 = t1; t1 = i; } else if (t1 && hz_sub[i] > hz_sub[t2]) t2 = i;
+        char b[260];
+        snprintf(b, sizeof b, "split: 提交 %llu 可拆 %llu（hazard %llu、超长/坏 %llu、含延迟栅栏 %llu）、通道合计 %llu、可拆提交平均 chunk %.2f；hazard 归因 top2 %s %u / %s %u",
+                 (unsigned long long)g_spst.subs, (unsigned long long)g_spst.split, (unsigned long long)g_spst.hazard, (unsigned long long)g_spst.capped, (unsigned long long)g_spst.defer,
+                 (unsigned long long)g_spst.passes, g_spst.split ? (double)g_spst.chunks / (double)g_spst.split : 0.0,
+                 t1 ? rp_op_name(t1) : "-", t1 ? hz_sub[t1] : 0, t2 ? rp_op_name(t2) : "-", t2 ? hz_sub[t2] : 0);
         nvn_plat_log(NVN_PLAT_LOG_INFO, "split", b);
     }
 }
