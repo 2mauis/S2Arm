@@ -27,6 +27,7 @@ struct rp_tex {
     int users;                 // 指向它的序号个数
     uint8_t cpu;               // 内容来自游戏内存（按脏页重传）
     uint8_t gpu_written;       // 内容以 GPU 为准
+    uint8_t gw_ok; uint64_t gw_hash;   // 转为 GPU 写过的那一刻，游戏内存里这段的哈希（gw_ok = 记下了）：推断的 CPU 写来时比对，字节没变才保留 GPU（mark_cpu）
     uint8_t uploaded;
     uint8_t ever_uploaded;   // WriteTexels 会使 uploaded 失效，下一次传输仍属于重传
     uint8_t need_init;         // 刚建的存储，初始内容还没定（init_content）
@@ -40,6 +41,8 @@ struct rp_tex {
     uint8_t check_dirty;       // 上次核对内容时判过脏、但没能传（没有段 / 上传失败）：下一次必须重查
     uint8_t log_ok;            // 在所属池的脏页追加日志上有游标（log_span / log_id / log_cur）：核对只读游标之后的事件、与本贴图范围求交
     uint8_t unarmed;           // 最近一次上传时有页加保护没落地（被并发的解保护挡住、此刻仍可写）：之后的写可能不缺页、不进日志也不推代号，这次上传不算同步
+    uint8_t gl_defer;          // 上传因按需落回连续推迟的次数（满 GLAND_DEFER_MAX 这次不等；传成了清零）
+    uint8_t gl;                // 按需落回的项（gland_*）：0 = 没记，GL_CAND = GPU 写过、未落回（GPU 再写直接返回），其余 = 暂存过 / 落过
     uint8_t sparse;            // 虚拟池里的压缩贴图（sparse_cpu_tex）：内容按页表读；没有跟踪区间（span 恒空），按映射代号 + 背后物理页的写代号判脏
     int nreg;                  // 登记表（g_treg）里视图建在这份存储上的项数：存储放掉时据此决定要不要扫登记表（见 tex_free）
     struct tex_byte_cache *byte_cache;
@@ -97,7 +100,7 @@ static int g_tpool_n;
 static nvn_hmap g_by_serial = {.klen = 8};                  // 序号 → struct rp_tex *
 static nvn_hmap g_alias = {.klen = sizeof(alias_key)};      // 键 → struct rp_tex *
 static nvn_hmap g_live = {.klen = sizeof(live_key)};
-static nvn_hmap g_cpu_ser = {.klen = 8};                    // 游戏用 WriteTexels 写过的序号（可能早于首次使用）
+static nvn_hmap g_cpu_ser = {.klen = 8};                    // 记成 CPU 写过的序号（可能早于首次使用）：值 1 = 推断（刷新范围 / 脏页），2 = 游戏显式 WriteTexels
 // 持 g_rmu。满表后新图直接用原有宽用途，避免环形淘汰导致同一批图重复搬运。
 enum { AFBC_RT_KEYS = 64 };
 static struct { alias_key key; uint32_t usage; } g_afbc_keys[AFBC_RT_KEYS];
@@ -324,6 +327,281 @@ static int tex_epoch_on(void) {
     return v;
 }
 
+// 游戏内存里这张贴图那段（只取池里的部分）的哈希，按 8 字节一步。回放的 GPU 写不落回游戏内存，这段字节只有 CPU 改得了：
+//   转为 GPU 写过时记一次，推断的 CPU 写来时再算一次，相等 = CPU 没碰过这段。CPU 不可访问 / 虚拟池、没有地址的返回 0（没记）。
+static int guest_hash(const tex_t *t, uint64_t *out) {
+    if (!t->mem || !t->pool || (t->pool->flags & (NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS | NVN_MEMORY_POOL_FLAGS_VIRTUAL))) return 0;
+    uint64_t lo, hi; tex_window(t, &lo, &hi);
+    const uint8_t *p = t->mem + lo; uint64_t n = hi > lo ? hi - lo : 0, h = 0x9E3779B97F4A7C15ull ^ n;
+    for (; n >= 8; p += 8, n -= 8) { uint64_t w; memcpy(&w, p, 8); h = (h ^ w) * 0xFF51AFD7ED558CCDull; h ^= h >> 32; }
+    for (; n; p++, n--) { h = (h ^ *p) * 0xC4CEB9FE1A85EC53ull; h ^= h >> 29; }
+    *out = h; return 1;
+}
+// 推断的 CPU 写（刷新范围盖到 / 脏页，hle_nvn.c ft_*）只说明客体页可能有变动，不说明这张贴图的内容来自 CPU：
+//   这段地址上已有 GPU 写过的存储（本序号的、同址同描述的、同址只差用途标志的），且游戏内存里这段字节自转为 GPU 写过以来没变
+//   （guest_hash 与 gw_hash 相等，或这段 CPU 本来访问不到），归属和内容都留给 GPU，不记「CPU 写过」、不改存储；字节真变了照算 CPU。
+//   两端同一判据（苹果端 nvn_mtl.m 按 512 字节块的写账 gpw_stale）。
+//   游戏重新登记一张 GPU 算出的图（新对象、新序号，同址同尺寸同格式）时，旧做法把新序号记成 CPU 写过，首用就另建一份从游戏内存（全 0）上传，
+//   GPU 的内容丢了（草的法线图整张读成 0，叶高叶宽乘到 0，草整片消失）。游戏显式 WriteTexels（inferred = 0）照旧改归 CPU。
+// 存储 g 的内容仍以 GPU 为准：GPU 写过，且游戏内存里 t 这段字节自转为 GPU 写过以来没变（或 CPU 本来访问不到），且这个序号没被显式 WriteTexels 写过
+//   （只是推断记下的不算：游戏登记新对象后先刷新这段、GPU 再拷进内容的流式贴图，登记时那一笔推断早于 GPU 写）。持 g_rmu 调
+static int gpu_content_kept(const struct rp_tex *g, const tex_t *t) {
+    uint64_t h = 0;
+    return g && g->gpu_written && (uintptr_t)nvn_hm_get(&g_cpu_ser, &t->serial) != 2 && (!g->gw_ok || !guest_hash(t, &h) || h == g->gw_hash);
+}
+
+// ---------- GPU 写进「CPU 可见」贴图的内容按需落回游戏内存（块线性） ----------
+// 真机上贴图就是游戏内存里的字节：GPU 渲染进一张贴图，渲染结果就在那段内存里，之后任何描述（同址异起点、异描述的对象，或游戏 CPU）
+//   读这段内存都拿得到。回放的 GPU 写只在宿主存储里，游戏内存那段一直是旧字节。
+//   实例：流式地形法线图块载入时由 GPU 渲染，之后游戏用起点不同的新描述读同一段内存，回放从游戏内存（全 0）上传 → 草叶高宽乘 0、整片消失。
+// 做法（读的时候才搬）：按 CPU 内容传过（游戏把它当 CPU 可见贴图用）、又被 GPU 写过的块线性贴图记一项（g_gst），只记「GPU 写过、未落回」
+//   和转为 GPU 写过那一刻游戏内存这段按 4 KB 一块的哈希；之后它每帧再被 GPU 写也不拷贝、不哈希（存储上的标记 x->gl 一查就返回）。
+//   任何贴图要从游戏内存上传（upload_all）之前，查与它那段重叠的项：
+//     还没暂存的 → 记「要暂存」，这次上传推迟（-2，同在途缓冲写）；提交末尾（这次提交里的 GPU 写都录完之后）把各级拷进暂存缓冲；
+//     暂存在途的 → 推迟；暂存做完的 → 按块线性排布写回，只写哈希没变的块（变了 = CPU 在 GPU 写之后改过那块，它的字节更新，不覆盖），
+//       写前经宿主写前通知（解保护、记脏），之后这一项算落过；后写的先落，被后写的项盖着的块归它。
+//   GPU 又写了落过 / 暂存过的存储 → 回到「未落回」，缓冲留着下次暂存复用。存储先被放掉、还没暂存的：接过它的宿主贴图，下次提交末尾补暂存再放。
+//   同步等 GPU 做不到（录制中不能另开提交，见 rp_read_texels.inc rt_gpu 的 rp_in_submit），所以读的那张推迟到暂存做完（一般一两帧）。
+//   单张 ≤ 1 MB、一次提交暂存合计 ≤ 16 MB、最多记 GLAND_N 项（满了先丢落过的、再丢最旧的）。
+enum { GLAND_N = 1024, GLAND_MAX = 1 << 20, GLAND_BUDGET = 16 << 20, GLAND_LV = 16, GLAND_PG = 4096, GLAND_DEFER_MAX = 8 };
+enum { GL_NONE = 0, GL_CAND, GL_STAGING, GL_READY, GL_LANDED };   // 项的状态；x->gl 镜像：GL_CAND 时 GPU 再写直接返回
+struct gland_st {   // 持 g_rmu 读写
+    uint64_t uid, seq, wsub;   // 存储身份；暂存序号（在途回调按它认）；最近一次 GPU 写的提交号 + 1（后写的先落）
+    struct rp_tex *x;          // 不持引用：存储放掉时清空（tex_free → gland_forget）
+    nvn_gpu_tex own;           // 存储放掉时还没暂存：接过来的宿主贴图，补暂存后放
+    tex_t t; nvn_gpu_buf buf; uint64_t bytes; uint32_t nlv; uint64_t off[GLAND_LV], pitch[GLAND_LV];
+    uint8_t st, want, again;   // 状态；want = 有人要读，提交末尾暂存；again = 暂存在途 / 做完未落时又被 GPU 写（照落这份，落完回到未落回）
+    uint8_t asap;              // 有读者没等就先传了：暂存做完在完成回调里当场落（不然没有下一次上传来触发落回，读的那张一直是旧字节）
+    uint64_t want_frame;       // 第一次有人要读（推迟上传）时的帧号：落回时算推迟了几帧
+    uint64_t eager_next;       // 主动落回（nvk_gland_eager）：这一帧之前不再主动暂存这一项（每项限频）
+    uint32_t npg; uint64_t *pg;   // 转为 GPU 写过（或上次落回）那一刻游戏内存这段按 4 KB 一块的哈希
+};
+static struct gland_st g_gst[GLAND_N];
+static unsigned g_ngst; static uint64_t g_gst_seq;
+static uint64_t g_gland_defer_hist[4];   // 落回时读的那张推迟了几帧：0 / 1 / 2 / ≥3（没推迟过的不计）
+static uint64_t g_gland_takeover, g_gland_staged, g_gland_reuse, g_gland_done, g_gland_pg_land, g_gland_pg_kept, g_gland_wait;   // 读数：暂存次数、复用缓冲、落回次数、落 / 没落（CPU 改过）的块、推迟的上传
+// 弱链接[replay]：dm_guest_write_prepare
+void dm_guest_write_prepare(void *addr, size_t len);
+#pragma weak dm_guest_write_prepare
+static int gland_on(void) { return nvn_plat_flag("nvk_tex_gpu_land", 1) != 0; }   // 缺省开（各平台同一缺省）；只在新记一项时读，不缓存
+// 主动落回（开关 nvk_gland_eager，缺省开）：真机上 GPU 渲染进贴图，结果就在游戏内存里，游戏 CPU 随时能直接读（不经任何上传）。
+//   原来只在「有描述要从这段内存上传」时才暂存、落回，游戏 CPU 直接读这段时什么都不触发，读到的是 GPU 写之前的旧字节（多为 0）：
+//   载入时由 GPU 渲染的草法线 / 高度图块，游戏之后在 CPU 侧读它们决定往哪儿铺草，读到 0 就不铺（同 Ryujinx 层 10-23「GPU 写过的
+//   缓冲 / 贴图读时回写」那一类，直连不经过那套登记）。改成：记着的项（GPU 写过、未落回）提交末尾主动暂存，完成回调里当场落回，
+//   每项最多每 GLAND_EAGER_FRAMES 帧主动一次（每帧都被 GPU 重写的项不至于每帧拷一遍）；读者要的照旧随叫随到。
+enum { GLAND_EAGER_FRAMES = 30 };
+static int gland_eager_on(void) { return nvn_plat_flag("nvk_gland_eager", 1) != 0; }   // 每次提交末尾读一次（平台开关读取自带缓存）
+static uint64_t g_gland_eager;   // 主动暂存次数
+static uint64_t gland_hash(const uint8_t *p, uint64_t n) {
+    uint64_t h = 0x9E3779B97F4A7C15ull ^ n;
+    for (; n >= 8; p += 8, n -= 8) { uint64_t w; memcpy(&w, p, 8); h = (h ^ w) * 0xFF51AFD7ED558CCDull; h ^= h >> 32; }
+    for (; n; p++, n--) { h = (h ^ *p) * 0xC4CEB9FE1A85EC53ull; h ^= h >> 29; }
+    return h;
+}
+static void gland_pages(struct gland_st *s) {   // 游戏内存这段（整张都在池里，见 gland_note）每 4 KB 一块的哈希，就地重算
+    for (uint32_t i = 0; i < s->npg; i++) { const uint64_t o = (uint64_t)i * GLAND_PG; s->pg[i] = gland_hash(s->t.mem + o, s->t.L.size - o < GLAND_PG ? s->t.L.size - o : GLAND_PG); }
+}
+static void gland_set(struct gland_st *s, uint8_t st) { s->st = st; if (s->x) s->x->gl = st == GL_CAND ? GL_CAND : GL_STAGING; }
+static void gland_drop(unsigned i) {   // 持 g_rmu：丢第 i 项（暂存在途时 buf 归回调放，回调按序号认出已丢）
+    struct gland_st *s = &g_gst[i];
+    if (s->st != GL_STAGING && s->buf) nvn_gpu_buf_release(s->buf, NULL, NULL);
+    if (s->own) nvn_gpu_tex_release(s->own);
+    if (s->x) s->x->gl = GL_NONE;
+    free(s->pg);
+    g_gst[i] = g_gst[--g_ngst];
+}
+static struct gland_st *gland_of(const struct rp_tex *x) {   // 持 g_rmu
+    for (unsigned i = 0; i < g_ngst; i++) if (g_gst[i].x == x) return &g_gst[i];
+    return NULL;
+}
+static void gland_forget(struct rp_tex *x) {   // 持 g_rmu：存储要放了。还没暂存的接过宿主贴图、记「要暂存」（内容仍是这段内存的 GPU 字节）
+    if (!x->gl) return;
+    struct gland_st *s = gland_of(x);
+    if (!s) return;
+    s->x = NULL; x->gl = GL_NONE;
+    if (s->st == GL_CAND && x->g) { s->own = x->g; x->g = NULL; s->want = 1; g_gland_takeover++; }
+    else if (s->st == GL_CAND) gland_drop((unsigned)(s - g_gst));   // 没有宿主贴图可接：内容没了，这一项当场丢
+}
+static void gland_drop_pool(const void *pool) {   // 持 g_rmu：池 Finalize，那段内存不再属于游戏，项一并丢
+    for (unsigned i = 0; i < g_ngst;) { if ((const void *)g_gst[i].t.pool == pool) gland_drop(i); else i++; }
+}
+static void gland_note(const tex_t *t, struct rp_tex *x, int fresh) {   // 持 g_rmu 调；x 被 GPU 写了。fresh = 刚转为 GPU 写过
+    if (x->gl == GL_CAND && !fresh) return;   // 平时：已记着「GPU 写过、未落回」，什么都不做
+    struct gland_st *s = x->gl ? gland_of(x) : NULL;
+    if (s) {   // 暂存过 / 落过的又被 GPU 写：内容变了
+        s->t = *t; s->wsub = rp_sub_serial() + 1;
+        gland_pages(s);   // GPU 这次写在此刻游戏内存之后：按此刻的字节记（之后的 CPU 改动才算 CPU 的）；每轮落回一次，不是每帧
+        if (s->st == GL_STAGING || s->st == GL_READY) { s->again = 1; return; }   // 在途 / 做完未落的照常落（旧内容总比 0 好，不让读的那张一直等），落完再回到未落回
+        s->want = 0; gland_set(s, GL_CAND); return;   // 落过的：回到「未落回」（缓冲留着复用）
+    }
+    if (!x->ever_uploaded || !gland_on() || !t->mem || !t->pool || t->off < 0 || t->has_layout || t->d.samples > 1 ||
+        t->d.target != NVN_TEXTURE_TARGET_2D || t->L.layers > 1 || !t->L.size || t->L.size > GLAND_MAX || (t->d.levels ? t->d.levels : 1) > GLAND_LV ||
+        (t->pool->flags & (NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS | NVN_MEMORY_POOL_FLAGS_VIRTUAL)) ||
+        (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_SPARSE)) ||
+        (uint64_t)t->off > (uint64_t)t->pool->size || t->L.size > (uint64_t)t->pool->size - (uint64_t)t->off) return;
+    nvn_fmt_info fi; int bw = 0, bh = 0;
+    if (!nvn_fmt_info_of((uint32_t)t->d.format, &fi) || nvn_fmt_bpb(t->d.format, &bw, &bh) <= 0 || bw != 1 || bh != 1 || fi.depth || fi.stencil || fi.expand ||
+        !(nvn_gpu_format_caps((uint32_t)t->d.format) & NVN_GPU_FMT_READBACK)) return;
+    if (g_ngst == GLAND_N) {   // 满了：先丢落过的里最旧的，没有就丢最旧的
+        unsigned old = GLAND_N;
+        for (unsigned i = 0; i < g_ngst; i++) if (g_gst[i].st == GL_LANDED && (old == GLAND_N || g_gst[i].wsub < g_gst[old].wsub)) old = i;
+        if (old == GLAND_N) { old = 0; for (unsigned i = 1; i < g_ngst; i++) if (g_gst[i].wsub < g_gst[old].wsub) old = i; }
+        gland_drop(old);
+    }
+    s = &g_gst[g_ngst];
+    memset(s, 0, sizeof *s);
+    s->npg = (uint32_t)((t->L.size + GLAND_PG - 1) / GLAND_PG);
+    if (!(s->pg = malloc((size_t)s->npg * sizeof *s->pg))) return;
+    g_ngst++;
+    s->uid = x->uid; s->x = x; s->t = *t; s->wsub = rp_sub_serial() + 1; s->nlv = t->d.levels ? t->d.levels : 1;
+    int pb = 1, ph = 1; const int bpb = nvn_fmt_bpb(t->d.format, &pb, &ph);
+    for (uint32_t lv = 0; lv < s->nlv; lv++) {
+        const uint32_t w = t->d.width >> lv ? t->d.width >> lv : 1, hh = t->d.height >> lv ? t->d.height >> lv : 1;
+        s->off[lv] = s->bytes; s->pitch[lv] = (uint64_t)w * (uint32_t)bpb; s->bytes = (s->bytes + s->pitch[lv] * hh + 15) & ~(uint64_t)15;   // 每级起点 16 字节对齐：后端拷贝要偏移 4 字节对齐且是每像素字节数的倍数（紧排时 260×260 RG8 第 3 级落在 177450，整次提交失败）
+    }
+    gland_pages(s);
+    gland_set(s, GL_CAND);
+}
+static void gland_land(struct gland_st *s);
+// 持 g_rmu：落回改了 [mem, mem + size) 的游戏内存。整池数组快照（rp_pool_table，增量模式）命中时不逐槽解析，读这段的 CPU 贴图不会自己核对脏页：
+//   同 mark_cpu 按实际图像唤醒覆盖它们的槽，下次取表走原有上传流程（落回前已经 dm_guest_write_prepare 记脏，核对会判脏重传）
+static void gland_wake(const struct gland_st *s) {
+    g_sample_content++;
+    if (g_pool_delta_on != 1) return;
+    const uintptr_t a = (uintptr_t)s->t.mem, e = a + s->t.L.size;
+    for (uint32_t i = 0; i < g_by_serial.cap; i++) {
+        const struct rp_tex *y = g_by_serial.vals[i];
+        if (y && y->cpu && y->g && y->mem && (uintptr_t)y->mem < e && (uintptr_t)y->mem + y->size > a) pool_image_wake_locked(y->g);
+    }
+}
+struct gland_job { uint64_t uid, seq; nvn_gpu_buf buf; };
+static void gland_ready(void *arg, int ok) {   // 完成线程：暂存拷贝所在的提交做完了
+    struct gland_job *j = arg; nvn_gpu_buf free_buf = j->buf;
+    pthread_mutex_lock(&g_rmu);
+    for (unsigned i = 0; i < g_ngst; i++) {
+        if (g_gst[i].uid != j->uid || g_gst[i].seq != j->seq || g_gst[i].st != GL_STAGING) continue;
+        if (ok) { gland_set(&g_gst[i], GL_READY); free_buf = NULL; if (g_gst[i].asap) { g_gst[i].asap = 0; gland_land(&g_gst[i]); } }   // buf 归本项；没等的读者：当场落，落回记脏，它下次照常重传
+        else { g_gst[i].buf = NULL; g_gst[i].want = 1; gland_set(&g_gst[i], GL_CAND); }   // 拷贝没做成：下次提交末尾再暂存（放掉的存储已没了宿主贴图则丢）
+        if (!ok && !g_gst[i].x && !g_gst[i].own) {   // 放掉的存储暂存没做成：内容没了，具名记一笔
+            char b_[160]; snprintf(b_, sizeof b_, "【黄】GPU 写贴图暂存没做成、存储已放掉：序号 %llu 的 GPU 内容落不回游戏内存", (unsigned long long)g_gst[i].t.serial);
+            nvn_plat_log(NVN_PLAT_LOG_WARN, "tex", b_); gland_drop(i); }
+        break;
+    }
+    pthread_mutex_unlock(&g_rmu);
+    if (free_buf) nvn_gpu_buf_release(free_buf, NULL, NULL);   // 已作废 / 已丢 / 没做成
+    free(j);
+}
+uint64_t rp_tex_gland_count(void) { return g_gland_done; }
+uint64_t rp_tex_gland_staged(void) { return g_gland_staged; }
+uint64_t rp_tex_gland_eager(void) { return g_gland_eager; }
+uint64_t rp_tex_gland_reuse(void) { return g_gland_reuse; }
+uint64_t rp_tex_gland_takeover(void) { return g_gland_takeover; }
+static int gland_newer(const struct gland_st *s, uintptr_t a, uintptr_t e) {   // 持 g_rmu：[a, e) 有比 s 后被 GPU 写的另一项盖着（落没落都归它）
+    for (unsigned i = 0; i < g_ngst; i++) {
+        const struct gland_st *o = &g_gst[i];
+        if (o == s || o->wsub < s->wsub || (o->wsub == s->wsub && o->uid < s->uid)) continue;
+        const uintptr_t oa = (uintptr_t)o->t.mem, oe = oa + o->t.L.size;
+        if (oa < e && oe > a) return 1;
+    }
+    return 0;
+}
+static void gland_land(struct gland_st *s) {   // 持 g_rmu：把做完的暂存按块线性排布写回游戏内存，只写 CPU 没改过的块
+    const uint8_t *src = s->buf ? nvn_gpu_buf_cpu(s->buf) : NULL;
+    uint8_t *img = src ? malloc((size_t)s->t.L.size) : NULL;
+    gland_set(s, s->again ? GL_CAND : GL_LANDED); s->again = 0;   // 暂存后又被 GPU 写过：这份落完，存储里还有更新的，回到未落回
+    if (!img) return;
+    struct timespec t0_, t1_; clock_gettime(CLOCK_MONOTONIC, &t0_);
+    memcpy(img, s->t.mem, (size_t)s->t.L.size);   // 先拿游戏内存现有字节打底：排布不覆盖的空隙保持原样
+    for (uint32_t lv = 0; lv < s->nlv; lv++) nvn_swizzle(&s->t.d, lv, 0, src + s->off[lv], (size_t)s->pitch[lv], img);
+    uint32_t wrote = 0, kept = 0, newer = 0;
+    const uint64_t dfr = s->want_frame ? rp_frame() + 1 - s->want_frame : 0; const int dfk = s->want_frame ? 1 : 0;
+    if (dfk) g_gland_defer_hist[dfr < 3 ? dfr : 3]++;
+    s->want_frame = 0;
+    for (uint32_t i = 0; i < s->npg; i++) {
+        const uint64_t o = (uint64_t)i * GLAND_PG, n = s->t.L.size - o < GLAND_PG ? s->t.L.size - o : GLAND_PG;
+        if (gland_newer(s, (uintptr_t)s->t.mem + o, (uintptr_t)s->t.mem + o + n)) { newer++; continue; }   // 这块后来又被别的存储 GPU 写过：归它
+        if (gland_hash(s->t.mem + o, n) != s->pg[i]) { kept++; continue; }   // CPU 在 GPU 写之后改过这块：它的字节更新
+        if (!memcmp(s->t.mem + o, img + o, (size_t)n)) continue;
+        if (dm_guest_write_prepare) dm_guest_write_prepare(s->t.mem + o, (size_t)n);   // 解保护、记脏：读这段内存的其他描述据此重传
+        memcpy(s->t.mem + o, img + o, (size_t)n); wrote++;
+    }
+    free(img);
+    gland_pages(s);   // 这些字节现在是 GPU 的：再被 GPU 写、又有人读时，按此刻比 CPU 改没改
+    clock_gettime(CLOCK_MONOTONIC, &t1_);
+    g_gland_pg_land += wrote; g_gland_pg_kept += kept;
+    if (wrote) gland_wake(s);   // 这段游戏内存变了：同 mark_cpu，整池缓存里读这段的 CPU 贴图下次取表重新核对、重传
+    if (s->x && s->x->gpu_written) s->x->gw_ok = (uint8_t)guest_hash(&s->t, &s->x->gw_hash);   // 之后的推断写按新字节比（mark_cpu）
+    const uint64_t k_ = ++g_gland_done;
+    if (k_ <= 64 || !(k_ & (k_ - 1))) {   // 前 64 次逐条，之后 2 的幂次：落回时刻（帧号）与耗时，和帧时对得上
+        char b_[420]; snprintf(b_, sizeof b_, "GPU 写贴图按需落回游戏内存 第 %llu 次：帧 %llu 序号 %llu %ux%u 级 %u 格式 %#x，写 %u 块、CPU 改过留 %u 块、后写的盖着 %u 块，交织 %.2f 毫秒，读的推迟了 %lld 帧（暂存累计 %llu 次、推迟上传累计 %llu 次；推迟帧数分布 0/1/2/≥3 = %llu/%llu/%llu/%llu）",
+            (unsigned long long)k_, (unsigned long long)rp_frame(), (unsigned long long)s->t.serial, s->t.d.width, s->t.d.height, s->nlv, (unsigned)s->t.d.format,
+            wrote, kept, newer, (double)((t1_.tv_sec - t0_.tv_sec) * 1000000000ll + (t1_.tv_nsec - t0_.tv_nsec)) / 1e6,
+            dfk ? (long long)dfr : -1LL, (unsigned long long)g_gland_staged, (unsigned long long)g_gland_wait,
+            (unsigned long long)g_gland_defer_hist[0], (unsigned long long)g_gland_defer_hist[1], (unsigned long long)g_gland_defer_hist[2], (unsigned long long)g_gland_defer_hist[3]);
+        nvn_plat_log(NVN_PLAT_LOG_INFO, "tex", b_); }
+}
+// may_wait：这张连续推迟还没到上限：没暂存好的项让它等（-2，一份也不落）。到了上限不等：做完的照落、没暂存 / 在途的记「做完就落」
+//   （完成回调里当场落回、记脏，它下次照常重传），照游戏内存现有字节传。写入者每帧重写也不会一直等：在途 / 做完未落时又被写不作废，每轮都落一份
+//   重叠项就是读的这份存储（游戏同址重新登记、显式写过它）：一律等——先传就用游戏内存的旧字节盖掉了存储里的 GPU 内容，之后暂存拷到的也是旧的
+static int gland_pull(const tex_t *t, const struct rp_tex *x, int may_wait) {   // 持 g_rmu；t 要从游戏内存上传：先落与它那段重叠的项，按后写先落
+    if (!g_ngst || !t->mem) return 0;
+    uint64_t lo = 0, hi = 0; tex_window(t, &lo, &hi);
+    const uintptr_t a = (uintptr_t)t->mem + lo, e = (uintptr_t)t->mem + hi;
+    unsigned idx[GLAND_N], n = 0; int wait = 0;
+    for (unsigned i = 0; i < g_ngst; i++) {
+        struct gland_st *s = &g_gst[i];
+        const uintptr_t sa = (uintptr_t)s->t.mem, se = sa + s->t.L.size;
+        if (se <= a || sa >= e || s->st == GL_LANDED) continue;
+        const int w_ = may_wait || s->x == x;
+        if (s->st == GL_CAND) { if (!s->want && !s->want_frame && w_) s->want_frame = rp_frame() + 1; s->want = 1; wait |= w_; if (!w_) s->asap = 1; }   // 提交末尾暂存（这次提交里的 GPU 写都录完之后）
+        else if (s->st == GL_STAGING) { wait |= w_; if (!w_) s->asap = 1; }
+        else idx[n++] = i;
+    }
+    if (wait) { g_gland_wait++; return -2; }
+    for (unsigned k = 0; k < n; k++) {   // 后写的先落：先落的改了游戏内存，更早那份在这些块上归后写的（同真机：后写的赢）
+        unsigned best = k; for (unsigned m = k + 1; m < n; m++) if (g_gst[idx[m]].wsub > g_gst[idx[best]].wsub) best = m;
+        const unsigned tmp_ = idx[k]; idx[k] = idx[best]; idx[best] = tmp_;
+        gland_land(&g_gst[idx[k]]);
+    }
+    return 0;
+}
+void rp_tex_gland_flush(nvn_gpu_cmd c) {   // 提交末尾（rp_exec.c sub_commit_body）：有人要读的项（及主动落回到期的项）各级拷进暂存缓冲（这次提交里的 GPU 写都录在前面）
+    if (!c) return;
+    pthread_mutex_lock(&g_rmu);
+    uint64_t budget = 0; const int eager_on = g_ngst && gland_eager_on(); const uint64_t frame = rp_frame();
+    for (unsigned i = 0; i < g_ngst;) {
+        struct gland_st *s = &g_gst[i];
+        nvn_gpu_tex g = s->x ? s->x->g : s->own;
+        const int eager = eager_on && !s->want && s->st == GL_CAND && frame >= s->eager_next;
+        if ((!s->want && !eager) || s->st != GL_CAND) { i++; continue; }
+        if (!g) { gland_drop(i); continue; }
+        if (budget + s->bytes > GLAND_BUDGET) break;   // 剩下的下次提交末尾再暂存（读的那张照旧推迟）
+        struct gland_job *j = calloc(1, sizeof *j);
+        nvn_gpu_err err = {0};
+        if (s->buf) g_gland_reuse++;   // 上一份暂存的缓冲（同存储同大小）接着用
+        if (!j || (!s->buf && (!nvn_gpu_ok(nvn_gpu_buf_create(s->bytes, NVN_GPU_MEM_SHARED, NULL, &s->buf, &err)) || !s->buf))) { free(j); s->buf = NULL; i++; continue; }
+        for (uint32_t lv = 0; lv < s->nlv; lv++) {
+            const uint32_t w = s->t.d.width >> lv ? s->t.d.width >> lv : 1, hh = s->t.d.height >> lv ? s->t.d.height >> lv : 1;
+            NVNcopyRegion r = {0, 0, 0, (int32_t)w, (int32_t)hh, 1};
+            nvn_gpu_copy_tex_buf(c, g, lv, 0, &r, s->buf, s->off[lv], s->pitch[lv], s->pitch[lv] * hh);
+        }
+        j->uid = s->uid; j->seq = s->seq = ++g_gst_seq; j->buf = s->buf;
+        if (!rp_sub_defer(gland_ready, j)) { free(j); i++; continue; }   // 没有在录的提交：缓冲留在项上，下次再录
+        if (eager) { s->asap = 1; s->eager_next = frame + GLAND_EAGER_FRAMES; g_gland_eager++; }   // 没人等：做完在完成回调里当场落
+        s->want = 0; gland_set(s, GL_STAGING); budget += s->bytes;
+        if (s->own) { nvn_gpu_tex_release(s->own); s->own = NULL; }   // 放掉的存储：拷贝录完就放（后端等用完）
+        const uint64_t k_ = ++g_gland_staged;
+        if (k_ <= 16 || !(k_ & (k_ - 1))) {   // 暂存次数（只在有人要读时）：前 16 次逐条，之后 2 的幂次
+            char b_[260]; snprintf(b_, sizeof b_, "GPU 写贴图暂存 第 %llu 次：帧 %llu 序号 %llu %ux%u 级 %u，%llu 字节；记着 %u 项；复用缓冲累计 %llu 次；其中主动 %llu 次",
+                (unsigned long long)k_, (unsigned long long)rp_frame(), (unsigned long long)s->t.serial, s->t.d.width, s->t.d.height, s->nlv,
+                (unsigned long long)s->bytes, g_ngst, (unsigned long long)g_gland_reuse, (unsigned long long)g_gland_eager);
+            nvn_plat_log(NVN_PLAT_LOG_INFO, "tex", b_); }
+        i++;
+    }
+    pthread_mutex_unlock(&g_rmu);
+}
+
+
 // ---------- 内容归属 ----------
 void nvn_be_pool_gpu_written(const void *pool) { uint64_t k = (uint64_t)(uintptr_t)pool; pthread_mutex_lock(&g_rmu); nvn_hm_put(&g_pool_gpu, &k, (void *)1); pthread_mutex_unlock(&g_rmu); }
 static int live_key_of(live_key *key, const tex_t *t) {
@@ -344,17 +622,19 @@ static struct rp_tex *live_storage(const tex_t *t) {
     live_key key;
     return g_live.n && live_key_of(&key, t) ? nvn_hm_get(&g_live, &key) : NULL;
 }
-// 提示只说明客体页可能有变动。尚未解析的另一个对象不能仅凭这个提示覆盖 GPU 版本。
+// 推断的 CPU 写只说明客体页可能有变动：这段地址上 GPU 写过、字节没变的存储（gpu_content_kept）归属和内容都留给 GPU，见上。
 static void mark_cpu(const tex_t *t, int inferred) {
     if (!t || !t->serial) return;
     pthread_mutex_lock(&g_rmu);
-    nvn_hm_put(&g_cpu_ser, &t->serial, (void *)1);
-    g_sample_content++;
     struct rp_tex *x = nvn_hm_get(&g_by_serial, &t->serial);
-    if (!x) {
-        x = live_storage(t);
-        if (inferred && x && x->gpu_written) x = NULL;
+    if (inferred) {
+        struct rp_tex *g = x ? x : live_storage(t);
+        if (!g && t->pool) { alias_key k; alias_key_of(&k, t); g = nvn_hm_get(&g_alias, &k); }
+        if (gpu_content_kept(g, t)) { pthread_mutex_unlock(&g_rmu); return; }
     }
+    if (!inferred || !nvn_hm_get(&g_cpu_ser, &t->serial)) nvn_hm_put(&g_cpu_ser, &t->serial, (void *)(uintptr_t)(inferred ? 1 : 2));   // 显式的不被之后的推断降级
+    g_sample_content++;
+    if (!x) x = live_storage(t);
     if (x) {
         // 整池缓存命中会跳过逐视图解析，按实际图像唤醒覆盖它的槽，下次取表走原有上传流程。
         if (g_pool_delta_on == 1) pool_image_wake_locked(x->g);
@@ -392,6 +672,8 @@ void rp_tex_mark_gpu_written(const tex_t *t) {
     pthread_mutex_lock(&g_rmu);
     struct rp_tex *x = nvn_hm_get(&g_by_serial, &t->serial);
     if (x) {
+        if (!x->gpu_written) x->gw_ok = (uint8_t)guest_hash(t, &x->gw_hash);   // 转为 GPU 写过：记下游戏内存这段此刻的字节（mark_cpu 比对）
+        gland_note(t, x, !x->gpu_written);   // 按需落回：记「GPU 写过、未落回」（已记着就直接返回，见 gland_*）
         if (!x->gpu_written && g_pool_delta_on == 1) pool_image_wake_locked(x->g);
         tex_bytes_drop(x); x->gpu_written = 1; x->cpu = 0; x->wrote = rp_sub_serial() + 1;
     }
@@ -710,6 +992,11 @@ static int upload_all(const tex_t *t, struct rp_tex *x, nvn_gpu_cmd c, int track
     if ((gpu || candidate) && rp_buf_gpu_pending((uint64_t)(uintptr_t)(t->mem + wlo), whi - wlo)) {
         nvn_unimpl("tex", "gpu_deswizzle_pending_pool_write", t); return -2;
     }
+    // GPU 写过、还只在宿主存储里的内容先落回这段游戏内存（gland_*）：暂存还没做完就推迟，同上面的在途缓冲写
+    if (!x->sparse && gland_pull(t, x, x->gl_defer < GLAND_DEFER_MAX) == -2) {
+        if (++x->gl_defer == GLAND_DEFER_MAX) { char b_[200]; snprintf(b_, sizeof b_, "【黄】按需落回：序号 %llu 连续推迟满 %d 次，这次不等、照游戏内存现有字节传，暂存做完当场落", (unsigned long long)t->serial, (int)GLAND_DEFER_MAX); nvn_plat_log(NVN_PLAT_LOG_WARN, "tex", b_); }
+        nvn_unimpl("tex", "gpu_land_pending", t); return -2; }
+    x->gl_defer = 0;
     // 非线性的布局伸出池子（真机：存储偏移 -1；宿主用例：128x64x64 三维贴图 2 MiB 放在 1 MiB 的池里）：从 rp_tex_src 的副本反交织，池外按 0，不越界读
     uint8_t *part = NULL; const uint8_t *src = NULL;
     uint64_t st = 0, vg = 0, miss = 0; int armed = 1;
@@ -954,7 +1241,9 @@ static void tex_free(struct rp_tex *x) {
     live_remove(x);
     vf_drop_of(x);   // 视图表按存储认视图：存储放掉之前，它名下的视图一并放（序号销毁时不再放，见 g_vf 一节）
     for (int r = 0; r < g_ntreg && x->nreg > 0; r++) if (g_treg[r].of == x) treg_drop_view(&g_treg[r]);
-    nvn_gpu_tex_release(x->g); g_built--; tex_bytes_drop(x); texdiag_drop(x); free(x->runs); free(x);
+    gland_forget(x);
+    if (x->g) nvn_gpu_tex_release(x->g);   // gland_forget 接走了就是空
+    g_built--; tex_bytes_drop(x); texdiag_drop(x); free(x->runs); free(x);
 }
 static void tex_unref(struct rp_tex *x) {
     if (--x->users > 0) return;
@@ -1094,7 +1383,12 @@ static nvn_gpu_tex tex_resolve(const tex_t *t, nvn_gpu_cmd c, int plain) {
         live_key lk;
         int live = live_key_of(&lk, t);
         if (live) x = nvn_hm_get(&g_live, &lk);
-        struct rp_tex *retained = !cpu && t->pool ? nvn_hm_get(&g_alias, &k) : NULL;
+        struct rp_tex *retained = t->pool ? nvn_hm_get(&g_alias, &k) : NULL;
+        // 首用按内容猜成 CPU 贴图（cpu_content 的内容启发：游戏内存有非零字节、推断记下的 CPU 写等），但同址布局相容（共享表键）的存储 GPU 写过、
+        //   游戏内存这段自转为 GPU 写过以来字节没变、这个序号也没被显式 WriteTexels 写过：内容是 GPU 的，接过那一份（同 mark_cpu 的判据）。
+        //   游戏先 Finalize 旧对象（同址同描述的活索引随之撤掉，存储留在共享表）、再在同址建新对象时就走这里：旧做法另建一份、
+        //   从游戏内存上传，GPU 算出的图丢了（草的法线图整张读成 0）
+        if (retained && cpu && !gpu_content_kept(retained, t)) retained = NULL;
         if (!x) x = retained;   // 同存储同描述的另一个对象已经建过：共用
         if (!x) {
             track_linear = !cpu && mixed_pool_linear_source(t, &k);
@@ -1494,6 +1788,7 @@ void rp_res_tex_gone(uint64_t serial) {
 void nvn_be_alias_drop_pool(const void *pool) {
     uint64_t pk = (uint64_t)(uintptr_t)pool;
     pthread_mutex_lock(&g_rmu);
+    gland_drop_pool(pool);   // 池 Finalize：这段内存不再属于游戏，按需落回的项一并丢（下面放存储时不再接管）
     nvn_hm_del(&g_pool_gpu, &pk);
     for (unsigned i = 0; i < g_afbc_key_count;) {
         if (g_afbc_keys[i].key.pool == pk) g_afbc_keys[i] = g_afbc_keys[--g_afbc_key_count];
@@ -2128,6 +2423,7 @@ void rp_res_reset(void) {
     atomic_store(&g_afbc_storage, 0);
     atomic_store(&g_afbc_format, 0);
     atomic_store(&g_afbc_premarked, 0);
+    while (g_ngst) gland_drop(g_ngst - 1);   // 按需落回的项：会话收尾一并丢（在途的回调认不出序号，自己放缓冲）
     for (int i = 0; i < g_ntreg; i++) treg_drop_view(&g_treg[i]);
     vf_drop_serial(0);
     for (int target = 0; target <= NVN_TEXTURE_TARGET_BUFFER; target++) for (int cls = 0; cls < 4; cls++) {
