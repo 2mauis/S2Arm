@@ -55,6 +55,11 @@ public final class LibraryActivity extends Activity {
     private Button patchesButton;
     private String patchesTitle;
     private CommunityPatches.Table patchesTable;
+    // 游戏语言（GameLanguageSettings，同 iOS 按款选）：面板打开时读正中那款支持哪些语言；想要的这款不支持时多一行说明
+    private Button languageButton;
+    private TextView languageNote;
+    private String languageTitle;
+    private java.util.List<String> languageSupported = java.util.Collections.emptyList();
     private Button importSaveButton;
     // A caller opts in to consuming one direct child of files/import/.
     public static final String EXTRA_IMPORT_STAGING = "org.s2arm.android.IMPORT_STAGING";
@@ -170,6 +175,18 @@ public final class LibraryActivity extends Activity {
             if (patchesTable != null && patchesTitle != null) CommunityPatchSettings.show(this, patchesTitle, patchesTable);
         });
         more.addView(patchesButton);
+        languageButton = new Button(this);
+        languageButton.setText(R.string.game_language);
+        languageButton.setVisibility(android.view.View.GONE);
+        languageButton.setOnClickListener(v -> {
+            String titleId = languageTitle;
+            if (titleId != null) GameLanguageSettings.show(this, titleId, languageSupported, () -> showLanguageNote(titleId));
+        });
+        more.addView(languageButton);
+        languageNote = new TextView(this);
+        languageNote.setTextColor(0xFFB0B0B0);
+        languageNote.setVisibility(android.view.View.GONE);
+        more.addView(languageNote);
         // 资源替换类 mod（口径同 pack/jobs/mods.py）：按游戏放，落到这款起局用的 state 目录 mods/（GameMods.modsDir），下次起局叠上
         TextView modsHeader = new TextView(this); modsHeader.setText(R.string.mods_title); modsHeader.setTextColor(0xFFFFFFFF);
         more.addView(modsHeader);
@@ -246,12 +263,16 @@ public final class LibraryActivity extends Activity {
             patchesTitle = null;
             patchesTable = null;
             patchesButton.setVisibility(android.view.View.GONE);
+            languageTitle = null;
+            languageButton.setVisibility(android.view.View.GONE);
+            languageNote.setVisibility(android.view.View.GONE);
             modsGame.setText(getString(R.string.mods_no_game));
             setModsEnabled(false);
             return;
         }
         modsGame.setText(getString(R.string.mods_for_game, label(titleId)));
         loadPatches(titleId);
+        loadLanguages(titleId);
         setModsEnabled(!modsBusy);
         if (!modsBusy) mods(null);
     }
@@ -281,6 +302,38 @@ public final class LibraryActivity extends Activity {
                 patchesButton.setVisibility(loaded != null && !loaded.isEmpty() ? android.view.View.VISIBLE : android.view.View.GONE);
             });
         }, "s2a-cpatch-table").start();
+    }
+
+    /** 后台读这款支持哪些游戏语言（control.nacp）：读完显示「游戏语言」；读不到当不知道（全列），原因进日志。 */
+    private void loadLanguages(String titleId) {
+        languageTitle = titleId;
+        languageSupported = java.util.Collections.emptyList();
+        languageButton.setVisibility(android.view.View.GONE);
+        languageNote.setVisibility(android.view.View.GONE);
+        android.content.Context app = getApplicationContext();
+        new Thread(() -> {
+            java.util.List<String> supported = java.util.Collections.emptyList();
+            try {
+                supported = GameLanguageSettings.supported(app, titleId);
+            } catch (java.io.IOException | BootContract.BadGame | RuntimeException error) {
+                android.util.Log.w("S2Arm", "Game languages unreadable for " + titleId + "; listing all", error);
+            }
+            java.util.List<String> loaded = supported;
+            runOnUiThread(() -> {
+                if (isDestroyed() || !titleId.equals(languageTitle)) return;
+                languageSupported = loaded;
+                languageButton.setVisibility(android.view.View.VISIBLE);
+                showLanguageNote(titleId);
+            });
+        }, "s2a-game-languages").start();
+    }
+
+    /** 想要的语言这款不支持时显示「这款不支持 X，起局用 Y」（同 iOS 设置页那一行），否则收起。 */
+    private void showLanguageNote(String titleId) {
+        if (!titleId.equals(languageTitle)) return;
+        String note = GameLanguageSettings.note(this, titleId, languageSupported);
+        languageNote.setText(note == null ? "" : note);
+        languageNote.setVisibility(note == null ? android.view.View.GONE : android.view.View.VISIBLE);
     }
 
     /** 重新打开停帧救场关掉的帧率补丁：删这款的标记，删不掉在状态行说真原因、这一行留着。 */

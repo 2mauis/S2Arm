@@ -243,4 +243,10 @@
     <string name="cpatch_title_auto_ratio">满屏补丁（按屏幕比例自动选）</string>
     <string name="cpatch_open">社区补丁…</string>
     <string name="cpatch_load_failed">读不到这款的社区补丁表（%1$s）。</string>
+    <!-- 游戏语言（按款选，GameLanguageSettings）：逐字同 iOS ios/l10n 的 settings.gameLanguage / .system / .restart / .fallback（%@ 写成 %1$s、%2$s）与 common.gotIt -->
+    <string name="game_language">游戏语言</string>
+    <string name="game_language_system">跟随系统</string>
+    <string name="game_language_restart">下次打开这款游戏时生效。</string>
+    <string name="game_language_fallback">这款不支持%1$s，起局用%2$s。</string>
+    <string name="game_language_got_it">知道了</string>
 </resources>

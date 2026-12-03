@@ -245,4 +245,10 @@
     <string name="cpatch_title_auto_ratio">Full-screen patch (picked for your screen ratio)</string>
     <string name="cpatch_open">Community patches…</string>
     <string name="cpatch_load_failed">Couldn\'t read this game\'s community patch table (%1$s).</string>
+    <!-- 游戏语言（按款选，GameLanguageSettings）：逐字同 iOS ios/l10n 的 settings.gameLanguage / .system / .restart / .fallback（%@ 写成 %1$s、%2$s）与 common.gotIt -->
+    <string name="game_language">Game language</string>
+    <string name="game_language_system">Same as system</string>
+    <string name="game_language_restart">Takes effect the next time you open this game.</string>
+    <string name="game_language_fallback">This game doesn\'t have %1$s; it starts in %2$s.</string>
+    <string name="game_language_got_it">Got it</string>
 </resources>

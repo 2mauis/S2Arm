@@ -46,6 +46,20 @@ debug environment channel is applied afterwards and can still override it.
 Changes take effect at the next launch. Whether a toggled patch really applies
 in a game has not been verified on a device.
 
+The same panel has "Game language" for the selected game, as on iOS: "Same as
+system" plus the languages the pack's `ctl/control.nacp` declares (all of them
+when the flags are unknown: missing, zero, or a synthesized control file),
+keeping the current choice even if the game lacks it. Each game keeps its choice
+in the `game_language` preferences (no key = same as system). The library puts
+it into the launch intent; the `:game` process replaces the BootSpec language
+tag with the chosen language's tag (`GameLanguages.tag`, which the services map
+back with `SystemLocale.Map`) and sets `S2A_SYSTEM_LANGUAGE` to the language's
+host name, which on Android only marks the choice as explicit (see
+`core-runtime/README.md`). "Same as system" sets neither. When the wanted
+language is not in the game's list, a line says which one the game starts in
+(same fallback as the host: wanted, then English, then the game's first
+language). Takes effect at the next launch; not verified on a device.
+
 Shared shader-cache location, reset, write and periodic counter diagnostics are
 off by default on every platform. Set `S2A_SHADER_CACHE_DIAG=1` in the host
 process environment before starting it to enable them; failure reports remain
