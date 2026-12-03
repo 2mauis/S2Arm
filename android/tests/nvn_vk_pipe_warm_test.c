@@ -570,20 +570,35 @@ static int mode_save(void) {
         d[i].prim = 1 + (uint32_t)i;
         for (int k = 0; k <= i * 2; k++) nvk_pipe_warm_note(&d[i], id);   // uses = 1 / 3 / 5
     }
-    nvk_pipe_warm_save();
-    char path[600];
+    char path[600], tmp[608];
     if (file_path(path, sizeof path)) return 2;
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    CHECK(mkdir(tmp, 0700) == 0, "obstruct temporary recipe path");
+    nvk_pipe_warm_save();
+    struct nvk_pipe_warm_stats st;
+    nvk_pipe_warm_stats(&st);
+    CHECK(st.save_fail == 1 && !st.save_ok && !st.saved_bytes && !st.saved_entries,
+          "failed write must not publish bytes or entries");
+    CHECK(rmdir(tmp) == 0, "release temporary recipe path");
+    nvk_pipe_warm_save();
+    nvk_pipe_warm_save(); // unchanged
     FILE *f = fopen(path, "rb");
     if (!f) { CHECK(0, "save must create the manifest file"); return g_fail; }
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);
     fclose(f);
+    nvk_pipe_warm_stats(&st);
+    CHECK(st.save_fail == 1 && st.save_ok == 1 && st.saved_entries == 3 && st.saved_bytes == (uint64_t)sz,
+          "only successful durable retry counts, matching actual file");
     CHECK(sz == 32 + 3 * (32 + NVK_PW_DESC_BYTES + 4), "file size %ld for 3 entries", sz);
     return g_fail;
 }
 
 static int mode_load(void) {
     int n = nvk_pipe_warm_load();
+    struct nvk_pipe_warm_stats st;
+    nvk_pipe_warm_stats(&st);
+    CHECK(st.loaded_disk == 3, "load attributes three recipes to retained local disk");
     CHECK(n == 3, "load must read 3 entries, got %d", n);
     prog_setup(0x55);
     uint32_t want_uses[3] = {5, 3, 1};

@@ -91,7 +91,7 @@ static struct pw_state {
     uint64_t dirty;
     struct { uint64_t h; int32_t slot; } memo[NVK_PW_MEMO];
     struct nvk_pipe_warm_stats st;
-    uint64_t save_ok, save_fail, save_skip;
+    uint64_t save_skip;
     uint64_t save_gen, published_gen;   // 快照代际：旧快照不许覆盖新快照（保存串行下的兜底断言）
 } g = { .mu = PTHREAD_MUTEX_INITIALIZER };
 // 落盘串行：周期保存与停局保存不并发（否则两个 writer 抢同一个 .tmp / rename 目标，新快照会被旧快照覆盖；
@@ -896,7 +896,9 @@ static int pw_write_atomic(const char *path, const uint8_t *buf, size_t bytes) {
         if (slash) {
             *slash = 0;
             int dfd = open(dir, O_RDONLY | O_CLOEXEC);
-            if (dfd >= 0) { fsync(dfd); close(dfd); }
+            if (dfd < 0) return -1;
+            int sync_rc = fsync(dfd);
+            if (close(dfd) || sync_rc) return -1;
         }
     }
     return 0;
@@ -1052,6 +1054,7 @@ int nvk_pipe_warm_load(void) {
     g.note_gen = 1;
     g.order_gen = 0;
     g.st.loaded = cnt;
+    g.st.loaded_disk = from_seed ? 0 : cnt;
     pthread_mutex_unlock(&g.mu);
     free(buf);
     if (from_seed) pw_log(0, "管线预热清单（随包种子，本机还没有清单）：%u 条（程序不在程序清单里的 %u 条不收；%s）；计算配方 %u 条排最前", (unsigned)cnt, (unsigned)dropped, seed_path, (unsigned)plan_cs);
@@ -1082,7 +1085,7 @@ void nvk_pipe_warm_save(void) {
     bytes = NVK_PW_HDR + (size_t)cnt * NVK_PW_ENTRY;
     buf = malloc(bytes);
     if (!buf) {
-        g.save_fail++;
+        g.st.save_fail++;
         g.save_gen--;   // 这份快照不存在了：代际不推进
         pthread_mutex_unlock(&g.mu);
         pthread_mutex_unlock(&g_save_mu);
@@ -1121,8 +1124,10 @@ void nvk_pipe_warm_save(void) {
     if (rc == 0) {
         if (gen > g.published_gen) g.published_gen = gen;          // 已发布的是最新快照
         else pw_log(1, "【红】管线预热清单：旧快照代际 %llu 覆盖了新快照 %llu", (unsigned long long)gen, (unsigned long long)g.published_gen);
-        g.save_ok++;
-    } else { g.save_fail++; g.dirty = 1; }   // 写失败：留着脏位，下一次 save 再试（失败只计数）
+        g.st.save_ok++;
+        g.st.saved_bytes = bytes;
+        g.st.saved_entries = cnt;
+    } else { g.st.save_fail++; g.dirty = 1; }   // 写失败：留着脏位，下一次 save 再试（失败只计数）
     pthread_mutex_unlock(&g.mu);
     pthread_mutex_unlock(&g_save_mu);
     if (rc != 0) pw_log(1, "管线预热清单写盘失败（%u 条，%zu 字节）：%s", (unsigned)cnt, bytes, path);
@@ -1134,7 +1139,7 @@ void nvk_pipe_warm_stats(struct nvk_pipe_warm_stats *out) {
     pthread_mutex_lock(&g.mu);
     *out = g.st;
     out->pending = g.plan_i < g.plan_n ? g.plan_n - g.plan_i : 0;
-    out->rejected = g.st.rejected + g.save_fail;
+    out->rejected = g.st.rejected + g.st.save_fail;
     pthread_mutex_unlock(&g.mu);
     out->draw_hits = nvn_gpu_pipe_warm_hits ? nvn_gpu_pipe_warm_hits() : 0;   // 转发后端：真实 draw 命中预建对象
 }

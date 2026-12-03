@@ -297,9 +297,19 @@ static void test_warm_depth(nvn_gpu_tex depth) {
     memset(buf_cpu(readback), 0xEE, 64);
     nvn_gpu_cmd cmd = begin_cmd();
     p_draw draw = {.prim = 4, .count = 3, .instances = 1};
+    struct nvk_lane_counts pre, post;
+    nvn_vk_lane_counts(&pre);
     const uint64_t hits = nvn_gpu_pipe_warm_hits();
     rp_draw(cmd, &draw, NULL, &draw);
+    nvn_vk_lane_counts(&post);
+    CHECK(post.warm_draw_hit - pre.warm_draw_hit == (uint64_t)reuse &&
+          post.warm_draw_miss - pre.warm_draw_miss == (uint64_t)!reuse, "warm depth: one recorded draw classified by its PSO origin");
     CHECK(pass_began == 1, "warm depth: replay drew one depth pass");
+    rp_draw(cmd, &draw, NULL, &draw);
+    nvn_vk_lane_counts(&post);
+    CHECK(post.warm_draw_hit - pre.warm_draw_hit == 2u * (unsigned)reuse &&
+          post.warm_draw_miss - pre.warm_draw_miss == 2u * (unsigned)!reuse,
+          "warm depth: repeated draw uses the same PSO origin");
     nvn_gpu_pass_end(cmd);
     nvn_gpu_copy_tex_buf(cmd, depth, 0, 0, NULL, readback, 0, 16, 64);
     nvn_gpu_err e = {0};

@@ -89,11 +89,18 @@ static int shader_enter(void) {
 static void shader_leave(void) { atomic_fetch_sub_explicit(&g_shader_admission, 1, memory_order_release); }
 // The successful compare/exchange is the compile-admission linearization point.
 // Stop after that point sees the resolver in flight and retains its resources.
+// 两个阶段共用的本机翻译执行入口。失败、重试也占一次；Stop 拒绝入场不计。
+static _Atomic uint64_t g_live_translations;
+uint64_t nvk_shader_live_translations(void) { return atomic_load_explicit(&g_live_translations, memory_order_relaxed); }
+
 static int shader_compile_admit(void) {
     unsigned s = atomic_load_explicit(&g_shader_admission, memory_order_acquire);
     for (;;) {
         if (s & NVK_SHADER_STOP_BIT) return 0;
-        if (atomic_compare_exchange_weak_explicit(&g_shader_admission, &s, s, memory_order_acq_rel, memory_order_acquire)) return 1;
+        if (atomic_compare_exchange_weak_explicit(&g_shader_admission, &s, s, memory_order_acq_rel, memory_order_acquire)) {
+            atomic_fetch_add_explicit(&g_live_translations, 1, memory_order_relaxed);
+            return 1;
+        }
     }
 }
 

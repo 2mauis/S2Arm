@@ -89,6 +89,7 @@ void nvk_prog_warm_save(void);
 
 // 预热线程退出后收拢后台在途工作（后台构建/发布一律不得越过这一步进会话收尾）。
 // 返回 0 = 已静；1 = 预算内没静（已记红，调用方按保留会话处理）。线程：收尾线程。
+uint64_t nvk_shader_live_translations(void); // 图形和计算现场翻译执行次数，含被编译器拒绝的尝试
 int nvk_shader_warm_quiesce(uint32_t budget_ms);
 
 struct nvk_prog_warm_stats {

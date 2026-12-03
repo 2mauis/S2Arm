@@ -95,6 +95,9 @@ int nvk_pipe_warm_note_prog(const nvn_gpu_pipe_desc *d, const struct rp_prog *p,
 void nvk_pipe_warm_save(void);   // 内容没变直接返回；有变化才原子写；失败只计数（下次 save 再试）
 
 struct nvk_pipe_warm_stats {
+    uint64_t save_ok, save_fail;       // 累计已持久化 / 写失败次数
+    uint64_t saved_bytes, saved_entries; // 最近一次成功发布的本机管线配方文件
+    uint64_t loaded_disk;               // 本机文件实际载入的条数，随包种子除外
     uint64_t loaded;      // 读清单时可用条数
     uint64_t rejected;    // 被拒绝的条数（整份拒绝时 = 文件声明的条数；note 跳过 / 淘汰也计在这里）
     uint64_t recorded;    // 本局 note 收下（新配方）的条数
@@ -106,6 +109,12 @@ struct nvk_pipe_warm_stats {
     uint64_t tag_hits;    // 换管线时标签对得上、只加了计数的次数（没走序列化 / 散列 / 查表）
     uint64_t epochs;      // 满表时「本轮碰过的条目把表占满、开新一轮」的次数（见 nvk_pipe_warm_note 的淘汰规则）
 };
+struct nvk_lane_counts {
+    uint64_t warm_draw_hit, warm_draw_miss; // 按已记录的图形绘制命令计
+    uint64_t pso_first_use, pso_first_use_ns; // 需求侧成功创建，剔除探测和已确认的应用缓存命中
+    uint64_t pso_feedback_unknown; // 上述创建中驱动未提供有效反馈的次数
+};
+void nvn_vk_lane_counts(struct nvk_lane_counts *out);
 void nvk_pipe_warm_stats(struct nvk_pipe_warm_stats *out);
 
 // ---- 清单颠簸 / 逐帧变化量诊断（#1372；debug.s2a.nvk_pw_diag，缺省 0）----

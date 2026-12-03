@@ -280,6 +280,7 @@ struct nvn_gpu_pipe_s {
     uint32_t stage_push_off[6], stage_push_bytes[6];
     nvn_gpu_pipe_desc key;
     uint32_t actual_samples; // 主机实际管线样本数；key 保留请求以匹配预热与查找。
+    uint8_t prebuilt_for_draw;  // 发布后不变，跨多次绘制保留来源
     uint8_t warm;          // 1 = 这份对象是预热带 / 预热线程建的，真实 draw 第一次命中时计数（见 nvn_gpu_pipe_get）
     uint64_t warm_tag;     // 管线预热清单的标签（槽号 + 槽代号，见 nvn_vk_pipe_warm.h）；0 = 没设过。原子读写，随对象销毁
     struct nvn_gpu_pipe_s *all_next;
@@ -555,6 +556,16 @@ static void es_reset(struct nvn_gpu_cmd_s *c) { memset(&c->es, 0, sizeof c->es);
 
 // 每个 2 的幂区间分八档，0–7 ns 精确。固定内存，覆盖 uint64_t 全范围。
 enum { PIPE_DURATION_SUB_BUCKETS = 8, PIPE_DURATION_BUCKETS = PIPE_DURATION_SUB_BUCKETS * 62 };
+static _Atomic uint64_t g_draw_by_origin[2], g_demand_builds, g_demand_build_ns, g_demand_unknown;
+
+void nvn_vk_lane_counts(struct nvk_lane_counts *out) {
+    out->warm_draw_miss = atomic_load_explicit(&g_draw_by_origin[0], memory_order_relaxed);
+    out->warm_draw_hit = atomic_load_explicit(&g_draw_by_origin[1], memory_order_relaxed);
+    out->pso_first_use = atomic_load_explicit(&g_demand_builds, memory_order_relaxed);
+    out->pso_first_use_ns = atomic_load_explicit(&g_demand_build_ns, memory_order_relaxed);
+    out->pso_feedback_unknown = atomic_load_explicit(&g_demand_unknown, memory_order_relaxed);
+}
+
 struct pipe_creation_counters {
     _Atomic uint64_t no_feedback, app_hit, driver_ns, wall_ns;
     _Atomic uint64_t duration[PIPE_DURATION_BUCKETS];
@@ -2629,7 +2640,7 @@ static void *plcw_main(void *arg) {
     if (w == 0) {
         __atomic_store_n(&g_plcw_failed, 0, __ATOMIC_RELEASE);
         __atomic_fetch_add(&g_plcw_ok, 1, __ATOMIC_RELAXED);
-        plc_logf(NVN_PLAT_LOG_INFO, "管线缓存：局中写出 %zu 字节（本局经缓存建管线 %llu 条；触发线程用时 %.1f ms，后台写盘 %.1f ms）", j->size, j->made, j->get_ms, ms);
+        plc_logf(NVN_PLAT_LOG_INFO, "管线缓存：局中写出 %zu 字节（本局经缓存建管线 %llu 条；触发线程用时 %.1f ms，后台写盘 %.1f ms） driver_blob save_ok=1 saved_bytes=%zu pipelines_created=%llu", j->size, j->made, j->get_ms, ms, j->size, j->made);
     } else {
         __atomic_store_n(&g_plcw_failed, 1, __ATOMIC_RELEASE);
         __atomic_fetch_add(&g_plcw_fail, 1, __ATOMIC_RELAXED);
@@ -2789,8 +2800,8 @@ static void plc_close(uint64_t deadline) {
                     int w = nvk_driver_cache_write(g_plc_dir, g_plc_uuid, buf, size, why, sizeof why);
                     uint64_t t2 = now_ns();
                     if (w == 0)
-                        plc_logf(NVN_PLAT_LOG_INFO, "管线缓存：写出 %zu 字节（读入时 %zu；本局经缓存建管线 %llu 条；取数据 %.1f ms，写盘 %.1f ms）",
-                                 size, g_plc_loaded, made, plc_ms(t0, t1), plc_ms(t1, t2));
+                        plc_logf(NVN_PLAT_LOG_INFO, "管线缓存：写出 %zu 字节（读入时 %zu；本局经缓存建管线 %llu 条；取数据 %.1f ms，写盘 %.1f ms） driver_blob save_ok=1 saved_bytes=%zu pipelines_created=%llu",
+                                 size, g_plc_loaded, made, plc_ms(t0, t1), plc_ms(t1, t2), size, made);
                     else
                         plc_logf(NVN_PLAT_LOG_WARN, "管线缓存：没写成（%s）。下一局照旧要慢一次，本局不受影响", why);
                 } else {
@@ -5024,6 +5035,15 @@ static uint64_t pipe_duration_bucket_end(unsigned bucket) {
 }
 
 // 只从实际 vkCreate 调用回来时记录；不进对象命中路径，不在驱动调用两侧加锁。
+static void demand_build_note(uint64_t ns, const VkPipelineCreationFeedback *feedback) {
+    if (t_warm_scope) return;
+    const int valid = feedback->flags & VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT;
+    if (valid && (feedback->flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT)) return;
+    if (!valid) atomic_fetch_add_explicit(&g_demand_unknown, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&g_demand_builds, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&g_demand_build_ns, ns, memory_order_relaxed);
+}
+
 static void pipe_creation_note(int compute, uint64_t wall_ns, const VkPipelineCreationFeedback *feedback) {
     const unsigned bucket = (t_warm_scope ? NVK_PIPE_GFX_WARM : NVK_PIPE_GFX_DRAW) + compute;
     struct pipe_creation_counters *c = &g_pipe_creation[bucket];
@@ -5789,7 +5809,10 @@ static nvn_gpu_rc pipe_build_flagged(const nvn_gpu_pipe_desc *d, VkPipelineCreat
         destroy_pipe_objects(p);
         return bad;
     }
-    if (!cache_probe) plc_created();
+    if (!cache_probe) {
+        demand_build_note(wall_ns, &feedback);
+        plc_created();
+    }
     { // 原有长帧读数也含 plc_created 的局中补写；PSO feedback 的墙钟只量 vkCreate。
       static int slow = -1; if (slow < 0) slow = nvn_plat_flag("nvk_hitch_log", 0) != 0;
       const uint64_t dt = slow ? now_ns() - pl_t0 : 0;
@@ -5871,6 +5894,7 @@ static void install_link(void *ctx, void *fresh) {
     pipe_ht_add(p);
     if (t_warm_scope) {   // 预热线程建的：打 warm 标记，等真实 draw 第一次命中
         p->warm = 1;
+        p->prebuilt_for_draw = 1;
         __atomic_fetch_add(&g_warm_created, 1, __ATOMIC_RELAXED);
     }
 }
@@ -6088,7 +6112,10 @@ static VkResult cpipe_create_handle(VkShaderModule module, const char *entry,
     VkResult cpvr = vkCreateComputePipelines(g.d, g_plc, 1, &cp, NULL, out);
     const uint64_t wall_ns = now_ns() - pc_t0;
     pipe_creation_note(1, wall_ns, cpvr == VK_SUCCESS && want_feedback ? &feedback : NULL);
-    if (cpvr == VK_SUCCESS) plc_created();
+    if (cpvr == VK_SUCCESS) {
+        demand_build_note(wall_ns, &feedback);
+        plc_created();
+    }
     return cpvr;
 }
 
@@ -7853,7 +7880,10 @@ void nvn_gpu_draw(nvn_gpu_cmd ch, const nvn_gpu_draw_args *a) {
     } else {
         DIAG_DRAW(vkCmdDraw(c->cb, a->count, inst, a->first, a->base_instance));
     }
-    if (dm != 1 && (a->ind ? !a->cnt || a->max_draws : a->count)) loss_note_program(c, p);
+    if (dm != 1 && (a->ind ? !a->cnt || a->max_draws : a->count)) {
+        atomic_fetch_add_explicit(&g_draw_by_origin[p->prebuilt_for_draw], 1, memory_order_relaxed);
+        loss_note_program(c, p);
+    }
     if (dtm) { const uint64_t dt3 = now_ns(); __atomic_fetch_add(&g_draw_ns[0], dt1 - dt0, __ATOMIC_RELAXED); __atomic_fetch_add(&g_draw_ns[1], dt2 - dt1, __ATOMIC_RELAXED); __atomic_fetch_add(&g_draw_ns[2], dt3 - dt2, __ATOMIC_RELAXED);
         // 每 5 秒一次：把后端逐笔的三段（描述符 / 状态 / 顶点索引与绘制调用）摊到每笔上打印，
         // 找到后端这笔 5 微秒里到底是谁（真机读数见坑记录续 27）。

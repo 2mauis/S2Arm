@@ -2552,6 +2552,7 @@ static int diag_compile_test(void) {
 
 static int live_compile_thread_test(int stale_properties) {
     const uint64_t before = rp_shader_compiled_programs();
+    const uint64_t attempts = nvk_shader_live_translations();
     fixture_live_compile = stale_properties ? 1 : -1;   // simulate stale settings from an older installation
     fixture_live_slots = stale_properties ? 2 : 0;
     CHECK(nvk_shader_open() == 0, "open shader session");
@@ -2584,6 +2585,7 @@ static int live_compile_thread_test(int stale_properties) {
           "second graphics lookup reuses the published program");
     CHECK(rp_shader_resolve_compute(&again) == 0 && again == compute && compiler_calls == 2,
           "second compute lookup reuses the published program");
+    CHECK(nvk_shader_live_translations() - attempts == 2, "actual graphics and compute translations, cache lookups excluded");
     CHECK(rp_shader_compiled_programs() - before == 2, "two live programs across graphics, compute and their cache hits");
     nvk_shader_stop(); rp_shader_reset(); s2a_source_clear();
     printf("live-compile-%s checks=%d failures=%d\n", stale_properties ? "thread" : "default", checks, failures);
@@ -3060,8 +3062,10 @@ int main(int argc, char **argv) {
         for (unsigned i = 0; i < sizeof errors / sizeof errors[0]; i++) {
             rp_shader_reset(); nvn_unimpl_reset(); last_stats[0] = last_reason[0] = 0;
             fake_compile_error = errors[i]; bind_pools(524288); compiler_calls = 0;
+            const uint64_t attempts = nvk_shader_live_translations();
             CHECK(rp_shader_resolve(&q, &p) != 0 && rp_shader_resolve(&q, &p) != 0 && compiler_calls == 1,
                   "compiler failure cached once for %s", reasons[i]);
+            CHECK(nvk_shader_live_translations() - attempts == 1, "compiler rejection counts once, cached rejection does not");
             rp_shader_reset();
             CHECK(strstr(last_stats, "compile_rejected=1") && strstr(last_stats, "array_unsupported=0"),
                   "compiler error stays distinct from layout rejection: %s", last_stats);
