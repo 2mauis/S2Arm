@@ -1395,6 +1395,13 @@ void s2a_window_need(uint64_t *need, uint64_t *fit) { *need = g_need; *fit = g_f
 static uint64_t g_hole_top;   // 2^39 / 2^36 以下那次找空洞的上界（本款地址空间上界与系统地址上限取小；没算到 0）
 static int g_hi36;            // 36 位款 2^36 以下放不下、又在 2^36 以上按 2^36 对齐的各块里找过（#1419）：g_fit 是两处合起来最大的一段
 uint64_t s2a_window_hole_top(void) { return g_hole_top; }
+// 乙布局起宿主前要围的段 [lo, hi)（纯函数，t_vawin_prefence 测）：窗口放不下本款标准布局（res < need）时，窗口末到找空洞的上界是别名区伸出段（远端），
+//   不给宿主（s2a_host_hi_range 注释）。放得下（甲：窗口之上是宿主高位区）、36 位款在 2^36 以上找的块（hi36）、上界不在窗口之上：回 0
+int s2a_window_prefence_range(uint64_t base, uint64_t res, uint64_t need, uint64_t hole_top, int hi36, uint64_t *lo, uint64_t *hi) {
+    *lo = *hi = 0;
+    if (!res || res >= need || hi36 || hole_top <= base + res) return 0;
+    *lo = base + res; *hi = hole_top; return 1;
+}
 int s2a_window_hi36_tried(void) { return g_hi36; }
 // 窗口没占到时的 FATAL 文字（纯函数，t_vawin_fatal 测）：按本款跨度 need、最大能放的一块 fit、找空洞的上界 hole_top、是否找过 2^36 以上 hi36 说。
 //   原先写死「首选位置整块 64 GB 与退路（2^39 以下 ≥ 32 GB）」，与实际判据对不上（#1419：36 位款 01007EF00011E000，macOS 27.3 beta 26C5047e 上 2^36 以下最大能放 0 MB）
@@ -1760,10 +1767,22 @@ int s2a_window_reserve_late(void) {
     snap_retake();
     int held = g_sg_n;
     snap_guard_drop();   // 普通局 / 恢复局都在起宿主前放（之后布局会按需 MAP_FIXED 铺别名区，不能留着自己的占位）
+    int fenced = 0;
+#if !TARGET_OS_OSX
+    // 乙布局：窗口之上的别名区伸出段原先到布局开远端时（far.c s2a_far_set）才围，中间 C# 运行时、GC、Metal 起来会落进去——GC 按窗口之上那块空洞选
+    //   「开局一次保留 10 GB」档，区段放在 [窗口末, 2^39)，开远端时判重叠、不开远端，伸出窗口的映射回内存不足，开局崩（D-6ZMK 等近两天 15 局 11 台 11 款，
+    //   0.6.11–0.6.13；全是同进程后导入大款、起宿主前重占成乙。构造期按需的窗口顶到地址上限、之上没有空洞，不中招）。护栏放掉之后、起宿主之前就围成不可访问。
+    //   Mac 不围：伸出段由布局并进窗口（s2a_window_extend_up），要它空着
+    { uint64_t lo, hi;
+      if (g_ok && s2a_window_prefence_range(g_base, g_res, g_need, g_hole_top, g_hi36, &lo, &hi)) {
+          uint64_t t = 0; int n = 0, b = 0; fence_holes(lo, hi, &t, &n, &b); fenced = n;
+          LOG("%s地址窗口：乙布局窗口之上 %#llx 到 %#llx 是别名区伸出段，起宿主前围成不可访问 %d 段 %llu MB%s", b ? "【红】" : "", (unsigned long long)lo, (unsigned long long)hi,
+              n, (unsigned long long)(t >> 20), b ? "，有段没围上（宿主可能落进远端）" : ""); } }
+#endif
     // GC 上限（gclimit.c）是 main 开头按当时的低区选的，那时护栏还占着快照那局的落点（宿主段里最大的一块）：只量到 [4 GB, 6 GB) 的约 1.4 GB，
     //   落「不设」档（0.6.10 iPhone18,1 D-6QWZ：护栏占 0x70c0000000 +6144 MB 时量到 1447 MB，放掉后 6144 MB；不设上限的 6 局里 4 局播视频时托管 OOM）。
     //   放掉了就按现在的低区重选；C# 运行时在这之后（自检、S2A_Init）才起，GC 初始化读到的是重选后的值
-    if (held) { void (*gc)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "s2a_gc_limit_reapply"); if (gc) gc(); }
+    if (held || fenced) { void (*gc)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "s2a_gc_limit_reapply"); if (gc) gc(); }   // 围掉的窗口之上那块也不再算低区
     return g_ok;
 }
 static int reserve_late_(void) {
