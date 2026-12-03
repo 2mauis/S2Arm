@@ -53,7 +53,7 @@ fi
 # TBUF 真编译器链（build/tbuf-real-red）在宿主出料：默认档与 --tbuf-compiler-core 都要出。默认档进容器后在容器里递归进
 #   --tbuf-compiler-core，容器里设了 S2A_VULKAN_IMAGE_ID 不出料、只用宿主出好的产物——宿主默认档不先出，容器里就没有产物、
 #   回放 rc=2（11-16 #1300 把默认档的出料去掉后 main 上 android_vk_test 连红即此）。
-# 出料口径：缺省每次重出。只有模拟机型档（sim_tiers.sh 设 S2A_TBUF_REUSE=1，同一检出连跑十几次 run.sh）才复用，
+# 出料口径：缺省每次重出。只有模拟机型档（sim_tiers.sh 设 S2A_TBUF_REUSE=1，同一检出连跑十几次 run.sh）与默认档递归进 --tbuf-compiler-core（默认档刚出过）才复用，
 #   且三样产物（两份 json + 编译器 CLI）都在才复用，缺一样照样重出。
 # 链本身的断言在 android/test.sh 的门禁里照跑，这里只要它的产物。
 tbuf_cli=$repo/graphics/tools/direct/compiler/cli/bin/Release/net10.0/S2A.DirectCompiler.Cli.dll
@@ -1028,7 +1028,9 @@ fi
 if [ "$mode" = "" ]; then bash "$repo/android/tests/vk/run.sh" --gs-core; fi
 if [ "$mode" = "" ]; then bash "$repo/android/tests/vk/run.sh" --separate-core; fi
 if [ "$mode" = "" ]; then bash "$repo/android/tests/vk/run.sh" --tbuf-core; fi
-if [ "$mode" = "" ]; then bash "$repo/android/tests/vk/run.sh" --tbuf-compiler-core; fi
+# 默认档上面已在宿主出过 TBUF 料（同一检出、同一次运行），递归进 --tbuf-compiler-core 复用它，不再重出一遍（12-02：一次默认档出两遍、各约 68 秒）；
+#   复用仍按三样产物都在才复用，缺一样照样重出。
+if [ "$mode" = "" ]; then S2A_TBUF_REUSE=1 bash "$repo/android/tests/vk/run.sh" --tbuf-compiler-core; fi
 if [ "$mode" = "" ]; then bash "$repo/android/tests/vk/run_replay_copy_t2b.sh"; fi
 if [ "$mode" = "" ]; then bash "$repo/android/tests/vk/run_replay_read_texels.sh"; fi   # ReadTexels 读 GPU 内容（rp_read_texels.inc + 真后端）
 if [ "$mode" = "" ]; then bash "$repo/android/tests/vk/run_replay_clear_tex.sh"; fi
