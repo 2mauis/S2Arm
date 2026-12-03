@@ -33,6 +33,49 @@ OBJECT_SUFFIXES = ('.o', '.a')
 VALUE_FLAGS = {'-o', '-include', '-imacros', '-isystem', '-iquote', '-idirafter', '-x', '-MF', '-MT', '-MQ',
                '-I', '-D', '-U', '-L', '-framework', '-arch', '-target', '-isysroot'}
 MAX_ROUNDS = 12   # 补链轮数上限：每轮至少补进一个文件，正常两三轮闭合
+
+# ===== 同一进程内的目标文件缓存（12-03 提速） =====
+# 变异测试一个进程里要链几十个可执行文件（nvk_shader_pool_test --withdraw 55 个变体），每次除了被改的那一份，
+#   其余十几个源文件与补链候选原样重编，单项 352 秒。同一编译参数、同一份源文件内容、同一组头文件内容编出的
+#   目标文件相同：按（参数, 源路径）找已有条目，条目里记着这次编译实际读过的全部文件（-MD 依赖表）和各自的内容摘要，
+#   全部一致才复用，任一变了（变异改的是 .c 或拷出来的头文件）就重编——头文件也在键里，改头文件的变异不会拿到旧目标文件。
+#   只在本进程内有效（进程退出整目录删掉），不跨进程、不落仓库。S2A_HOST_LINK_NOCACHE=1 关闭（对照用）。
+import atexit as _atexit
+import hashlib as _hashlib
+import shutil as _shutil
+_OBJ_CACHE = {}          # (编译参数, 源绝对路径, cwd, env) → [条目 {deps: [(路径, 摘要)], obj, out, err}]
+_OBJ_DIR = None
+_HASH_MEMO = {}          # (路径, mtime_ns, size) → 摘要：同一份没动过的头文件只读一次
+_OBJ_STATS = {'hit': 0, 'miss': 0}
+
+
+def _digest(path):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    k = (path, st.st_mtime_ns, st.st_size)
+    h = _HASH_MEMO.get(k)
+    if h is None:
+        with open(path, 'rb') as f:
+            h = _hashlib.sha256(f.read()).hexdigest()
+        _HASH_MEMO[k] = h
+    return h
+
+
+def _depfile(path):
+    """make 格式依赖表（-MD）→ 依赖路径列表；第一个冒号前是目标名"""
+    text = Path(path).read_text(errors='replace').replace('\\\n', ' ')
+    body = text.split(':', 1)[1] if ':' in text else ''
+    return [d for d in body.split() if d != '\\']
+
+
+def _obj_dir():
+    global _OBJ_DIR
+    if _OBJ_DIR is None:
+        _OBJ_DIR = tempfile.mkdtemp(prefix='host-link-objcache-')
+        _atexit.register(_shutil.rmtree, _OBJ_DIR, True)
+    return _OBJ_DIR
 _announced = set()
 
 
@@ -189,10 +232,32 @@ def run(cmd, *, check=False, capture_output=False, text=None, timeout=None, cwd=
 
         def compile_one(src, show=True):
             n[0] += 1
-            obj = os.path.join(td, f'{n[0]:03d}-{Path(src).stem}.o')
-            r = subprocess.run(base + ['-c', src, '-o', obj], capture_output=True, text=True, timeout=timeout, cwd=cwd, env=env)
+            if os.environ.get('S2A_HOST_LINK_NOCACHE') == '1':
+                obj = os.path.join(td, f'{n[0]:03d}-{Path(src).stem}.o')
+                r = subprocess.run(base + ['-c', src, '-o', obj], capture_output=True, text=True, timeout=timeout, cwd=cwd, env=env)
+                if show:
+                    emit(r)
+                return obj, r.returncode
+            key = (tuple(base), str(Path(cwd or '.', src).resolve()), str(cwd), tuple(sorted(env.items())) if env else None)
+            for ent in _OBJ_CACHE.get(key, ()):
+                if all(_digest(d) == h for d, h in ent['deps']):
+                    _OBJ_STATS['hit'] += 1
+                    if show:
+                        emit(subprocess.CompletedProcess(base, 0, ent['out'], ent['err']))
+                    return ent['obj'], 0
+            _OBJ_STATS['miss'] += 1
+            m = sum(len(v) for v in _OBJ_CACHE.values())
+            obj = os.path.join(_obj_dir(), f'{m:05d}-{Path(src).stem}.o')
+            dep = obj[:-2] + '.d'
+            r = subprocess.run(base + ['-MD', '-MF', dep, '-c', src, '-o', obj], capture_output=True, text=True,
+                               timeout=timeout, cwd=cwd, env=env)
             if show:
                 emit(r)
+            if r.returncode == 0:
+                deps = [str(Path(cwd or '.', d).resolve()) for d in _depfile(dep)]
+                if deps:   # 依赖表读不出来就不入缓存（宁可下次重编）
+                    _OBJ_CACHE.setdefault(key, []).append({'deps': [(d, _digest(d)) for d in deps], 'obj': obj,
+                                                            'out': r.stdout, 'err': r.stderr})
             return obj, r.returncode
 
         objs = {}        # 命令行下标 → 目标文件
