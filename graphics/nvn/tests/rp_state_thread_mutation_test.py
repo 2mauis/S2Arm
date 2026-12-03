@@ -6,6 +6,8 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / 'tools'))
+import cc_cache  # noqa: E402
 
 REPO = pathlib.Path(__file__).resolve().parents[3]
 CORE = ['graphics/nvn/replay/' + x for x in (
@@ -32,7 +34,7 @@ MUTANTS = [
 def build(exec_src, out):
     srcs = [str(exec_src) if p == 'graphics/nvn/replay/rp_exec.c' else p for p in CORE]
     cmd = ['cc', *FLAGS, '-w', '-o', str(out), *TEST, *srcs, *WEAK, '-lm', '-lpthread']
-    return subprocess.run(cmd, cwd=REPO, capture_output=True, text=True)
+    return cc_cache.run(cmd, cwd=REPO, capture_output=True, text=True)   # 不变的源文件本进程内只编一次（tools/cc_cache.py）
 
 
 def main() -> int:
