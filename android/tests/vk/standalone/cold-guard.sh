@@ -63,7 +63,7 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -I "$repo/android/native/nvn" \
 # The shared replay must form this exact plan before opening a physical pass,
 # then bind the identical SSBO and driver slice via the normal draw path.
 replay_src=("$repo/android/tests/vk/t_cold_replay.c" "$repo/graphics/nvn/tests/nvn_clear_view_unused.c")
-for f in rp_exec rp_copy_t2b rp_clear_tex rp_draw_tex rp_state rp_entry rp_res rp_buf rp_pass rp_present rp_draw nvn_unimpl; do
+for f in rp_exec rp_split rp_copy_t2b rp_clear_tex rp_draw_tex rp_state rp_entry rp_res rp_buf rp_pass rp_present rp_draw nvn_unimpl; do
     replay_src+=("$repo/graphics/nvn/replay/$f.c")
 done
 replay_src+=("$repo/graphics/nvn/gfx/nvn/nvn_tex.c" "$repo/graphics/nvn/gfx/tex/nvn_deswizzle.c")
