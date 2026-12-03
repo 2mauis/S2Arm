@@ -8,6 +8,7 @@
 #   bash android/tests/vk/run.sh --asan       # 追加 ASan/UBSan
 #   bash android/tests/vk/run.sh --fsr        # FSR1 EASU 专项（算法对照，不接上屏）
 #   bash android/tests/vk/run.sh --present-upscale  # 上屏 EASU 开/关夹具（独立进程）
+#   bash android/tests/vk/run.sh --index-only  # C36–C40：索引扩宽（含重启两档）、实例化与间接绘制
 #   bash android/tests/vk/run.sh --clear-capacity  # 48/60 个清除管线键、段完成/放弃与后续绘制
 #   bash android/tests/vk/run.sh --pipe-creation-feedback  # 管线创建反馈三形态
 #   bash android/tests/vk/run.sh --compute-warm-core # 计算预热缺省、显式关闭及直接/间接派发读回
@@ -413,7 +414,7 @@ case "$mode" in
     --asan) cflags+=(-fsanitize=address,undefined -fno-omit-frame-pointer) ;;
     --shown-only) cflags+=(-DS2A_C883_TEST=1) ;;
     --pipe-call-lifetime) cflags+=(-DS2A_BACKEND_PIPE_CALL_TEST=1) ;;
-    ""|--pipe-creation-feedback|--high-binding|--pipe-creation-feedback-neg-valid|--sampler-minmax-only|--c63-same-view|--stencil8-only|--read-texels-core|--ds-upload-only|--gpu-deswizzle|--gpu-deswizzle-neg-height|--gpu-deswizzle-neg-stride|--gpu-deswizzle-neg-barrier|--msaa-only|--msaa-neg-pick|--msaa-neg-pipe|--msaa-neg-sampled|--msaa-neg-attachment|--present-only|--present-upscale|--separate-core|--separate-neg-sampler|--tbuf-core|--tbuf-compiler-core|--tbuf-neg-resolve|--tbuf-neg-format|--tbuf-neg-elements|--gs-only|--gs-compiler|--gs-core|--gs-no-cap|--gs-neg-stage|--gs-neg-flags|--gs-neg-cap|--clear-capacity|--clear-capacity-neg|--land-readback|--compute-warm-core|--cmdpool-only|--cmdpool-neg) ;;
+    ""|--pipe-creation-feedback|--high-binding|--index-only|--pipe-creation-feedback-neg-valid|--sampler-minmax-only|--c63-same-view|--stencil8-only|--read-texels-core|--ds-upload-only|--gpu-deswizzle|--gpu-deswizzle-neg-height|--gpu-deswizzle-neg-stride|--gpu-deswizzle-neg-barrier|--msaa-only|--msaa-neg-pick|--msaa-neg-pipe|--msaa-neg-sampled|--msaa-neg-attachment|--present-only|--present-upscale|--separate-core|--separate-neg-sampler|--tbuf-core|--tbuf-compiler-core|--tbuf-neg-resolve|--tbuf-neg-format|--tbuf-neg-elements|--gs-only|--gs-compiler|--gs-core|--gs-no-cap|--gs-neg-stage|--gs-neg-flags|--gs-neg-cap|--clear-capacity|--clear-capacity-neg|--land-readback|--compute-warm-core|--cmdpool-only|--cmdpool-neg) ;;
     *) echo "未知参数：${mode}（可用 --tsan / --asan）" >&2; exit 64 ;;
 esac
 # 撤改只写入临时源码副本；逐项必须红在指定行为断言。
@@ -637,6 +638,19 @@ if [ "$mode" = "--compute-warm-core" ]; then
         fi
         echo "【绿】计算预热 DQ=${dq}：缺省合并、显式关闭、直接与间接派发读回，VVL/SyncVal 零错误"
     done
+    exit 0
+fi
+
+if [ "$mode" = "--index-only" ]; then
+    log="$out/index.log"
+    rc=0
+    timeout 120 "$out/t_backend_vk" "$out/shaders" "$mode" 2>&1 | tee "$log" || rc=$?
+    if [ "$rc" -ne 0 ] || ! grep -qx 'C36–C40 index failures=0' "$log" ||
+        grep -qE 'Validation Error|VUID-|SYNC-HAZARD-' "$log"; then
+        echo "【红】索引实绘或 Vulkan 校验失败（rc=${rc}）" >&2
+        exit 1
+    fi
+    echo "【绿】C36–C40 索引实绘，VVL/SyncVal 零错误"
     exit 0
 fi
 

@@ -3334,7 +3334,7 @@ static void t35_three_passes(const char *dir) {
 
 
 // ---- C36–C40：索引 / 实例化 / 间接绘制 ----
-static nvn_gpu_pipe color_pipe(const char *dir, int inst) {
+static nvn_gpu_pipe color_pipe_prim(const char *dir, int inst, uint32_t prim, int restart) {
     void *vsm = NULL, *fsm = NULL;
     nvn_gpu_shader vs = NULL, fs = NULL;
     if (!load_shader_pair(dir, inst ? "inst.vert" : "quad.vert", "quad.frag", NULL, NULL, &vs, &fs, &vsm, &fsm)) return NULL;
@@ -3342,7 +3342,8 @@ static nvn_gpu_pipe color_pipe(const char *dir, int inst) {
     memset(&pd, 0, sizeof pd); pd.poly.mode=NVN_POLYGON_MODE_FILL; pd.origin_ll = (uint8_t)!g_tri_origin_ul;
     pd.color.logic_op = 0x3;   // NVN 缺省 COPY
     pd.st[NVN_GPU_SH_VS].sh = vs; pd.st[NVN_GPU_SH_FS].sh = fs;
-    pd.cfmt[0] = NVN_FORMAT_RGBA8; pd.samples = 1; pd.prim = 4; pd.chmask.mask = 0xF;
+    pd.cfmt[0] = NVN_FORMAT_RGBA8; pd.samples = 1; pd.prim = prim; pd.chmask.mask = 0xF;
+    pd.prim_restart = (uint8_t)restart;
     pd.attr[0].fmt = NVN_FORMAT_RGBA32F; pd.attr[0].offset = 0; pd.attr[0].stream = 0;
     pd.attr[1].fmt = NVN_FORMAT_RGBA32F; pd.attr[1].offset = 16; pd.attr[1].stream = 0;
     pd.stream[0].stride = 32;
@@ -3353,12 +3354,15 @@ static nvn_gpu_pipe color_pipe(const char *dir, int inst) {
     return pipe;
 }
 
-static void run_quad(const char *dir, int inst, const void *vb, size_t vbytes,
-                     nvn_gpu_buf ib, uint64_t ioff, uint32_t itype, uint32_t count, uint32_t first,
-                     int32_t base_vertex, uint32_t instances, uint32_t base_instance,
-                     nvn_gpu_buf ind, uint64_t ind_off, uint32_t max_draws, uint32_t stride,
-                     uint8_t *rb, uint64_t sig) {
-    nvn_gpu_pipe pipe = color_pipe(dir, inst);
+static nvn_gpu_pipe color_pipe(const char *dir, int inst) {
+    return color_pipe_prim(dir, inst, NVN_DRAW_PRIMITIVE_TRIANGLES, 0);
+}
+
+static void run_color_draw(nvn_gpu_pipe pipe, uint32_t prim, const void *vb, size_t vbytes,
+                           nvn_gpu_buf ib, uint64_t ioff, uint32_t itype, uint32_t count, uint32_t first,
+                           int32_t base_vertex, uint32_t instances, uint32_t base_instance,
+                           nvn_gpu_buf ind, uint64_t ind_off, uint32_t max_draws, uint32_t stride,
+                           uint8_t *rb, uint64_t sig) {
     if (!pipe) return;
     nvn_gpu_tex out = make_tex(64, 64, NVN_FORMAT_RGBA8, NVN_GPU_TEX_RENDER);
     nvn_gpu_view ov = make_view(out);
@@ -3380,7 +3384,7 @@ static void run_quad(const char *dir, int inst, const void *vb, size_t vbytes,
     nvn_gpu_set_vbuf(c, 0, vbuf, 0);
     nvn_gpu_draw_args a;
     memset(&a, 0, sizeof a);
-    a.prim = 4; a.count = count; a.first = first; a.instances = instances; a.base_instance = base_instance;
+    a.prim = prim; a.count = count; a.first = first; a.instances = instances; a.base_instance = base_instance;
     a.ibuf = ib; a.ioff = ioff; a.itype = itype; a.base_vertex = base_vertex;
     a.ind = ind; a.ind_off = ind_off; a.max_draws = max_draws; a.stride = stride;
     nvn_gpu_draw(c, &a);
@@ -3393,6 +3397,16 @@ static void run_quad(const char *dir, int inst, const void *vb, size_t vbytes,
     memcpy(rb, buf_cpu(rbuf), 64 * 64 * 4);
     nvn_gpu_view_release(ov); nvn_gpu_tex_release(out);
     nvn_gpu_buf_release(vbuf, NULL, NULL); nvn_gpu_buf_release(rbuf, NULL, NULL);
+}
+
+static void run_quad(const char *dir, int inst, const void *vb, size_t vbytes,
+                     nvn_gpu_buf ib, uint64_t ioff, uint32_t itype, uint32_t count, uint32_t first,
+                     int32_t base_vertex, uint32_t instances, uint32_t base_instance,
+                     nvn_gpu_buf ind, uint64_t ind_off, uint32_t max_draws, uint32_t stride,
+                     uint8_t *rb, uint64_t sig) {
+    run_color_draw(color_pipe(dir, inst), NVN_DRAW_PRIMITIVE_TRIANGLES, vb, vbytes,
+                   ib, ioff, itype, count, first, base_vertex, instances, base_instance,
+                   ind, ind_off, max_draws, stride, rb, sig);
 }
 
 static int same_img(const uint8_t *a, const uint8_t *b) { return memcmp(a, b, 64 * 64 * 4) == 0; }
@@ -3408,6 +3422,37 @@ static const float left2[4][8] = {
 static const float six6[6][8] = {
     {-1, -1, 0, 1, 1, 0, 0, 1}, {-1, 1, 0, 1, 1, 0, 0, 1}, {1, -1, 0, 1, 0, 1, 0, 1},
     { 1, -1, 0, 1, 0, 1, 0, 1}, {-1, 1, 0, 1, 1, 0, 0, 1}, {1, 1, 0, 1, 0, 1, 0, 1}};
+
+static void c38_u8_restart(const char *dir) {
+    static const uint8_t indices[] = {0, 1, 2, 0xff, 3, 4, 5};
+    // 两侧各一枚红三角。重启关闭时，顶点 255 和底边的 2、3 围成覆盖中央的三角形。
+    // 给错误扩宽会访问的顶点 65535 也放合法坐标，让负控只因中央像素不符而红。
+    static const float vertices[UINT16_MAX + 1][8] = {
+        [0] = {-0.875f, -0.75f, 0, 1, 1, 0, 0, 1},
+        [1] = {-0.875f,  0.75f, 0, 1, 1, 0, 0, 1},
+        [2] = {-0.5f,   -0.75f, 0, 1, 1, 0, 0, 1},
+        [3] = { 0.5f,   -0.75f, 0, 1, 1, 0, 0, 1},
+        [4] = { 0.875f, -0.75f, 0, 1, 1, 0, 0, 1},
+        [5] = { 0.875f,  0.75f, 0, 1, 1, 0, 0, 1},
+        [UINT8_MAX]  = {0,  0.75f, 0, 1, 1, 0, 0, 1},
+        [UINT16_MAX] = {0, -0.75f, 0, 1, 1, 0, 0, 1},
+    };
+    const uint32_t prim = NVN_DRAW_PRIMITIVE_TRIANGLE_STRIP;
+    nvn_gpu_buf ib = make_buf(sizeof indices, NVN_GPU_MEM_SHARED, indices);
+    uint8_t rb[64 * 64 * 4];
+    setenv("S2A_VK_FORCE_INDEX_U8_EXPAND", "1", 1);
+    for (int restart = 0; restart <= 1; restart++) {
+        memset(rb, 0, sizeof rb);
+        run_color_draw(color_pipe_prim(dir, 0, prim, restart), prim, vertices, sizeof vertices,
+                       ib, 0, 0, sizeof indices, 0, 0, 1, 0, NULL, 0, 0, 0, rb, (uint64_t)(12 + restart));
+        expect_rect(rb, 7, 32, 1, 1, 255, 0, 0, "C38 U8 条带左侧");
+        expect_rect(rb, 56, 32, 1, 1, 255, 0, 0, "C38 U8 条带右侧");
+        expect_rect(rb, 32, 32, 1, 1, restart ? 0 : 255, 0, 0,
+                    restart ? "C38 U8 restart on 中央间隙" : "C38 U8 restart off 顶点 255");
+    }
+    unsetenv("S2A_VK_FORCE_INDEX_U8_EXPAND");
+    nvn_gpu_buf_release(ib, NULL, NULL);
+}
 
 static void c36_40(const char *dir) {
     static const uint16_t idx16[6] = {0, 1, 2, 2, 1, 3};
@@ -3458,6 +3503,7 @@ static void c36_40(const char *dir) {
     CHECK(same_img(ref, rb), "C40 索引间接与 C36 不同");
     run_quad(dir, 0, six6, sizeof six6, NULL, 0, 0, 6, 0, 0, 1, 0, ini, 0, 1, 16, rb, 11);
     CHECK(same_img(ref, rb), "C40 非索引间接与 C36 不同");
+    c38_u8_restart(dir);
     nvn_gpu_buf_release(ib16, NULL, NULL); nvn_gpu_buf_release(ibneg, NULL, NULL); nvn_gpu_buf_release(ib8, NULL, NULL);
     nvn_gpu_buf_release(ibi, NULL, NULL); nvn_gpu_buf_release(ini, NULL, NULL);
 }
@@ -11451,6 +11497,17 @@ int main(int argc, char **argv) {
         return g_fail ? 1 : 0;
     }
 #endif
+    if (argc > 2 && !strcmp(argv[2], "--index-only")) {
+        g_desc.host_device = &g_dev;
+        g_desc.app_label = "index-test";
+        if (!open_backend()) return 1;
+        c36_40(argv[1]);
+        nvn_gpu_err e;
+        CHECK(OK(nvn_gpu_close(5000000000ull, &e)), "C36–C40 close：%d %s", e.rc.code, e.why);
+        s2a_vk_device_destroy(&g_dev, 1);
+        printf("C36–C40 index failures=%d\n", g_fail);
+        return g_fail ? 1 : 0;
+    }
     if (argc > 2 && !strcmp(argv[2], "--high-binding")) {   // 只跑绑定号 ≥ 256 的布局用例（默认档里也跑）；给红 / 绿取证用
         memset(&g_desc, 0, sizeof g_desc); g_desc.host_device = &g_dev; g_desc.app_label = "high-binding-test";
         t_high_binding(argv[1]);
