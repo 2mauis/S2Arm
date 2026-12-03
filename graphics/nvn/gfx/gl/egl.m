@@ -137,7 +137,7 @@ static void surface_window_build(surface_t *s) {
     nvn_be_set_origin_lower_left(1);   // 存储按 GL 行序：上屏翻转
     GLOG("窗口表面 %ux%u，%d 张颜色贴图轮换%s", s->w, s->h, NSURF, tw != s->w || th != s->h ? [NSString stringWithFormat:@"（宽屏放宽到 %ux%u）", tw, th].UTF8String : "");
 }
-GLB(eglCreateWindowSurface, EGLSurface, EGLDisplay d, EGLConfig c, EGLNativeWindowType win, const EGLint *attrib) { @autoreleasepool {
+GLB(eglCreateWindowSurface, EGLSurface, EGLDisplay d, EGLConfig c, EGLNativeWindowType win, const EGLint *attrib) { @autoreleasepool { GL_LOCK();
     (void)d; (void)c; (void)win; (void)attrib; gl_dev_init();
     surface_t *s = calloc(1, sizeof *s); if (!s) die("[gl] 表面分配失败");
     pthread_mutex_lock(&g_egl_mu); s->seq = ++g_seq_surf; s->next = g_surfaces; g_surfaces = s; pthread_mutex_unlock(&g_egl_mu);
@@ -152,7 +152,7 @@ static void surface_unlink(surface_t *s) {   // 持 g_egl_mu
 }
 static void surface_free(surface_t *s, int wait) {   // 已摘链、没有线程绑着
     for (int i = 0; i < NSURF; i++) {
-        if (wait && s->ticket[i]) nvn_be_present_wait(s->ticket[i]);
+        if (wait && s->ticket[i]) { GL_UNLOCK_SCOPE(); nvn_be_present_wait(s->ticket[i]); }   // 等上屏时放开 GL 锁（表面已摘链，只有本线程用）
         s->col[i] = nil; gl_wd_release_id(s->wid[i]);
     }
     gl_wd_release_id(s->did); s->depth = nil;
@@ -174,7 +174,7 @@ static int surface_pbuffer_build(surface_t *s) {
         if (s->w >= s->h && s->w > 1) s->w /= 2; else s->h /= 2;
     }
 }
-GLB(eglCreatePbufferSurface, EGLSurface, EGLDisplay d, EGLConfig c, const EGLint *attrib) { @autoreleasepool {
+GLB(eglCreatePbufferSurface, EGLSurface, EGLDisplay d, EGLConfig c, const EGLint *attrib) { @autoreleasepool { GL_LOCK();
     if (!display_ready(d)) return NULL;
     if (c != (EGLConfig)1) { g_err = EGL_BAD_CONFIG; return NULL; }
     EGLint w = 0, h = 0, largest = 0, format = 0x305C, target = 0x305C;
@@ -204,7 +204,7 @@ GLB(eglCreatePbufferSurface, EGLSurface, EGLDisplay d, EGLConfig c, const EGLint
     snap_ho(s, "gl:surf:%u", s->seq);
     return s;
 }}
-GLB(eglDestroySurface, EGLBoolean, EGLDisplay d, EGLSurface sf) { @autoreleasepool {
+GLB(eglDestroySurface, EGLBoolean, EGLDisplay d, EGLSurface sf) { @autoreleasepool { GL_LOCK();
     (void)d; surface_t *s = sf; if (!s) { g_err = EGL_BAD_SURFACE; return 0; }
     pthread_mutex_lock(&g_egl_mu);
     if (s->dead) { pthread_mutex_unlock(&g_egl_mu); g_err = EGL_BAD_SURFACE; return 0; }
@@ -265,7 +265,7 @@ static void context_unlink(context_t *c) {   // 持 g_egl_mu
 }
 static void context_free(context_t *c) { gl_tex_context_drop(&c->st); free(c); }   // 已摘链、没有线程绑着；宿主栈
 static context_t *cur_context(void) { return gl_cur ? (context_t *)((uint8_t *)gl_cur - offsetof(context_t, st)) : NULL; }
-GLB(eglDestroyContext, EGLBoolean, EGLDisplay d, EGLContext c) { @autoreleasepool {
+GLB(eglDestroyContext, EGLBoolean, EGLDisplay d, EGLContext c) { @autoreleasepool { GL_LOCK();
     (void)d; context_t *x = c; if (!x) { g_err = EGL_BAD_CONTEXT; return 0; }
     pthread_mutex_lock(&g_egl_mu);
     if (x->dead) { pthread_mutex_unlock(&g_egl_mu); g_err = EGL_BAD_CONTEXT; return 0; }
@@ -298,7 +298,7 @@ static void bind_current(surface_t *draw, context_t *c) {
     if (fs) surface_free(fs, 1);
 }
 // draw = NULL 且 c 非空：无表面上下文（EGL_KHR_surfaceless_context，游戏只画自己的帧缓冲对象；0 号帧缓冲不存在）
-GLB(eglMakeCurrent, EGLBoolean, EGLDisplay d, EGLSurface draw, EGLSurface read, EGLContext c) { @autoreleasepool {
+GLB(eglMakeCurrent, EGLBoolean, EGLDisplay d, EGLSurface draw, EGLSurface read, EGLContext c) { @autoreleasepool { GL_LOCK();
     (void)d; if (read != draw) { g_err = EGL_BAD_MATCH; return 0; }
     context_t *x = c; surface_t *s = draw;
     if (x && x != cur_context() && x->dead) { g_err = EGL_BAD_CONTEXT; return 0; }   // 已删的上下文不能新绑（还绑着的线程照用）
@@ -328,7 +328,7 @@ GL(eglQueryContext, EGLBoolean, EGLDisplay d, EGLContext c, EGLint attr, EGLint 
     }
     return 1;
 }
-GLB(eglWaitGL, EGLBoolean, void) { @autoreleasepool {
+GLB(eglWaitGL, EGLBoolean, void) { @autoreleasepool { GL_LOCK();
     // EGL 1.5 §3.8: waits the ES context, regardless of the currently bound API.
     // OpenGL and ES share the one current GL context slot in this frontend.
     if (!gl_cur || gl_cur->api != EGL_OPENGL_ES_API) return 1;
@@ -348,7 +348,7 @@ GL(eglSwapInterval, EGLBoolean, EGLDisplay d, EGLint n) { (void)d; if (g_draw) g
 //   还没有表面交换过回 0（这局不是 GL 款）
 int gl_present_fps(void) { return g_draw && atomic_load(&gl_n_frames) ? nvn_be_fps_target() / (int)(g_draw->interval ? g_draw->interval : 1) : 0; }
 // 交换：提交本帧（本层共享事件到 v），交给公共后端在 v 之后上屏；轮到下一张颜色贴图，等它上一次上屏交出去后才往里画
-GLB(eglSwapBuffers, EGLBoolean, EGLDisplay d, EGLSurface sf) { @autoreleasepool {
+GLB(eglSwapBuffers, EGLBoolean, EGLDisplay d, EGLSurface sf) { @autoreleasepool { GL_LOCK();
     if (gl_session_stopping()) return 0;
     (void)d; surface_t *s = sf; if (!s) { g_err = EGL_BAD_SURFACE; return 0; }
     if (s->pbuffer) {
@@ -365,6 +365,7 @@ GLB(eglSwapBuffers, EGLBoolean, EGLDisplay d, EGLSurface sf) { @autoreleasepool 
     if (s->wid[s->cur]) { if (!part) crop[2] = crop[3] = 0; gl_wd_present(s->wid[s->cur], s->w, s->h, crop); part = crop[2] > 0 && crop[3] > 0; }   // 宽屏：裁剪按放宽换算（核心定出图范围）
     s->ticket[s->cur] = mtl_present_ext(s->serial[s->cur], nvn_fps_period((s->interval ? s->interval : 1) / (double)nvn_be_fps_target()), (__bridge void *)gl_ev, v, part ? crop : NULL);
     s->cur = (s->cur + 1) % NSURF;
+    GL_UNLOCK_SCOPE();   // 提交与交给上屏已做完：等上屏、按节拍睡都放开 GL 锁（之后只碰本表面与本线程的计数）
     uint64_t t_pw = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (s->ticket[s->cur]) nvn_be_present_wait(s->ticket[s->cur]);
     uint64_t t_pace = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); dm_gfx_leave();
     // 交换锁垂直同步（Switch 语义：NVIDIA 驱动的 eglSwapBuffers 等到第 interval 次垂直同步才返回，游戏主循环靠它锁帧）。只交给上屏路径不等的话，
@@ -408,7 +409,7 @@ GLB(eglSwapBuffers, EGLBoolean, EGLDisplay d, EGLSurface sf) { @autoreleasepool 
 }}
 GL(eglGetProcAddress, void *, const char *name) { void *p = gl_entry_or_stub(name); if (p && name) snap_ho(p, "gl:proc:%s", name); return p; }   // 重活套切栈桩（gl_core.m）；没实现的核心名给安全空实现
 // 松开本线程的当前上下文与表面（EGL 1.5 §3.11：同 eglMakeCurrent 全空），错误码 / API 回初值；已删的此时才放
-GLB(eglReleaseThread, EGLBoolean, void) { @autoreleasepool { bind_current(NULL, NULL); g_api = EGL_OPENGL_ES_API; g_err = EGL_SUCCESS; return 1; }}
+GLB(eglReleaseThread, EGLBoolean, void) { @autoreleasepool { GL_LOCK(); bind_current(NULL, NULL); g_api = EGL_OPENGL_ES_API; g_err = EGL_SUCCESS; return 1; }}
 
 // ---------- 即时存档（苹果端缺省开、S2A_SNAP_MODE=0 关，见 runtime/src/snapsw.c；恢复局 S2A_SNAP_RESTORE） ----------
 // 交给游戏的宿主指针：表面 / 上下文句柄（calloc 的地址）、eglGetProcAddress 交出的函数、glGetString 的串。游戏把它们拷进自己的内存，新进程里地址全变：

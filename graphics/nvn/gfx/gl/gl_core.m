@@ -150,3 +150,13 @@ int gl_is_big(const char *name) {
     for (unsigned long i = 0; sec && i < sz / sizeof *sec; i++) if (!strcmp(sec[i], name)) return 1;
     return 0;
 }
+
+// 进程级 GL 锁（gl_int.h「进程级 GL 锁」）：pthread 互斥 + 本线程层数，同一线程重入只加层数（共用层不直接用苹果的 os_unfair_lock，分层规则 R-02）
+#include <pthread.h>
+static pthread_mutex_t g_gl_mu = PTHREAD_MUTEX_INITIALIZER;
+static __thread int g_gl_depth;
+int gl_lock_take(void) { if (!g_gl_depth++) pthread_mutex_lock(&g_gl_mu); return 1; }
+void gl_lock_drop(int *held) { (void)held; if (!--g_gl_depth) pthread_mutex_unlock(&g_gl_mu); }
+int gl_lock_suspend(void) { int d = g_gl_depth; if (d) { g_gl_depth = 0; pthread_mutex_unlock(&g_gl_mu); } return d; }
+void gl_lock_resume(int *depth) { if (*depth) { pthread_mutex_lock(&g_gl_mu); g_gl_depth = *depth; } }
+int gl_lock_depth(void) { return g_gl_depth; }

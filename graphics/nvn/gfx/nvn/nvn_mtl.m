@@ -6409,6 +6409,107 @@ static void alias_wb_drain(int wait) {
     }
     free(list); free(sz);
 }
+// GPU-written content a new texture object over the same memory reads (12-02 Tears of the Kingdom grass, D-8D8D): the game renders normal maps into pool memory as colour
+//   attachments while loading, then reads parts of that memory through new texture objects that start elsewhere (a 260x260 tile overlapping two rendered ones by
+//   211968 of its 214528 bytes). On the Switch the rendering is in the memory; here it stays in the writer's Metal texture, the guest bytes keep what was there
+//   before (gpw_stale), so the new object took zeros at its first upload and the grass vanished. Harmony has the same cause (the shared criterion with the Harmony line:
+//   GPU rendering lands in guest memory before anything uploads from that memory; CPU-accessible pools only, see below).
+// So before any upload from guest memory (first upload / re-upload of a packaged texture, a GPU texture's initial content), the stale runs of its window are landed:
+//   every shared texture over that pool range the GPU wrote (g_alias_wrote) is read back once (all in one command buffer, after its last write) and its bytes go into
+//   the guest GOBs that are still stale (the CPU has not rewritten them since: those stay), the latest writer first. Landed GOBs are current again (gpw_clear), so the same
+//   content is not landed twice, and the host-write notice (dm_guest_write_prepare) marks the pages written for any other object already uploaded from them (re-uploaded at
+//   its next use). Writes in the submission still being recorded cannot be waited for here: those runs stay as before (zero in a GPU texture's fill).
+// DM_NVN_GPU_LAND=0 turns it off (A/B only)
+static uint64_t g_land_calls, g_land_tex, g_land_b, g_land_ns, g_land_left_b;
+static int g_land_off = -1;   // DM_NVN_GPU_LAND=0 (read once); a test may set it around a negative control
+typedef struct { alias_key k; void *o; uint64_t wf; size_t sz; } land_e;
+static int land_cmp(const void *a, const void *b) { uint64_t x = ((const land_e *)a)->wf, y = ((const land_e *)b)->wf; return x < y ? 1 : x > y ? -1 : 0; }   // latest write first
+static void gpu_land(const tex_t *t) {
+    if (g_land_off < 0) { const char *e = getenv("DM_NVN_GPU_LAND"); g_land_off = e && atoi(e) == 0; }
+    int off = g_land_off;
+    // CPU-accessible pools only (the shared criterion): in a CPU_NO_ACCESS pool a render target's bytes on the Switch may be a compressed layout, not plain texels, and
+    //   the game never reads them as data (Splatoon 3, 10-28: a lighting volume over such storage is zeroed instead, tex_init_fill); those stale runs stay zero as before
+    if (off || !t->mem || !t->pool || !t->L.size || (t->pool->flags & (NVN_MEMORY_POOL_FLAGS_VIRTUAL | NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS)) || nvn_sparse_pool(t->pool)) return;
+    if (!atomic_load(&g_sub_thread_set) || !on_sub_thread()) return;
+    { uint64_t *r0 = NULL, b0 = 0; int n0 = gpw_stale(t->mem, t->L.size, &r0, &b0); free(r0); if (!n0) return; }
+    uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    pthread_mutex_lock(&g_mu); uint64_t done = g_done; pthread_mutex_unlock(&g_mu);
+    int64_t lo = t->off, hi = t->off + (int64_t)t->L.size; uint64_t pk = (uint64_t)(uintptr_t)t->pool;
+    land_e *L = NULL; uint32_t n = 0, cap = 0; size_t tot = 0; uint64_t wmax = 0, gen0;
+    pthread_mutex_lock(&g_smu); gen0 = g_alias_pool_drop_gen;
+    alias_pool_list *pl = nvn_hm_get(&g_alias_pool, &pk);
+    for (uint32_t i = 0; pl && i < pl->n; i++) {
+        const alias_pool_ent *e = &pl->e[i];
+        if (e->k.off >= hi || e->k.off + (int64_t)e->size <= lo) continue;
+        void *o = nvn_hm_get(&g_alias, &e->k); uint64_t wf = (uint64_t)(uintptr_t)nvn_hm_get(&g_alias_wrote, &e->k);
+        if (!o || !wf || (wf > done && wf > g_fence) || !alias_wb_eligible(&e->k, (__bridge id)o)) continue;   // never GPU-written / written in the submission being recorded / not laid out plainly
+        size_t b = alias_wb_bytes(&e->k); if (!b) continue;
+        if (n == cap) { uint32_t nc = cap ? 2 * cap : 4; land_e *q = realloc(L, nc * sizeof *q); if (!q) break; L = q; cap = nc; }
+        L[n++] = (land_e){e->k, (void *)CFBridgingRetain((__bridge id)o), wf, b}; tot += b; if (wf > wmax) wmax = wf;
+    }
+    pthread_mutex_unlock(&g_smu);
+    if (!n) { free(L); uint64_t *r1 = NULL, b1 = 0; gpw_stale(t->mem, t->L.size, &r1, &b1); free(r1); g_land_left_b += b1;
+        static uint64_t nw; if (++nw <= 4 || !(nw & (nw - 1))) MLOG("GPU content to land before an upload: ser=%llu %ux%u format %#x: %llu stale bytes in its window, no GPU texture known over them (left as before; %llu such calls, %llu MB so far)",
+            (unsigned long long)t->serial, t->d.width, t->d.height, t->d.format, (unsigned long long)b1, (unsigned long long)nw, (unsigned long long)(g_land_left_b >> 20));
+        return; }
+    g_land_calls++;
+    qsort(L, n, sizeof *L, land_cmp);
+    int ok = wmax <= done || nvn_be_wait(wmax, 2000000000ull);
+    uint64_t t1 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), t2 = t1;
+    id<MTLBuffer> buf = ok ? [g_dev newBufferWithLength:tot options:MTLResourceStorageModeShared] : nil;
+    if (buf) {
+        id<MTLCommandBuffer> cb = q_cb(); id<MTLBlitCommandEncoder> b = enc_b_begin(cb); size_t o2 = 0;
+        for (uint32_t i = 0; i < n; i++) {
+            alias_key *k = &L[i].k; id<MTLTexture> mt = (__bridge id<MTLTexture>)L[i].o;
+            nvn_texlayout TL; nvn_tex_layout(&k->d, &TL);
+            unsigned nl = k->d.levels ? k->d.levels : 1, layers = TL.layers ? TL.layers : 1; int is3d = k->d.target == NVN_TEXTURE_TARGET_3D;
+            for (unsigned ly = 0; ly < layers; ly++) for (unsigned lv = 0; lv < nl; lv++) {
+                uint32_t rb, rows, slices, bpb; uint64_t base; unsigned th, td;
+                nvn_deswizzle_geom(&k->d, lv, ly, &rb, &rows, &slices, &base, &th, &td, &bpb);
+                uint32_t lw = MAX(k->d.width >> lv, 1u), lh = (k->d.target == 0 || k->d.target == 3) ? 1u : MAX(k->d.height >> lv, 1u); size_t img = (size_t)rb * rows;
+                for (uint32_t z = 0; z < slices; z++)
+                    [b copyFromTexture:mt sourceSlice:is3d ? 0 : ly sourceLevel:lv sourceOrigin:MTLOriginMake(0, 0, is3d ? z : 0) sourceSize:MTLSizeMake(lw, lh, 1)
+                              toBuffer:buf destinationOffset:o2 + (size_t)z * img destinationBytesPerRow:rb destinationBytesPerImage:img];
+                o2 += img * slices;
+            }
+        }
+        [b endEncoding]; DM_BLOCK_BEGIN(); ok = cb_run(cb); DM_BLOCK_END();
+    } else ok = 0;
+    t2 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    size_t o2 = 0; uint64_t landed = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        alias_key k = L[i].k; id mt = CFBridgingRelease(L[i].o); (void)mt;
+        if (ok) {
+            nvn_texlayout TL; nvn_tex_layout(&k.d, &TL); unsigned nl = k.d.levels ? k.d.levels : 1, layers = TL.layers ? TL.layers : 1;
+            pthread_mutex_lock(&g_wb_mu);
+            const pool_t *p = (const pool_t *)(uintptr_t)k.pool;
+            uint8_t *tmp = g_alias_pool_drop_gen == gen0 && p && p->mem && (uint64_t)k.off + TL.size <= p->size ? malloc(TL.size) : NULL;
+            if (tmp) {
+                uint8_t *dst = p->mem + k.off; uint64_t *runs = NULL, sb = 0; int nr = gpw_stale(dst, TL.size, &runs, &sb), swz = 1;
+                if (nr) { memcpy(tmp, dst, TL.size); size_t o3 = o2;
+                    for (unsigned ly = 0; ly < layers && swz; ly++) for (unsigned lv = 0; lv < nl && swz; lv++) {
+                        uint32_t rb, rows, slices, bpb; uint64_t base; unsigned th, td;
+                        nvn_deswizzle_geom(&k.d, lv, ly, &rb, &rows, &slices, &base, &th, &td, &bpb);
+                        if (nvn_swizzle(&k.d, lv, ly, (const uint8_t *)buf.contents + o3, rb, tmp)) swz = 0;
+                        o3 += (size_t)rb * rows * slices; }
+                    for (int r = 0; swz && r < nr; r++) { uint64_t a = runs[2 * r], e = runs[2 * r + 1];
+                        dm_guest_write_prepare(dst + a, e - a); memcpy(dst + a, tmp + a, e - a); gpw_clear((uint64_t)(uintptr_t)dst + a, e - a); landed += e - a; } }
+                free(runs); free(tmp);
+            }
+            pthread_mutex_unlock(&g_wb_mu);
+        }
+        o2 += L[i].sz;
+    }
+    free(L);
+    if (landed) { g_land_tex++; g_land_b += landed; }
+    uint64_t t3 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); g_land_ns += t3 - t0;
+    uint64_t *r1 = NULL, left = 0; gpw_stale(t->mem, t->L.size, &r1, &left); free(r1); g_land_left_b += left;   // stale bytes no known GPU texture covered (or a write still being recorded)
+    // the first 256 calls and every call over 2 ms get their line (frame number and the stall it adds to that frame, to set against frames.tsv): wait for the writers' last write / read back / lay out and write the guest bytes
+    uint64_t c = g_land_calls; if (c <= 256 || !(c & (c - 1)) || t3 - t0 > 2000000) MLOG("GPU content landed in guest memory before an upload: ser=%llu %ux%u format %#x, %u GPU texture(s) over its window, %llu bytes landed, %llu stale bytes left, frame %llu, "
+        "%.2f ms (wait %.2f, read back %.2f, write %.2f) (%llu calls, %llu MB, %.1f ms on the submit thread so far)",
+        (unsigned long long)t->serial, t->d.width, t->d.height, t->d.format, n, (unsigned long long)landed, (unsigned long long)left, (unsigned long long)atomic_load(&g_cur_frame),
+        (t3 - t0) / 1e6, (t1 - t0) / 1e6, (t2 - t1) / 1e6, (t3 - t2) / 1e6, (unsigned long long)c, (unsigned long long)(g_land_b >> 20), g_land_ns / 1e6);
+}
 static int tex_init_fill(const tex_t *t, id<MTLTexture> mt) {
     if (!t->mem || !t->pool || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) || t->has_layout) return 0;
     if (t->d.samples > 1 || ((int)mt.pixelFormat >= 250 && (int)mt.pixelFormat <= 262)) return 0;   // 250..262: Depth16Unorm … X24_Stencil8 (some names are macOS-only)
@@ -6420,6 +6521,7 @@ static int tex_init_fill(const tex_t *t, id<MTLTexture> mt) {
     if (!no_cpu && !flush_fill) return 0;
     if (!atomic_load(&g_sub_thread_set) || !on_sub_thread()) return 0;   // the upload batch belongs to the submit thread
     if (atomic_load_explicit(&g_alias_wb_cnt, memory_order_acquire)) alias_wb_drain(1);   // a rebuild may be over evicted storage: write back now, waiting for pending writes
+    gpu_land(t);   // GPU rendering over its window lands in guest memory first (see gpu_land)
     if (g_cb && (pend_hits((uint64_t)t->mem, t->L.size) || sbw_hits((uint64_t)t->mem, (uint64_t)t->mem + t->L.size) || gw_live((uint64_t)t->mem, (uint64_t)t->mem + t->L.size))) {
         if (texture_storage_load(t, mt)) return 1;
         RED_ONCE(205, "GPU-written texture pool storage cannot be decoded (ser=%llu format %#x)", (unsigned long long)t->serial, t->d.format);
@@ -7191,6 +7293,7 @@ static id<MTLTexture> tex_mtl_(const tex_t *ct) {
                 if (n % 2000 == 0) MLOG("[diag] packaged texture re-uploads: %llu, of which bytes unchanged since the last upload %llu (%.1f MB); largest unchanged ser=%llu %ux%u %.1f MB",
                                         (unsigned long long)n, (unsigned long long)same, same_b / 1048576.0, (unsigned long long)big_ser, big_w, big_h, big_b / 1048576.0);
             }
+            gpu_land(t);   // as at the first upload
             uint64_t st, vg = nvn_sparse_gen(), *nh = NULL; uint32_t nn = 0; id<MTLTexture> nt = pkg_upload(t, &st, reuse, &nh, &nn, 0);
             if (!nt) ph_free(nh, nn);   // the hashes stay those of the content still uploaded
             if (nt) { id<MTLTexture> old = pk->tex;
@@ -7213,6 +7316,7 @@ static id<MTLTexture> tex_mtl_(const tex_t *ct) {
         pk = [NvPkg new];
         pk->check_epoch = g_pkg_epoch; pk->vpw_fresh = g_vpw_fresh;
         pk->sparse = t->pool && nvn_sparse_pool(t->pool); pk->vgen = pk->vseen = nvn_sparse_gen();
+        gpu_land(t);   // GPU rendering over its window lands in guest memory before the upload reads it
         uint64_t *gr = NULL, gb = 0; int gn = 0; id<MTLTexture> gfrom = nil;   // turning packaged from a GPU-only texture: its texels a GPU write left stale in guest memory (carry_gpu)
         if (have && !pk->sparse && [have conformsToProtocol:@protocol(MTLTexture)]) { gfrom = have; gn = gpw_stale(t->mem, t->L.size, &gr, &gb); }
         tp_first_upload(t);   // upload ahead: this frame's first-use demand

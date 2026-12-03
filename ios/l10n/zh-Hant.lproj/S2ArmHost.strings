@@ -793,3 +793,20 @@
 "settings.sound.mix" = "與其他 App 混音";
 "settings.sound.mix.note" = "開啟後，別的 App 的音樂、播客和遊戲一起放，靜音鍵只靜音遊戲。";
 "settings.docked.wsForced" = "社群滿屏補丁開著：這局按 TV 模式跑（補丁只改 TV 模式的畫面），更耗電。要按掌機跑，先關掉「滿屏」再重進遊戲。";
+/* 初启失败页（ios/app.m s2a_ios_init_failed；码 id → 原因键见 launchers/shared/experience.v1.json init_fail_page） */
+"initFail.title" = "遊戲沒能啟動";
+"initFail.next" = "請從背景滑掉本 App 再打開；仍不行請點「%@」把診斷傳給我們。";
+"initFail.reason.service" = "遊戲需要的系統功能沒能準備好。";
+"initFail.reason.runtime" = "本 App 沒能準備好執行遊戲。";
+"initFail.reason.game" = "遊戲程式沒能開始執行。";
+"initFail.reason.generic" = "啟動過程中出了問題。";
+"initFail.reason.files" = "遊戲檔案缺失，請重新匯入：在電腦上的 S2Arm 裡對這款遊戲再點一次「推到 iPhone」。";
+"initFail.reason.shaders" = "這台裝置的圖形晶片跑不了 S2Arm（需要 A13 / M1 或更新的晶片）：換一台更新的 iPhone / iPad 再試。";
+"initFail.reason.heap" = "這款需要更多記憶體，已經記下，再點一次開始就能進入。";
+"initFail.reason.exec" = "系統不允許執行這款遊戲的程式碼：這款遊戲程式的簽名不被系統認可。請在電腦上的 S2Arm 對這款遊戲點「推到 iPhone」重新安裝後再打開。";
+"initFail.reason.execLc" = "系統不允許執行這款遊戲的程式碼：沒取到可用的 LiveContainer 憑證。請在 LiveContainer 的設定裡重新匯入憑證後再打開。";
+"initFail.reason.execCert" = "安裝這個 S2Arm 用的憑證缺「除錯權限（get-task-allow）」，沒有它系統不讓遊戲執行。請找憑證發放人要含這項權限的 Apple Development 開發憑證和開發描述檔（在電腦上的 S2Arm 匯入憑證時會列出全部缺項，並給出可直接複製給發放人的話），或在電腦上的 S2Arm 改用 Apple ID 登入後重新安裝。";
+"initFail.reason.device" = "這台裝置的記憶體和系統能給 App 的位址範圍不夠執行這款遊戲（和儲存空間無關），換一台記憶體更大的 iPhone / iPad 再試；診斷裡有它要多少、這台裝置有多少。";
+"initFail.reason.device.numbers" = "這台裝置的系統能給 App 的位址範圍只有 %1$@ MB，這款遊戲要 %2$@ MB（和儲存空間無關，清理空間沒有用）：換一台記憶體更大的 iPhone / iPad 再試。";
+"initFail.reason.deviceIml" = "這次安裝缺少「提高記憶體上限」權限，系統給 App 的位址範圍被壓小了，裝不下這款遊戲。請在電腦上的 S2Arm 點「S2Arm」卡片裡的「續簽 S2Arm」重裝（會自動帶上），或用 AltStore Classic 2.2 以上 / Xcode 個人團隊重裝、用 GetMoreRam 補開。";
+"initFail.reason.deviceIml.numbers" = "這次安裝缺少「提高記憶體上限」權限，系統只給 App %1$@ MB 位址範圍，這款要 %2$@ MB。請在電腦上的 S2Arm 點「S2Arm」卡片裡的「續簽 S2Arm」重裝（會自動帶上），或用 AltStore Classic 2.2 以上 / Xcode 個人團隊重裝、用 GetMoreRam 補開。";

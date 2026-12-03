@@ -29,6 +29,18 @@ typedef void *EGLDisplay, *EGLConfig, *EGLContext, *EGLSurface, *EGLNativeWindow
 #define GLOG(...) LOG("[gl] " __VA_ARGS__)
 #define GLRED1(...) do { static int once_; if (!once_) { once_ = 1; LOG("[gl] 【红】 " __VA_ARGS__); } } while (0)   // 未实现的参数组合：报红写名字，每处只报一次
 
+// ---------- 进程级 GL 锁（D-9ETK） ----------
+// 上下文按线程各绑各的（egl.m 文件头），但编码状态（命令缓冲 g_cb、编码器 g_re / g_be、挂起清除、提交序号）和各对象名字表全进程只有一份：
+//   两条游戏线程同时进 GL，一条在 gl_commit 里刚收完编码器，另一条随即在同一个命令缓冲上开新编码器，前者 encodeSignalEvent 撞上
+//   「with uncommitted encoder」断言中止整局（D-9ETK 收局 abort）。每个入口先拿这把锁：CTX 宏顺带拿、作用域结束自动放，同一线程可重入；
+//   egl 里做重活的入口（建 / 删表面与上下文、换绑、交换、等 GL）单独 GL_LOCK。等 GPU、等上屏、等别的队列的栅栏时用 GL_UNLOCK_SCOPE 整把放开、
+//   出作用域再拿回：不挡别的线程，也不会和 NVN 那边（nvnSyncInitializeFromFencedGLSync 进 gl_sync_event 要拿锁）互等。放开期间别的线程可能删对象，要用的字段先拷到局部
+int gl_lock_take(void); void gl_lock_drop(int *held);
+int gl_lock_suspend(void); void gl_lock_resume(int *depth);
+int gl_lock_depth(void);   // 本线程拿着几层（单测用）
+#define GL_LOCK() int gl_lk_ __attribute__((cleanup(gl_lock_drop), unused)) = gl_lock_take()
+#define GL_UNLOCK_SCOPE() int gl_ulk_ __attribute__((cleanup(gl_lock_resume), unused)) = gl_lock_suspend()
+
 // ---------- 分片锚 ----------
 // 各片的入口只登记在 __DATA,swgl 段里、没有对外被调用的符号：宿主把 libnvn.a 当静态库链接时，没被引用的 .o 整个不进来（10-25 数码宝贝：gl_buf.o 被丢，
 //   glGenBuffers / glGenVertexArrays 等 13 个入口查表回空，游戏调空指针崩）。每片定义一个锚，gl_core.m 的 gl_lookup 引用全部锚；新加一片要在这里和 gl_core.m 各加一行

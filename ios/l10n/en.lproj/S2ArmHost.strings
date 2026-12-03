@@ -793,3 +793,20 @@
 "settings.sound.mix" = "Mix with Other Apps";
 "settings.sound.mix.note" = "When on, music or podcasts from other apps keep playing with the game, and the Silent switch only mutes the game.";
 "settings.docked.wsForced" = "A community full-screen patch is on, so this session runs in Docked mode (the patch only changes Docked-mode rendering), which uses more power. To run handheld, turn off “Full screen” and reopen the game.";
+/* 初启失败页（ios/app.m s2a_ios_init_failed；码 id → 原因键见 launchers/shared/experience.v1.json init_fail_page） */
+"initFail.title" = "The game couldn't start";
+"initFail.next" = "Close the app in the app switcher and reopen it. Still failing? Tap \"%@\" to send us the diagnostics.";
+"initFail.reason.service" = "System features the game needs couldn't be prepared.";
+"initFail.reason.runtime" = "This app couldn't get ready to run the game.";
+"initFail.reason.game" = "The game program couldn't start running.";
+"initFail.reason.generic" = "Something went wrong during startup.";
+"initFail.reason.files" = "Game files are missing. Import them again: in S2Arm on your computer, choose \"Push to iPhone\" for this game again.";
+"initFail.reason.shaders" = "This device's graphics chip can't run S2Arm (it needs an A13 / M1 or newer chip). Try a newer iPhone or iPad.";
+"initFail.reason.heap" = "This game needs more memory. It has been noted, so tap Start again and it will run.";
+"initFail.reason.exec" = "The system won't let this game's code run: the signature on this game's program isn't accepted. In S2Arm on your computer, choose \"Push to iPhone\" for this game to reinstall it, then open it again.";
+"initFail.reason.execLc" = "The system won't let this game's code run: no usable LiveContainer certificate was found. Import the certificate again in LiveContainer's settings, then open it again.";
+"initFail.reason.execCert" = "The certificate used to install this S2Arm is missing the debugging entitlement (get-task-allow), and without it iOS won't let games run. Ask whoever issued the certificate for an Apple Development certificate and development provisioning profile that include it (importing the certificate in S2Arm on your computer lists everything that's missing and gives you a message to send them), or sign in with an Apple ID in S2Arm on your computer and install again.";
+"initFail.reason.device" = "This device doesn't have enough memory and app address range to run this game (this has nothing to do with storage space). Try an iPhone or iPad with more memory; the diagnostics show how much it needs and how much this device has.";
+"initFail.reason.device.numbers" = "The system on this device can give the app only %1$@ MB of address range, and this game needs %2$@ MB (this has nothing to do with storage space; freeing up storage won't help). Try an iPhone or iPad with more memory.";
+"initFail.reason.deviceIml" = "This install lacks the \"Increased Memory Limit\" permission, so the app gets too small an address range for this game. In S2Arm on your computer, click \"Renew S2Arm\" on the S2Arm card (adds the permission automatically), or reinstall with AltStore Classic 2.2+ / Xcode (personal team), or turn it on with GetMoreRam.";
+"initFail.reason.deviceIml.numbers" = "This install lacks the \"Increased Memory Limit\" permission, so the app gets only %1$@ MB of address range; this game needs %2$@ MB. In S2Arm on your computer, click \"Renew S2Arm\" on the S2Arm card (adds the permission automatically), or reinstall with AltStore Classic 2.2+ / Xcode (personal team), or turn it on with GetMoreRam.";

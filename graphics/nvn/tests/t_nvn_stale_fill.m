@@ -18,7 +18,9 @@
 // L（重建不洗白）：再一块存储 CPU_NO_ACCESS 池 L0，L1 清红；L1、L0 销毁、同一存储重建 CPU_NO_ACCESS 池（期间没有任何写），L2 读回：期望 4096 个全是 0。
 // M（CPU 可写池里游戏自己写的 NaN 是数据，照收）：另一块存储写满半精度 NaN（没有 GPU 写过），建 CPU 可写池、RGBA16F 读回：期望全是 NaN（与 DM_NVN_NONFINITE_FILL 无关）。
 // N（CPU 可写池按写入账去过期字节，11-01 双人成行反射立方体数组）：再一块存储写满半精度 NaN，建 CPU 可写池，N1 RGBA16F 当渲染目标清红；N2 同偏移 RG32F 不写读回：
-//   GPU 写过的字节不当初始内容，期望全 0；DM_NVN_STALE_FILL=1 时期望拿回存储里的 NaN（反证）。
+//   不拿存储里 GPU 写之前的 NaN。12-02 起（gpu_land，两端判据「CPU 可访问池里 GPU 写过的内容先落回游戏内存」）期望读到 N1 写进去的字节：
+//   Switch 上 GPU 渲染直接写这段内存，同址按 RG32F 读到的就是红色半精度的原始位（每 texel 00 3c 00 00 00 00 00 3c）；
+//   此前没有落回，期望全 0。DM_NVN_STALE_FILL=1 时期望拿回存储里的 NaN（反证）。CPU_NO_ACCESS 池（B / D / L 等）仍是全 0。
 #include "nvn_protos.h"
 #import <Foundation/Foundation.h>
 #include <stdint.h>
@@ -142,7 +144,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     make_tex(&d3,NVN_FORMAT_RGBA8UI,D_OFFSET);
     begin(); record_read(&d3); submit(); expect_all(unshared?pattern:zero); API(nvnTextureFinalize)(&d3); API(nvnTextureFinalize)(&d1); done();
     const char *nf=getenv("DM_NVN_NONFINITE_FILL"); int keep_nan=nf && !strcmp(nf,"1");
-    static const uint8_t pattern8[8]={0x44,0x33,0x22,0x11,0x44,0x33,0x22,0x11}, nan8[8]={0,0x7e,0,0x7e,0,0x7e,0,0x7e}, zero8[8]={0};
+    static const uint8_t pattern8[8]={0x44,0x33,0x22,0x11,0x44,0x33,0x22,0x11}, nan8[8]={0,0x7e,0,0x7e,0,0x7e,0,0x7e}, zero8[8]={0}, red8[8]={0,0x3c,0,0,0,0,0,0x3c};   // red8：RGBA16F (1, 0, 0, 1) 的原始字节
     NVNtexture e1,e2;
     phase="E1：偏移 2 MB RGBA16F，存储全是有限半精度，初始内容照旧从存储填"; make_tex(&e1,NVN_FORMAT_RGBA16F,E1_OFFSET);
     begin(); record_read(&e1); submit(); expect_all8(pattern8); API(nvnTextureFinalize)(&e1); done();
@@ -216,9 +218,9 @@ int main(int argc, char **argv) { @autoreleasepool {
     phase="N1：CPU 可写池（存储全是 NaN）RGBA16F 当渲染目标清红";
     make_pool(&np,ns,SIDE_SIZE,NVN_MEMORY_POOL_FLAGS_CPU_UNCACHED|NVN_MEMORY_POOL_FLAGS_GPU_CACHED); REQUIRE(make_tex_p(&n1,&np,SIDE_SIZE,NVN_FORMAT_RGBA16F,0,N,N,0)==8*4096);
     begin(); clear_rt(&n1,N,N,redh); submit(); API(nvnTextureFinalize)(&n1); done();
-    phase=old?"N2（DM_NVN_STALE_FILL=1 反证）：同偏移 RG32F 拿回存储里的 NaN":"N2：同偏移 RG32F 不写读回，N1 写过的字节不当初始内容，读回全 0";
+    phase=old?"N2（DM_NVN_STALE_FILL=1 反证）：同偏移 RG32F 拿回存储里的 NaN":"N2：同偏移 RG32F 不写读回，读到 N1 落回的红色半精度原始字节（不是存储里旧的 NaN）";
     REQUIRE(make_tex_p(&n2,&np,SIDE_SIZE,NVN_FORMAT_RG32F,0,N,N,0)==8*4096);
-    begin(); record_read(&n2); submit(); expect_all8(old?nan8:zero8); API(nvnTextureFinalize)(&n2); API(nvnMemoryPoolFinalize)(&np); done();
+    begin(); record_read(&n2); submit(); expect_all8(old?nan8:red8); API(nvnTextureFinalize)(&n2); API(nvnMemoryPoolFinalize)(&np); done();
     free(ks); free(ls); free(ms); free(ns);
     if (count_fails) { fprintf(stderr,"FAIL t_nvn_stale_fill：%u 组按计数核不符\n",count_fails); return 1; }
     API(nvnCommandBufferFinalize)(&commands); API(nvnQueueFinalize)(&queue);

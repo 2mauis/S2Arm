@@ -36,18 +36,19 @@ enum {
     GL_INVALID_ENUM = 0x0500, GL_INVALID_VALUE = 0x0501, GL_INVALID_OPERATION = 0x0502, GL_OUT_OF_MEMORY = 0x0505,
     TEX_LEVELS = 15
 };
-#define CTX(ret) do { if (!gl_cur) { GLRED1("%s：没有当前上下文", __func__); return ret; } } while (0)
+#define CTX(ret) GL_LOCK(); do { if (!gl_cur) { GLRED1("%s：没有当前上下文", __func__); return ret; } } while (0)
 
 // ---------- 格式 ----------
 // kind：颜色 / 深度 / 深度模板 / 块压缩。ch / ct：存储的通道数与类型（0 = unorm8、1 = half、2 = float、3 = 其它，只收同格式字节）。
 // swz：Metal 缺省读法与 GL 不同的才换位（亮度 / alpha；Metal 缺的通道读 0、alpha 读 1，同 GL）；换位放在采样视图上，存储本身可当渲染目标
 enum { K_COL, K_DEPTH, K_DS, K_BLOCK };
-typedef struct { MTLPixelFormat pf; uint8_t bytes, bw, kind, ch, ct, swizzled; MTLTextureSwizzleChannels swz; } fmt_t;
+typedef struct { MTLPixelFormat pf; uint8_t bytes, bw, kind, ch, ct, swizzled; MTLTextureSwizzleChannels swz; uint8_t bh; } fmt_t;   // bh：块高（0 = 同 bw，正方形块；ASTC 有 5×4、6×5 等非正方形块）
 #define SWZ(r, g, b, a) {MTLTextureSwizzle##r, MTLTextureSwizzle##g, MTLTextureSwizzle##b, MTLTextureSwizzle##a}
 #define SW0 SWZ(Red, Green, Blue, Alpha)
 enum { F_RGBA8 = 1, F_SRGBA8, F_R8, F_RG8, F_L8, F_A8, F_LA8, F_RGBA16F, F_RGBA32F, F_R16F, F_RG16F, F_R32F, F_RG32F, F_RG11B10F, F_RGB10A2, F_RGBA16,
        F_D16, F_D32F, F_D32FS8, F_S8, F_BC1_RGB, F_BC1, F_BC2, F_BC3, F_BC1_SRGB, F_BC2_SRGB, F_BC3_SRGB, F_BC4, F_BC4S, F_BC5, F_BC5S, F_BC7, F_BC7_SRGB,
-       F_BC6S, F_BC6U, F_ASTC4, F_ASTC4_SRGB, F_N };
+       F_BC6S, F_BC6U,
+       F_ASTC4, F_ASTC4_SRGB, F_ASTC5x4, F_ASTC5x4_SRGB, F_ASTC5x5, F_ASTC5x5_SRGB, F_ASTC6x5, F_ASTC6x5_SRGB, F_ASTC6x6, F_ASTC6x6_SRGB, F_ASTC8x5, F_ASTC8x5_SRGB, F_ASTC8x6, F_ASTC8x6_SRGB, F_ASTC8x8, F_ASTC8x8_SRGB, F_ASTC10x5, F_ASTC10x5_SRGB, F_ASTC10x6, F_ASTC10x6_SRGB, F_ASTC10x8, F_ASTC10x8_SRGB, F_ASTC10x10, F_ASTC10x10_SRGB, F_ASTC12x10, F_ASTC12x10_SRGB, F_ASTC12x12, F_ASTC12x12_SRGB, F_N };   // ASTC：GL 内部格式 0x93B0 + i（LDR）/ 0x93D0 + i（sRGB）按 KHR_texture_compression_astc_ldr 的块尺寸次序，两两一组（fmt_of）
 static const fmt_t k_fmt[F_N] = {
     [F_RGBA8] = {MTLPixelFormatRGBA8Unorm, 4, 1, K_COL, 4, 0, 0, SW0}, [F_SRGBA8] = {MTLPixelFormatRGBA8Unorm_sRGB, 4, 1, K_COL, 4, 0, 0, SW0},
     [F_R8] = {MTLPixelFormatR8Unorm, 1, 1, K_COL, 1, 0, 0, SW0}, [F_RG8] = {MTLPixelFormatRG8Unorm, 2, 1, K_COL, 2, 0, 0, SW0},
@@ -68,7 +69,20 @@ static const fmt_t k_fmt[F_N] = {
     [F_BC5] = {MTLPixelFormatBC5_RGUnorm, 16, 4, K_BLOCK, 2, 3, 0, SW0}, [F_BC5S] = {MTLPixelFormatBC5_RGSnorm, 16, 4, K_BLOCK, 2, 3, 0, SW0},
     [F_BC7] = {MTLPixelFormatBC7_RGBAUnorm, 16, 4, K_BLOCK, 4, 3, 0, SW0}, [F_BC7_SRGB] = {MTLPixelFormatBC7_RGBAUnorm_sRGB, 16, 4, K_BLOCK, 4, 3, 0, SW0},
     [F_BC6S] = {MTLPixelFormatBC6H_RGBFloat, 16, 4, K_BLOCK, 3, 3, 0, SW0}, [F_BC6U] = {MTLPixelFormatBC6H_RGBUfloat, 16, 4, K_BLOCK, 3, 3, 0, SW0},
-    [F_ASTC4] = {MTLPixelFormatASTC_4x4_LDR, 16, 4, K_BLOCK, 4, 3, 0, SW0}, [F_ASTC4_SRGB] = {MTLPixelFormatASTC_4x4_sRGB, 16, 4, K_BLOCK, 4, 3, 0, SW0},
+    [F_ASTC4] = {MTLPixelFormatASTC_4x4_LDR, 16, 4, K_BLOCK, 4, 3, 0, SW0, 4}, [F_ASTC4_SRGB] = {MTLPixelFormatASTC_4x4_sRGB, 16, 4, K_BLOCK, 4, 3, 0, SW0, 4},
+    [F_ASTC5x4] = {MTLPixelFormatASTC_5x4_LDR, 16, 5, K_BLOCK, 4, 3, 0, SW0, 4}, [F_ASTC5x4_SRGB] = {MTLPixelFormatASTC_5x4_sRGB, 16, 5, K_BLOCK, 4, 3, 0, SW0, 4},
+    [F_ASTC5x5] = {MTLPixelFormatASTC_5x5_LDR, 16, 5, K_BLOCK, 4, 3, 0, SW0, 5}, [F_ASTC5x5_SRGB] = {MTLPixelFormatASTC_5x5_sRGB, 16, 5, K_BLOCK, 4, 3, 0, SW0, 5},
+    [F_ASTC6x5] = {MTLPixelFormatASTC_6x5_LDR, 16, 6, K_BLOCK, 4, 3, 0, SW0, 5}, [F_ASTC6x5_SRGB] = {MTLPixelFormatASTC_6x5_sRGB, 16, 6, K_BLOCK, 4, 3, 0, SW0, 5},
+    [F_ASTC6x6] = {MTLPixelFormatASTC_6x6_LDR, 16, 6, K_BLOCK, 4, 3, 0, SW0, 6}, [F_ASTC6x6_SRGB] = {MTLPixelFormatASTC_6x6_sRGB, 16, 6, K_BLOCK, 4, 3, 0, SW0, 6},
+    [F_ASTC8x5] = {MTLPixelFormatASTC_8x5_LDR, 16, 8, K_BLOCK, 4, 3, 0, SW0, 5}, [F_ASTC8x5_SRGB] = {MTLPixelFormatASTC_8x5_sRGB, 16, 8, K_BLOCK, 4, 3, 0, SW0, 5},
+    [F_ASTC8x6] = {MTLPixelFormatASTC_8x6_LDR, 16, 8, K_BLOCK, 4, 3, 0, SW0, 6}, [F_ASTC8x6_SRGB] = {MTLPixelFormatASTC_8x6_sRGB, 16, 8, K_BLOCK, 4, 3, 0, SW0, 6},
+    [F_ASTC8x8] = {MTLPixelFormatASTC_8x8_LDR, 16, 8, K_BLOCK, 4, 3, 0, SW0, 8}, [F_ASTC8x8_SRGB] = {MTLPixelFormatASTC_8x8_sRGB, 16, 8, K_BLOCK, 4, 3, 0, SW0, 8},
+    [F_ASTC10x5] = {MTLPixelFormatASTC_10x5_LDR, 16, 10, K_BLOCK, 4, 3, 0, SW0, 5}, [F_ASTC10x5_SRGB] = {MTLPixelFormatASTC_10x5_sRGB, 16, 10, K_BLOCK, 4, 3, 0, SW0, 5},
+    [F_ASTC10x6] = {MTLPixelFormatASTC_10x6_LDR, 16, 10, K_BLOCK, 4, 3, 0, SW0, 6}, [F_ASTC10x6_SRGB] = {MTLPixelFormatASTC_10x6_sRGB, 16, 10, K_BLOCK, 4, 3, 0, SW0, 6},
+    [F_ASTC10x8] = {MTLPixelFormatASTC_10x8_LDR, 16, 10, K_BLOCK, 4, 3, 0, SW0, 8}, [F_ASTC10x8_SRGB] = {MTLPixelFormatASTC_10x8_sRGB, 16, 10, K_BLOCK, 4, 3, 0, SW0, 8},
+    [F_ASTC10x10] = {MTLPixelFormatASTC_10x10_LDR, 16, 10, K_BLOCK, 4, 3, 0, SW0, 10}, [F_ASTC10x10_SRGB] = {MTLPixelFormatASTC_10x10_sRGB, 16, 10, K_BLOCK, 4, 3, 0, SW0, 10},
+    [F_ASTC12x10] = {MTLPixelFormatASTC_12x10_LDR, 16, 12, K_BLOCK, 4, 3, 0, SW0, 10}, [F_ASTC12x10_SRGB] = {MTLPixelFormatASTC_12x10_sRGB, 16, 12, K_BLOCK, 4, 3, 0, SW0, 10},
+    [F_ASTC12x12] = {MTLPixelFormatASTC_12x12_LDR, 16, 12, K_BLOCK, 4, 3, 0, SW0, 12}, [F_ASTC12x12_SRGB] = {MTLPixelFormatASTC_12x12_sRGB, 16, 12, K_BLOCK, 4, 3, 0, SW0, 12},
 };
 // 内部格式 → 存储格式（0 = 不认）。无尺寸格式（GL_RGBA 之类）按给的类型取（同 GL 驱动：浮点 / 半精度源给浮点存储）；BGRA 存 RGBA8（上传时换序）
 static int fmt_of(GLint internal, GLenum type) {
@@ -96,13 +110,17 @@ static int fmt_of(GLint internal, GLenum type) {
         case 0x8C4C: case 0x8C4D: return F_BC1_SRGB; case 0x8C4E: return F_BC2_SRGB; case 0x8C4F: return F_BC3_SRGB;
         case 0x8DBB: return F_BC4; case 0x8DBC: return F_BC4S; case 0x8DBD: return F_BC5; case 0x8DBE: return F_BC5S;
         case 0x8E8C: return F_BC7; case 0x8E8D: return F_BC7_SRGB; case 0x8E8E: return F_BC6S; case 0x8E8F: return F_BC6U;
-        case 0x93B0: return F_ASTC4; case 0x93D0: return F_ASTC4_SRGB;
     }
+    // ASTC LDR（0x93B0–0x93BD）/ sRGB（0x93D0–0x93DD），块尺寸 4×4、5×4、5×5、6×5、6×6、8×5、8×6、8×8、10×5、10×6、10×8、10×10、12×10、12×12（D-9ETK：一款 GL 游戏
+    //   glTexStorage2D 0x93D3 = SRGB8_ALPHA8_ASTC_6x5，原先只认 4×4，建不出存储、人物贴图缺失 / 错乱）
+    if (internal >= 0x93B0 && internal <= 0x93BD) return F_ASTC4 + 2 * (internal - 0x93B0);
+    if (internal >= 0x93D0 && internal <= 0x93DD) return F_ASTC4 + 2 * (internal - 0x93D0) + 1;
     return 0;
 }
 static int is_rgb_internal(GLint i) { return i == GL_RGB || i == GL_RGB8 || i == 3 || i == 0x8C41 || i == 0x881B || i == 0x8815; }   // alpha 恒读 1 的 RGB 内部格式
 static size_t row_bytes(int f, NSUInteger w) { const fmt_t *m = &k_fmt[f]; return (size_t)((w + m->bw - 1) / m->bw) * m->bytes; }
-static size_t row_count(int f, NSUInteger h) { const fmt_t *m = &k_fmt[f]; return (size_t)((h + m->bw - 1) / m->bw); }
+static int blk_h(const fmt_t *m) { return m->bh ? m->bh : m->bw; }   // 块高（非正方形 ASTC 块与块宽不同）
+static size_t row_count(int f, NSUInteger h) { const fmt_t *m = &k_fmt[f]; return (size_t)((h + blk_h(m) - 1) / blk_h(m)); }
 // GPU 不支持 BC 压缩格式（A15 / A16 及更早，MTLDevice.supportsBCTextureCompression = NO）：BC 纹理按解压后的格式建存储、上传时在 CPU 上解码（#749：iPad15,7 上
 //   一款 GL 游戏建 BC3 纹理，Metal 断言「invalid pixelFormat (134)」中止进程）。同 NVN 支 nvn_mtl.m no_bc / fmt_unpack，解码与格式表共用 tex/nvn_bcdec.c（按 NVN 格式号）。
 //   DM_TEST_NO_BC=1 任何机器上强制走这条（Mac 核对用，同 NVN 支）
@@ -472,10 +490,10 @@ GLB(glCompressedTexSubImage2D, void, GLenum target, GLint level, GLint x, GLint 
     if (x < 0 || y < 0 || w < 0 || h < 0 || (NSUInteger)x > old.width || (NSUInteger)w > old.width - (NSUInteger)x ||
         (NSUInteger)y > old.height || (NSUInteger)h > old.height - (NSUInteger)y) { gl_set_error(GL_INVALID_VALUE); return; }
     if (!w || !h) { if (size) gl_set_error(GL_INVALID_VALUE); return; }                // 空区域：不传数据（长度必须为 0）
-    int bw = m->bw ? m->bw : 1;                                                       // 本层块格式一律 4×4
+    int bw = m->bw ? m->bw : 1, bh = blk_h(m) ? blk_h(m) : 1;                        // 块宽 / 块高（BC 4×4；ASTC 有非正方形块）
     int edge_x = (NSUInteger)(x + w) == old.width, edge_y = (NSUInteger)(y + h) == old.height;
-    if (x % bw || y % bw || (w % bw && !edge_x) || (h % bw && !edge_y)) { gl_set_error(GL_INVALID_VALUE); return; }
-    size_t blocks_x = (size_t)((x + w + bw - 1) / bw - x / bw), blocks_y = (size_t)((y + h + bw - 1) / bw - y / bw), row = blocks_x * m->bytes;
+    if (x % bw || y % bh || (w % bw && !edge_x) || (h % bh && !edge_y)) { gl_set_error(GL_INVALID_VALUE); return; }
+    size_t blocks_x = (size_t)((x + w + bw - 1) / bw - x / bw), blocks_y = (size_t)((y + h + bh - 1) / bh - y / bh), row = blocks_x * m->bytes;
     if (size >= 0 && !unpack_src(&data, (size_t)size)) return;
     if (!data || size < 0 || (size_t)size != row * blocks_y) { gl_set_error(GL_INVALID_VALUE); return; }
     if (!gpu_settle(t)) return;

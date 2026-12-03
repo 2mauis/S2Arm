@@ -31,10 +31,14 @@ int s2a_init_fail_service_code(const char *game_data) {
     return S2A_INIT_FAIL_E_SERVICE_INIT;
 }
 
+int s2a_init_fail_refine(int code, int iml_lost) {
+    return code == S2A_INIT_FAIL_E_DEVICE_ADDRESS && iml_lost == 1 ? S2A_INIT_FAIL_E_DEVICE_ADDRESS_IML : code;
+}
+
 // 码表（头文件 S2A_INIT_FAIL_CODES 展开）：下标 = 错误码，0 = 码表外
-static const struct { const char *id, *summary, *msg; } g_codes[S2A_INIT_FAIL_E_COUNT] = {
-    [S2A_INIT_FAIL_E_UNKNOWN] = {"unknown", "未登记的初启失败", S2A_INIT_FAIL_MSG_GENERIC},
-#define S2A_INIT_FAIL_ROW_(e, i, sum, m) [e] = {i, sum, m},
+static const struct { const char *id, *summary; } g_codes[S2A_INIT_FAIL_E_COUNT] = {
+    [S2A_INIT_FAIL_E_UNKNOWN] = {"unknown", "未登记的初启失败"},
+#define S2A_INIT_FAIL_ROW_(e, i, sum) [e] = {i, sum},
     S2A_INIT_FAIL_CODES(S2A_INIT_FAIL_ROW_)
 #undef S2A_INIT_FAIL_ROW_
 };
@@ -56,13 +60,6 @@ static int has_red(const char *s, size_t k) {
     static const char red[] = "【红】"; size_t r = sizeof red - 1;
     for (size_t i = 0; i + r <= k; i++) if (!memcmp(s + i, red, r)) return 1;
     return 0;
-}
-
-// 提示页正文只取玩家话术：内部摘要不上屏（11-02 维护者）
-size_t s2a_init_fail_screen(char *out, size_t n, int code) {
-    struct sbuf b = {out, n, 0}; if (n) out[0] = 0;
-    putf(&b, "%s\n%s", g_codes[known(code)].msg, S2A_INIT_FAIL_NEXT);
-    return b.len;
 }
 
 size_t s2a_init_fail_diag(char *out, size_t n, int code, const char *build_id, const char *chain, const char *log, size_t len) {

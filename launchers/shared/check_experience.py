@@ -11,9 +11,8 @@
 5. 一致性：stage_labels 的键与 pack/contracts/protocol.py 的 STAGES 右值集合相同；
 6. 一致性：出包画面模式两句与 ios/settings.m 逐字相同；Mac 消费共享标签与资源，
    Localizable.json 不再复制共享文本；
-7. 一致性：init_fail_page（iOS 初启失败页）的文案与 runtime/include/s2a_init_fail.h 的宏逐字相同、
-   codes 与头文件 S2A_INIT_FAIL_CODES 一一对应（码 id、枚举名、话术归类），每句带中英文且不进 Localizable.json；
-   英文同样落在头文件 <宏>_EN，与 en 逐字相同（同第 4 条）；
+7. 一致性：init_fail_page（iOS 初启失败页）的文案只在 iOS 字符串表 initFail.*（六语齐、带数字句有两个占位），头文件不再有文案宏、
+   codes 与头文件 S2A_INIT_FAIL_CODES 一一对应（码 id、枚举名），每个码归的原因键 ios/app.m 都按码 id 取到；
 8. 一致性：selfcheck_page（iOS 起局自检不过的提示页）的文案与 runtime/include/s2a_selfcheck_page.h 的宏逐字相同、
    宏集合一一对应，每句带中英文且不进 Localizable.json；英文落在头文件 <宏>_EN，与 en 逐字相同。
 
@@ -301,39 +300,42 @@ def main() -> int:
        "prompts.items 与头文件的宏不是一一对应\n  只在头文件: %s\n  只在规格: %s"
        % (sorted(set(macros) - spec_macros), sorted(spec_macros - set(macros))))
 
-    # ---------- 初启失败页：C 头文件逐字 + 错误码归类一一对应 ----------
+    # ---------- 初启失败页：文案只在 iOS 字符串表（六语）+ 错误码归类一一对应（12-02 起，原先中英两份 C 宏） ----------
     ifp = spec["init_fail_page"]
     ok(ifp.get("source") == "runtime/include/s2a_init_fail.h", "init_fail_page.source 应指向 runtime/include/s2a_init_fail.h")
     ih = INIT_FAIL_H.read_text(encoding="utf-8")
-    imacros = c_macros(ih, "S2A_INIT_FAIL_")
+    ok(not re.search(r'#define\s+S2A_INIT_FAIL_(?:TITLE|NEXT|MSG_)', ih), "s2a_init_fail.h 里不该再有上屏文案宏（文案只在 iOS 字符串表 initFail.*，不留两套）")
+    tables = {}
+    for t in sorted((ROOT / "ios" / "l10n").glob("*.lproj/S2ArmHost.strings")):
+        tables[t.parent.name[:-len(".lproj")]] = dict(re.findall(r'^"([^"]+)"\s*=\s*"((?:[^"\\]|\\.)*)";', t.read_text(encoding="utf-8"), re.M))
+    ok(len(tables) >= 6, f"ios/l10n 下应有六种语言的 S2ArmHost.strings（实得 {sorted(tables)}）")
+    appm = (ROOT / "ios" / "app.m").read_text(encoding="utf-8")
     by_id = {}
     for item in ifp["items"]:
-        macro = item["macro"]
         by_id[item["id"]] = item
-        ok(macro in imacros, f"init_fail_page: 头文件里没有宏 {macro}")
-        if macro in imacros:
-            ok(imacros[macro] == item["zh-Hans"],
-               f"init_fail_page: {macro} 与头文件不一致\n  头文件: {imacros[macro]}\n  规格:   {item['zh-Hans']}")
-        ok(item["zh-Hans"] not in localizable, f"Localizable.json 重复共享文本：{item['zh-Hans']}")
-    spec_imacros = {i["macro"] for i in ifp["items"]}
-    for item in ifp["items"]:
-        check_en_macros("init_fail_page", item, imacros, spec_imacros)
-    ok(spec_imacros == set(imacros),
-       "init_fail_page.items 与头文件的文案宏不是一一对应\n  只在头文件: %s\n  只在规格: %s"
-       % (sorted(set(imacros) - spec_imacros), sorted(spec_imacros - set(imacros))))
-    # 头文件码表：X(枚举名, "码 id", "内部摘要", 话术宏)；unknown（码表外）不在 X 表里，固定用通用句
-    hcodes = {(e, cid, msg) for e, cid, msg in
-              re.findall(r'X\((S2A_INIT_FAIL_E_[A-Z0-9_]+),\s*"([a-z0-9_]+)",\s*"[^"]*",\s*(S2A_INIT_FAIL_MSG_[A-Z0-9_]+)\)', ih)}
+        for kk in [item["key"]] + ([item["numbers_key"]] if "numbers_key" in item else []):
+            for lang, tab in tables.items():
+                ok(tab.get(kk, "").strip() != "", f"init_fail_page {item['id']}: {lang} 字符串表缺键 {kk} 或为空")
+            ok(f'S2AL(@"{kk}")' in appm, f"init_fail_page {item['id']}: ios/app.m 没用到键 {kk}")
+        if "numbers_key" in item:
+            for lang, tab in tables.items():
+                v = tab.get(item["numbers_key"], "")
+                ok("%1$@" in v and "%2$@" in v, f"init_fail_page {item['id']}: {lang} 的带数字句要有 %1$@（给了多少）和 %2$@（要多少）")
+    # 头文件码表：X(枚举名, "码 id", "内部摘要")；unknown（码表外）不在 X 表里，固定用通用句
+    hcodes = set(re.findall(r'X\((S2A_INIT_FAIL_E_[A-Z0-9_]+),\s*"([a-z0-9_]+)",\s*"[^"]*"\)', ih))
     ok(len(hcodes) > 0, "s2a_init_fail.h 里找不到 S2A_INIT_FAIL_CODES 码表")
     scodes = set()
     for c in ifp["codes"]:
         msg = by_id.get(c["message"])
-        ok(msg is not None and msg["macro"].startswith("S2A_INIT_FAIL_MSG_"),
-           f"init_fail_page.codes {c['id']}: message {c['message']} 不是一句原因话术")
+        ok(msg is not None and msg["key"].startswith("initFail.reason."), f"init_fail_page.codes {c['id']}: message {c['message']} 不是一句原因话术")
         if c["id"] == "unknown":
             ok(c["enum"] == "S2A_INIT_FAIL_E_UNKNOWN" and c["message"] == "msg_generic", "init_fail_page.codes unknown 应是 S2A_INIT_FAIL_E_UNKNOWN + msg_generic")
-        elif msg is not None:
-            scodes.add((c["enum"], c["id"], msg["macro"]))
+            continue
+        scodes.add((c["enum"], c["id"]))
+        if msg is not None and c["message"] != "msg_generic":
+            # app.m 按码 id 取句：码 id 与它归的键都要在 init_fail_reason 里（通用句是兜底，码 id 可以不写）
+            m = re.search(r'@"' + re.escape(c["id"]) + r'"[^\n]*\n?[^\n]*S2AL\(@"' + re.escape(msg["key"]) + r'"\)', appm)
+            ok(m is not None, f"init_fail_page.codes {c['id']}: ios/app.m init_fail_reason 里没把它归到 {msg['key']}")
     ok(scodes == hcodes,
        "init_fail_page.codes 与头文件 S2A_INIT_FAIL_CODES 不一致\n  只在头文件: %s\n  只在规格: %s"
        % (sorted(hcodes - scodes), sorted(scodes - hcodes)))

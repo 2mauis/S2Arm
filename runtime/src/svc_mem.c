@@ -160,6 +160,28 @@ int s2a_loader_store64(uint64_t *where, uint64_t v) {
     prot_changed(lo, page);
     return e ? -1 : 0;
 }
+#elif defined(__ANDROID__)
+// 安卓同一语义（loader.c 安卓 s2a_nro_map 补绑）：页权限从 /proc/self/maps 读（tracking/platform.c s2a_track_platform_protection）；
+//   可写就直接写，只读的数据页经跟踪器同一钩子临时加写、写入、恢复，可执行页不写。导入表连续、一次补绑上千个槽落在少数几页：
+//   同一次补绑里按页记住权限（s2a_loader_store64_begin 清掉，每次 s2a_nro_map 补绑前调；补绑在 g_nro_mu 锁内、单线程）
+int s2a_track_platform_protection(uintptr_t address);
+static uint64_t g_store_page = 1; static int g_store_prot = -1;
+void s2a_loader_store64_begin(void) { g_store_page = 1; g_store_prot = -1; }
+int s2a_loader_store64(uint64_t *where, uint64_t v) {
+    uint64_t a = (uint64_t)(uintptr_t)where, page = memory_protection_page(); if (!page || (a & 7)) return -1;
+    uint64_t lo = a & ~(page - 1);
+    int cur = lo == g_store_page ? g_store_prot : s2a_track_platform_protection((uintptr_t)lo);
+    if (cur < 0 || (cur & PROT_EXEC)) return -1;
+    g_store_page = lo; g_store_prot = cur;
+    host_write(a, 8);
+    if (cur & PROT_WRITE) { __atomic_store_n(where, v, __ATOMIC_RELEASE); return 0; }
+    int (*prot)(uint64_t, uint64_t, int) = g_hooks.guest_protect;
+    if (prot ? prot(lo, page, cur | PROT_READ | PROT_WRITE) : mprotect((void *)(uintptr_t)lo, page, cur | PROT_READ | PROT_WRITE)) return -1;
+    __atomic_store_n(where, v, __ATOMIC_RELEASE);
+    int e = prot ? prot(lo, page, cur) : mprotect((void *)(uintptr_t)lo, page, cur);
+    prot_changed(lo, page);
+    return e ? -1 : 0;
+}
 #endif
 #if (defined(__ANDROID__) || defined(__OHOS__))
 // 启动期间、尚未放行guest时登记同一个shared VM写入/权限通道，不建立第二张映射表。
@@ -462,6 +484,7 @@ static int alias_first_hint(const char *npdm, uint64_t pid) {
     return unbounded ? -gb : gb;             // 负数 = 上限不定（layout.c 不收窗口）
 }
 __attribute__((weak)) void s2a_init_failed(int code) { (void)code; }   // 弱定义：宿主里 host_main.c 的强定义顶替（走初启失败出口、不返回）；只链本文件的单测用这份空的，返回后照旧 die
+__attribute__((weak)) void s2a_init_failed_mem(int code, unsigned long long need_mb, unsigned long long have_mb) { (void)need_mb; (void)have_mb; s2a_init_failed(code); }   // 同上：宿主里 host_main.c 的强定义带着两个数上提示页
 // 布局只算一次：模块装载（loader.c 要模块段起点）早于 s2a_mem_init，两处都经这里。只看 NPDM 与宿主占到的窗口（layout.c）
 static int g_lay_ok; static uint64_t g_mod_base, g_shadow_base, g_lay_need;
 // 报给游戏的别名区大小（GetInfo AliasSize，#1441）：0 = 照 L.alias_size。内部布局与映射检查仍按 L.alias_size，只有告诉游戏的值可能收小（layout.c s2a_alias_report_size）
@@ -523,6 +546,19 @@ void s2a_alias_alloc_failed(uint32_t rc) {
         (unsigned long long)(g_alias_report >> 20), (unsigned long long)(L.alias_size >> 20), rc, (unsigned long long)frames, ok ? "已记下本款，下一局别名区恢复原值" : "记录写不进，下一局仍会收小");
     // 每一次都要能从玩家诊断里统计到：会话标记改成「游戏中止」，下次启动问发诊断（sesdiag.c，同 Break 收局那条）；本局接下来多半段错误，标记不删
     { void (*ab)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "s2a_sesmark_abort_home"); if (ab) ab(); }
+}
+// #1441 第四条不收小（12-02）：游戏模块导入 nn::os::GetRemoteMemoryUsage = 带远端内存的新一代 sdk。起局重定位时（loader.c，游戏代码跑之前、游戏第一次问
+//   GetInfo 3 之前）见到这个导入，就把报给游戏的别名区改回原值，伸出窗口那段照旧走远端（慢，但不崩）。依据是相关特征、不是因果：两款 Switch 2 新游戏
+//   （0400C76024710000 新构建、0400569027BF4000）别名区收到 <32 GB 时开局在游戏自带分配器读空指针即崩、≥42 GB 时 0 崩，二者都导入它；不导入的
+//   （0400380020056000 等）收到 <32 GB 照常跑。这两款崩时 SDK AllocateAddressRegion 没失败、也没越界映射、出包静态分析也没认出大区，前三条都抓不到。
+//   原件到了再核它们开局要多大、怎么拿，补全出包静态分析后看这条能不能收紧。回 1 = 这次改回了原值
+int s2a_alias_import_note(const char *module, const char *name) {
+    if (!name || !module || strcmp(name, "_ZN2nn2os20GetRemoteMemoryUsageEv") || !strcmp(module, "sdk")) return 0;
+    if (!g_alias_report || g_alias_report >= L.alias_size) return 0;   // 没收小（放得下 / 已按前三条不收）：什么都不改
+    LOG("别名区不收小：因 %s 导入 GetRemoteMemoryUsage（带远端内存的新一代 sdk，相关特征、2 款样本，等原件再核因果），这局报 %llu GB（原拟收到 %llu GB）、伸出窗口那段走远端",
+        module, (unsigned long long)(L.alias_size >> 30), (unsigned long long)(g_alias_report >> 30));
+    g_alias_report = L.alias_size;
+    return 1;
 }
 static void alias_report_overrun(uint64_t a, uint64_t size) {
     static _Atomic int said; if (atomic_exchange(&said, 1)) return;
@@ -628,7 +664,7 @@ static void layout_prepare(const char *npdm) {
     if (rc == -2) {   // #446：设备地址空间 / App 内存上限不够（iPad mini 6：2^39 以下只有 6 GB）。原先 die → abort，玩家只看到加载页后闪退；改走初启失败出口，iOS 停在提示页说清原因
         LOG("【红】窗口 %#llx +%llu MB 连模块段（%llu MB）、栈、堆前段都放不下（SystemResourceSize %#llx，标准布局要 %llu MB）：这台设备的地址空间 / 内存不够跑这款", (unsigned long long)wb, (unsigned long long)(ws >> 20),
             (unsigned long long)(mod >> 20), (unsigned long long)sr, (unsigned long long)(g_lay_need >> 20));
-        s2a_init_failed(S2A_INIT_FAIL_E_DEVICE_ADDRESS);   // 宿主里不返回
+        s2a_init_failed_mem(S2A_INIT_FAIL_E_DEVICE_ADDRESS, g_lay_need >> 20, ws >> 20);   // 宿主里不返回；提示页带「这款要多少（标准布局）、这次给了多少（窗口）」
         die("窗口放不下（没链宿主的失败出口）");
     }
     // Mac：别名区伸出窗口（乙）时先试把伸出段并进窗口（vawin.c s2a_window_extend_up）：成了就没有远端，游戏在那段的访存是真内存、不缺页代执行。
@@ -1749,7 +1785,8 @@ static int svc_mem_impl(int num, uint64_t *regs, uint64_t orig) {
             //   同族 #1eefc4 小地址设备上的一款 Switch 2 游戏、D-ASK2）。看结果码的游戏原本也是拿到它就中止，结果一样，原因说清了
             LOG("【红】本机地址空间装不下：游戏要 %llu MB 的堆，堆区起点到地址窗口末端只有 %llu MB（窗口 %llu MB 已是本机给得出的最大一块）——物理上放不下，停局报原因",
                 (unsigned long long)(size >> 20), (unsigned long long)((L.win_base + L.win_size - (uint64_t)g_heap) >> 20), (unsigned long long)(L.win_size >> 20));
-            s2a_init_failed(S2A_INIT_FAIL_E_DEVICE_ADDRESS);   // 宿主里不返回；只链本文件的单测回到这里，照旧回 0xD001
+            s2a_init_failed_mem(S2A_INIT_FAIL_E_DEVICE_ADDRESS, ((uint64_t)g_heap - L.win_base + size) >> 20, L.win_size >> 20);   // 宿主里不返回；只链本文件的单测回到这里，照旧回 0xD001。
+            //   提示页的两个数：这款要的 = 窗口起点到堆末（堆区起点 + 要的堆），给了的 = 本机窗口
             return 1;
         }
         uint64_t lo = (uint64_t)g_heap + (size < g_heap_cur ? size : g_heap_cur), n = size > g_heap_cur ? size - g_heap_cur : g_heap_cur - size;

@@ -178,7 +178,7 @@ static void par_open_dir(void) {
     // 身份（par_identity）要 GPU 名：设备没建好就开，身份里 GPU 写成「?」，和存着的不符 → 整个归档删掉、再写一份「?」，
     //   下一局设备在时又判「变了」再删一次（0.6.10 iOS：快照恢复局在 mtl_init 之前就建着色器、起预热，恢复局与其后的普通局交替清空归档、
     //   每次全部重编，玩家看到「每次都要优化画面」）。设备没建好时这一刻按没有归档走，不算身份、不写、不删；设备建好后的下一次调用才真正打开
-    if (!g_dev) {
+    if (!g_dev || !g_dev.name.length) {   // 设备在、名字还读不出来同样按没准备好：不写「?」进身份
         static _Atomic int said;
         if (!atomic_exchange(&said, 1)) MLOG("pipeline archive: no Metal device yet, opened once the device exists (its identity needs the GPU name)");
         return;
@@ -205,6 +205,12 @@ static void par_open_dir(void) {
         NSData *sd = [NSData dataWithContentsOfFile:stamp_path];
         NSDictionary *stamp = sd ? [NSJSONSerialization JSONObjectWithData:sd options:0 error:nil] : nil;
         NSDictionary *now = par_identity(g_dev);
+        // 旧版本（a5e0576ba 之前）设备没建好时写下的「gpu: ?」只表示当时没读到名字：归档目录在这台设备的 App 容器里，GPU 不会变——认成本机 GPU、改写戳，不整档删
+        //   （12-02 玩家诊断：0.6.11–0.6.13 共 7 次「gpu "?" → "Apple …"」把整份归档删掉重编）
+        if ([stamp isKindOfClass:NSDictionary.class] && [stamp[@"gpu"] isEqual:@"?"]) {
+            NSMutableDictionary *m = [stamp mutableCopy]; m[@"gpu"] = now[@"gpu"]; stamp = m;
+            MLOG("pipeline archive: the stored identity had no GPU name (written before the device existed by an older build): taken as this device's %s, kept", [now[@"gpu"] UTF8String]);
+        }
         if (![stamp isEqual:now] && [fm fileExistsAtPath:g_par_dir]) {
             if (stamp) {   // which entries differ, old → new: an archive dropped again on the next run with nothing visibly changed needs the values to place it
                 NSMutableString *diff = [NSMutableString string]; NSMutableSet *keys = [NSMutableSet setWithArray:now.allKeys]; [keys addObjectsFromArray:[stamp isKindOfClass:NSDictionary.class] ? stamp.allKeys : @[]];

@@ -12,7 +12,7 @@ enum { GL_DEPTH_BUFFER_BIT = 0x100, GL_STENCIL_BUFFER_BIT = 0x400, GL_COLOR_BUFF
        GL_NONE = 0, GL_BACK = 0x0405, GL_BACK_LEFT = 0x0402,
        GL_FRAMEBUFFER_UNSUPPORTED = 0x8CDD,
        GL_INVALID_ENUM = 0x0500, GL_INVALID_VALUE = 0x0501, GL_INVALID_OPERATION = 0x0502, GL_OUT_OF_MEMORY = 0x0505, GL_INVALID_FRAMEBUFFER_OPERATION = 0x0506 };
-#define CTX(ret) do { if (!gl_cur) { GLRED1("%s：没有当前上下文", __func__); return ret; } } while (0)
+#define CTX(ret) GL_LOCK(); do { if (!gl_cur) { GLRED1("%s：没有当前上下文", __func__); return ret; } } while (0)
 
 GL(glViewport, void, GLint x, GLint y, GLsizei w, GLsizei h) {
     CTX(); if (w < 0 || h < 0) { gl_set_error(GL_INVALID_VALUE); return; }

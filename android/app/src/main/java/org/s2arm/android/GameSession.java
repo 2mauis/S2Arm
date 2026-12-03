@@ -238,6 +238,7 @@ final class GameSession implements AutoCloseable {
                         modules.put(module.name, sha);
                         admitted.put(apk.assetRoot + "/" + module.image, new GamePack.Entry(module.image, image.getSize(), sha));
                     }
+                    admitNroModules(zip, apk.assetRoot + "/" + moduleDir, admitted);
                 }
                 GameFingerprint.Timing.end(timing, "apk_modules", phase);
             } else {
@@ -308,6 +309,29 @@ final class GameSession implements AutoCloseable {
             if (entry == null && !Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS)) continue;
             if (entry == null || !file.isFile() || file.length() != entry.size || !entry.sha256.equals(RuntimeLibrary.sha256(file)))
                 throw new IOException("native metadata changed after admission: " + file.getName());
+        }
+    }
+
+    /** NRO 子模块（包内 modules/nro/，make_pack.rewrite_nros）：表 nro/nro_modules.tsv 本身按 APK 里的字节算哈希准入；表里每个 NRO 的
+     *  patched.bin / fixups.tsv / gates.tsv 按表中的 SHA-256 与字节数登记，不在起局时整份读（一款可有几百个），游戏经 nn::ro 真装时
+     *  原生读面（bridge.cpp read_game_asset → verifyNativeBytes）按登记值核对实际字节。没有这张表 = 本款没有 NRO。 */
+    static void admitNroModules(ZipFile zip, String moduleRoot, Map<String, GamePack.Entry> admitted) throws IOException {
+        String tablePath = moduleRoot + "nro/nro_modules.tsv";
+        if (zip.getEntry("assets/" + tablePath) == null) return;
+        byte[] table = asset(zip, tablePath);
+        admitted.put(tablePath, new GamePack.Entry("nro/nro_modules.tsv", table.length, GamePack.sha256(table)));
+        String[] suffixes = {".patched.bin", ".fixups.tsv", ".gates.tsv"};
+        for (String line : new String(table, java.nio.charset.StandardCharsets.UTF_8).split("\n")) {
+            if (line.isEmpty() || line.startsWith("#")) continue;
+            String[] cols = line.split("\t");
+            if (cols.length < 10 || !cols[0].matches("nro[0-9]{1,5}")) throw new IOException("bad NRO table row: " + line);
+            for (int i = 0; i < suffixes.length; i++) {
+                String file = "nro/" + cols[0] + suffixes[i], sha = cols[4 + 2 * i];
+                long size;
+                try { size = Long.parseLong(cols[5 + 2 * i]); } catch (NumberFormatException e) { throw new IOException("bad NRO table size: " + line); }
+                if (!sha.matches("[0-9a-f]{64}") || size < 0) throw new IOException("bad NRO table row: " + line);
+                admitted.put(moduleRoot + file, new GamePack.Entry(file, size, sha));
+            }
         }
     }
 

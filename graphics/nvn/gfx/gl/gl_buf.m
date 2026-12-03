@@ -4,7 +4,7 @@
 const char gl_slice_gl_buf = 1;   // 分片锚（gl_core.m 引用：静态链接时整片进来，见 gl_int.h「分片锚」）
 
 enum { GL_ARRAY_BUFFER = 0x8892, GL_ELEMENT_ARRAY_BUFFER = 0x8893, GL_UNIFORM_BUFFER = 0x8A11, GL_PIXEL_PACK_BUFFER = 0x88EB, GL_PIXEL_UNPACK_BUFFER = 0x88EC, GL_INVALID_ENUM = 0x0500, GL_INVALID_VALUE = 0x0501, GL_INVALID_OPERATION = 0x0502, GL_OUT_OF_MEMORY = 0x0505 };
-#define CTX(ret) do { if (!gl_cur) { GLRED1("%s：没有当前上下文", __func__); return ret; } } while (0)
+#define CTX(ret) GL_LOCK(); do { if (!gl_cur) { GLRED1("%s：没有当前上下文", __func__); return ret; } } while (0)
 
 // 绑定目标 → gl_state.buf_bound 的序号（元素数组缓冲绑在顶点数组上，不在这里）
 //   像素打包缓冲（GL 2.1 / ES 3.0）：绑着它时 glReadPixels 的 data 是缓冲内偏移、读回写进缓冲（gl_fb.m）。D-WR8B Worms W.M.D：进战役时

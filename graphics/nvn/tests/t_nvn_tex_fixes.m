@@ -4,6 +4,7 @@
 //   ① TARGET_BUFFER（未设 IMAGE）默认带 MTLTextureUsageShaderWrite：绑进图像槽排升级（img_wr_note / img_wr_upgrade）后仍是同一对象（没被换）；改前无 ShaderWrite 会被换成升级后的新对象
 //   ② 同存储双 tex_cpu_content NvPkg（[alias] split）：GPU 写其中一个（Copy / Clear）后，另一个同存储对象读到新内容
 //   ③ 32-bit 整数 TextureBuffer 绑到 float 声明图像/纹理槽（img_fit / tex_float_fit）：零拷贝返回同缓冲的 R32Float 视图
+//   ⑩ 起点不同、部分重叠的新描述首用读到 GPU 早先渲染进同一段内存的内容（王国之泪草）
 #include "../gfx/nvn/nvn_mtl.m"
 #include "../gfx/nvn/nvn_protos.h"
 #include <signal.h>
@@ -454,6 +455,39 @@ static void test_tbuf_atomic_and_ghost_view_reuse(void) {
           (unsigned long long)gen_after_lookup, (unsigned long long)g_ser_gen);
 }
 
+static void test_overlap_gpu_content(void) {
+    // ⑩ 起点不同、存储部分重叠的新描述读 GPU 早先渲染过的内存（12-02 王国之泪草 D-8D8D：流式草图块 260×260 落在载入段被渲染过的两张图块窗口里，
+    //   新描述首传取游戏内存，游戏内存里没有 GPU 的渲染结果 → 首传全 0、之后不重传，草消失）。真机上内容就在内存里。
+    //   A = 64×64 RGBA8 GPU 贴图（存储正好 16384 字节：每行 256 字节 = 4 个 GOB，64 行 = 一个 8 GOB 高的块），整张清成 0x5A；
+    //   B 同描述、起点后移 8192 字节，首次使用前刷新映射（推断的 CPU 写）。期望手算：B 的存储有 8192 字节落在 A 的窗口里（全是 0x5A），
+    //   其余 8192 字节是池里原有的 0；块线性只是把 B 的存储字节换个顺序排成纹素，所以 B 读回的 16384 字节里恰好 8192 个 0x5A、8192 个 0
+    const int W = 64, H = 64;
+    const size_t off = 13 << 20, read_off = off + 0x80000;
+    NVNtextureBuilder b; API(nvnTextureBuilderSetDefaults)(&b); API(nvnTextureBuilderSetDevice)(&b, &device);
+    API(nvnTextureBuilderSetTarget)(&b, NVN_TEXTURE_TARGET_2D);
+    API(nvnTextureBuilderSetSize2D)(&b, W, H);
+    API(nvnTextureBuilderSetLevels)(&b, 1);
+    API(nvnTextureBuilderSetFormat)(&b, NVN_FORMAT_RGBA8);
+    API(nvnTextureBuilderSetStorage)(&b, &pool, (ptrdiff_t)off);
+    size_t sz = API(nvnTextureBuilderGetStorageSize)(&b); REQUIRE(sz == 16384);
+    memset(memory + off, 0, 0x8000);
+    NVNtexture ta = {0}; REQUIRE(API(nvnTextureInitialize)(&ta, &b));
+    NVNcopyRegion whole = {0, 0, 0, W, H, 1};
+    const float c[4] = {90 / 255.0f, 90 / 255.0f, 90 / 255.0f, 90 / 255.0f};
+    begin_cmd(); API(nvnCommandBufferClearTexture)(&commands, &ta, NULL, &whole, c, 15); submit_cmd();   // GPU 渲染 A
+
+    API(nvnTextureBuilderSetStorage)(&b, &pool, (ptrdiff_t)(off + 8192));
+    NVNtexture tb = {0}; REQUIRE(API(nvnTextureInitialize)(&tb, &b));
+    API(nvnMemoryPoolFlushMappedRange)(&pool, (ptrdiff_t)(off + 8192), (ptrdiff_t)sz);   // 推断的 CPU 写（草图块登记时同样走这里）
+    NVNbufferAddress base = API(nvnMemoryPoolGetBufferAddress)(&pool);
+    memset(memory + read_off, 0xEE, sz);
+    begin_cmd(); API(nvnCommandBufferCopyTextureToBuffer)(&commands, &tb, NULL, &whole, base + read_off, 0); submit_cmd();
+    size_t n5a = 0, n0 = 0;
+    for (size_t i = 0; i < sz; i++) { n5a += memory[read_off + i] == 0x5A; n0 += memory[read_off + i] == 0; }
+    CHECK(n5a == 8192 && n0 == 8192, "⑩ 部分重叠的新描述首用读到 GPU 早先渲染进这段内存的内容：0x5A %zu 个（期望 8192）、0 %zu 个（期望 8192）", n5a, n0);
+    API(nvnTextureFinalize)(&tb); API(nvnTextureFinalize)(&ta);
+}
+
 int main(void) { @autoreleasepool {
     setvbuf(stdout, NULL, _IOLBF, 0);
     struct sigaction sa = {0}; sa.sa_sigaction = fault; sa.sa_flags = SA_SIGINFO;
@@ -479,6 +513,7 @@ int main(void) { @autoreleasepool {
     test_draw_img_prescan_int_as_float();
     test_x32_stencil_swizzle_and_override();
     test_tbuf_atomic_and_ghost_view_reuse();
+    test_overlap_gpu_content();
 
     API(nvnCommandBufferFinalize)(&commands); API(nvnQueueFinalize)(&queue);
     API(nvnMemoryPoolFinalize)(&pool); API(nvnDeviceFinalize)(&device); free(memory);
