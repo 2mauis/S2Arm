@@ -1422,6 +1422,12 @@ static int g_ctr, g_ctr_astype = -1;   // 多款容器构造期（launchctx.c �
 static int g_ctr_empty, g_placeholder;   // 本次 s2a_window_container_need：容器里一款都没有（且没别的错）；构造期占的是占位窗口
 #define EMPTY_CTR_NEED (76ull << 30)   // 占位需求：比任何标准布局都大（最大的 Switch 2 VAMM 款 75876 MB，t_vawin_container ③）→ 走「按需：占最大一块」
 uint64_t s2a_window_need_or_placeholder(uint64_t need, int empty) { return !need && empty ? EMPTY_CTR_NEED : need; }   // 纯函数，t_vawin_container 测
+// 多款容器构造期按占位占窗口（纯函数，t_vawin_container ⑫ 测）：空容器（#1903）之外，非空、各款都是 39 位（类型 3）的容器也占位——
+//   容器里原有小款、启动后导入大款时，构造期窗口按小款占在空洞底，游戏库界面阶段（上一份存档提示调 C#）拉起 .NET 运行时，GC 按构造期档位一次保留 10 GB、
+//   紧贴窗口上方；起宿主前按大款重占成乙，窗口只能缩到 GC 下方，别名区伸出段压上 GC，远端开不了、开局崩（D-6ZMK 等 15 局 11 台，iPhone 实机钩子局定因）。
+//   占位：最大空洞整块占住、只在底部留宿主段，界面期的 GC 与别的分配落宿主段 / 低区；窗口顶到空洞顶，之后不论重占与否伸出段都在其外。
+//   36 位款（类型 1，要 2^36 一带）、算不出需求（容器里有坏款，已报红）照旧
+int s2a_window_ctr_placeholder(int ctr, int empty, uint64_t need, int astype) { return ctr && (empty ? !need : need && astype == 3); }
 // 起宿主前核占位窗口（纯函数，t_vawin_container 测）：真实的款装进占位窗口行不行 → 1 = 留着（只换回真实需求），0 = 放掉按真实的款重占。
 //   36 位款要 2^36 一带的空洞（占位按 39 位占的）；真实应用池要窗口下方少留宿主（小内存 iPad：本可以多给窗口）——这两种按真实的款重占，同改动前；
 //   真实需求 0（还是没有可算的款）也留着，等下一次
@@ -1618,9 +1624,10 @@ static void vawin_reserve(void) {
     { static int first = 1; const char *te = first ? getenv("S2A_TEST_CTOR_NEED_MB") : NULL; first = 0;
       if (te && atoll(te) > 0 && g_ctr && g_need > ((uint64_t)atoll(te) << 20)) { g_need = (uint64_t)atoll(te) << 20;
           LOG("【测试钩子】S2A_TEST_CTOR_NEED_MB：构造期多款容器需求压成 %llu MB（起宿主前按选中的款重占）", (unsigned long long)(g_need >> 20)); } }
-    if (g_ctr && !g_need && g_ctr_empty) {
-        g_need = s2a_window_need_or_placeholder(g_need, 1); g_placeholder = 1; g_ctr_astype = 3; g_span_learned = 0;
-        LOG("地址窗口：多款容器构造期还没有游戏，先按占位需求 %llu MB 把最大空洞占住（只占地址），起宿主前按导入的款核一次", (unsigned long long)(g_need >> 20)); }
+    if (s2a_window_ctr_placeholder(g_ctr, g_ctr_empty, g_need, g_ctr_astype)) {
+        uint64_t had = g_need; g_need = EMPTY_CTR_NEED; g_placeholder = 1; g_ctr_astype = 3; g_span_learned = 0;
+        if (!had) LOG("地址窗口：多款容器构造期还没有游戏，先按占位需求 %llu MB 把最大空洞占住（只占地址），起宿主前按导入的款核一次", (unsigned long long)(g_need >> 20));
+        else LOG("地址窗口：多款容器构造期各款最大要 %llu MB，也按占位需求 %llu MB 把最大空洞占住（只占地址、底部留宿主段），起宿主前按选中的款核一次", (unsigned long long)(had >> 20), (unsigned long long)(g_need >> 20)); }
     {   // 只读日志（11-03 大乱斗首局定因 / 宿主预留按实测补足的依据）：构造函数时低区 [4 GB, 6 GB) 空余，与主可执行文件映射大小（各段 vmsize，不含 __PAGEZERO）
         uint64_t lt = 0, ll = 0, ex = 0; holes_in(0x100000000ull, 0x180000000ull, &lt, &ll);
         const struct mach_header_64 *mh = (const struct mach_header_64 *)_NSGetMachExecuteHeader();   // 主可执行文件（crt_externs.h；构造函数时刻 dyld 映像表的序号 0 不一定是它）
