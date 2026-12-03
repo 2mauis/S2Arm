@@ -176,6 +176,34 @@ async fn write_file<R: AsyncRead + Unpin, W: AsyncWrite + Unpin, F: FnMut(u64)>(
     Ok(total)
 }
 
+const SNDBUF: u32 = 8 << 20;   // 连设备服务的套接字发送缓冲；S2A_DEVPUSH_SNDBUF 可改，0 = 用 idevice 缺省的套接字
+
+/// 读写容器（house_arrest + AFC）用的连接：idevice 连设备服务用缺省 TcpStream，一个 1 MB 的 AFC 包按 64 KB 分片非阻塞 send，
+///   Windows 缺省发送缓冲 64 KB，每片都要等 AppleMobileDeviceProcess 读走才能发下一片。这里放大发送缓冲、关 Nagle，再交 usbmuxd Connect。
+///   只在设备服务走 TCP（Windows）时生效；Unix 套接字（Mac / Linux）照旧用 idevice 自己的连接。
+///   读数（12-03，Windows + iPad M2，USB 3 10 Gb/s，iPad 剩余约 13.3 GiB，put 2 GiB 随机文件，main / 本改动 / S2A_DEVPUSH_SNDBUF=0 负对照交替各 3 局，MiB/s）：
+///   期望 90–97（main 51–54）→ main 44.2 / 44.8 / 44.6，本改动 80.2 / 81.5 / 80.3，负对照 43.6 / 44.5 / 44.2。
+///   仍是一问一答：每个 1 MB 包等回包约占用时 87%（12-02 插桩，2 GiB 29.6 s 中 25.6 s），再快要靠多包在途。同机 USB 2.0 高速链路：main 26.5 → 本改动 29.6（中位）
+#[derive(Debug, Clone)]
+struct MuxProvider { inner: idevice::provider::UsbmuxdProvider, sndbuf: u32 }
+
+impl idevice::provider::IdeviceProvider for MuxProvider {
+    fn connect(&self, port: u16) -> std::pin::Pin<Box<dyn Future<Output = Result<idevice::Idevice, idevice::IdeviceError>> + Send>> {
+        let (inner, sndbuf) = (self.inner.clone(), self.sndbuf);
+        Box::pin(async move {
+            #[allow(unreachable_patterns)]
+            let addr = match inner.addr { UsbmuxdAddr::TcpSocket(a) if sndbuf > 0 => a, _ => return inner.connect(port).await };
+            let s = if addr.is_ipv4() { tokio::net::TcpSocket::new_v4()? } else { tokio::net::TcpSocket::new_v6()? };
+            s.set_send_buffer_size(sndbuf)?;
+            let s = s.connect(addr).await?;
+            s.set_nodelay(true)?;
+            UsbmuxdConnection::new(Box::new(s), inner.tag).connect_to_device(inner.device_id, port, inner.label.clone()).await
+        })
+    }
+    fn label(&self) -> &str { &self.inner.label }
+    fn get_pairing_file(&self) -> std::pin::Pin<Box<dyn Future<Output = Result<idevice::pairing_file::PairingFile, idevice::IdeviceError>> + Send>> { self.inner.get_pairing_file() }
+}
+
 // pax tar（11-06 Windows 端到端线：push_win 原先每批先在出包机盘上打 1 GB 临时 tar 再整文件写进手机，和同机出包抢盘，01007EF00011E000推包最慢 4.6 MB/s）：
 //   手机端 runtime/src/pack_apply.c 只认普通文件 + pax 扩展头（path / size），结尾两块全零。每个文件都发一条 pax 头带完整路径（不受 ustar 100 字节名限制），
 //   再发 ustar 头 + 内容 + 补齐到 512。手机端解完即删 .incoming 里的这个文件，所以中途断了留下的是截短包，push_win 下次会用空包盖掉（同 tools/push_pack.sh）
@@ -365,13 +393,14 @@ async fn run(a: &[String]) -> Result<(), String> {
         println!("install {} 完成", a[4]);
         return Ok(());
     }
-    let ha = HouseArrestClient::connect(&provider).await.map_err(|e| format!("house_arrest 连不上：{e}"))?;
+    let afc_provider = MuxProvider { inner: provider.clone(), sndbuf: std::env::var("S2A_DEVPUSH_SNDBUF").ok().and_then(|v| v.parse().ok()).unwrap_or(SNDBUF) };
+    let ha = HouseArrestClient::connect(&afc_provider).await.map_err(|e| format!("house_arrest 连不上：{e}"))?;
     let mut afc = match ha.vend_container(bundle.clone()).await {
         Ok(afc) => afc,
         // 不是开发签名的 App（自签玩家用发布证书签的）进不了整个容器，但打开了「文件共享」的 App 可以只进 Documents（VendDocuments）：
         //   路径照样是 Documents/…，只是 Documents 以外的读写会被拒。自签导出「推到手机」只写 Documents/放这里导入，够用
         Err(_) if std::env::var("S2A_DEVPUSH_DOCUMENTS").is_ok_and(|v| v == "1") => {
-            HouseArrestClient::connect(&provider).await.map_err(|e| format!("house_arrest 连不上：{e}"))?
+            HouseArrestClient::connect(&afc_provider).await.map_err(|e| format!("house_arrest 连不上：{e}"))?
                 .vend_documents(bundle.clone()).await.map_err(|e| format!("进不了 {bundle} 的 Documents（App 没打开文件共享或没装）：{e}"))?
         }
         Err(e) => {
