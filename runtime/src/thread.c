@@ -504,8 +504,8 @@ void s2a_snap_handle_unuse(uint32_t uid) {
     }
     pthread_mutex_unlock(&G);
 }
-#else
-static inline void hseq_clear(void) {}
+#else   // 没有即时存档句柄日志的构建（安卓等）：空实现，有的平台用不到 hseq_clear，标 unused 免 -Werror=unused-function
+static inline __attribute__((unused)) void hseq_clear(void) {}
 static inline void hseq_on_create(uint32_t h, int32_t ctx) { (void)h; (void)ctx; }
 static inline void hseq_on_non_cs_create(uint32_t h) { (void)h; }
 static inline void hseq_on_close(uint32_t h) { (void)h; }
