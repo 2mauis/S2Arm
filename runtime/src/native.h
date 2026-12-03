@@ -177,6 +177,7 @@ void s2a_low_tags(char *out, size_t cap);   // 低区 + 窗口尾部按用途标
 void s2a_low_files(const char *when);       // Mach 低区 + 窗口尾部文件映射按目录合计（vawin.c）
 #endif
 void s2a_lowva_crash_note(void);   // 崩溃现场打一行低区账（不拿锁）
+void s2a_fatal_note(const char *text);   // 安卓 / 鸿蒙：本线程现场注记（致命行出自本线程时行尾带 doing=）；NULL 清掉（crash_android_fatal.inc）
 void *s2a_lowva_test_mutex(void);   // 单测：账本锁（验 note 无锁）
 // 低区账判定纯函数（lowva.c，单测直接代实数）：可选申请的保留量 / 比例上限 / 缺口（0 = 够）
 uint64_t s2a_lowva_opt_reserve(uint64_t learned, uint64_t t);

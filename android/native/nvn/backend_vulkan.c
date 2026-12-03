@@ -99,12 +99,14 @@ static void pd_clear(VkCommandBuffer cb) { const int i = pd_slot(cb); if (i >= 0
 // 弱链接[androiddraw]：nvn_tex_level_offset
 // 弱链接[androiddraw]：nvn_tex_level_gobs
 // 弱链接[androiddraw]：nvn_gob_switch2
+// 弱链接[androiddraw]：s2a_fatal_note
 extern void nvn_tex_layout(const nvn_texdesc *, nvn_texlayout *) __attribute__((weak));
 extern int nvn_deswizzle_geom(const nvn_texdesc *, unsigned, unsigned, uint32_t *, uint32_t *, uint32_t *, uint64_t *, unsigned *, unsigned *, uint32_t *) __attribute__((weak));
 extern int nvn_deswizzle(const nvn_texdesc *, unsigned, unsigned, const void *, void *, size_t) __attribute__((weak));
 extern uint64_t nvn_tex_level_offset(const nvn_texdesc *, unsigned) __attribute__((weak));
 extern uint32_t nvn_tex_level_gobs(const nvn_texdesc *, unsigned) __attribute__((weak));
 extern const char *nvk_shader_cs_lib_note(const uint8_t key[8]) __attribute__((weak));   // 计算阶段键没走出包预编库的原因（诊断，gfx_plat/nvk_shader.c；苹果侧没有这个符号）
+extern void s2a_fatal_note(const char *text) __attribute__((weak));   // 本线程现场注记（runtime/src/crash_android_fatal.inc；只编后端的宿主夹具没有这个符号）
 extern int nvn_gob_switch2 __attribute__((weak));
 static struct { VkDescriptorSetLayout dsl; VkPipelineLayout layout; VkShaderModule module; VkPipeline pipe; } g_deswizzle;
 static uint64_t g_deswizzle_count, g_deswizzle_bytes, g_deswizzle_fallbacks;
@@ -5239,6 +5241,19 @@ static nvn_gpu_rc float_blend_nan_module(const struct nvn_gpu_shader_s *sh, uint
 
 #include "backend_vulkan_gpl.inc"
 
+// 驱动编译现场注记（crash_android_fatal.inc s2a_fatal_note）：驱动在建管线时崩（#2464 高通 libllvm-qgl.so），致命行带出各阶段程序键
+static void pipe_fatal_note(const char *kind, const nvn_gpu_stage_desc *st, unsigned n) {
+    static const char *const names[5] = {"vs", "fs", "gs", "tcs", "tes"};
+    char b[160]; int o = snprintf(b, sizeof b, "%s", kind);
+    for (unsigned i = 0; i < n && o > 0 && (size_t)o < sizeof b; ++i) {
+        const struct nvn_gpu_shader_s *sh = st[i].sh;
+        if (!sh) continue;
+        o += snprintf(b + o, sizeof b - (size_t)o, " %s=", n == 1 ? "cs" : names[i]);
+        for (unsigned k = 0; k < sizeof sh->src_key && o > 0 && (size_t)o < sizeof b; ++k)
+            o += snprintf(b + o, sizeof b - (size_t)o, "%02x", sh->src_key[k]);
+    }
+    if (s2a_fatal_note) s2a_fatal_note(b);
+}
 static nvn_gpu_rc pipe_build_flagged(const nvn_gpu_pipe_desc *d, VkPipelineCreateFlags extra_flags,
                                      struct nvn_gpu_pipe_s **out, nvn_gpu_err *err, int *compile_required) {
     *out = NULL;
@@ -5672,6 +5687,7 @@ static nvn_gpu_rc pipe_build_flagged(const nvn_gpu_pipe_desc *d, VkPipelineCreat
     const int want_feedback = atomic_load_explicit(&g_pipe_feedback, memory_order_relaxed) == NVK_PIPE_FEEDBACK_ON;
     if (want_feedback) gp.pNext = &feedback_info;
     const uint64_t pl_t0 = now_ns();   // 驱动编译管线是同步的：超过 3 毫秒就打一行（走路/进新场景时会集中出现）
+    pipe_fatal_note("pipe", d->st, 5);   // GPL 链接与普通建管线都在驱动里编着色器
     const char *create_op = "vkCreateGraphicsPipelines";
     int create_error = NVN_GPU_E_COMPILE;
     VkResult gvr = VK_SUCCESS;
@@ -5700,6 +5716,7 @@ static nvn_gpu_rc pipe_build_flagged(const nvn_gpu_pipe_desc *d, VkPipelineCreat
         }
     }
     if (!use_gpl) gvr = vkCreateGraphicsPipelines(g.d, g_plc, 1, &gp, NULL, &p->pipe);
+    if (s2a_fatal_note) s2a_fatal_note(NULL);
     const uint64_t wall_ns = now_ns() - pl_t0;
     if (cache_probe && gvr == VK_PIPELINE_COMPILE_REQUIRED) {
         if (compile_required) *compile_required = 1;
@@ -6091,7 +6108,10 @@ static nvn_gpu_rc cpipe_build(const nvn_gpu_stage_desc *cs, int mode, nvn_gpu_pi
         return fail(err, NVN_GPU_E_UNSUPPORTED, "vkCreatePipelineLayout 失败");
     }
     const uint64_t pc_t0 = now_ns();
+    const nvn_gpu_stage_desc cst = {.sh = sh};
+    pipe_fatal_note("cpipe", &cst, 1);
     VkResult cpvr = cpipe_create_handle(sh->mod, sh->entry, p->layout, &p->pipe);
+    if (s2a_fatal_note) s2a_fatal_note(NULL);
     if (cpvr != VK_SUCCESS) {
         destroy_pipe_objects(p);
         return fail(err, NVN_GPU_E_COMPILE, "vkCreateComputePipelines 失败（VkResult %d，%u 项资源）", (int)cpvr, sh->nent);

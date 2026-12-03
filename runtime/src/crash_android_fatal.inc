@@ -8,6 +8,8 @@
 // 全部是 async-signal-safe 调用（open / read / close / write / sigaction / sigprocmask / raise / _exit
 //   / fcntl / process_vm_readv / vm_read_overwrite）；不分配内存。
 #include <fcntl.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <signal.h>
 #include <stdint.h>
 #include <string.h>
@@ -263,6 +265,36 @@ static int s2a_android_fatal_restore(int sig, const siginfo_t *si) {
 //   每层先核 fp 16 字节对齐、严格递增（防环路 / 栈翻转）、[fp,fp+16) 全落某可读段，
 //   再经内核读帧记录（核查后的 munmap 竞争由内核兜底）；任一不满足即停并标
 //   chain=broken@K（K = 已打层数）。fp 为 0 / 读到返回地址为 0 算自然到顶，不标。
+// 现场注记（#2464：高通驱动在 vkCreateGraphicsPipelines 里编着色器时空指针崩，致命行只有驱动内偏移，看不出是哪条管线）：
+//   线程在做「可能崩在别人代码里」的事之前记一句（后端建管线前记各阶段程序键），做完清掉；致命行若出自同一线程，行尾带 doing=。
+//   按线程占槽，信号处理里只读内存、不拿锁不分配；槽满就不记（只少一句注记，不影响别的）。线程退出不还槽：记注记的线程是固定的几条建管线线程。
+#define S2A_FATAL_NOTE_SLOTS 16
+#define S2A_FATAL_NOTE_LEN 160
+static struct { _Atomic uintptr_t owner; char text[S2A_FATAL_NOTE_LEN]; } g_fatal_note[S2A_FATAL_NOTE_SLOTS];
+static uintptr_t s2a_fatal_note_self(void) { return (uintptr_t)pthread_self(); }
+void s2a_fatal_note(const char *text) {
+    const uintptr_t me = s2a_fatal_note_self();
+    int slot = -1;
+    for (int i = 0; i < S2A_FATAL_NOTE_SLOTS && slot < 0; ++i)
+        if (atomic_load_explicit(&g_fatal_note[i].owner, memory_order_relaxed) == me) slot = i;
+    for (int i = 0; i < S2A_FATAL_NOTE_SLOTS && slot < 0 && text; ++i) {
+        uintptr_t free_slot = 0;
+        if (atomic_compare_exchange_strong(&g_fatal_note[i].owner, &free_slot, me)) slot = i;
+    }
+    if (slot < 0) return;
+    char *t = g_fatal_note[slot].text;
+    if (!text) { t[0] = 0; return; }
+    size_t n = strlen(text);
+    if (n >= S2A_FATAL_NOTE_LEN) n = S2A_FATAL_NOTE_LEN - 1;
+    memcpy(t, text, n); t[n] = 0;
+}
+static const char *s2a_fatal_note_mine(void) {
+    const uintptr_t me = s2a_fatal_note_self();
+    for (int i = 0; i < S2A_FATAL_NOTE_SLOTS; ++i)
+        if (atomic_load_explicit(&g_fatal_note[i].owner, memory_order_relaxed) == me && g_fatal_note[i].text[0]) return g_fatal_note[i].text;
+    return NULL;
+}
+
 #define S2A_FATAL_CHAIN_MAX 16u   // 帧链层数上限（owner 定 16）
 static void s2a_android_fatal_line(int sig, uintptr_t addr, uintptr_t pc, uintptr_t sp, int chained,
                                    uint64_t fp, const char *maps, size_t mlen) {
@@ -287,6 +319,8 @@ static void s2a_android_fatal_line(int sig, uintptr_t addr, uintptr_t pc, uintpt
         }
         if (broke) { s2a_w_raw(&w, " chain=broken@"); s2a_w_dec(&w, k); }
     }
+    const char *note = s2a_fatal_note_mine();
+    if (note) { s2a_w_raw(&w, " doing="); s2a_w_raw(&w, note); }
     // 行尾标 chained = 本次将链回旧处置（旧处置可能「认领」返回让进程续跑；不标的是恢复重放路径）。
     if (chained) s2a_w_raw(&w, " chained");
     s2a_w_ch(&w, '\n');
