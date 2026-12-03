@@ -63,13 +63,13 @@ static _Atomic int g_dq_spin = 200;
 static _Atomic int g_dq_poll_us;
 static _Atomic uint64_t g_dq_wake_bytes;
 enum { DQ_POLL_MAX_US = 2000 };
-// 诊断读数（nvk_gputime 开着才计；backend_vulkan_wsi.inc 随「对象读数」每 300 帧打一行）
+// 诊断读数（nvk_diag 的 GPUTIME 位 开着才计；backend_vulkan_wsi.inc 随「对象读数」每 300 帧打一行）
 static _Atomic int g_dq_stat;
 enum { DQS_SLEEP, DQS_TMO, DQS_TMO_WORK, DQS_WAKE, DQS_DRAIN_WAIT, DQS_DRAIN_NS, DQS_N };   // 录制线程进睡眠次数 / 定时醒次数 / 其中醒来发现有活的次数 / 生产者真去叫醒的次数 / 清空要等的次数 / 清空等待总纳秒
 static uint64_t g_dq_st[DQS_N];
 #define DQ_ST(i, v) do { if (atomic_load_explicit(&g_dq_stat, memory_order_relaxed)) __atomic_fetch_add(&g_dq_st[i], (uint64_t)(v), __ATOMIC_RELAXED); } while (0)
 static uint64_t dq_now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
-// 等待分布读数（同样 nvk_gputime 开着才计）：两张直方图——
+// 等待分布读数（同样 nvk_diag 的 GPUTIME 位 开着才计）：两张直方图——
 //   睡着后的等活：录制线程睡着期间，第一条被发布的记录从发布到它醒来开始录的间隔（叫醒、定时醒、调度的全部等待；录制线程醒着时发布的记录没有「睡」带来的等待，不计）；
 //   清空等待：vk_dq_drain 从进来到队列清空的时长（回放线程在这段时间里干等）。
 // 桶上界（微秒）20 / 50 / 100 / 200 / 500 / 1000 / 2000 / 5000，最后一桶 ≥ 5000；另记最大值（纳秒）。
@@ -612,7 +612,7 @@ static DQ_U VKAPI_ATTR VkResult VKAPI_CALL w_vkFreeDescriptorSets(VkDevice d, Vk
 static DQ_U VKAPI_ATTR VkResult VKAPI_CALL w_vkResetDescriptorPool(VkDevice d, VkDescriptorPool p, VkDescriptorPoolResetFlags f) { vk_dq_drain(); return vkResetDescriptorPool(d, p, f); }
 
 uint64_t nvn_vk_dbg_dq_recs(void) { return __atomic_load_n(&g_dq_recs, __ATOMIC_RELAXED); }   // 用例读：至今交给录制线程的调用数
-uint64_t nvn_vk_dbg_dq_stat(int i) { return i >= 0 && i < DQS_N ? __atomic_load_n(&g_dq_st[i], __ATOMIC_RELAXED) : 0; }   // 用例读：等活读数（见 DQS_*；nvk_gputime 开着才计）
+uint64_t nvn_vk_dbg_dq_stat(int i) { return i >= 0 && i < DQS_N ? __atomic_load_n(&g_dq_st[i], __ATOMIC_RELAXED) : 0; }   // 用例读：等活读数（见 DQS_*；nvk_diag 的 GPUTIME 位 开着才计）
 int nvn_vk_dbg_dq_thread_cpu_ns(uint64_t *ns) {   // 用例读：录制线程至今用掉的 CPU 纳秒（没起来返回 -1）
     clockid_t cid; struct timespec ts;
     if (!g_dq_ring || pthread_getcpuclockid(g_dq_rec_th, &cid) || clock_gettime(cid, &ts)) return -1;

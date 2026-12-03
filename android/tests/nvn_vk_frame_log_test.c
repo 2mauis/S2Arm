@@ -208,7 +208,7 @@ static void gpu_field_test(void) {
 }
 
 // 新回放层的 GPU 读数源（#1501 D①）：后端每段报 GPU 时间戳跨度、上屏段完成时结一帧。
-// first_draw 桩关着（新回放层不链它）时走这一路；同一帧只报一次；没开 nvk_gputime（不报段）时不发布。
+// first_draw 桩关着（新回放层不链它）时走这一路；同一帧只报一次；没开 nvk_diag 的 GPUTIME 位（不报段）时不发布。
 static void gpu_frame_source_test(void) {
     struct s2a_frame_log fl;
     int saved_on = g_fl_on;
@@ -226,7 +226,7 @@ static void gpu_frame_source_test(void) {
     CHECK(fl.rec[2].gpu_us == 5250 && fl.rec[2].gpu_seq == 1);
     s2a_fl_note(&fl, 3000);                        // 同一帧 → 只报一次
     CHECK(fl.rec[3].gpu_us == UINT32_MAX && fl.rec[3].gpu_seq == UINT32_MAX);
-    nvn_vk_frame_log_gpu_frame_end();              // 第 2 帧没有段读数（nvk_gputime 关）：不发布，不写 0
+    nvn_vk_frame_log_gpu_frame_end();              // 第 2 帧没有段读数（nvk_diag 的 GPUTIME 位 关）：不发布，不写 0
     s2a_fl_note(&fl, 4000);
     CHECK(fl.rec[4].gpu_us == UINT32_MAX && fl.rec[4].gpu_seq == UINT32_MAX);
     nvn_vk_frame_log_gpu_segment(1000000); nvn_vk_frame_log_gpu_frame_end();          // 第 3 帧

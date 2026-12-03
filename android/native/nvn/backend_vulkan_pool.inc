@@ -384,7 +384,7 @@ static int pool_set_mask(struct nvn_gpu_cmd_s *c, const struct nvn_gpu_pipe_s *p
 }
 
 static int pool_alloc_set(struct nvn_gpu_cmd_s *c, const struct nvn_gpu_pipe_s *p, uint32_t set, VkDescriptorSet *out) {
-    const int tm = g_draw_tm; const uint64_t t0 = tm ? now_ns() : 0;   // 读数：建池 + 分组用多久（nvk_gputime 开着才计）
+    const int tm = g_draw_tm; const uint64_t t0 = tm ? now_ns() : 0;   // 读数：建池 + 分组用多久（nvk_diag 的 GPUTIME 位 开着才计）
     const struct dset_lay *l = p->dlay[set]; VkDescriptorPoolSize sizes[32] = {{0}}; uint32_t ns = 0;
     if (!l) { set_sticky(c, NVN_GPU_E_LAYOUT, "pool set layout missing"); return 0; }
     for (uint32_t i = 0; i < l->nb; i++) {

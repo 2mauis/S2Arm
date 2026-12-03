@@ -23,6 +23,7 @@
 #include "direct/libpack_vk.h"
 #include "direct/program_cache.h"
 #include "nvn_plat.h"
+#include "nvn_diag.h"
 #include "nvn_vk_pipe_warm.h"
 #include "nvn_vk_prog_warm.h"
 #include <sys/stat.h>
@@ -37,6 +38,11 @@ static const char profile_hash[] = "sha256-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 static const char translator_closure[] = "libpack-c0-test";
 static char warm_cache[1024], warm_manifest[1024];
 int nvn_plat_flag(const char *name, int dflt) {
+    if (warm_mode && !strcmp(name, "nvk_diag")) {
+        if (warm_mode == WARM_DONOR) return dflt;
+        if (warm_mode == WARM_DIFFERENT) return NVN_DIAG_SYNC;
+        return NVN_DIAG_LONGFRAME;
+    }
     if (test_fout_adapt_off && !strcmp(name, "nvk_libpack_fout_adapt")) return 0;
     if (warm_mode == WARM_DONOR && !strcmp(name, "nvk_lp_used_slots")) return 0;
     if (warm_mode && !strcmp(name, "nvk_resolve_check")) return 1;
@@ -313,19 +319,20 @@ static void test_warm_depth(nvn_gpu_tex depth) {
     memset(buf_cpu(readback), 0xEE, 64);
     nvn_gpu_cmd cmd = begin_cmd();
     p_draw draw = {.prim = 4, .count = 3, .instances = 1};
+    const unsigned count_origin = !donor && warm_mode != WARM_DIFFERENT;
     struct nvk_lane_counts pre, post;
     nvn_vk_lane_counts(&pre);
     const uint64_t hits = nvn_gpu_pipe_warm_hits();
     rp_draw(cmd, &draw, NULL, &draw);
     nvn_vk_lane_counts(&post);
-    CHECK(post.warm_draw_hit - pre.warm_draw_hit == (uint64_t)reuse &&
-          post.warm_draw_miss - pre.warm_draw_miss == (uint64_t)!reuse, "warm depth: one recorded draw classified by its PSO origin");
+    CHECK(post.warm_draw_hit - pre.warm_draw_hit == (count_origin && reuse) &&
+          post.warm_draw_miss - pre.warm_draw_miss == (count_origin && !reuse), "warm depth: one recorded draw classified by its PSO origin");
     CHECK(pass_began == 1, "warm depth: replay drew one depth pass");
     rp_draw(cmd, &draw, NULL, &draw);
     nvn_vk_lane_counts(&post);
     CHECK(pass_began == 1, "warm depth: both draws share one depth pass");
-    CHECK(post.warm_draw_hit - pre.warm_draw_hit == 2u * (unsigned)reuse &&
-          post.warm_draw_miss - pre.warm_draw_miss == 2u * (unsigned)!reuse,
+    CHECK(post.warm_draw_hit - pre.warm_draw_hit == 2u * (count_origin && reuse) &&
+          post.warm_draw_miss - pre.warm_draw_miss == 2u * (count_origin && !reuse),
           "warm depth: repeated draw uses the same PSO origin");
     rp_pass_flush(cmd);
     nvn_gpu_copy_tex_buf(cmd, depth, 0, 0, NULL, readback, 0, 16, 64);

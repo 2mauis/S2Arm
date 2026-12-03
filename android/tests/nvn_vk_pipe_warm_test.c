@@ -6,6 +6,7 @@
 //   父进程建临时目录、按顺序子进程跑各模式；缓存目录经环境变量交给子进程。
 // 用法：nvn_vk_pipe_warm_test            （全部模式）
 //       nvn_vk_pipe_warm_test <模式名>   （单跑一个模式，交给父进程用）
+#include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -560,6 +561,19 @@ static int file_path(char *out, size_t n) {
     return 0;
 }
 
+#ifdef NVK_TEST_DIR_FSYNC
+static unsigned directory_sync_errors;
+int nvk_test_fsync(int fd) {
+    struct stat st;
+    if (fstat(fd, &st) == 0 && S_ISDIR(st.st_mode)) {
+        directory_sync_errors++;
+        errno = EIO;
+        return -1;
+    }
+    return fsync(fd);
+}
+#endif
+
 static int mode_save(void) {
     uint8_t id[32];
     ident_fill(id, 0x55);
@@ -582,6 +596,9 @@ static int mode_save(void) {
     CHECK(rmdir(tmp) == 0, "release temporary recipe path");
     nvk_pipe_warm_save();
     nvk_pipe_warm_save(); // unchanged
+#ifdef NVK_TEST_DIR_FSYNC
+    CHECK(directory_sync_errors == 1, "directory sync failure must not retry an already published recipe");
+#endif
     FILE *f = fopen(path, "rb");
     if (!f) { CHECK(0, "save must create the manifest file"); return g_fail; }
     fseek(f, 0, SEEK_END);
@@ -589,7 +606,7 @@ static int mode_save(void) {
     fclose(f);
     nvk_pipe_warm_stats(&st);
     CHECK(st.save_fail == 1 && st.save_ok == 1 && st.saved_entries == 3 && st.saved_bytes == (uint64_t)sz,
-          "only successful durable retry counts, matching actual file");
+          "published retry counts after rename, matching actual file");
     CHECK(sz == 32 + 3 * (32 + NVK_PW_DESC_BYTES + 4), "file size %ld for 3 entries", sz);
     return g_fail;
 }

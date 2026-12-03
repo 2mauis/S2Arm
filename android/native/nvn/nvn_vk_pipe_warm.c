@@ -896,9 +896,7 @@ static int pw_write_atomic(const char *path, const uint8_t *buf, size_t bytes) {
         if (slash) {
             *slash = 0;
             int dfd = open(dir, O_RDONLY | O_CLOEXEC);
-            if (dfd < 0) return -1;
-            int sync_rc = fsync(dfd);
-            if (close(dfd) || sync_rc) return -1;
+            if (dfd >= 0) { fsync(dfd); close(dfd); }
         }
     }
     return 0;

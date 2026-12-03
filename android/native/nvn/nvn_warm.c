@@ -1,5 +1,6 @@
 // 预热调度：见 nvn_warm.h 的合同。一个后台线程按「先程序、后管线」的顺序把清单喂完。
 #include "nvn_warm.h"
+#include "nvn_diag.h"
 #include "nvn_vk_prog_warm.h"
 #include "nvn_vk_pipe_warm.h"
 #include "nvn_plat.h"
@@ -165,6 +166,7 @@ static void warm_progress(const char *tag) {
 }
 
 static void warm_lane_log(const char *phase, int complete) {
+    if (!diag_on(NVN_DIAG_LONGFRAME)) return;
     struct nvk_pipe_warm_stats recipe;
     struct nvk_lane_counts lane = {0};
     nvk_pipe_warm_stats(&recipe);

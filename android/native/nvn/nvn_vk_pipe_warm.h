@@ -95,7 +95,7 @@ int nvk_pipe_warm_note_prog(const nvn_gpu_pipe_desc *d, const struct rp_prog *p,
 void nvk_pipe_warm_save(void);   // 内容没变直接返回；有变化才原子写；失败只计数（下次 save 再试）
 
 struct nvk_pipe_warm_stats {
-    uint64_t save_ok, save_fail;       // 累计已持久化 / 写失败次数
+    uint64_t save_ok, save_fail;       // 累计已 rename 发布 / 写失败次数（目录 fsync 尽力而为）
     uint64_t saved_bytes, saved_entries; // 最近一次成功发布的本机管线配方文件
     uint64_t loaded_disk;               // 本机文件实际载入的条数，随包种子除外
     uint64_t loaded;      // 读清单时可用条数

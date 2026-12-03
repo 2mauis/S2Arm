@@ -4,7 +4,7 @@
 //     vkGetDeviceProcAddr("vkResetQueryPoolEXT")（零静态 1.2 符号）。
 //     - 通道内调 nvn_gpu_timestamp：首次建 report_ts 当场主机重置，提交段跳过独立前置缓冲 init_cb
 //       与 ALL_COMMANDS→ALL_COMMANDS 全管线屏障（无新图转布局时 vkQueueSubmit 仅 1 条 CB）；
-//     - 连续两段遮挡查询（覆盖新建池与 seg_take_q 回收复用的池）+ nvk_gputime 时间戳池均走主机重置：
+//     - 连续两段遮挡查询（覆盖新建池与 seg_take_q 回收复用的池）+ nvk_diag 的 GPUTIME 位 时间戳池均走主机重置：
 //       vkCmdResetQueryPool == 0，vkResetQueryPoolEXT >= 6，遮挡样本数精确等于 256 / 0，时间戳单调有效，
 //       RGBA 读回逐字节一致，VVL + SyncVal 0 错。
 //  2) mode=off / hide-ext / hide-feat / hide-proc：干净退回 vkCmdResetQueryPool + init_cb 路径，
