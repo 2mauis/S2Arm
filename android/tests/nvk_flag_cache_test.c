@@ -27,6 +27,10 @@ static void reset(void) { memset(&g_tab, 0, sizeof g_tab); g_nkv = 0; g_reads = 
 static int get(const char *name, int dflt, uint64_t now, uint64_t ttl) { return fc_get(&g_tab, name, dflt, now, ttl, rd, NULL); }
 
 int main(void) {
+    CHECK(fc_value("nvk_land_readback", "0") == 0 &&
+          fc_value("nvk_land_readback", "1") == 1 &&
+          fc_value("nvk_land_readback", "auto") == 0 &&
+          fc_value("nvk_land_readback", "2") == 0, "only explicit 1 enables readback staging");
     const char *adaptive[] = {"nvk_tex_byte_equal", "nvk_pass_area"};
     for (unsigned i = 0; i < sizeof adaptive / sizeof adaptive[0]; i++) {
         const char *name = adaptive[i];

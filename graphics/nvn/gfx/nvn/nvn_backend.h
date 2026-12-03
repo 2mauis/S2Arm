@@ -190,6 +190,11 @@ nvn_gpu_rc nvn_gpu_buf_wrap(void *host, uint64_t bytes, nvn_gpu_buf *out, nvn_gp
 nvn_gpu_rc nvn_gpu_buf_create(uint64_t bytes, int mem, const void *init, nvn_gpu_buf *out, nvn_gpu_err *err);
 uint64_t nvn_gpu_buf_va(nvn_gpu_buf b);    // GPU 地址（无 CAP_GPU_VA 为 0）。线程：[任意]
 uint8_t *nvn_gpu_buf_cpu(nvn_gpu_buf b);   // CPU 地址（DEVICE 为 NULL）。线程：[任意]
+// 可选池镜像接缝。池首次使用前登记。snapshot 只在录制线程调用，返回 1 才能使用 dst。
+typedef int (*nvn_gpu_mirror_snapshot_fn)(nvn_gpu_buf b, const void *user, uint64_t off, uint64_t bytes, void *dst);
+void nvn_gpu_buf_mirror_track(nvn_gpu_buf b, nvn_gpu_mirror_snapshot_fn snapshot, const void *user);
+// 回放确认本段可直写后调用。返回 1 表示已拷贝，返回 0 时由回放走有序写入。
+int nvn_gpu_buf_mirror_upload(nvn_gpu_buf b, uint64_t off, const void *src, uint64_t bytes);
 // 释放。retired 可为 NULL；非 NULL 时在最后一次使用（总则 ①–④）结束后恰好调一次。线程：[任意]。NULL 句柄无操作。
 void nvn_gpu_buf_release(nvn_gpu_buf b, nvn_gpu_retired_fn retired, void *user);
 // 本 cmd 会经 GPU 地址间接用到 b（总则 ④）：后端保活到该 cmd 完成，并保证执行时驻留（Metal 驻留集 / useResource；Vulkan 只保活）。线程：[提交]。
@@ -413,6 +418,7 @@ void nvn_gpu_set_pipe(nvn_gpu_cmd c, nvn_gpu_pipe p);       // 线程：[提交]
 void nvn_gpu_set_dyn(nvn_gpu_cmd c, const nvn_gpu_dyn *d);   // 线程：[提交]，通道内
 void nvn_gpu_set_vbuf(nvn_gpu_cmd c, uint32_t stream, nvn_gpu_buf b, uint64_t off);   // b = NULL 解绑（读 0）
 
+
 // 绑定一项：ent 是当前管线该阶段着色器布局（nvn_gpu_layout.ent[]）里的下标，cls 必须与该项一致。
 /* 定稿 #5：首版沿安卓现行四 set + descriptor pool，不要求 push descriptor。核心管 NVN 状态与「NVN 句柄 → 资源」的解析（描述符池、tex_base / samp_base、
    空槽假贴图），后端管目标描述符 / 参数缓冲的编码与复用（Metal 的参数块复用 args_reuse 随编码一起进 Metal 后端）。 */
@@ -425,7 +431,16 @@ void nvn_gpu_set_vbuf(nvn_gpu_cmd c, uint32_t stream, nvn_gpu_buf b, uint64_t of
 typedef struct {
     uint16_t ent; uint8_t cls, _rsv;
     uint32_t elem;           // 数组项的元素号
-    union { struct { nvn_gpu_buf buf; uint64_t off, len; } b; nvn_gpu_view view; nvn_gpu_samp samp; struct { nvn_gpu_view view; nvn_gpu_samp samp; } ts; uint64_t va; } u;
+    union {
+        struct {
+            nvn_gpu_buf buf; uint64_t off, len;
+            uint32_t land_skip, land_bytes;   // 已登记的计算 SSBO 回写范围，相对描述符；0 长度无登记
+        } b;
+        nvn_gpu_view view;
+        nvn_gpu_samp samp;
+        struct { nvn_gpu_view view; nvn_gpu_samp samp; } ts;
+        uint64_t va;
+    } u;
 } nvn_gpu_binding;
 // 按池 ID 的资源快照：两个表分别存采样贴图和采样器；调用方区分真正空项和已登记但资源未构建。
 // 空项、类型不符和界外项使用调用方提供的同类型零资源；已登记但不可用的资源必须拒绝，不能换 dummy 报成功。
@@ -490,7 +505,31 @@ typedef struct { nvn_gpu_buf src; uint64_t soff; nvn_gpu_buf dst; uint64_t doff;
 void nvn_gpu_copy_bufs_uniform(nvn_gpu_cmd c, const nvn_gpu_buf_copy *v, uint32_t n, uint32_t stages);
 // 可选的后端自管回写暂存。只对不适合直接 CPU 回读的源录拷贝，未暂存项返回 offset=UINT64_MAX。
 // [提交]，在通道外调用，最后一段里所有源写之后。返回 0 表示未录复制，仍可走原镜像回写；已录制的副作用只通过 done 交付。
-typedef struct { nvn_gpu_buf src; uint64_t offset, bytes, readback_offset; } nvn_gpu_readback_span;
+typedef struct {
+    nvn_gpu_buf src;
+    uint64_t offset, bytes, readback_offset;
+    int compute_writes_only;
+} nvn_gpu_readback_span;
+// 回调借用的页掩码。NULL bits 代表搬原范围；全零掩码代表整段跳过。
+typedef struct { const uint32_t *bits; uint32_t page_bias; } nvn_gpu_readback_mask;
+static inline int nvn_gpu_readback_next(const nvn_gpu_readback_mask *mask, uint64_t bytes,
+                                        uint64_t *cursor, uint64_t *start, uint64_t *end) {
+    if (*cursor >= bytes) return 0;
+    if (!mask || !mask->bits) {
+        *start = *cursor; *cursor = *end = bytes;
+        return 1;
+    }
+    const uint64_t bias = mask->page_bias;
+    const uint64_t pages = (bias + bytes + 4095) >> 12;
+    uint64_t page = (*cursor + bias) >> 12;
+    while (page < pages && !(mask->bits[page >> 5] & (UINT32_C(1) << (page & 31)))) page++;
+    if (page == pages) { *cursor = bytes; return 0; }
+    *start = page ? (page << 12) - bias : 0;
+    do { page++; } while (page < pages && (mask->bits[page >> 5] & (UINT32_C(1) << (page & 31))));
+    const uint64_t stop = (page << 12) - bias;
+    *cursor = *end = stop < bytes ? stop : bytes;
+    return 1;
+}
 // Provenance bits for optional diagnostics. A merged span can have several producers.
 enum {
     NVN_GPU_LAND_CS_SSBO = 1u << 0, NVN_GPU_LAND_CS_PREFIX = 1u << 1,
@@ -502,9 +541,13 @@ struct nvn_gpu_diag_hooks {
     void (*guest_fast)(uint64_t, uint64_t, uint64_t, int);
 };
 int nvn_gpu_readback_enabled(void);
-// 本段是否需要候选范围；auto 在 R0 同样观察负载，实际模式在开段时锁存。
+// 本段是否需要候选范围；暂存可用或已取得位图记录时为真。
 int nvn_gpu_readback_cmd_enabled(nvn_gpu_cmd c);
 uint64_t nvn_gpu_readback_record(nvn_gpu_cmd c, nvn_gpu_readback_span *spans, uint32_t count);
+// 中切仅交录制，不做客体回写。将位图账本移给同一客体提交的下一段，NULL 接收段表示放弃。
+struct nvn_gpu_dirty_submit;
+struct nvn_gpu_dirty_submit *nvn_gpu_readback_dirty_take(nvn_gpu_cmd c);
+void nvn_gpu_readback_dirty_put(nvn_gpu_cmd c, struct nvn_gpu_dirty_submit *dirty);
 
 // 32 位样式填充（NVN ClearBuffer）：bytes 是 4 的倍数，每 4 字节按小端写 value；不是按字节 memset（用例 C01 用 0x11223344 区分）。
 void nvn_gpu_fill_buf(nvn_gpu_cmd c, nvn_gpu_buf dst, uint64_t off, uint64_t bytes, uint32_t value);
@@ -635,6 +678,7 @@ typedef struct {
     const nvn_gpu_timestamp_result *timestamps; uint32_t ntimestamps; // 回调期间只读；FAILED 无有效槽，FAULT 仅消费 valid 槽
     const uint64_t *occlusion; uint32_t nocclusion;   // 各槽样本数（只在回调期间有效；FAILED 时为 NULL）
     const uint8_t *readback; uint64_t readback_bytes;   // CPU 可见，只在本回调有效。已录但数据不可信时整段 FAILED；FAILED 不附数据。
+    const nvn_gpu_readback_mask *readback_masks; uint32_t nreadback_masks;  // 与 record 的 spans 原序同下标
 } nvn_gpu_done;
 typedef void (*nvn_gpu_done_fn)(void *user, const nvn_gpu_done *d);
 // 提交一段。
