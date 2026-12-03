@@ -900,6 +900,9 @@ static void t_linear_in_render_pool(void) {
         {NVN_FORMAT_RGBA8, NVN_TEXTURE_FLAGS_LINEAR, NVN_MEMORY_POOL_FLAGS_VIRTUAL},
         {NVN_FORMAT_RGBA8, 0, 0},
     };
+    // nvk_linear_upload（缺省开）让只带 LINEAR_RENDER_TARGET 的图按 CPU 内容上传并跟踪（地形高度图块，rp_res.c linear_class）；
+    //   下面这组是开关关的口径，开着那一档由 t_nvn_replay 的 t_linear_rt_upload 覆盖。
+    g_flag_linear_upload = 0;
     for (size_t i = 0; i < sizeof excluded / sizeof excluded[0]; ++i) {
         pool_t pool = g_tp;
         if (excluded[i].pool_flags) pool.flags = NVN_MEMORY_POOL_FLAGS_GPU_CACHED | excluded[i].pool_flags;
@@ -919,6 +922,7 @@ static void t_linear_in_render_pool(void) {
         nvn_be_tex_release(&t);
         nvn_be_alias_drop_pool(&pool);
     }
+    g_flag_linear_upload = -1;
     // Separate serial and description, with only a partial byte overlap.
     tex_t overlap = mk_tex(1100, 32, NVN_FORMAT_RG32F, 1, 1, 1, NVN_TEXTURE_FLAGS_LINEAR);
     memset(overlap.mem, 0x7e, overlap.L.size);

@@ -19,6 +19,7 @@ static unsigned validation_errors;
 const char *const *nvn_plat_vk_instance_exts(uint32_t *n) { static const char *ext[] = {VK_EXT_DEBUG_UTILS_EXTENSION_NAME}; *n = 1; return ext; }
 VkResult nvn_plat_vk_surface_create(VkInstance i, void *w, VkSurfaceKHR *s) { (void)i; (void)w; *s = VK_NULL_HANDLE; return VK_ERROR_EXTENSION_NOT_PRESENT; }
 int nvn_plat_window_size(void *w, uint32_t *x, uint32_t *y) { (void)w; (void)x; (void)y; return 0; }
+uint64_t rp_frame(void) { return 0; }   // rp_entry.c 的当前帧号（rp_res.c 贴图 GPU 落回记帧）；本用例不链 rp_entry.c
 void nvn_plat_safepoint(void) {}
 int nvn_plat_flag(const char *name, int dflt) { (void)name; return dflt; }
 void nvn_plat_log(int level, const char *cls, const char *s) { (void)level; fprintf(stderr, "[%s] %s\n", cls, s); }

@@ -20,6 +20,7 @@ static nvn_gpu_cmd active;
 void rp_perf_add(int index, uint64_t value) { (void)index; (void)value; }
 uint64_t rp_seg_serial(void) { return 1; }
 uint64_t rp_sub_serial(void) { return 1; }
+uint64_t rp_frame(void) { return 0; }   // rp_entry.c 的当前帧号（rp_res.c 贴图 GPU 落回记帧）；本夹具不链 rp_entry.c
 int rp_buf_gpu_pending(uint64_t addr, uint64_t size) { (void)addr; (void)size; return 0; }
 nvn_gpu_cmd rp_xfer_cmd(uint64_t *last_sub) {
     *last_sub = rp_sub_serial();

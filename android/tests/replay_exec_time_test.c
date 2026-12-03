@@ -116,6 +116,8 @@ uint64_t rp_buf_gpu_write_note_prefix(uint64_t addr, uint64_t len, uint64_t copy
 void rp_buf_gpu_write_land(uint64_t pool_key, uint64_t id, int ok) { (void)pool_key; (void)id; (void)ok; }
 // 计时夹具不录贴图上传，若收到前置段撤销通知应报红。
 void rp_res_xfer_aborted(uint64_t sub) { (void)sub; CHECK(0); }
+void rp_tex_gland_flush(nvn_gpu_cmd c) { (void)c; }   // 提交末尾的贴图落回暂存（rp_res.c）：计时夹具不录贴图，没有要落回的项
+void rp_tex_flush_linear_writes(nvn_gpu_cmd c) { (void)c; }   // 提交末尾的线性目标回写（rp_res.c）：计时夹具不录贴图，没有要回写的项
 // 计时流不登记 GPU 写，误入回写路径应报红。
 void rp_buf_gpu_write_snapshot(const struct rp_gpu_write_ref *refs, uint32_t count, nvn_gpu_readback_span *spans) {
     (void)refs; (void)count; (void)spans; CHECK(0);

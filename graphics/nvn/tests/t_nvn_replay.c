@@ -65,6 +65,11 @@ static int g_flag_vf_key = 1;      // 用例设：开关 nvk_vf_key 的值（缺
 static int g_flag_ub_steal = -1;   // 用例设：开关 nvk_ub_fill_steal（-1 = 缺省）；rp_draw 缓存它，换值后要 pass_fresh（会话重开清缓存）
 static int g_flag_split_pass = -1, g_flag_diag_load_dc, g_flag_diag_store_dc;   // 用例设：开关 nvk_split_pass（-1 = 缺省）、诊断开关 nvk_diag_load_dontcare / nvk_diag_store_dontcare
 static int g_flag_pool_stats;   // 用例设：开关 pool_stats（缺省同产品：关）
+static int g_flag_gland;   // 用例设：开关 nvk_tex_gpu_land（产品缺省开；这里缺省 0：别的用例不受按需落回的推迟影响）
+static int g_flag_gland_eager;   // 用例设：开关 nvk_gland_eager（主动落回；产品缺省开，这里缺省 0：按需落回各用例照原样验）
+static int g_gland_dflt = -1, g_gland_eager_dflt = -1;   // 产品代码读这两个开关时写的缺省值（核「各平台缺省开」）
+static int g_flag_linear_wb = -1, g_flag_linear_upload = -1;   // 用例设：开关 nvk_linear_wb / nvk_linear_upload（-1 = 取产品写的缺省）
+static int g_lwb_dflt = -1, g_lup_dflt = -1;                    // 产品代码读这两个开关时写的缺省值（核「各平台缺省开」）
 static int g_diag_frames;
 void s2a_direct_diag_frame(void) { g_diag_frames++; }
 #ifdef S2A_TEST_TREG_SCRUB
@@ -80,6 +85,10 @@ int nvn_plat_flag(const char *name, int dflt) {
     // A stale developer property must leave generation-checked pool lookups active.
     if (!strcmp(name, "nvk_pool_nofast")) return 1;
     if (!strcmp(name, "nvk_tex_reupload_diag")) return g_flag_tdiag;
+    if (!strcmp(name, "nvk_tex_gpu_land")) { g_gland_dflt = dflt; return g_flag_gland; }
+    if (!strcmp(name, "nvk_gland_eager")) { g_gland_eager_dflt = dflt; return g_flag_gland_eager; }
+    if (!strcmp(name, "nvk_linear_wb")) { g_lwb_dflt = dflt; return g_flag_linear_wb < 0 ? dflt : g_flag_linear_wb; }
+    if (!strcmp(name, "nvk_linear_upload")) { g_lup_dflt = dflt; return g_flag_linear_upload < 0 ? dflt : g_flag_linear_upload; }
     if (!strcmp(name, "nvk_buf_dirtylog")) return g_flag_buf_dirtylog < 0 ? dflt : g_flag_buf_dirtylog;
     if (!strcmp(name, "nvk_land_noresync")) return g_flag_land_noresync < 0 ? dflt : g_flag_land_noresync;
     if (!strcmp(name, "pool_stats")) return g_flag_pool_stats;
@@ -308,8 +317,9 @@ static int g_npd_now(void); static int g_ends_now(void);
 static void tb_note(int to_tex, nvn_gpu_tex t, uint32_t level, uint32_t layer, const NVNcopyRegion *r, uint64_t row, uint64_t img) {
     if (g_ntb < 8) { g_tb[g_ntb].to_tex = to_tex; g_tb[g_ntb].t = t; g_tb[g_ntb].level = level; g_tb[g_ntb].layer = layer; g_tb[g_ntb].w = r ? r->width : 0; g_tb[g_ntb].h = r ? r->height : 0;
                      g_tb[g_ntb].row = row; g_tb[g_ntb].img = img; g_tb[g_ntb].begun = g_npd_now(); g_tb[g_ntb].ended = g_ends_now(); } g_ntb++; }
+static int g_tb_misaligned;   // 拷到缓冲的偏移不满足后端规则（4 字节对齐）的次数：真后端遇到这种参数整次提交失败
 void nvn_gpu_copy_tex_buf(nvn_gpu_cmd c, nvn_gpu_tex src, uint32_t level, uint32_t layer, const NVNcopyRegion *r, nvn_gpu_buf dst, uint64_t off, uint64_t row_bytes, uint64_t image_bytes) {
-    (void)c; tb_note(0, src, level, layer, r, row_bytes, image_bytes);
+    (void)c; tb_note(0, src, level, layer, r, row_bytes, image_bytes); if (off & 3) g_tb_misaligned++;
     if (g_tb_fill && dst && dst->cpu && r && row_bytes && image_bytes / row_bytes * row_bytes <= dst->bytes - off) {   // 「GPU 内容」= gpu_byte(层, 级, 区域原点, 行, 字节)
         for (uint64_t y = 0; y < image_bytes / row_bytes; y++) for (uint64_t i = 0; i < row_bytes; i++) dst->cpu[off + y * row_bytes + i] = gpu_byte(layer, level, r->yoffset, r->xoffset, y, i);
     } }
@@ -1625,6 +1635,408 @@ static void t_alias(void) {   // 同池同偏移同描述的对象共用一份�
     nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
 }
 
+// 重新登记 GPU 算出的图（mark_cpu）：游戏在同址建新对象（新序号、同尺寸同格式），刷新范围 / 脏页推断「CPU 写过」时，
+//   这段地址上 GPU 写过的存储归属和内容都留给 GPU：首用沿用那一份，不另建、不从游戏内存（全 0）上传。游戏显式 WriteTexels 照旧改归 CPU。
+//   期望值只来自「这段内容是 GPU 写的 / CPU 真改了字节」这一事实：存储句柄等于 GPU 写的那一份、上传次数、归属位（位 0 CPU、位 2 GPU 写）。
+void nvn_be_tex_cpu_inferred(const tex_t *t);
+static void t_gpu_tex_reregister(void) {
+    nvn_be_sub_begin();
+    res_fresh();
+    tex_t a = mk_tex(8101, 0, NVN_FORMAT_RG8, 64, 64, 1, NVN_TEXTURE_FLAGS_IMAGE);   // GPU 写的那张（着色器图像写）
+    nvn_gpu_tex ga = rp_tex_resolve(&a, &g_fake_cmd);
+    CHECK(ga != NULL); rp_tex_mark_gpu_written(&a);
+    CHECK((rp_tex_debug_state(8101) & 5) == 4);
+    const uint64_t u0 = rp_res_uploads(); const int c0 = g_tex_creates;
+    // ① 新对象只差用途标志（同址同描述的表查不到，同址表查得到）：先收到推断的 CPU 写、再首用
+    tex_t b = mk_tex(8102, 0, NVN_FORMAT_RG8, 64, 64, 1, 0);
+    nvn_be_tex_cpu_inferred(&b);
+    CHECK(rp_tex_resolve(&b, &g_fake_cmd) == ga);
+    CHECK(g_tex_creates == c0 && rp_res_uploads() == u0);
+    CHECK((rp_tex_debug_state(8102) & 5) == 4 && !rp_tex_cpu_written(8102));
+    // ② 已经解析过、又收到推断的 CPU 写：仍归 GPU
+    nvn_be_tex_cpu_inferred(&b);
+    CHECK(rp_tex_resolve(&b, &g_fake_cmd) == ga && rp_res_uploads() == u0 && (rp_tex_debug_state(8102) & 5) == 4);
+    // ③ 新对象描述完全相同（同址同描述的表查得到）：同样
+    tex_t c = mk_tex(8103, 0, NVN_FORMAT_RG8, 64, 64, 1, NVN_TEXTURE_FLAGS_IMAGE);
+    nvn_be_tex_cpu_inferred(&c);
+    CHECK(rp_tex_resolve(&c, &g_fake_cmd) == ga && rp_res_uploads() == u0 && !rp_tex_cpu_written(8103));
+    // ⑤ 对照：CPU 经映射内存真改了这段字节、再由刷新推断出写：内容归 CPU（从游戏内存传）
+    tex_t e = mk_tex(8105, 0, NVN_FORMAT_RG8, 64, 64, 1, 0);
+    e.mem[100] ^= 0x33;
+    nvn_be_tex_cpu_inferred(&e);
+    CHECK(rp_tex_cpu_written(8105));
+    CHECK(rp_tex_resolve(&e, &g_fake_cmd) != NULL && (rp_tex_debug_state(8105) & 1) && rp_res_uploads() > u0);
+    const uint64_t u1 = rp_res_uploads();
+    // ④ 对照：游戏显式 WriteTexels 写进同址的新对象，内容归 CPU（从游戏内存传）
+    tex_t d = mk_tex(8104, 0, NVN_FORMAT_RG8, 64, 64, 1, 0);
+    memset(d.mem, 0x5a, d.L.size);
+    nvn_be_tex_cpu_written(&d);
+    CHECK(rp_tex_resolve(&d, &g_fake_cmd) != NULL);
+    CHECK(rp_tex_cpu_written(8104) && (rp_tex_debug_state(8104) & 1) && rp_res_uploads() >= u1);
+    nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
+    // ⑥ 先 Finalize 旧对象（同址同描述的活索引撤掉，存储留在共享表）、再在同址建新对象，首用按内容猜成 CPU（游戏内存这段有非零字节，
+    //    这些字节在 GPU 写之前就在、之后没变）：接过 GPU 那一份，不另建、不上传
+    nvn_be_sub_begin();
+    res_fresh();
+    tex_t f = mk_tex(8201, 0, NVN_FORMAT_RG8, 64, 64, 1, NVN_TEXTURE_FLAGS_IMAGE);
+    f.mem[200] = 0x7f;                                          // 游戏内存原有的非零字节（不是 CPU 之后写的）
+    nvn_gpu_tex gf = rp_tex_resolve(&f, &g_fake_cmd);
+    CHECK(gf != NULL); rp_tex_mark_gpu_written(&f);
+    nvn_be_tex_release(&f);
+    const uint64_t u2 = rp_res_uploads(); const int c2 = g_tex_creates;
+    tex_t g2 = mk_tex(8202, 0, NVN_FORMAT_RG8, 64, 64, 1, 0);
+    CHECK(rp_tex_resolve(&g2, &g_fake_cmd) == gf && g_tex_creates == c2 && rp_res_uploads() == u2 && (rp_tex_debug_state(8202) & 5) == 4);
+    nvn_be_tex_release(&g2);
+    // ⑧ 流式贴图的次序：新对象先登记、先被刷新推断记成 CPU 写过（那时同址存储还没被 GPU 写），之后 GPU 才写进那份存储、旧对象 Finalize，
+    //    新对象再首用：推断记下的不挡，接过 GPU 那一份
+    {
+        tex_t s1 = mk_tex(8301, 0x40000, NVN_FORMAT_RG8, 64, 64, 1, NVN_TEXTURE_FLAGS_IMAGE);
+        nvn_gpu_tex gs = rp_tex_resolve(&s1, &g_fake_cmd); CHECK(gs != NULL);
+        tex_t s2 = mk_tex(8302, 0x40000, NVN_FORMAT_RG8, 64, 64, 1, 0);
+        nvn_be_tex_cpu_inferred(&s2);                            // 存储此刻还没被 GPU 写：记成推断的 CPU 写
+        CHECK(rp_tex_cpu_written(8302));
+        rp_tex_mark_gpu_written(&s1); nvn_be_tex_release(&s1);
+        const uint64_t u3 = rp_res_uploads();
+        CHECK(rp_tex_resolve(&s2, &g_fake_cmd) == gs && rp_res_uploads() == u3 && (rp_tex_debug_state(8302) & 5) == 4);
+        nvn_be_tex_release(&s2);
+        // 对照：显式 WriteTexels 记下的挡：归 CPU
+        tex_t s3 = mk_tex(8303, 0x40000, NVN_FORMAT_RG8, 64, 64, 1, 0);
+        nvn_be_tex_cpu_written(&s3);
+        CHECK(rp_tex_resolve(&s3, &g_fake_cmd) != NULL && (rp_tex_debug_state(8303) & 1));
+        nvn_be_tex_release(&s3);
+    }
+    // ⑦ 对照：同样的情形但 CPU 之后真改了字节：内容归 CPU（另建 / 上传）
+    g2.serial = 8203; g2.mem[300] = 0x11;
+    CHECK(rp_tex_resolve(&g2, &g_fake_cmd) != NULL && (rp_tex_debug_state(8203) & 1) && rp_res_uploads() > u2);
+    nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
+}
+
+// GPU 写进「CPU 可见」贴图的内容按需落回游戏内存（rp_res.c gland_*）：按 CPU 内容传过、又被 GPU 写过的块线性贴图只记一项；
+//   之后有别的描述要从游戏内存上传与它重叠的那段，这次上传推迟、提交末尾暂存，做完后再上传时按块线性排布落回（真机上 GPU 写完内存里就是这些字节）。
+//   期望值：替身后端把「GPU 内容」定义为 gpu_byte(层, 级, 区域原点, 行, 字节)，用 nvn_swizzle 把这份线性内容排进一块空白存储，不经被测实现
+uint64_t rp_tex_gland_count(void); uint64_t rp_tex_gland_staged(void); uint64_t rp_tex_gland_reuse(void); uint64_t rp_tex_gland_takeover(void);
+static void gland_gpu_write(tex_t *t, int cpu) {   // cpu：先显式写过、按 CPU 内容传过；之后 GPU 渲染进它，提交做完
+    nvn_be_sub_begin();
+    if (cpu) nvn_be_tex_cpu_written(t);
+    CHECK(rp_tex_resolve(t, &g_fake_cmd) != NULL);
+    rp_tex_mark_gpu_written(t);
+    nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
+}
+static int gland_read(tex_t *r) {   // 另一个对象从游戏内存上传这段（推断的 CPU 写 = 内容按游戏内存，同真机草图块：全是推断写）。1 = 一次取到；2 = 推迟一次后取到；0 = 取不到
+    nvn_be_sub_begin(); nvn_be_tex_cpu_inferred(r);
+    int ok = rp_tex_resolve(r, &g_fake_cmd) != NULL;
+    nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
+    if (ok) return 1;
+    nvn_be_sub_begin(); ok = rp_tex_resolve(r, &g_fake_cmd) != NULL; nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
+    return ok ? 2 : 0;
+}
+static int all_zero(const uint8_t *p, uint64_t n) { for (uint64_t q = 0; q < n; q++) if (p[q]) return 0; return 1; }
+// 线性小渲染目标回写（rp_res.c linear_wb_*，nvk_linear_wb）：只带 LINEAR_RENDER_TARGET 的小目标被 GPU 写过，提交末尾拷进池镜像、登记 GPU 写，
+//   提交做完由缓冲落地写回游戏内存。期望值：替身后端把「GPU 内容」定义为 gpu_byte(层, 级, 区域原点, 行, 字节)，
+//   线性排布第 y 行第 i 字节就是 gpu_byte(0, 0, 0, 0, y, i)；行距 128、有效 64 字节，行间填充的哨兵字节不许被写。
+static int g_block_buf_resolve;   // 定义在本文件后面（rp_test_buf_resolve_block 的替身开关）
+static int lwb_copies(void) { int k = 0; for (int i = 0; i < g_ntb && i < 8; i++) if (!g_tb[i].to_tex) k++; return k; }
+static void lwb_submit(int blocked) { g_ntb = 0; g_block_buf_resolve = blocked; nvn_be_sub_begin(); nvn_be_sub_commit(); g_block_buf_resolve = 0; fake_complete(NVN_GPU_DONE_OK); }
+static tex_t lwb_tex(uint64_t serial, int64_t off, int flags) {   // 16×16 RGBA8、行距 128（每行 64 字节有效 + 64 字节填充），游戏内存填哨兵 0xEE
+    tex_t u = mk_tex(serial, off, NVN_FORMAT_RGBA8, 16, 16, 1, flags);
+    u.d.stride = 128; nvn_tex_layout(&u.d, &u.L); u.mem = g_tmem + u.off; memset(u.mem, 0xEE, u.L.size);
+    return u;
+}
+static int lwb_landed(const tex_t *u) {   // 1 = 有效字节都是 GPU 内容、填充仍是哨兵
+    for (uint64_t y = 0; y < 16; y++) for (uint64_t i = 0; i < 128; i++)
+        if (u->mem[y * 128 + i] != (i < 64 ? gpu_byte(0, 0, 0, 0, y, i) : 0xEE)) return 0;
+    return 1;
+}
+static int lwb_untouched(const tex_t *u) { for (uint64_t q = 0; q < u->L.size; q++) if (u->mem[q] != 0xEE) return 0; return 1; }
+static void lwb_gpu_write(tex_t *u, int cpu_after) {   // 一次提交：GPU 写 u（cpu_after：同一提交里游戏随后 CPU 写了它），提交做完
+    g_ntb = 0; nvn_be_sub_begin(); CHECK(rp_tex_resolve(u, &g_fake_cmd) != NULL); rp_tex_mark_gpu_written(u);
+    if (cpu_after) nvn_be_tex_cpu_written(u);
+    nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
+}
+static void t_linear_wb_land(void) {
+    res_fresh(); nvn_unimpl_reset();
+    const int cpu_auto = g_buf_cpu_auto, tb = g_tb_fill; g_buf_cpu_auto = 1; g_tb_fill = 1;
+    tex_t u = lwb_tex(9311, 0x10000, NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET), v = lwb_tex(9312, 0x18000, NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET);
+    tex_t w = lwb_tex(9313, 0x20000, NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET), bl = mk_tex(9314, 0x28000, NVN_FORMAT_RGBA8, 16, 16, 1, 0);
+    memset(bl.mem, 0xEE, bl.L.size);
+    nvn_be_pool_add(g_tmem, sizeof g_tmem);   // 哨兵写好再登记池：镜像与游戏内存一致
+    const uint64_t ok0 = rp_tex_linear_wb_count(0);
+    // ① GPU 写完：一条贴图 → 缓冲拷贝（16×16、行距 128、整段 2048），提交做完游戏内存有效字节 = GPU 内容、填充不动
+    lwb_gpu_write(&u, 0);
+    CHECK(lwb_copies() == 1 && g_tb[0].w == 16 && g_tb[0].h == 16 && g_tb[0].row == 128 && g_tb[0].img == 128 * 16 && rp_tex_linear_wb_count(0) == ok0 + 1);
+    CHECK(lwb_landed(&u));
+    // ② 同一提交里 GPU 写之后游戏又 CPU 写了它：不回写（不拿旧的 GPU 内容盖掉 CPU 写的字节）
+    lwb_gpu_write(&w, 1);
+    CHECK(lwb_copies() == 0 && rp_tex_linear_wb_count(0) == ok0 + 1 && lwb_untouched(&w));
+    // ③ 块线性贴图（不带 LINEAR_RENDER_TARGET）不走这条（归 gland）
+    lwb_gpu_write(&bl, 0);
+    CHECK(lwb_copies() == 0 && rp_tex_linear_wb_count(0) == ok0 + 1);
+    // ④ 开关关：不回写，游戏内存不动
+    g_flag_linear_wb = 0;
+    lwb_gpu_write(&v, 0);
+    CHECK(lwb_copies() == 0 && rp_tex_linear_wb_count(0) == ok0 + 1 && lwb_untouched(&v));
+    g_flag_linear_wb = -1;
+    CHECK(g_lwb_dflt == 1);   // 产品缺省：开（不分平台）
+    g_buf_cpu_auto = cpu_auto; g_tb_fill = tb;
+    nvn_be_tex_release(&u); nvn_be_tex_release(&v); nvn_be_tex_release(&w); nvn_be_tex_release(&bl);
+    nvn_be_alias_drop_pool(&g_tp); nvn_be_pool_del(g_tmem); res_fresh();
+}
+// 线性渲染目标回写这一提交做不了（池镜像解析不了）不悄悄丢，记因计数、留到下次提交再试；连着 8 次提交都做不了报红放弃；
+//   等重试期间游戏 CPU 写了这段（取消）就不再试。
+static void t_linear_wb_retry(void) {
+    res_fresh(); nvn_unimpl_reset(); nvn_be_pool_add(g_tmem, sizeof g_tmem);
+    const int cpu_auto = g_buf_cpu_auto; g_buf_cpu_auto = 1;
+    const uint64_t ok0 = rp_tex_linear_wb_count(0), rs0 = rp_tex_linear_wb_count(2), gu0 = rp_tex_linear_wb_count(8); const int red0 = g_red_lines;
+    tex_t u = mk_tex(9301, 0x10000, NVN_FORMAT_RGBA8, 16, 16, 1, NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET);
+    // ① 写的那次提交解析不了：不录拷贝、记一次「池镜像解析不了」；下一次提交补录一条（16×16、行距 = 存储 / 高）
+    g_ntb = 0; g_block_buf_resolve = 1;
+    nvn_be_sub_begin(); CHECK(rp_tex_resolve(&u, &g_fake_cmd) != NULL); rp_tex_mark_gpu_written(&u); nvn_be_sub_commit();
+    g_block_buf_resolve = 0; fake_complete(NVN_GPU_DONE_OK);
+    CHECK(lwb_copies() == 0 && rp_tex_linear_wb_count(2) == rs0 + 1 && rp_tex_linear_wb_count(0) == ok0);
+    lwb_submit(0);
+    CHECK(lwb_copies() == 1 && g_tb[0].w == 16 && g_tb[0].h == 16 && g_tb[0].row == u.L.size / 16 && rp_tex_linear_wb_count(0) == ok0 + 1);
+    lwb_submit(0); CHECK(lwb_copies() == 0);   // 录成了就出表，不再录
+    // ② 连着 8 次提交都解析不了：第 8 次报红放弃，之后不再录
+    g_ntb = 0; g_block_buf_resolve = 1;
+    nvn_be_sub_begin(); rp_tex_mark_gpu_written(&u); nvn_be_sub_commit(); g_block_buf_resolve = 0; fake_complete(NVN_GPU_DONE_OK);
+    for (int k = 1; k < 8; k++) lwb_submit(1);
+    CHECK(rp_tex_linear_wb_count(8) == gu0 + 1 && g_red_lines == red0 + 1 && strstr(g_last_red, "试满仍不成"));
+    lwb_submit(0); CHECK(lwb_copies() == 0);
+    // ③ 解析不了、等重试期间游戏 CPU 写了这段：取消，下次提交不录（不拿旧的 GPU 内容盖掉 CPU 写的字节）
+    g_ntb = 0; g_block_buf_resolve = 1;
+    nvn_be_sub_begin(); rp_tex_mark_gpu_written(&u); nvn_be_sub_commit(); g_block_buf_resolve = 0; fake_complete(NVN_GPU_DONE_OK);
+    nvn_be_tex_cpu_written(&u);
+    lwb_submit(0); CHECK(lwb_copies() == 0);
+    g_red_lines = red0; g_buf_cpu_auto = cpu_auto; nvn_be_tex_release(&u); nvn_be_alias_drop_pool(&g_tp); nvn_be_pool_del(g_tmem); res_fresh();
+}
+// 只带 LINEAR_RENDER_TARGET 的线性目标上传 CPU 初始内容（rp_res.c linear_class / cpu_content，nvk_linear_upload）：游戏用 CPU 填、没 WriteTexels，
+//   同池别的贴图被 GPU 写过也照传；同存储同描述的另一个对象共用同一张后端图、不重传；开关关回到「内容归 GPU、只清零」。
+//   期望值：R8 8×4、行距 16，第 y 行第 x 字节 = 0x10 + y * 8 + x，填充 0xEE；上传缓冲只能是 8×4 的紧凑行
+static void lup_fill(tex_t *a) { for (int y = 0; y < 4; y++) { for (int x = 0; x < 8; x++) a->mem[y * 16 + x] = (uint8_t)(0x10 + y * 8 + x); memset(a->mem + y * 16 + 8, 0xEE, 8); } }
+static tex_t lup_tex(uint64_t serial, int64_t off) {
+    tex_t a = mk_tex(serial, off, NVN_FORMAT_R8, 8, 4, 1, NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET);
+    a.d.stride = 16; nvn_tex_layout(&a.d, &a.L); a.mem = g_tmem + a.off; lup_fill(&a);
+    return a;
+}
+static void t_linear_rt_upload(void) {
+    res_fresh(); nvn_unimpl_reset();
+    nvn_be_pool_gpu_written(&g_tp);   // 同池别的贴图被 GPU 写过（只看内容启发的旧路径会判「不是 CPU 内容」）
+    tex_t a = lup_tex(9321, 0x4000), b = lup_tex(9322, 0x4000);
+    nvn_be_sub_begin();   // 上传录进本次提交的前置段
+    int n0 = g_nup;
+    nvn_gpu_tex ga = rp_tex_resolve(&a, &g_fake_cmd);
+    CHECK(ga != NULL && g_nup == n0 + 1 && g_up[n0].pitch == 8 && g_up[n0].img == 32 && nvn_unimpl_kinds() == 0);
+    { int same = g_nup == n0 + 1; for (int y = 0; y < 4 && same; y++) for (int x = 0; x < 8; x++) same &= g_up[n0].first[y * 8 + x] == (uint8_t)(0x10 + y * 8 + x);
+      CHECK(same); }   // 逐行拷、填充不进缓冲
+    // 同存储同描述的另一个对象：共用同一张后端图，不另建、不重传
+    n0 = g_nup;
+    CHECK(rp_tex_resolve(&b, &g_fake_cmd) == ga && rp_tex_backend_by_serial(9322) == rp_tex_backend_by_serial(9321) && g_nup == n0);
+    // 被当目标写过之后归 GPU：再取不重传
+    rp_tex_mark_gpu_written(&a); nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
+    nvn_be_sub_begin(); n0 = g_nup; CHECK(rp_tex_resolve(&a, &g_fake_cmd) == ga && g_nup == n0); nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
+    nvn_be_tex_release(&a); nvn_be_tex_release(&b);
+    // 开关关：回到「内容归 GPU」，新建存储只清零一次，不报红
+    res_fresh(); nvn_unimpl_reset(); g_flag_linear_upload = 0;
+    tex_t c = lup_tex(9323, 0x4000);
+    nvn_be_sub_begin(); n0 = g_nup;
+    CHECK(rp_tex_resolve(&c, &g_fake_cmd) != NULL && g_nup == n0 + 1 && g_up[n0].first[0] == 0 && nvn_unimpl_kinds() == 0);
+    nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
+    g_flag_linear_upload = -1;
+    CHECK(g_lup_dflt == 1);   // 产品缺省：开（不分平台）
+    nvn_be_tex_release(&c); res_fresh();
+}
+// 主动落回（nvk_gland_eager）：GPU 写过、没人读的项提交末尾主动暂存，完成回调里当场落回游戏内存（游戏 CPU 直接读就能读到 GPU 内容）；
+//   每项最多每 30 帧主动一次；开关关掉时照旧不动游戏内存。期望值同 t_tex_gpu_land：gpu_byte 线性内容经 nvn_swizzle 排进空白存储，不经被测实现
+uint64_t rp_tex_gland_eager(void); void nvn_be_set_frame(uint64_t f);
+static void t_tex_gpu_land_eager(void) {
+    res_fresh(); nvn_unimpl_reset();
+    const int cpu_auto = g_buf_cpu_auto, tb = g_tb_fill, rb2 = g_caps_readback[2]; g_buf_cpu_auto = 1; g_tb_fill = 1; g_flag_gland = 1; g_flag_gland_eager = 1;
+    g_caps_readback[2] = NVN_FORMAT_RG8;
+    static uint8_t lin[64 * 64 * 2], want[64 * 64 * 2 + 8192];
+    for (int y = 0; y < 64; y++) for (int i = 0; i < 128; i++) lin[y * 128 + i] = gpu_byte(0, 0, 0, 0, (uint64_t)y, (uint64_t)i);
+    nvn_be_set_frame(1000);
+    // ① GPU 写完、没有任何读者：同一次提交末尾主动暂存，做完当场落回（游戏内存 = GPU 内容的块线性排布）
+    tex_t a = mk_tex(9401, 0, NVN_FORMAT_RG8, 64, 64, 1, 0);
+    memset(want, 0, sizeof want); CHECK(a.L.size <= sizeof want && nvn_swizzle(&a.d, 0, 0, lin, 128, want) == 0);
+    const uint64_t e0 = rp_tex_gland_eager(), c0 = rp_tex_gland_count();
+    gland_gpu_write(&a, 1);
+    CHECK(rp_tex_gland_eager() == e0 + 1 && rp_tex_gland_count() == c0 + 1 && !memcmp(a.mem, want, a.L.size));
+    // ② 之后每帧又被 GPU 写：30 帧内不再主动暂存；到第 30 帧再主动一次
+    for (int f = 1; f < 30; f++) { nvn_be_set_frame(1000 + (uint64_t)f); gland_gpu_write(&a, 0); }
+    CHECK(rp_tex_gland_eager() == e0 + 1);
+    nvn_be_set_frame(1030); gland_gpu_write(&a, 0);
+    CHECK(rp_tex_gland_eager() == e0 + 2 && rp_tex_gland_count() == c0 + 2);
+    // ③ 开关关：GPU 写完没人读，不暂存，游戏内存不动（按需落回的原行为）
+    g_flag_gland_eager = 0;
+    tex_t b = mk_tex(9402, 0x40000, NVN_FORMAT_RG8, 64, 64, 1, 0);
+    gland_gpu_write(&b, 1);
+    CHECK(rp_tex_gland_eager() == e0 + 2 && all_zero(b.mem, b.L.size));
+    // 产品缺省：按需落回、主动落回两个开关写时都是开（不分平台）
+    CHECK(g_gland_dflt == 1 && g_gland_eager_dflt == 1);
+    g_flag_gland = 0; g_buf_cpu_auto = cpu_auto; g_tb_fill = tb; g_caps_readback[2] = rb2; nvn_be_set_frame(0); res_fresh();
+}
+static void t_tex_gpu_land(void) {
+    res_fresh(); nvn_unimpl_reset();
+    const int cpu_auto = g_buf_cpu_auto, tb = g_tb_fill, rb2 = g_caps_readback[2]; g_buf_cpu_auto = 1; g_tb_fill = 1; g_flag_gland = 1;
+    g_caps_readback[2] = NVN_FORMAT_RG8;   // 替身后端只对点名的格式给「能读回」（空着的一格，不动别的格式）
+    static uint8_t lin[64 * 64 * 2], want[64 * 64 * 2 + 8192];
+    for (int y = 0; y < 64; y++) for (int i = 0; i < 128; i++) lin[y * 128 + i] = gpu_byte(0, 0, 0, 0, (uint64_t)y, (uint64_t)i);
+    const uint64_t c0 = rp_tex_gland_count(), s0 = rp_tex_gland_staged();
+    // ① GPU 写完只记一项（不暂存、游戏内存不动）；起点不同的新描述（部分重叠）要从游戏内存上传：推迟一次、提交末尾暂存，再取时落回块线性的 GPU 内容
+    tex_t a = mk_tex(9101, 0, NVN_FORMAT_RG8, 64, 64, 1, 0);
+    memset(want, 0, sizeof want); CHECK(a.L.size <= sizeof want && a.L.size > 4096 && nvn_swizzle(&a.d, 0, 0, lin, 128, want) == 0);
+    gland_gpu_write(&a, 1);
+    CHECK(rp_tex_gland_staged() == s0 && all_zero(a.mem, a.L.size) && rp_tex_gland_count() == c0);
+    tex_t r1 = mk_tex(9201, 4096, NVN_FORMAT_RG8, 64, 64, 1, 0);
+    CHECK(gland_read(&r1) == 2);
+    CHECK(rp_tex_gland_staged() == s0 + 1 && !memcmp(a.mem, want, a.L.size) && rp_tex_gland_count() == c0 + 1);
+    // ② 之后每帧都被 GPU 写、没人读：不暂存（零拷贝）。游戏内存这段被清掉（GPU 这几次写之前），再有人读：推迟一次、重新暂存（接着用上一份的缓冲）、落回
+    memset(a.mem, 0, (size_t)a.L.size);
+    const uint64_t u0 = rp_tex_gland_reuse();
+    for (int f = 0; f < 3; f++) gland_gpu_write(&a, 0);
+    CHECK(rp_tex_gland_staged() == s0 + 1 && all_zero(a.mem, a.L.size));
+    tex_t r3 = mk_tex(9203, 4096, NVN_FORMAT_RG8, 64, 64, 1, 0);   // 同址同描述：和 r1 共用一份已传过的存储，重传也推迟一次、暂存做完再取时落
+    CHECK(gland_read(&r3) == 2);
+    CHECK(rp_tex_gland_staged() == s0 + 2 && rp_tex_gland_reuse() == u0 + 1 && !memcmp(a.mem, want, a.L.size) && rp_tex_gland_count() == c0 + 2);
+    // ③ 全重叠（同址同描述的新对象）再从游戏内存传：已落过，一次取到、不重落，内容不变
+    tex_t r2 = mk_tex(9202, 0, NVN_FORMAT_RG8, 64, 64, 1, 0);
+    CHECK(gland_read(&r2) == 1);
+    CHECK(!memcmp(a.mem, want, a.L.size) && rp_tex_gland_count() == c0 + 2 && rp_tex_gland_staged() == s0 + 2);
+    // ④ GPU 写之后 CPU 又改了第 0 块（4 KB）：这块留 CPU 的字节，第 1 块照落 GPU 内容
+    tex_t b = mk_tex(9102, 0x40000, NVN_FORMAT_RG8, 64, 64, 1, 0);
+    gland_gpu_write(&b, 1);
+    b.mem[5] = 0x77;
+    tex_t rb = mk_tex(9204, 0x40000 + 4096, NVN_FORMAT_RG8, 64, 64, 1, 0);
+    CHECK(gland_read(&rb) == 2);
+    CHECK(b.mem[5] == 0x77 && all_zero(b.mem, 5) && all_zero(b.mem + 6, 4096 - 6) && !memcmp(b.mem + 4096, want + 4096, (size_t)(b.L.size - 4096)));
+    // ⑤ 同一次提交里先 GPU 写、后有描述要从游戏内存读：推迟（取不到），提交末尾（GPU 写录完之后）暂存；做完后再取就是 GPU 内容
+    {
+        tex_t c = mk_tex(9106, 0x60000, NVN_FORMAT_RG8, 64, 64, 1, 0), rc = mk_tex(9205, 0x60000 + 4096, NVN_FORMAT_RG8, 64, 64, 1, 0);
+        nvn_be_sub_begin();
+        nvn_be_tex_cpu_written(&c);
+        CHECK(rp_tex_resolve(&c, &g_fake_cmd) != NULL);
+        rp_tex_mark_gpu_written(&c);
+        nvn_be_tex_cpu_inferred(&rc);
+        CHECK(rp_tex_resolve(&rc, &g_fake_cmd) == NULL && all_zero(c.mem, c.L.size));
+        nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
+        nvn_be_sub_begin();
+        CHECK(rp_tex_resolve(&rc, &g_fake_cmd) != NULL);
+        nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
+        CHECK(!memcmp(c.mem, want, c.L.size));
+    }
+    // ⑥ 多级（同草的地形法线图块：260×260 RG8 9 级）：每级都落对；拷到暂存的偏移都满足后端对齐（紧排时第 3 级在 177450，真后端整次提交失败）
+    static uint8_t ml[260 * 260 * 2], mw[1 << 19];
+    memset(mw, 0, sizeof mw);
+    {
+        tex_t m = mk_tex(9105, 0x100000, NVN_FORMAT_RG8, 260, 260, 9, 0);
+        const int mis0 = g_tb_misaligned; const uint64_t cm = rp_tex_gland_count();
+        gland_gpu_write(&m, 1);
+        tex_t rm = mk_tex(9206, 0x100000, NVN_FORMAT_R16, 260, 260, 9, 0);   // 同址同尺寸、格式不同（同为 2 字节）的新描述：另一份存储，从游戏内存上传（同真机草：新描述读同一段内存）
+        CHECK(gland_read(&rm) == 2);
+        CHECK(g_tb_misaligned == mis0 && rp_tex_gland_count() == cm + 1);
+        CHECK(m.L.size <= sizeof mw);
+        for (unsigned lv = 0; lv < 9; lv++) {
+            const unsigned w = 260u >> lv ? 260u >> lv : 1, h = w;
+            for (unsigned y = 0; y < h; y++) for (unsigned i = 0; i < w * 2; i++) ml[y * w * 2 + i] = gpu_byte(0, lv, 0, 0, y, i);
+            CHECK(nvn_swizzle(&m.d, lv, 0, ml, w * 2, mw) == 0);
+        }
+        CHECK(!memcmp(m.mem, mw, m.L.size));
+    }
+    // ⑦ 存储在有人读之前就放掉了（对象释放）：接过它的宿主贴图，有人读时照样暂存、落回
+    {
+        tex_t f = mk_tex(9107, 0x200000, NVN_FORMAT_RG8, 64, 64, 1, 0);
+        const uint64_t k0 = rp_tex_gland_takeover();
+        gland_gpu_write(&f, 1);
+        nvn_be_tex_release(&f);
+        CHECK(rp_tex_gland_takeover() == k0 + 1 && all_zero(f.mem, f.L.size));
+        tex_t rf = mk_tex(9208, 0x200000 + 4096, NVN_FORMAT_RG8, 64, 64, 1, 0);
+        CHECK(gland_read(&rf) == 2);
+        CHECK(!memcmp(f.mem, want, f.L.size));
+    }
+    // ⑩ 写入者每帧都被 GPU 重写，有描述首传读它：暂存在途 / 做完时又被写不作废，照落这份，读的那张最多等一次就取到（不进「暂存→作废→再等」的循环）；
+    //   之后它再重传（游戏又写过它）不等：照游戏内存现有字节传，没暂存的只记「要暂存」
+    {
+        tex_t w = mk_tex(9108, 0x280000, NVN_FORMAT_RG8, 64, 64, 1, 0), rw = mk_tex(9210, 0x280000 + 4096, NVN_FORMAT_RG8, 64, 64, 1, 0);
+        gland_gpu_write(&w, 1);
+        int got = 0, frames = 0;
+        for (; frames < 4 && !got; frames++) {
+            nvn_be_sub_begin();
+            rp_tex_mark_gpu_written(&w);   // 这一帧写入者又被写
+            if (!frames) nvn_be_tex_cpu_inferred(&rw);
+            got = rp_tex_resolve(&rw, &g_fake_cmd) != NULL;
+            nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
+        }
+        CHECK(got && frames <= 2 && !memcmp(w.mem, want, w.L.size));
+    }
+    // ⑪ 读的那张以前传过（真机：新图块描述先按游戏内存传过一次 0，之后才和 GPU 写过的旧图块重叠）：重传照样等暂存、落回，不能先传 0 了事
+    //   （b504697246 只让首传等，传过的先传 0、暂存做完没有下一次上传来触发落回，草整片消失）
+    {
+        tex_t rr = mk_tex(9211, 0x2C0000 + 4096, NVN_FORMAT_RG8, 64, 64, 1, 0), w3 = mk_tex(9109, 0x2C0000, NVN_FORMAT_RG8, 64, 64, 1, 0);
+        CHECK(gland_read(&rr) == 1);   // 先传过（这时还没有 GPU 写）
+        gland_gpu_write(&w3, 1);
+        int got = 0, frames = 0;
+        for (; frames < 3 && !got; frames++) {
+            nvn_be_sub_begin();
+            if (!frames) nvn_be_tex_cpu_inferred(&rr);
+            got = rp_tex_resolve(&rr, &g_fake_cmd) != NULL;
+            nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
+        }
+        CHECK(got && frames == 2 && !memcmp(w3.mem, want, w3.L.size));
+    }
+    // ⑫ 连续推迟满上限：这次不等、照游戏内存传，暂存做完在完成回调里当场落回（不靠下一次上传触发）
+    {
+        tex_t w4 = mk_tex(9110, 0x300000, NVN_FORMAT_RG8, 64, 64, 1, 0), r4 = mk_tex(9212, 0x300000 + 4096, NVN_FORMAT_RG8, 64, 64, 1, 0);
+        gland_gpu_write(&w4, 1);
+        nvn_be_sub_begin(); nvn_be_tex_cpu_inferred(&r4);
+        int nul = 0; for (int k = 0; k < 9; k++) nul += rp_tex_resolve(&r4, &g_fake_cmd) == NULL;
+        CHECK(nul == 8 && all_zero(w4.mem, w4.L.size));
+        nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
+        CHECK(!memcmp(w4.mem, want, w4.L.size));
+    }
+    // ⑬ 读的就是写入者自己那份存储（同址同描述重新登记）：推迟满上限也照等——先传会用游戏内存的旧字节盖掉存储里的 GPU 内容，之后暂存拷到的也是旧的。
+    //   CPU 在 GPU 写之后改了第 0 块的一个字节：推断写不再算「GPU 内容保留」，这份存储要从游戏内存重传，所以必须先等落回（第 0 块留 CPU 的字节、第 1 块落 GPU 内容）
+    {
+        tex_t w5 = mk_tex(9111, 0x340000, NVN_FORMAT_RG8, 64, 64, 1, 0), r5 = mk_tex(9213, 0x340000, NVN_FORMAT_RG8, 64, 64, 1, 0);
+        gland_gpu_write(&w5, 1);
+        w5.mem[5] = 0x77;
+        nvn_be_sub_begin(); nvn_be_tex_cpu_inferred(&r5);
+        int nul = 0; for (int k = 0; k < 10; k++) nul += rp_tex_resolve(&r5, &g_fake_cmd) == NULL;
+        nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
+        CHECK(nul == 10);
+        nvn_be_sub_begin(); CHECK(rp_tex_resolve(&r5, &g_fake_cmd) != NULL); nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
+        CHECK(w5.mem[5] == 0x77 && all_zero(w5.mem, 5) && all_zero(w5.mem + 6, 4096 - 6) && !memcmp(w5.mem + 4096, want + 4096, (size_t)(w5.L.size - 4096)));
+    }
+    // ⑭ GPU 写之后游戏显式写（WriteTexels / 打包初始化：真写了字节）同一段，写进去的字节恰好和 GPU 写之前一样（全 0）：显式写是最新内容，
+    //   待落回项作废——读的一次取到、不推迟；之后几轮提交（含主动落回）游戏内存都保持全 0，不被 GPU 的旧内容盖回（宿主 vk 夹具 replay-storage-alias 同场景）
+    {
+        tex_t w6 = mk_tex(9114, 0x360000, NVN_FORMAT_RG8, 64, 64, 1, 0), r6 = mk_tex(9215, 0x360000, NVN_FORMAT_RG8, 64, 64, 1, 0);
+        gland_gpu_write(&w6, 1);
+        memset(w6.mem, 0, (size_t)w6.L.size);
+        nvn_be_sub_begin(); nvn_be_tex_cpu_written(&r6);
+        CHECK(rp_tex_resolve(&r6, &g_fake_cmd) != NULL);
+        nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
+        for (int k = 0; k < 3; k++) { nvn_be_sub_begin(); nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK); }
+        CHECK(all_zero(w6.mem, w6.L.size));
+    }
+    // ⑧ 对照：开关关着不记、读的一次取到、不落
+    g_flag_gland = 0;
+    { const uint64_t sd = rp_tex_gland_staged();
+      tex_t d = mk_tex(9103, 0x80000, NVN_FORMAT_RG8, 64, 64, 1, 0);
+      gland_gpu_write(&d, 1);
+      tex_t rd = mk_tex(9207, 0x80000 + 4096, NVN_FORMAT_RG8, 64, 64, 1, 0);
+      CHECK(gland_read(&rd) == 1);
+      CHECK(rp_tex_gland_staged() == sd && all_zero(d.mem, d.L.size)); }
+    // ⑨ 对照：没按 CPU 内容传过的（纯渲染目标）不记：有人读也一次取到、不落
+    g_flag_gland = 1;
+    { const uint64_t se = rp_tex_gland_staged();
+      tex_t e = mk_tex(9104, 0xC0000, NVN_FORMAT_RG8, 64, 64, 1, NVN_TEXTURE_FLAGS_IMAGE);
+      gland_gpu_write(&e, 0);
+      tex_t re = mk_tex(9209, 0xC0000 + 4096, NVN_FORMAT_RG8, 64, 64, 1, 0);
+      CHECK(gland_read(&re) == 1);
+      CHECK(rp_tex_gland_staged() == se && all_zero(e.mem, e.L.size)); }
+    g_flag_gland = 0; g_buf_cpu_auto = cpu_auto; g_tb_fill = tb; g_caps_readback[2] = rb2;
+}
+
 // ---------- 同步读贴图（ReadTexels）：内容在游戏内存里的那一条 ----------
 // 像素函数由用例定：(种子, x, y, 通道) → 字节。先用 nvn_swizzle 摆进游戏内存，再经 nvn_be_read_texels 读回，
 // 期望值就是摆进去的线性数据里对应的字节，不经被测实现算。dst 先填哨兵，读后核对没写的地方仍是哨兵。
@@ -2359,6 +2771,49 @@ static void t_pool_table_inc(void) {
     res_fresh();
     nvn_be_sub_commit();
     fake_complete(NVN_GPU_DONE_OK);
+}
+
+// 落回改了游戏内存，整池数组快照（rp_pool_table 增量模式）里读这段的 CPU 贴图要被唤醒（rp_res.c gland_wake，同 mark_cpu）：
+//   增量模式命中缓存时不逐槽解析，没人唤醒就一直用落回前上传的旧内容。期望（手算）：读者占池里一槽、它那段与 GPU 写过的写入者重叠；
+//   写入者被 GPU 写的那次提交末尾主动暂存、做完当场落回（游戏内存 = 块线性排布的 GPU 内容），之后取表恰好补一槽（只有读者那槽）、
+//   再取不补；对照：落回不改字节（游戏内存已是 GPU 内容）时不唤醒、不补槽
+static void t_tex_gpu_land_pool_wake(void) {
+    res_fresh(); nvn_unimpl_reset();
+    const int cpu_auto = g_buf_cpu_auto, tb = g_tb_fill, rb2 = g_caps_readback[2], binc = g_flag_bindless_inc;
+    g_buf_cpu_auto = 1; g_tb_fill = 1; g_flag_gland = 1; g_flag_gland_eager = 1; g_flag_bindless_inc = -1;   // -1 = 产品缺省（增量开）
+    g_caps_readback[2] = NVN_FORMAT_RG8;
+    nvn_be_set_frame(2000);
+    static uint8_t lin[64 * 64 * 2], want[64 * 64 * 2 + 8192];
+    for (int y = 0; y < 64; y++) for (int i = 0; i < 128; i++) lin[y * 128 + i] = gpu_byte(0, 0, 0, 0, (uint64_t)y, (uint64_t)i);
+    const uint8_t dtt = NVN_TEXTURE_TARGET_2D + 1;
+    tex_t w = mk_tex(9501, 0, NVN_FORMAT_RG8, 64, 64, 1, 0), r = mk_tex(9502, 4096, NVN_FORMAT_RG8, 64, 64, 1, 0);
+    memset(want, 0, sizeof want); CHECK(w.L.size <= sizeof want && nvn_swizzle(&w.d, 0, 0, lin, 128, want) == 0);
+    nvn_be_sub_begin(); nvn_be_tex_cpu_written(&w); CHECK(rp_tex_resolve(&w, &g_fake_cmd) != NULL); nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
+    const char *why = NULL;
+    nvn_be_set_tex_pool_n(48); nvn_be_reg_tex(18, &r, NULL);
+    nvn_be_sub_begin(); nvn_be_tex_cpu_written(&r);
+    nvn_gpu_pool_table t0 = rp_pool_table(&g_fake_cmd, 0, 16, 16, dtt, 0, &why);
+    CHECK(t0 && !why && rp_pool_table(&g_fake_cmd, 0, 16, 16, dtt, 0, &why) == t0);
+    nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
+    const unsigned p0 = g_pool_patched; const uint64_t c0 = rp_tex_gland_count();
+    nvn_be_sub_begin(); rp_tex_mark_gpu_written(&w); nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);   // 主动落回：这次提交末尾暂存、做完当场落
+    CHECK(rp_tex_gland_count() == c0 + 1 && !memcmp(w.mem, want, w.L.size));
+    nvn_be_sub_begin();
+    CHECK(rp_pool_table(&g_fake_cmd, 0, 16, 16, dtt, 0, &why) && !why);
+    const unsigned woke = g_pool_patched - p0;
+    CHECK(rp_pool_table(&g_fake_cmd, 0, 16, 16, dtt, 0, &why) && !why);
+    nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
+    printf("gland pool wake: patched=%u again=%u expected=1/0\n", woke, g_pool_patched - p0 - woke);
+    CHECK(woke == 1 && g_pool_patched == p0 + 1);
+    // 对照：到期再主动落一次，游戏内存已经是 GPU 内容（逐块相同、一块不写），不唤醒、不补槽
+    nvn_be_set_frame(2030);
+    const unsigned p1 = g_pool_patched;
+    nvn_be_sub_begin(); rp_tex_mark_gpu_written(&w); nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
+    CHECK(rp_tex_gland_count() == c0 + 2);
+    nvn_be_sub_begin(); CHECK(rp_pool_table(&g_fake_cmd, 0, 16, 16, dtt, 0, &why) && !why); nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
+    CHECK(g_pool_patched == p1);
+    nvn_be_unreg_tex_range(0, 48);
+    g_flag_gland = 0; g_flag_gland_eager = 0; g_flag_bindless_inc = binc; g_buf_cpu_auto = cpu_auto; g_tb_fill = tb; g_caps_readback[2] = rb2; nvn_be_set_frame(0); res_fresh();
 }
 
 static void t_registry(void) {
@@ -9097,6 +9552,11 @@ int main(int argc, char **argv) {
     t_pool_nested();
     t_tex_init_registers_only();
     t_alias();
+    t_gpu_tex_reregister();
+    t_tex_gpu_land();
+    t_tex_gpu_land_eager();
+    t_linear_wb_land(); t_linear_wb_retry(); t_linear_rt_upload();
+    t_tex_gpu_land_pool_wake();
     t_alias_take_over();
     t_read_texels_guest();
     t_read_texels_gpu_owned();

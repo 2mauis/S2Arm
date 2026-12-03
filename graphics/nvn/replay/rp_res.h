@@ -147,6 +147,12 @@ nvn_gpu_samp rp_sampler_for_query(void);
 nvn_gpu_pool_table rp_pool_table(nvn_gpu_cmd c, int samp, int base, uint32_t n, uint8_t dtt, uint8_t dcls, const char **why);
 // 这张贴图的内容从此以 GPU 为准（当了渲染目标 / 被拷贝写 / 被着色器写）：不再从游戏内存重传。
 void rp_tex_mark_gpu_written(const tex_t *t);
+// 提交末尾（这次提交里的 GPU 写都录完之后，rp_exec.c 交主段前）：GPU 写进「CPU 可见」贴图的内容要落回游戏内存的，各级拷进暂存缓冲（rp_res.c gland_*）。线程：[提交]
+void rp_tex_gland_flush(nvn_gpu_cmd c);
+// 提交末尾（同上，在 rp_tex_gland_flush 之前、g_sub 还在时）：GPU 写过的线性小渲染目标拷进池镜像、登记成 GPU 写，由缓冲落地写回游戏内存（rp_res.c linear_wb_*）。
+//   NULL 段 = 这次做不了，留到下次提交再试（最多 8 次）。线程：[提交]
+void rp_tex_flush_linear_writes(nvn_gpu_cmd c);
+uint64_t rp_tex_linear_wb_count(int why);   // 线性回写各原因累计：0 录成，2 池镜像解析不了，8 试满放弃（其余见 rp_res.c LWB_*）
 // 只读查询：这个序号被前端标过「CPU 写过」（nvn_be_tex_cpu_written：WriteTexels、刷新范围盖到、导出等）。同步读回判内容在不在游戏内存里用。线程：任意。
 int rp_tex_cpu_written(uint64_t serial);
 // 调试：序号 → 后端贴图（没建过 = NULL）。

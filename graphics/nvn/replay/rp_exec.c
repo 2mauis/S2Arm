@@ -50,7 +50,8 @@ struct occ_ev { uint32_t pos; uint32_t report; uint64_t addr; };   // 遮挡计�
 struct gw_ev { uint64_t pool_key, id, readback_plus_one; };   // 本段里 GPU 写进池的一段（rp_buf_gpu_write_note 的登记）
 struct sub { struct ts_segment *ts_head, *ts_current; uint32_t refs; /* 录制者/末段回调持一引用，每个 mid 回调另持一引用。 */
              struct post *p; int n, cap, nfx; /* nfx：p 里时间戳报告以外的条数 */ uint64_t t_commit; struct occ_ev *oe; int noe, oecap; uint64_t fence; struct gw_ev *gw; int ngw, gwcap; uint64_t readback_bytes;
-    uint64_t *oc; uint32_t noc, occ_base; };   // oc：中途交过段的提交，各段的遮挡槽结果按整次提交的槽号攒在这里（没拆过为 NULL）；occ_base：最后一段的第一个槽号
+    uint64_t *oc; uint32_t noc, occ_base;   // oc：中途交过段的提交，各段的遮挡槽结果按整次提交的槽号攒在这里（没拆过为 NULL）；occ_base：最后一段的第一个槽号
+    struct sub_cb { void (*fn)(void *arg, int ok); void *arg; } *cb; int ncb, cbcap; int cb_ok; };   // cb：整次提交做完后要跑的回调（rp_sub_defer）；cb_ok：提交成功（sub_done 记）
 // 分时读数（上屏那边每 5 秒取走一次清零）：一次队列提交里回放花的、交给后端花的、游戏等围栏花的、段从提交到完成隔了多久
 // 回放层只从这里取时刻。宿主单测（android/tests/replay_exec_time_test.c）把本文件整个编进测试 TU 时先定义
 // S2A_RP_EXEC_TEST_CLOCK，换成测试可控的虚拟钟（否则「一帧回放花了多久」没有手算得出的期望值）；
@@ -318,13 +319,22 @@ static void sub_done(void *user, const nvn_gpu_done *d) {
       }
       g_occ_acc = acc; }
     if (s->fence) { uint64_t f = __atomic_load_n(&g_done_fence, __ATOMIC_RELAXED); if (s->fence > f) __atomic_store_n(&g_done_fence, s->fence, __ATOMIC_RELEASE); }
+    s->cb_ok = !backend_failed;   // 后端真执行了（回写暂存不全只作废回写，不影响 rp_sub_defer 的回调各自的缓冲）
     sub_release(s);
 }
 // 最后一段没交成的提交（开段失败）：它的回写、事件、计数器都不做（同「提交段失败」），登记过的 GPU 写按失败落地。
 // 中途回调与录制者各持引用，原子减到零者释放，避免 orphan 发布后再读已释放内存。
 static void sub_release(struct sub *s) {
     if (__atomic_sub_fetch(&s->refs, 1, __ATOMIC_ACQ_REL)) return;
-    ts_free(s); free(s->gw); free(s->oe); free(s->p); free(s->oc); free(s);
+    for (int i = 0; i < s->ncb; i++) s->cb[i].fn(s->cb[i].arg, s->cb_ok);   // 失败 / 没交成的提交也跑（ok = 0）：回调自己放资源
+    ts_free(s); free(s->gw); free(s->oe); free(s->p); free(s->oc); free(s->cb); free(s);
+}
+int rp_sub_defer(void (*fn)(void *arg, int ok), void *arg) {
+    struct sub *s = g_sub;
+    if (!s || !fn) return 0;
+    if (s->ncb == s->cbcap) { int cap = s->cbcap ? 2 * s->cbcap : 8; struct sub_cb *n = realloc(s->cb, (size_t)cap * sizeof *n); if (!n) return 0; s->cb = n; s->cbcap = cap; }
+    s->cb[s->ncb++] = (struct sub_cb){fn, arg};
+    return 1;
 }
 static void light_done(void *user, const nvn_gpu_done *d) { (void)user; (void)d; }   // 补点亮栅栏的空段：没有副作用要写回
 static void sub_orphan(struct sub *s) {
@@ -536,6 +546,8 @@ uint64_t nvn_be_sub_commit(void) {
 static uint64_t sub_commit_body(void) {
     struct sub *s = g_sub; g_sub = NULL;
     rp_pass_flush(g_cmd);   // 打开的通道与待折清除不跨提交
+    g_sub = s; rp_tex_flush_linear_writes(g_cmd); g_sub = NULL;   // 线性小渲染目标回写：拷进池镜像、登记 GPU 写（登记要 g_sub），做完由缓冲落地写回游戏内存
+    g_sub = s; rp_tex_gland_flush(g_cmd); g_sub = NULL;   // 这次提交的 GPU 写都录完了：要落回游戏内存的贴图各级拷进暂存，做完的回调挂在本次提交上（rp_sub_defer）
     if (!g_cmd) {   // 没有段（开段失败，或中途交段之后开新段失败）：副作用无处挂，按失败丢弃（不写假成功）
         if (s) sub_orphan(s);
         if (g_pre) {

@@ -247,6 +247,8 @@ nvn_gpu_cmd rp_xfer_cmd(uint64_t *last_sub);
 // 遮挡计数（rp_exec.c）：通道与绘制那边的接入点
 int rp_occl_active(void);               // 遮挡累计开启，独立于当前段是否已有槽。
 int rp_occl_want(void);                 // 开通道时：要不要声明遮挡计数
+// 当前提交整次做完后（所有段都做完、完成线程上）调 fn(arg, ok)，失败 / 没交成时 ok = 0；没有当前提交返回 0（调用方自己收尾）。线程：[提交]
+int rp_sub_defer(void (*fn)(void *arg, int ok), void *arg);
 void rp_occl_pass_opened(int declared); void rp_occl_pass_closed(void);
 void rp_occl_pause(nvn_gpu_cmd c);      // 通道里按矩形清之前
 void rp_occl_draw(nvn_gpu_cmd c);       // 每笔绘制之前

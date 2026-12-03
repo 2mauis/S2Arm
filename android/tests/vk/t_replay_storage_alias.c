@@ -12,6 +12,7 @@ static uint64_t fixture_fence_value;
 void rp_perf_add(int i, uint64_t n) { (void)i; (void)n; }
 uint64_t rp_sub_serial(void) { return fixture_fence_value + 1; }
 uint64_t rp_seg_serial(void) { return fixture_fence_value + 1; }
+uint64_t rp_frame(void) { return 0; }   // rp_entry.c 的当前帧号（rp_res.c 贴图 GPU 落回记帧）；本夹具不链 rp_entry.c
 int rp_buf_gpu_pending(uint64_t addr, uint64_t n) { (void)addr; (void)n; return 0; }
 nvn_gpu_cmd rp_xfer_cmd(uint64_t *sub) { *sub = rp_sub_serial(); return active; }
 
