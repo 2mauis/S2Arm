@@ -2180,7 +2180,11 @@ static struct entry *work_run(const struct work_snap *s) {
         atomic_fetch_add_explicit(&g_n_cache, 1, memory_order_relaxed);
         have_res = 1;
     }
-    if (!bytes && libpack_fetch(s->identity, (const uint8_t (*)[8])s->keys, s->stages, NULL, libpack_state_for_gate(s->lp_gate), &s->f, &s->pc, &bytes, &len)) {
+    // 变换反馈开着（s->tf_on）不取出包预编库：库按阶段键取，库里程序出包时不知道捕获状态、顶点前末阶段不声明 Xfb；捕获开着时
+    //   绑这种管线开始捕获是非法调用（VUID-vkCmdBeginTransformFeedbackEXT-None-04128），Adreno 830 原厂驱动崩在录制线程。
+    //   真机 010074F013262000：没声明 Xfb 的笔 4096 笔全是出包预编、现场编 0。现场编译带着 transform_feedback_enabled，编出的程序声明 Xfb；
+    //   离线库 / 跨局缓存按身份摘要查，身份本就含捕获状态，不受影响
+    if (!bytes && !s->tf_on && libpack_fetch(s->identity, (const uint8_t (*)[8])s->keys, s->stages, NULL, libpack_state_for_gate(s->lp_gate), &s->f, &s->pc, &bytes, &len)) {
         struct entry *le = build(bytes, len, s->views, s->stages, s->identity, 1);
         if (le) { le->prog.z_raw = 1; le->prog.lib_sourced = 1; }
         free(bytes); bytes = NULL; len = 0;

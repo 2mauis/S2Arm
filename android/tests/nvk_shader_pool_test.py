@@ -288,6 +288,9 @@ def main():
             ('no-vs-only', '(!ckey && stages != 0x1u && stages != 0x3u && stages != 0x7u)', '(!ckey && stages != 0x3u && stages != 0x7u)',
              'libpack VS-only: hit from the library, compiler not called'),
             # 库件结果备忘（11-26）：关掉备忘 = 同一组阶段键每次重读库件、重合成，必须红在「没重读库」那条
+            # 变换反馈开着还取出包预编库：库里程序不声明 Xfb（真机崩），必须红在「bypasses the library」那条
+            ('tf-uses-lib', 'if (!bytes && !s->tf_on && libpack_fetch(', 'if (!bytes && libpack_fetch(',
+             'transform feedback on bypasses the library'),
             ('memo-off', 'const int memo_ok = stages != 0x7u;', 'const int memo_ok = 0;',
              'libpack memo: the same stage keys are served from the memo'),
             # 备忘命中不计数：读数里看不出备忘在不在起作用
