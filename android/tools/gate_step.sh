@@ -75,6 +75,11 @@ s2a_gate_step() {
           awk '/【负对照开始】/ { n = 1; next } /【负对照结束】/ { n = 0; next } !n' "$log" |
             grep -a -E '^(不通|✗|FAIL: |FAIL|ERROR: |RED)|AssertionError|【红】|🔴|: error:' | head -8 | cut -c1-200 || true; } >> "$S2A_GATE_SUMMARY_DIR/failed"   # 没有红行（set -e / pipefail 下 grep 退 1）不能中断收尾
     fi
+    if [ "$rc" -ne 0 ]; then
+        # 红步留完整证据（12-02：门禁只留一行摘要，apk-loader 红了 1462 秒看不出是超时还是挂起）：本子项末 200 行 + 退出码，汇总时成段打出
+        { printf '【子项输出末 200 行开始】%s（rc=%s）\n' "$(printf '%s' "$*" | cut -c1-160)" "$rc"
+          tail -200 "$log"; echo '【子项输出末 200 行结束】'; } >> "$S2A_GATE_SUMMARY_DIR/tails"
+    fi
     if [ "$rc" -ne 0 ] && { [ ! -s "$S2A_GATE_SUMMARY_FILE" ] || [ -e "$S2A_GATE_SUMMARY_FILE.note" ]; }; then
         rm -f "$S2A_GATE_SUMMARY_FILE.note"
         first=$(awk '/【负对照开始】/ { n = 1; next } /【负对照结束】/ { n = 0; next } !n' "$log" | grep -m1 -E '【红】|🔴' || true)
@@ -85,15 +90,25 @@ s2a_gate_step() {
         printf '%s\n' "$first" > "$S2A_GATE_SUMMARY_FILE"
     fi
     rm -f "$log"
+    # 跑完全部再汇总（12-02：遇红即停让红项「修一处露一处」，caps_shape → GS 变异 → apk-loader 三轮才看全）：
+    #   门禁里子项失败记下后返回 0、接着跑后面的子项；s2a_gate_finish 见到记过失败就把整步判红。S2A_GATE_STOP_FIRST=1 回到遇红即停
+    #   整步退出码 = 第一个失败子项的退出码（同遇红即停时：75 = 环境没就绪等约定照旧）
+    if [ "$rc" -ne 0 ] && [ ! -s "$S2A_GATE_SUMMARY_DIR/first_rc" ]; then echo "$rc" > "$S2A_GATE_SUMMARY_DIR/first_rc"; fi
+    if [ "$rc" -ne 0 ] && [ "${S2A_GATE_STOP_FIRST:-0}" != 1 ]; then return 0; fi
     return "$rc"
 }
 
 s2a_gate_finish() {
     local rc=$1
     trap - EXIT
+    # 子项失败被记下、整套照常跑完（见 s2a_gate_step 末尾）：最后一步绿也按第一个失败子项的退出码判红
+    if [ "$rc" -eq 0 ] && [ -s "$S2A_GATE_SUMMARY_DIR/first_rc" ]; then rc=$(cat "$S2A_GATE_SUMMARY_DIR/first_rc"); fi
     if [ "$rc" -ne 0 ]; then
         if [ -s "$S2A_GATE_SUMMARY_DIR/failed" ]; then   # tools/gate.sh red_view 只取这一段做红步摘要
-            { echo '【失败子项摘要开始】'; cat "$S2A_GATE_SUMMARY_DIR/failed"; echo '【失败子项摘要结束】'; } >&2
+            # 各失败子项的末 200 行放在摘要段里、行首「  ┊ 」：tools/gate.sh red_view 只取这一段，show 把「  ┊」行原样带进门禁存档（至多 400 行）
+            { echo '【失败子项摘要开始】'; cat "$S2A_GATE_SUMMARY_DIR/failed"
+              [ ! -s "$S2A_GATE_SUMMARY_DIR/tails" ] || sed 's/^/  ┊ /' "$S2A_GATE_SUMMARY_DIR/tails"
+              echo '【失败子项摘要结束】'; } >&2
         fi
         if [ -s "$S2A_GATE_SUMMARY_FILE" ]; then
             cat "$S2A_GATE_SUMMARY_FILE" >&2

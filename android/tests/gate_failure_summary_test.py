@@ -30,6 +30,39 @@ s2a_gate_step bash -c "$2"
         self.assertIn('earlier expected negative control', result.stdout)
         self.assertIn('success-looking output', result.stdout)
 
+    def run_many(self, marker, env=None):
+        # 12-02 跑完全部再汇总：两个失败子项之后还有一个成功子项，期望按构造手写——后面的照跑、两段证据都留、退出码取第一个失败子项
+        script = r"""set -euo pipefail
+source "$1"
+s2a_gate_init
+trap 's2a_gate_finish $?' EXIT
+s2a_gate_step bash -c 'echo "【红】first failing child"; for i in $(seq 1 250); do echo "first line $i"; done; exit 7'
+s2a_gate_step bash -c 'echo "【红】second failing child"; exit 3'
+s2a_gate_step bash -c "touch $2"
+"""
+        return subprocess.run(['bash', '-c', script, 'fixture', str(HELPER), str(marker)], text=True, capture_output=True,
+                              env=dict(os.environ, **(env or {})))
+
+    def test_keeps_going_and_keeps_every_red_step_tail(self):
+        with tempfile.TemporaryDirectory() as d:
+            marker = Path(d) / 'later_step_ran'
+            result = self.run_many(marker)
+            self.assertEqual(result.returncode, 7, result.stderr)
+            self.assertTrue(marker.exists(), '第一个红之后的子项没跑')
+            self.assertIn('✗ 子项 bash -c echo "【红】first failing child"', result.stderr)
+            self.assertIn('✗ 子项 bash -c echo "【红】second failing child"', result.stderr)
+            self.assertEqual(result.stderr.count('【子项输出末 200 行开始】'), 2)
+            self.assertIn('first line 250', result.stderr)
+            self.assertNotIn('first line 50\n', result.stderr)   # 只留末 200 行：第 51 行起
+
+    def test_stop_first_restores_old_behaviour(self):
+        with tempfile.TemporaryDirectory() as d:
+            marker = Path(d) / 'later_step_ran'
+            result = self.run_many(marker, {'S2A_GATE_STOP_FIRST': '1'})
+            self.assertEqual(result.returncode, 7, result.stderr)
+            self.assertFalse(marker.exists())
+            self.assertNotIn('second failing child', result.stderr)
+
     def test_unmarked_failure_stays_red_and_includes_child_rc(self):
         result = self.run_steps('echo "compiler failed" >&2; exit 9')
         self.assertEqual(result.returncode, 9, result.stderr)
