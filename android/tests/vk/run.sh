@@ -141,6 +141,15 @@ if [ "$(uname -s)" = Darwin ]; then
 fi
 # 以下是 Linux：在宿主上（原生跑；缺原生工具时转容器，见下），或已在 tests/vulkan/run.sh 起的离线容器里（带 S2A_VULKAN_IMAGE_ID）。
 in_container=${S2A_VULKAN_IMAGE_ID:+1}
+# 同参同源只编一次（12-02）：26 个独立夹具各用一条 cc 把同一套后端从头编成可执行文件，默认档 90 次编 backend_vulkan.c、占整步七成。
+#   ccshim/cc 把这类调用拆成逐个源文件经 ccache -c 并行编（同次与跨次复用都由 ccache 按全部 include 内容判），链接按原顺序回放；没有 ccache 原样直编。
+#   最外层设一次，嵌套调起的 run.sh / 夹具沿用；S2A_VK_CC_REUSE=0 关掉（照旧逐条直编）
+if [ "${S2A_VK_CC_REUSE:-1}" = 1 ] && [ -z "${S2A_VK_REAL_CC:-}" ] && command -v cc > /dev/null 2>&1; then
+    if [ -n "$in_container" ]; then vk_obj_root=/tmp/s2a-vk-objreuse; else vk_obj_root="$repo/build/vk-objreuse"; fi
+    rm -rf "$vk_obj_root"   # 只放每次调用的临时目标文件（链接完即删），这里清掉上次被打断留下的
+    S2A_VK_REAL_CC=$(command -v cc); S2A_VK_OBJDIR="$vk_obj_root/$$"
+    export S2A_VK_REAL_CC S2A_VK_OBJDIR PATH="$repo/android/tests/vk/ccshim:$PATH"
+fi
 if [ -z "$mode" ] && [ ! -f "$repo/build/696-real-compiler/compiled/program.json" ]; then
     if [ -n "$in_container" ]; then
         echo "【红】缺 build/696-real-compiler/compiled/program.json：真编译器链要 dotnet、NDK 29、首次联网还原 NuGet，离线容器里跑不了。" >&2
