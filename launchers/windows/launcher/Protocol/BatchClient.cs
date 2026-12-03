@@ -191,6 +191,11 @@ public static class ImportOutcome
     public static bool NothingAdded(JsonElement result, IEnumerable<LibraryGame> listed) =>
         AfterImport(result, listed, wasEmpty: false).Selected is null && Failed(result).Count == 0 && MissingBase(result).Count == 0;
 
+    /// <summary>这次导入是不是在走欢迎页三步（导入的这一款要记成欢迎页那一款）：还没连库 / 库里没有可见的游戏（第一次用），
+    /// 或者玩家点顶栏品牌名 / 「使用指南」回到了欢迎页（welcomeHome，#2390：库里已有游戏时原先不算，第 2 步永远不打勾）。</summary>
+    public static bool InWelcomeFlow(LibraryCatalog? catalog, bool welcomeHome) =>
+        catalog is null || catalog.Games.All(g => g.Hidden) || welcomeHome;
+
     public static IReadOnlyList<Unrecognized> Failed(JsonElement result)
     {
         var rows = new List<Unrecognized>();

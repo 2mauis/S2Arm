@@ -289,7 +289,9 @@ public sealed partial class EnvironmentWindow
         var front = BeginJob(JobKind.Import); importError = ""; importNotice = ""; importJobName = Path.GetFileName(filePaths[0]); importJobMessage = "";
         keysRejected = false; Render();
         // 导入前库里还没有可见的游戏 = 第一次用：导入后欢迎页接着带这一款出包；库里已有游戏时不进欢迎页（同 Mac selectImportedGame 的 wasEmpty）
-        var wasEmpty = catalog is null || catalog.Games.All(g => g.Hidden);
+        //   #2390：玩家点了顶栏品牌名 / 「使用指南」回到欢迎页（welcomeHome）时，库里已有游戏也在走欢迎页三步：这时导入的这一款同样要记成欢迎页那一款，
+        //   否则第 2 步「添加你的游戏」永远不打勾、第 3 步的放密钥按钮也不出来（原先每款都「无声回到第 2 步」，新导入和重复导入都一样）
+        var wasEmpty = ImportOutcome.InWelcomeFlow(catalog, welcomeHome);
         try
         {
             var result = await LibraryJobClient.RunAsync(paths, privateRoot, connectedFolder, libraryId,
