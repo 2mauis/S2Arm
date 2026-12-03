@@ -10,7 +10,7 @@
 - 支持哪些语言读这款内容目录的 ctl/control.nacp；没有这个文件 = 不知道；程序号对不上报错；
 - 选语言的框：列「跟随系统」+ 支持的（已选的留着），选别的存、弹「下次打开生效」、回调；选同一项不存不弹；
   「这款不支持 X，起局用 Y」按手机第一个系统语言的标签算（BootSpecSource.user 同一条路）；
-- 接线：MainActivity 在建游戏库之前设（也就在起宿主之前）；游戏库建好 BootSpec 立刻换标签、在建会话之前；GameActivity.launch 带快照；
+- 接线：MainActivity 在 onCreate 的起局 try 里设（失败显示 Startup failed），在起宿主、调试环境通道之前，也在 onResume 让游戏库建 BootSpec 之前；游戏库建好 BootSpec 立刻换标签、在建会话之前；GameActivity.launch 带快照；
   库页面板打开时读支持表、按钮点开选语言的框。
 没跑真机、没渲染布局、不证 libc 环境变量本身（Os.setenv 是替身）。宿主那一侧（ExplicitSystemLanguage、Host.Language）见
 core-runtime/tests/GameLanguageBootTests.cs，标签与 SystemLocale.Map 逐个对见 game_language_reference_test.py。
@@ -169,11 +169,19 @@ class GameLanguageSettingsTest(unittest.TestCase):
 
     def test_wiring(self):
         main = (JAVA / 'MainActivity.java').read_text(encoding='utf-8')
-        apply = main.index('if (gameMode) GameLanguageSettings.apply(getIntent());')
-        self.assertLess(apply, main.index('library = new GameLibrary('), 'MainActivity: set before the game library builds the BootSpec')
-        self.assertLess(apply, main.index('NativeBridge.createGame()'), 'MainActivity: set before the host starts')
-        self.assertLess(apply, main.index('DebugEnvironment.parse('), 'MainActivity: the debug environment channel still comes after')
         self.assertEqual(main.count('GameLanguageSettings.'), 1)
+        apply = main.index('GameLanguageSettings.apply(getIntent());')
+        create = main.index('    @Override public void onCreate(Bundle state) {')
+        resume = main.index('    @Override protected void onResume()')
+        guarded = main.rindex('        try {', create, apply)
+        self.assertLess(create, apply, 'MainActivity: set in onCreate')
+        self.assertLess(apply, main.index('} catch (LinkageError | RuntimeException e) {', guarded), 'MainActivity: inside the startup try (a failure shows Startup failed)')
+        self.assertLess(main.index('CommunityPatchSettings.apply(getIntent());'), apply, 'MainActivity: next to the patch switches, in the game-mode block')
+        self.assertLess(apply, main.index('DebugEnvironment.parse('), 'MainActivity: the debug environment channel still comes after')
+        self.assertLess(apply, main.index('NativeBridge.createGame()'), 'MainActivity: set before the host starts')
+        # 这一局的 BootSpec 由 GameLibrary.scanImports 起头去建：MainActivity 只在 onResume 里调（onCreate 之后）
+        calls = [m.start() for m in re.finditer(r'library\.scanImports\(', main)]
+        self.assertTrue(calls and all(c > resume for c in calls) and resume > apply, 'MainActivity: scanImports (which builds the BootSpec) only after onCreate')
         library = (JAVA / 'GameLibrary.java').read_text(encoding='utf-8')
         self.assertRegex(library, r'BootSpec spec = BootSpecSource\.build\(context, gamesDir, boot\);\n\s*GameLanguageSettings\.applyTo\(spec\);',
                          'GameLibrary: the tag is replaced right after the BootSpec is built')
@@ -188,22 +196,26 @@ class GameLanguageSettingsTest(unittest.TestCase):
         self.assertIn('loadLanguages(titleId);', opened)
         self.assertIn('GameLanguageSettings.show(this, titleId, languageSupported, () -> showLanguageNote(titleId))', lib)
         self.assertIn('supported = GameLanguageSettings.supported(app, titleId);', lib)
-        print('game language wiring: MainActivity apply → GameLibrary applyTo → GameSession.load; GameActivity.launch snapshot; library panel')
+        print('game language wiring: MainActivity onCreate try apply → onResume scanImports → GameLibrary applyTo → GameSession.load; GameActivity.launch snapshot; library panel')
 
     def test_negative_controls(self):
         print('【负对照开始】', flush=True)   # 变异按设计红的输出不进门禁红步摘要（tools/test_wired_lint.py 负对照标记）
         self.addCleanup(lambda: print('【负对照结束】', flush=True))
-        for old, new in [
-            ('        if (applied) return;\n', ''),                                                                  # 每次都设
-            ('if (bootTag != null) spec.user.language = spec.language(bootTag);', ''),                            # 不换标签
-            ('if (!GameLanguages.SYSTEM.equals(value)) intent.putExtra(EXTRA, value);', 'intent.putExtra(EXTRA, value);'),   # 跟随系统也放
-            ('if (GameLanguages.SYSTEM.equals(v)) preferences(context).edit().remove(titleId).apply();\n        else ', ''),   # 跟随系统存成 system
-            ('                if (which == selected) return;\n', ''),                                               # 选同一项也弹
+        for old, new, want in [
+            ('        if (applied) return;\n', '', 'apply once per process'),                                                              # 每次都设
+            ('if (bootTag != null) spec.user.language = spec.language(bootTag);', '', 'chosen: BootSpec language tag replaced'),        # 不换标签
+            ('if (!GameLanguages.SYSTEM.equals(value)) intent.putExtra(EXTRA, value);', 'intent.putExtra(EXTRA, value);',
+             'never chosen: no extra'),                                                                                                  # 跟随系统也放
+            ('if (GameLanguages.SYSTEM.equals(v)) preferences(context).edit().remove(titleId).apply();\n        else ', '',
+             'system removes the key'),                                                                                                  # 跟随系统存成 system
+            ('                if (which == selected) return;\n', '', 'same item: nothing saved, no notice'),                            # 选同一项也弹
         ]:
             with self.subTest(mutant=new or old.strip()):
                 run = self.run_probe((old, new))
                 self.assertNotEqual(run.returncode, 0, old)
-                print('  %s → %s' % (old.strip().splitlines()[0], (run.stderr.strip().splitlines() or ['?'])[0][:160]), flush=True)
+                # 要红在想证的那一条断言上：别的崩溃不算按设计红
+                self.assertIn('java.lang.AssertionError: ' + want, run.stderr, old)
+                print('  %s → %s' % (old.strip().splitlines()[0], want), flush=True)
 
 
 if __name__ == '__main__':

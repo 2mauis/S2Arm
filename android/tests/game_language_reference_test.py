@@ -6,7 +6,8 @@
   （services/S2A.Services/SystemLocale.cs 原文编成的 C# 小程序）映射出的那种；跟随系统两样都不设（维护方 #528 第 1、2 条）；
 - fromTag（算「跟随系统」时宿主用哪种）与 SystemLocale.Map 在一批标签上逐个对（大小写、_ / -、结尾空段、地区变体）；
 - control.nacp 支持位：GameLanguages.supported 与 pack/jobs/community.py nacp_languages（原文取出来跑）在一批构造的文件上逐个对。
-负对照：标签写错一种、环境变量写成标签、fromTag 漏一条地区规则、split 丢结尾空段、不认合成件，各自必须对不上。
+负对照：标签写错一种、环境变量写成标签、跟随系统也设、fromTag 漏一条地区规则、split 丢结尾空段、不认合成件，
+各自必须红在想证的那一处（列出对不上的那一项），别处崩了不算。
 """
 from pathlib import Path
 import ast
@@ -36,7 +37,11 @@ public final class GameLanguageProbe {
                 out.append(v).append('\t').append(env.isEmpty() ? "-" : env.toString()).append('\t').append(tag == null ? "-" : tag).append('\n');
             }
         } else if (a[0].equals("tags")) {
-            for (String t : Files.readAllLines(Path.of(a[1]))) { String m = GameLanguages.fromTag(t); out.append(m == null ? "-" : m).append('\n'); }
+            for (String t : Files.readAllLines(Path.of(a[1]))) {   // 逐个接住：一个标签崩了只记在那一行，别的照比
+                String m;
+                try { m = GameLanguages.fromTag(t); if (m == null) m = "-"; } catch (RuntimeException e) { m = "<crash " + e.getClass().getSimpleName() + ">"; }
+                out.append(m).append('\n');
+            }
         } else {
             for (Path p : Files.newDirectoryStream(Path.of(a[1]), "*.nacp")) {
                 out.append(p.getFileName()).append('\t').append(String.join(",", GameLanguages.supported(Files.readAllBytes(p)))).append('\n');
@@ -92,7 +97,7 @@ def tag_corpus():
 def nacp_corpus(root):
     rng = random.Random(528)
     flags = [0, 1, 0x3ffff, 0xffffffff, 0xfffc0000] + [1 << b for b in range(32)] + [rng.getrandbits(32) for _ in range(40)]
-    n = 0
+    files = {}   # 文件名 → (长度, 标志, 合成件)
     for length in (0, 0x302F, 0x3030, 0x3060, 0x3061, 0x4000):
         for flag in flags:
             for synth in (False, True):
@@ -102,9 +107,10 @@ def nacp_corpus(root):
                         b[0x302C + i] = flag >> (8 * i) & 0xff
                 if synth and length > 0x3060:
                     b[0x3060] = ord('?')
-                (root / ('%04d.nacp' % n)).write_bytes(bytes(b))
-                n += 1
-    return n
+                name = '%04d.nacp' % len(files)
+                (root / name).write_bytes(bytes(b))
+                files[name] = (length, flag, synth)
+    return files
 
 
 def community_nacp_languages():
@@ -126,7 +132,8 @@ class GameLanguageReferenceTest(unittest.TestCase):
         cls.tags.write_text('\n'.join(tag_corpus()) + '\n', encoding='utf-8')
         cls.nacp = cls.tmp / 'nacp'
         cls.nacp.mkdir()
-        cls.nacp_count = nacp_corpus(cls.nacp)
+        cls.nacp_files = nacp_corpus(cls.nacp)
+        cls.nacp_count = len(cls.nacp_files)
         cls.csharp = staticmethod(cls.map_csharp())
 
     @classmethod
@@ -222,21 +229,31 @@ class GameLanguageReferenceTest(unittest.TestCase):
 
     def test_negative_controls(self):
         source = JAVA.read_text(encoding='utf-8')
+        synth = next(name for name, (length, flag, synthesized) in self.nacp_files.items() if length == 0x4000 and flag == 0xffffffff and synthesized)
+        synth_all = '%s: Java %s, community.py ' % (synth, ','.join(community_nacp_languages()(b'\0' * 0x302C + b'\xff\xff\xff\xff' + b'\0' * 0x30)))
         print('【负对照开始】', flush=True)   # 变异按设计对不上的输出不进门禁红步摘要（tools/test_wired_lint.py 负对照标记）
         self.addCleanup(lambda: print('【负对照结束】', flush=True))
-        for check, old, new in [
-            (self.launch_mismatches, '"es-419"', '"es-ES"'),                                                    # 拉美西语的标签写成 es-ES（映射成西班牙西语）
-            (self.launch_mismatches, 'environment.set(ENV, value);', 'environment.set(ENV, tag);'),          # 环境变量写成标签
-            (self.launch_mismatches, 'if (tag == null) return null;', 'if (tag == null) { environment.set(ENV, "AmericanEnglish"); return null; }'),   # 跟随系统也设
-            (self.tag_mismatches, 'rest.contains("tw") || rest.contains("hk") || rest.contains("mo")', 'rest.contains("tw") || rest.contains("mo")'),   # 漏香港
-            (self.tag_mismatches, '.split("-", -1);', '.split("-");'),                                         # 丢结尾空段（es- 会被当成 es）
-            (self.nacp_mismatches, "(nacp.length > 0x3060 && nacp[0x3060] == '?')", 'false'),                  # 不认合成件
+        for check, old, new, want in [
+            # 拉美西语的标签写成 es-ES（映射成西班牙西语）
+            (self.launch_mismatches, '"es-419"', '"es-ES"', 'LatinAmericanSpanish: environment {S2A_SYSTEM_LANGUAGE=LatinAmericanSpanish} but SystemLocale.Map(es-ES) = Spanish'),
+            # 环境变量写成标签
+            (self.launch_mismatches, 'environment.set(ENV, value);', 'environment.set(ENV, tag);', 'SimplifiedChinese: environment {S2A_SYSTEM_LANGUAGE=zh-Hans}'),
+            # 跟随系统也设
+            (self.launch_mismatches, 'if (tag == null) return null;', 'if (tag == null) { environment.set(ENV, "AmericanEnglish"); return null; }',
+             "follow system must set neither: ['system', '{S2A_SYSTEM_LANGUAGE=AmericanEnglish}', '-']"),
+            # 漏香港
+            (self.tag_mismatches, 'rest.contains("tw") || rest.contains("hk") || rest.contains("mo")', 'rest.contains("tw") || rest.contains("mo")',
+             "'zh-HK': Java SimplifiedChinese, SystemLocale.Map TraditionalChinese"),
+            # 丢结尾空段：es- 会被当成 es（同 C# Split 的是带 -1 的 split）
+            (self.tag_mismatches, '.split("-", -1);', '.split("-");', "'es-': Java Spanish, SystemLocale.Map LatinAmericanSpanish"),
+            # 不认合成件：0x3060 是「?」、支持位全开的那份（0x4000 字节、标志 0xffffffff）
+            (self.nacp_mismatches, "(nacp.length > 0x3060 && nacp[0x3060] == '?')", 'false', synth_all),
         ]:
             with self.subTest(mutant=new):
                 self.assertEqual(source.count(old), 1, old)
                 bad = check(source.replace(old, new))
-                self.assertNotEqual(bad, [], new)
-                print('  %s → %s' % (new, bad[0]), flush=True)
+                self.assertIn(want, bad, new)
+                print('  %s → %s' % (new, want), flush=True)
 
 
 if __name__ == '__main__':

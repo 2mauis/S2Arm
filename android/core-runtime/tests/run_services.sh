@@ -23,8 +23,11 @@ for scenario in follow chosen marker; do
     "$dotnet" "$dll" game-language-boot "$scenario"
 done
 echo '【负对照开始】'
-if "$dotnet" "$dll" game-language-boot negative-follow-marked; then
-    echo '🔴 负对照没红：跟随系统设了环境变量，ExplicitSystemLanguage 那条断言没抓到' >&2
+# 要红在「跟随系统」那条断言上：别的崩溃不算按设计红
+if negative=$("$dotnet" "$dll" game-language-boot negative-follow-marked 2>&1); then rc=0; else rc=$?; fi
+printf '%s\n' "$negative"
+if [ "$rc" -eq 0 ] || ! grep -qF 'follow system: ExplicitSystemLanguage is false' <<<"$negative"; then
+    echo "🔴 负对照没按设计红（rc=${rc}）：跟随系统设了环境变量，应红在「follow system: ExplicitSystemLanguage is false」" >&2
     exit 1
 fi
-echo '【负对照结束】 game-language-boot negative-follow-marked 按设计红'
+echo '【负对照结束】 game-language-boot negative-follow-marked 按设计红在 follow system: ExplicitSystemLanguage is false'

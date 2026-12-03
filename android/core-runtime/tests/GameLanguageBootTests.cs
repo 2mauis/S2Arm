@@ -4,6 +4,7 @@ using Ryujinx.HLE.HOS.SystemState;
 using S2A.Android.Aot;
 using S2A.Services;
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 
@@ -23,8 +24,14 @@ internal static class GameLanguageBootTests
     private static readonly FieldInfo Fallback = Field("TitleLanguageFallback"), Explicit = Field("ExplicitSystemLanguage");
     private static TitleLanguage[] TitleLanguageFallback => (TitleLanguage[])Fallback.GetValue(null);
 
+    // 测试宿主没登记平台的存档目录原语（安卓在 AndroidSaveCommit 里登记），BootCore 挂系统存档时按设计报一条红。
+    // 夹具把服务层的红收下来核：只许这一条，别的红照样让这一步红；不再以【红】打到输出里，免得门禁红因摘要取到这行
+    private const string ExpectedRed = "存档事务：平台没登记宿主目录原语";
+
     private static (bool chosen, TitleLanguage first) Boot(string root, string tag, string environment, bool before)
     {
+        var reds = new List<string>();
+        Red.Log = line => { lock (reds) reds.Add(line); };
         string game = Path.Combine(root, "game"), state = Path.Combine(root, "state-" + Guid.NewGuid().ToString("N"));
         Environment.SetEnvironmentVariable("S2A_SYSTEM_LANGUAGE", environment);
         Fallback.SetValue(null, null);
@@ -39,6 +46,12 @@ internal static class GameLanguageBootTests
         catch (Stop) { }
         finally { Environment.SetEnvironmentVariable("S2A_SYSTEM_LANGUAGE", null); }
         if (Host.Device != null) throw new Exception("the fixture must stop before the Switch is built");
+        lock (reds)
+        {
+            if (reds.Count != 1 || !reds[0].Contains(ExpectedRed))
+                throw new Exception("unexpected service reds before the language hooks: " + (reds.Count == 0 ? "none" : string.Join(" | ", reds)));
+            Console.WriteLine($"fixture: the expected service red only (test host has no platform save primitive: {ExpectedRed}), captured, not printed as red");
+        }
         return ((bool)Explicit.GetValue(null), TitleLanguageFallback[0]);
     }
 
