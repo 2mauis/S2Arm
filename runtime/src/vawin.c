@@ -236,18 +236,35 @@ static int run_mark_path(char *out, size_t n) {
 // 11-15（#909）：闪退不再算「死于内存」。我们的崩溃处理（crash.c crash_reraise）在按信号死之前把标记改写成「crash」：内存上限是系统 SIGKILL，
 //   收不到信号、标记仍是 pid → 照旧开；标记写着 crash = 上一局是我们自己崩的（坏访问 / abort），与内存无关，不强制开、按实测判。
 //   #909 iPhone 17 Pro Max：10 局里 2 局因上一局闪退被强制开，开着的局每 10 秒写闪存 2.7–3.4 GB、一局累计 21.9 GB，关着的局整局 19–34 MB
+//   12-03（iPhone 实机 0400486024DEC000 第 3426 帧 draw_tex SIGSEGV）：逼近单进程上限时要内存失败而崩，也是我们的崩溃处理记现场——只看「crash」会把内存不够当成与内存无关。
+//   崩溃那一刻离上限还剩多少写进标记（「crash <剩余 MB>」，iOS 才量得到）：剩余不到一份余量（S2A_GUEST_FILE_MARGIN_MB，缺省 512）= 死于内存，回 2；
+//   剩余量不到（Mac / 旧标记）或离上限远 = 与内存无关，回 0。回 1 = 标记还是 pid（系统 SIGKILL 不经崩溃处理，原因不明，照旧当可能死于内存）
 static char g_run_mark[1100];   // 本局写过的标记路径（崩溃处理里只能用异步信号安全的调用，路径事先存好）
 int s2a_guest_run_died(void) {
-    char p[1100], b[8] = {0}; if (!run_mark_path(p, sizeof p)) return 0;
+    char p[1100], b[32] = {0}; if (!run_mark_path(p, sizeof p)) return 0;
     int fd = open(p, O_RDONLY); if (fd < 0) return 0;
     ssize_t n = read(fd, b, sizeof b - 1); close(fd);
-    return !(n >= 5 && !memcmp(b, "crash", 5));
+    if (!(n >= 5 && !memcmp(b, "crash", 5))) return 1;
+    unsigned long long avail; if (sscanf(b + 5, "%llu", &avail) != 1) return 0;
+    const char *m = getenv("S2A_GUEST_FILE_MARGIN_MB"); unsigned long long margin = m && *m ? strtoull(m, NULL, 10) : 512;
+    return avail < margin ? 2 : 0;
 }
 int s2a_guest_run_crashed(void) { char p[1100]; struct stat st; return run_mark_path(p, sizeof p) && !stat(p, &st) && !s2a_guest_run_died(); }   // 只给日志说原因
-void s2a_guest_run_mark_crash(void) {   // 异步信号安全：open / write / close
+// 写「crash <剩余 MB>」（avail = 字节，UINT64_MAX = 量不到只写「crash」）。异步信号安全：open / write / close，数字手写成十进制
+void s2a_guest_run_mark_crash_avail(uint64_t avail) {
     if (!g_run_mark[0]) return;
+    char s[40] = "crash"; int k = 5;
+    if (avail != UINT64_MAX) { char d[24]; int j = 0; uint64_t v = avail >> 20; do { d[j++] = (char)('0' + v % 10); v /= 10; } while (v); s[k++] = ' '; while (j) s[k++] = d[--j]; }
+    s[k++] = '\n';
     int fd = open(g_run_mark, O_WRONLY | O_TRUNC); if (fd < 0) return;
-    ssize_t w = write(fd, "crash\n", 6); (void)w; close(fd);
+    ssize_t w = write(fd, s, (size_t)k); (void)w; close(fd);
+}
+void s2a_guest_run_mark_crash(void) {   // crash.c crash_reraise 调；os_proc_available_memory 在 libsystem_kernel（系统调用包装，不分配、不加锁），可在信号处理里调
+#ifdef __IPHONE_OS_VERSION_MIN_REQUIRED
+    s2a_guest_run_mark_crash_avail((uint64_t)os_proc_available_memory());
+#else
+    s2a_guest_run_mark_crash_avail(UINT64_MAX);
+#endif
 }
 void s2a_guest_run_mark(int running) {
     char p[1100]; if (!run_mark_path(p, sizeof p)) return;
@@ -281,14 +298,17 @@ uint64_t s2a_guest_mem_seen(void) {
 //     文件页不计实占，换成匿名就都要算）——两种局都量得出「匿名要多少」。
 //     #1842（11-21）：原先只加「窗口里在内存的页」（mincore），已写回文件、又被系统逐出的客体页两头都不算：iPhone 15 Pro Max 一款大作开着文件后备的局量出 4181 MB，
 //     把它上一局匿名实测的 5835 MB 往下改成 4181，下一局按 4181 + 512 ≤ 6140 判关，匿名内存进程实占 1.7–2.3 → 4.1 GB、3 分钟进热状态 2、30 → 26 帧
-//   心跳把本局最大需求与心跳次数写进同目录 mem_peak_run（「字节 心跳数 文件后备」）。下一局起局（s2a_guest_mem_settle）按上一局结算进 mem_peak_anon：
-//     ① 上一局在前台死掉、且需求 + 两份余量 > 剩余（像是撞了单进程上限）：记录取大、标「死过」——死过的记录只认够长的匿名局往下改，
-//        文件后备局在内存紧的机器上页被逐出、量小了，不许它往下改，免得「改小 → 匿名被杀 → 开 → 又改小」来回；
-//     ② 上一局干净（或死掉但离上限远，不是内存杀的）且够长（心跳 ≥ 30 次 = 5 分钟）：记录换成这一局的需求，可以往下改（一局异常下一局就纠正）；
-//     ③ 太短的局：只往上改（菜单里待 30 秒的局代表不了进场景要多少）。量出的只是下限：只能证明「装不下」，不能证明「装得下」——
-//        没有记录时，短局需求 + 余量不超剩余就不建记录（留着「没实测」按三档判）。D-9XY8（iPad 物理 7908 MB，一款 Switch 2 大款池 9216 MB）：
-//        首局开着文件后备在菜单待 8 次心跳量出 2817 MB，记录 0 → 2817，下一局按 2817 + 512 ≤ 6132 判关文件后备，进场景涨到 5509 MB 被系统结束
-//   记录格式「字节[ died]」，旧记录（只有字节）读作没死过
+//   心跳把本局最大需求与心跳次数写进同目录 mem_peak_run（「字节 心跳数 文件后备」）。下一局起局（s2a_guest_mem_settle）按上一局结算进 mem_peak_anon。
+//   原理：一局量出的需求只是本款在本机要多少的下限——这局走到哪就量到哪，没走到的重场景量不到；记录 = 各局下限取大，任何一局都不往下改。
+//     12-03 iPhone 实机 0400486024DEC000：记录 12506 MB（走过重场景的局）被一局 31 次心跳、没走到重场景的干净局按旧规则「够长就换成它的需求」改成 7611，
+//     下一局按 7611 + 512 ≤ 8188 判关，两局都在第 ~3400 帧进重场景时出局（段错误 / 被内存上限杀）；强开文件后备同路线跑满 10232 帧、峰值 7690 MB。
+//     旧规则为 #1634（记录偏高 → 整段文件后备一局写闪存 16–45 GB）加了往下改；之后有了溢出模式（预算内的块走匿名、不写盘，s2a_guest_overflow_budget_ios），
+//     记录偏高只多一点写盘，记录偏低是进重场景被杀，代价不对称，按下限取大。
+//     ① 上一局死于内存（崩溃那刻离上限不到一份余量 = run_died 回 2；或标记仍是 pid、需求 + 两份余量 > 剩余，像是撞了单进程上限）：
+//        撞上限说明它要的已到上限，记录至少记到此刻剩余（下一局 记录 + 余量 > 剩余 → 开），不再按心跳量到的值（最后 10 秒的涨幅没记进去）
+//     ② 其余：有记录就取大；没记录时够长（心跳 ≥ 30 次）或需求 + 余量超剩余（证明装不下）才建，短局装得下的不建（D-9XY8：菜单里 8 次心跳量出 2817 MB
+//        建成记录，下一局判关、进场景涨到 5509 MB 被系统结束）
+//   旧记录「字节 died」照样读出字节（died 已无人用，不再写）
 enum { GMEM_BEATS_MIN = 30 };
 static int run_peak_path(char *out, size_t n) {
     const char *ov = getenv("S2A_GUEST_MEM_PEAK_RUN"); if (ov && *ov) { snprintf(out, n, "%s", ov); return 1; }   // 单测指定
@@ -300,25 +320,25 @@ static int write_line(const char *p, const char *line) {   // tmp + rename
     snprintf(t, sizeof t, "%s.tmp", p); FILE *f = fopen(t, "w"); if (!f) return -1;
     fputs(line, f); fclose(f); return rename(t, p);
 }
-static int rec_died(const char *p) { FILE *f = fopen(p, "r"); if (!f) return 0; unsigned long long v = 0; char w[16] = {0}; int n = fscanf(f, "%llu %15s", &v, w); fclose(f); return n == 2 && !strcmp(w, "died"); }
-// 起局判文件后备之前调：把上一局的 mem_peak_run 结算进记录、删掉它。died = 上一局在前台死掉；room = 此刻离单进程上限的剩余；margin = 余量。返回一句说法（日志用，没有上一局记录给 NULL）
+// 起局判文件后备之前调：把上一局的 mem_peak_run 结算进记录、删掉它。died = s2a_guest_run_died()（2 = 崩溃那刻离上限不到一份余量，1 = 标记仍是 pid）；
+//   room = 此刻离单进程上限的剩余；margin = 余量。返回一句说法（日志用，没有可结算的给 NULL）
 const char *s2a_guest_mem_settle(int died, uint64_t room, uint64_t margin) {
-    static char why[200]; char rp[1100], pp[1024];
+    static char why[240]; char rp[1100], pp[1024];
     if (!run_peak_path(rp, sizeof rp) || !mem_peak_path(pp, sizeof pp)) return NULL;
-    FILE *f = fopen(rp, "r"); if (!f) return NULL;
-    unsigned long long need = 0, beats = 0; int file = 0; int n = fscanf(f, "%llu %llu %d", &need, &beats, &file); fclose(f); unlink(rp);
-    if (n < 2 || !need) return NULL;
+    unsigned long long need = 0, beats = 0; int file = 0, n = 0;
+    FILE *f = fopen(rp, "r"); if (f) { n = fscanf(f, "%llu %llu %d", &need, &beats, &file); fclose(f); unlink(rp); }
+    if (n < 2) need = beats = 0;
+    int mem_kill = died == 2 || (died && need && need + 2 * margin > room);   // 死于内存：崩溃那刻量到的剩余（直接证据）优先；pid 标记只能看心跳需求离上限近不近
+    if (!need && !mem_kill) return NULL;
     uint64_t rec = s2a_guest_mem_seen(); if (rec == S2A_GUEST_SEEN_BAD) rec = 0;
-    int sticky = rec && rec_died(pp), mem_kill = died && need + 2 * margin > room, longrun = beats >= GMEM_BEATS_MIN;
-    uint64_t v; int vs; const char *how;
-    if (mem_kill) { v = need > rec ? need : rec; vs = 1; how = "上一局在前台死掉、需求逼近上限：取大、记「死过」"; }
-    else if (longrun && !(sticky && file)) { v = need; vs = 0; how = need < rec ? "上一局够长：换成它的需求（往下改）" : "上一局够长：换成它的需求"; }
-    else if (!rec && need + margin <= room) {
+    uint64_t v = need > rec ? need : rec; const char *how;
+    if (mem_kill) { if (room > v) v = room; how = died == 2 ? "上一局崩溃那刻离上限不到一份余量：死于内存，记录至少记到剩余" : "上一局在前台死掉、需求逼近上限：死于内存，记录至少记到剩余"; }
+    else if (!rec && beats < GMEM_BEATS_MIN && need + margin <= room) {
         snprintf(why, sizeof why, "上一局太短、本款还没记录：量出的只是下限，不当「装得下」的实测，不建记录（上一局需求 %llu MB、%llu 次心跳%s）",
                  need >> 20, beats, file ? "、文件后备" : "");
         return why; }
-    else { v = need > rec ? need : rec; vs = sticky; how = sticky && file && longrun ? "记录死过、上一局开着文件后备：不往下改" : "上一局太短：只往上改"; }
-    char line[64]; snprintf(line, sizeof line, vs ? "%llu died\n" : "%llu\n", (unsigned long long)v); write_line(pp, line);
+    else how = v > rec ? "取大（往上改）" : "不往下改（一局量出的只是下限）";
+    char line[32]; snprintf(line, sizeof line, "%llu\n", (unsigned long long)v); write_line(pp, line);
     snprintf(why, sizeof why, "%s（上一局需求 %llu MB、%llu 次心跳%s；记录 %llu → %llu MB）", how, need >> 20, beats, file ? "、文件后备" : "", (unsigned long long)(rec >> 20), (unsigned long long)(v >> 20));
     return why;
 }
