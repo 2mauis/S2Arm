@@ -3910,8 +3910,8 @@ static void c1301_rast_discard(const char *dir) {
     nvn_gpu_set_dyn(c,&dyn);nvn_gpu_set_vbuf(c,0,vb,0);
     nvn_gpu_draw_args draw={0};draw.prim=5;draw.count=4;draw.instances=1;nvn_gpu_draw(c,&draw);nvn_gpu_pass_end(c);
     nvn_gpu_copy_tex_buf(c,t,0,0,NULL,rb,0,256,16384);
-    rc=nvn_gpu_cmd_commit(c,1301,on_done,NULL,&e);CHECK(OK(rc),"C1301 commit: %d %s",rc.code,e.why);
-    if(OK(rc)){rc=nvn_gpu_fence_wait(1301,S2A_TEST_FENCE_NS,&e);CHECK(OK(rc),"C1301 wait");}
+    rc=nvn_gpu_cmd_commit(c,1,on_done,NULL,&e);CHECK(OK(rc),"C1301 commit: %d %s",rc.code,e.why);   // 序号 1：紧跟 C47 关会话重开之后，下一个用例 C48 从 7 起（序号必须严格递增）
+    if(OK(rc)){rc=nvn_gpu_fence_wait(1,S2A_TEST_FENCE_NS,&e);CHECK(OK(rc),"C1301 wait");}
     if(OK(rc)){const uint8_t *out=buf_cpu(rb);int bad=0;for(int i=0;i<64*64*4;i++)if(out[i]!=0x3c)bad++;
         CHECK(bad==0,"C1301 丢弃光栅化仍写了片元：%d 字节不是清屏值 0x3c",bad);
         if(!bad)printf("C1301 丢弃光栅化：管线不带片元阶段，目标 16384 字节保持清屏值\n");}
