@@ -138,5 +138,24 @@ with tempfile.TemporaryDirectory() as t:
           f'⑩ 编译器卡住 → 3 秒限时杀掉、记编不过、不重编、其余照编（实得 rc={r and r.returncode}、卡住那支调用 {hangs} 次、{dt:.0f} 秒：{out.strip()[:200]}）')
     for p in left: subprocess.run(['kill', '-9', p])
     check(not left, f'⑩ 超时后编译器的孙进程一并停掉（实得残留 {left}）')
+# ⑪ 抽取前试编（#2491，--metal-probe，direct_lib.py 抽取前调）：编译器不认编译约定里的参数（玩家 Windows 31001：unknown argument '-fmetal-math-mode=relaxed'）
+#   → 退出 1、一行红说「工具太旧」并点名 --lock 里锁定的版本；编译器好的 → 退出 0。期望按 #2491 玩家原话与本测写下的锁文件手写
+OLD = """#!/bin/sh
+case " $* " in
+  *" --version "*) echo "Apple metal version 31001.138 (fake)"; exit 0;;
+  *" -fmetal-math-mode=relaxed "*) echo "metal: error: unknown argument: '-fmetal-math-mode=relaxed'" >&2; exit 1;;
+esac
+exit 0
+"""
+with tempfile.TemporaryDirectory() as t:
+    lock = os.path.join(t, 'dmsh_chain.lock'); open(lock, 'w').write('metal_iphoneos\tApple metal version 32023.883 (metalfe-32023.883)\n')
+    for tag, fake in (('旧工具', OLD), ('好工具', FAKE)):
+        b = os.path.join(t, 'bin_' + str(len(tag))); os.makedirs(b, exist_ok=True); x = os.path.join(b, 'xcrun'); open(x, 'w').write(fake); os.chmod(x, 0o755)
+        r = subprocess.run([*CMD, '--metal-probe', '--no-mac', '--lock', lock], capture_output=True, text=True, env=dict(os.environ, PATH=b + os.pathsep + os.environ['PATH']))
+        if tag == '旧工具':
+            check(r.returncode == 1 and '太旧' in r.stdout and '32023.883' in r.stdout and 'unknown argument' in r.stdout,
+                  f'⑪ 抽取前试编：编译器不认 -fmetal-math-mode=relaxed → 退出 1、说工具太旧、点名锁定版本 32023.883（实得 rc={r.returncode}：{r.stdout.strip()[:240]}）')
+        else:
+            check(r.returncode == 0 and 'metal probe ok' in r.stdout, f'⑪ 抽取前试编：编译器好的 → 退出 0（实得 rc={r.returncode}：{r.stdout.strip()[:200]}）')
 print(f't_metal_nospace：{"全符" if not fails else f"{len(fails)} 例不符"}')
 sys.exit(1 if fails else 0)

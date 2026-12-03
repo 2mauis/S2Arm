@@ -38,6 +38,7 @@ static partial class Build   // 影响翻译产物的那段（包记录切片、
     //   （玩家 Windows 出包最后一批两个 metal 进程跑了三个半小时）；-O1 同另一款开源移植的离线编法，-fwrapv 让有符号整数溢出按补码回绕（Switch 着色器的整数语义），
     //   优化器不能拿「溢出未定义」删分支。改编法 = 改编译身份（Ident 含这份记录），旧缓存不命中，玩家下次出包时重编
     internal static readonly string[] MacMetal = { "xcrun", "-sdk", "macosx", "metal", "-c", "-w", "-O1", "-fwrapv", "-fmetal-math-mode=relaxed", "-fpreserve-invariance", "-mmacosx-version-min=15.0" };
+    internal static string[] IosMetalCmd => IosMetal;
     static readonly string[] IosMetal = { "xcrun", "-sdk", "iphoneos", "metal", "-c", "-w", "-O1", "-fwrapv", "-mios-version-min=18.0", "-fmetal-math-mode=relaxed", "-fpreserve-invariance" };
     internal static readonly string MacRecord = string.Join(' ', MacMetal) + "; xcrun -sdk macosx metallib";
     static readonly string IosRecord = string.Join(' ', IosMetal) + "; xcrun -sdk iphoneos metallib";
@@ -80,6 +81,7 @@ static partial class Build   // 影响翻译产物的那段（包记录切片、
         { System.Threading.ThreadPool.GetMinThreads(out var w0, out var io0); System.Threading.ThreadPool.SetMinThreads(Math.Max(w0, NJ * 4 + Environment.ProcessorCount), io0); }   // 编译线程阻塞等子进程（各段 NJ×2）+ 两张表并发：池下限按此给足，免得任务排队等池慢慢补线程
         if (NoMac && !IosLib) return Fail("[RED] --no-mac builds only the iOS libraries: give --iosout (and not --no-ios)");
         // 给了 --lock 就必须读得到：原先读不到当空串进翻译缓存键、照常出库（11-06 时之笛第 49 版：远端编库命令的 --lock 指向已不在的旧树，没人发现）
+        if (A.TryGetValue("--lock", out var lkp)) Metal.LockPath = lkp;
         if (A.TryGetValue("--lock", out var lk0) && !File.Exists(lk0)) return Fail($"[RED] --lock {lk0} does not exist: the translation cache key would silently drop the tool lock");
         string lib = A["--dsx"];
         NativeLibrary.SetDllImportResolver(typeof(NxgalSpvCross).Assembly, (name, asm, path) => name == "dsx" ? NativeLibrary.Load(lib) : IntPtr.Zero);
@@ -1223,6 +1225,25 @@ static class Metal
     // 开编前试编一支最小着色器（#840 / D-AH9G：Windows 玩家机上 metal.exe 起不来，照样翻译了 1 万多支、跑一个半小时，最后只说「一个键都没出」）：
     //   用和正式编译同一套编译约定与 metallib，编不出就当场停、带上编译器原话。逐支编不过不在这里判（同审计 P1-150：那是着色器自己的问题，不整次停）
     const string ProbeMsl = "#include <metal_stdlib>\nusing namespace metal;\nkernel void s2a_probe(device uint *o [[buffer(0)]]) { o[0] = 1u; }\n";
+    internal static string LockPath;   // dmsh_chain.lock（build / --metal-probe 的 --lock）：报「工具太旧」时说锁定的是哪一版
+    static string LockedMetal()
+    {
+        try { return LockPath == null ? null : File.ReadAllLines(LockPath).Where(l => l.StartsWith("metal_iphoneos\t", StringComparison.Ordinal)).Select(l => l[(l.IndexOf('\t') + 1)..].Trim()).FirstOrDefault(); }
+        catch (IOException) { return null; }
+    }
+    /// <summary>只试编（#2491：玩家 Windows 工具 31001 不认 -fmetal-math-mode=relaxed，抽取先跑了 26 分钟才在这里报红）：direct_lib.py 抽取前先调，
+    /// 同一份编译约定（MacMetal / IosMetal）与同一个 Probe，编译器用不了当场报。→ null 正常 / 一行【红】原因</summary>
+    public static string ProbeOnly(bool mac, bool ios)
+    {
+        Work = Path.Combine(Path.GetTempPath(), $"dshb_probe_{Environment.ProcessId}"); Directory.CreateDirectory(Work);
+        try
+        {
+            if (mac && Probe("mac", Build.MacMetal, "macosx") is { } m) return m;
+            if (ios && Probe("ios", Build.IosMetalCmd, "iphoneos") is { } i) return i;
+            return null;
+        }
+        finally { try { Directory.Delete(Work, true); } catch { } }
+    }
     static string Probe(string name, string[] cmd, string sdk)
     {
         var dir = Path.Combine(Work, "probe-" + name); Directory.CreateDirectory(dir);
@@ -1239,7 +1260,11 @@ static class Metal
         finally { try { Directory.Delete(dir, true); } catch { } }
         if (rc == 0) return null;
         string tool = string.Join(' ', step == "metal" ? Native(cmd).Take(1) : Tool(sdk, "metallib").Take(WinBin == null ? 4 : 1));
-        return $"[RED] Metal 编译工具没能运行（{name}，{step} 那一步，退出码 {rc}）：先装好 / 修好它再出包；没开始翻译编译。命令 {tool}；原话：{Trunc((CompilerWhy(err) ?? err ?? "").Trim(), 400)}";
+        string said = (CompilerWhy(err) ?? err ?? "").Trim();
+        // 编译器不认编译约定里的参数 = 工具版本太旧（#2491：Windows 31001 不认 -fmetal-math-mode=relaxed）：照实说要哪一版、去哪下
+        string old = said.Contains("unknown argument", StringComparison.Ordinal)
+            ? $"这版 Metal 工具太旧、不认出包用的编译参数：到 https://developer.apple.com/download/ 装 {LockedMetal() ?? "dmsh_chain.lock 里锁定的那一版"} 或更新的 Metal Developer Tools{(WinBin != null ? " for Windows" : "")}；" : "";
+        return $"[RED] Metal 编译工具没能运行（{name}，{step} 那一步，退出码 {rc}）：{old}先装好 / 修好它再出包；没开始翻译编译。命令 {tool}；原话：{Trunc(said, 400)}";
     }
     // 预编头（11-06 出包速度线，Spare-host 实测）：每份 MSL 的描述符结构体里有贴图成员，前端每个编译单元都要现实例化一遍 metal 标准库的贴图类模板
     //   （texture2d / texture2d_array / texturecube … 每种 19–38 毫秒，194 KB 那支前端 163 毫秒里占 111）；模块缓存只存声明、不存实例化。
