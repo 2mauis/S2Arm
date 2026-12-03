@@ -193,15 +193,39 @@ impl idevice::provider::IdeviceProvider for MuxProvider {
         Box::pin(async move {
             #[allow(unreachable_patterns)]
             let addr = match inner.addr { UsbmuxdAddr::TcpSocket(a) if sndbuf > 0 => a, _ => return inner.connect(port).await };
-            let s = if addr.is_ipv4() { tokio::net::TcpSocket::new_v4()? } else { tokio::net::TcpSocket::new_v6()? };
-            s.set_send_buffer_size(sndbuf)?;
-            let s = s.connect(addr).await?;
-            s.set_nodelay(true)?;
+            let s = mux_socket(addr, sndbuf).await?;
             UsbmuxdConnection::new(Box::new(s), inner.tag).connect_to_device(inner.device_id, port, inner.label.clone()).await
         })
     }
     fn label(&self) -> &str { &self.inner.label }
     fn get_pairing_file(&self) -> std::pin::Pin<Box<dyn Future<Output = Result<idevice::pairing_file::PairingFile, idevice::IdeviceError>> + Send>> { self.inner.get_pairing_file() }
+}
+
+/// 连设备服务（TCP）的套接字：先放大发送缓冲再连，连上后关 Nagle
+async fn mux_socket(addr: std::net::SocketAddr, sndbuf: u32) -> std::io::Result<tokio::net::TcpStream> {
+    let s = if addr.is_ipv4() { tokio::net::TcpSocket::new_v4()? } else { tokio::net::TcpSocket::new_v6()? };
+    s.set_send_buffer_size(sndbuf)?;
+    let s = s.connect(addr).await?;
+    s.set_nodelay(true)?;
+    Ok(s)
+}
+
+// 只在 Windows 跑：只有 Windows 的设备服务走 TCP；macOS 单个套接字缓冲上限不到 8 MB（kern.ipc.maxsockbuf），设 8 MB 直接报错
+#[cfg(all(test, windows))]
+mod mux_socket_tests {
+    use super::*;
+    fn sndbuf_of(s: tokio::net::TcpStream) -> u32 { tokio::net::TcpSocket::from_std_stream(s.into_std().unwrap()).send_buffer_size().unwrap() }
+
+    #[tokio::test]
+    async fn house_arrest_socket_has_big_send_buffer_and_no_nagle() {   // 期望手写：SNDBUF = 8 MB；Windows 缺省 64 KB
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let addr = l.local_addr().unwrap();
+        let plain = sndbuf_of(tokio::net::TcpStream::connect(addr).await.unwrap());   // idevice UsbmuxdAddr::to_socket 的连法，main 上 house_arrest 用的就是它
+        assert!(plain < SNDBUF, "缺省套接字发送缓冲 {plain} 已不小于 {SNDBUF}，这条判据失效");
+        let s = mux_socket(addr, SNDBUF).await.unwrap();
+        assert!(s.nodelay().unwrap(), "连设备服务的套接字没关 Nagle");
+        let got = sndbuf_of(s);
+        assert!(got >= SNDBUF, "连设备服务的套接字发送缓冲 {got} < {SNDBUF}（缺省 {plain}）");
+    }
 }
 
 // pax tar（11-06 Windows 端到端线：push_win 原先每批先在出包机盘上打 1 GB 临时 tar 再整文件写进手机，和同机出包抢盘，01007EF00011E000推包最慢 4.6 MB/s）：
