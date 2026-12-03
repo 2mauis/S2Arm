@@ -26,6 +26,21 @@ import java.util.regex.Pattern;
  * Failure throws; callers must drop the whole bundle, never fall back to the original text.
  */
 final class DiagnosticRedactor {
+    /** 单测计数口（12-03）：非 null 时，本类每次正则匹配与手写扫描读的字符都经计数外壳记一次，单测按读字符次数判线性（不看墙钟：
+     *  门禁机负载高时墙钟比值从 10 抬到 55，误红）。生产恒 null，in() 原样返回，零开销。 */
+    static java.util.concurrent.atomic.AtomicLong testReads;
+    private static CharSequence in(CharSequence s) {
+        java.util.concurrent.atomic.AtomicLong r = testReads;
+        return r == null ? s : new Reads(s, r);
+    }
+    private static final class Reads implements CharSequence {
+        private final CharSequence s; private final java.util.concurrent.atomic.AtomicLong r;
+        Reads(CharSequence s, java.util.concurrent.atomic.AtomicLong r) { this.s = s; this.r = r; }
+        @Override public char charAt(int i) { r.incrementAndGet(); return s.charAt(i); }
+        @Override public int length() { return s.length(); }
+        @Override public CharSequence subSequence(int a, int b) { return new Reads(s.subSequence(a, b), r); }
+        @Override public String toString() { return s.toString(); }
+    }
     // Python str \s and \w, spelled out so desktop Java and Android ICU agree.
     private static final String SPACE = "\\t\\n\\x0B\\f\\r\\x1C-\\x1F\\x85\\p{Z}";
     private static final String HSPACE = "\\t\\x0B\\f\\x1C-\\x1F\\x85\\p{Z}";   // [^\S\r\n]
@@ -152,7 +167,7 @@ final class DiagnosticRedactor {
         for (String line : keyFileText.split("\n", -1)) {
             String trimmed = line;
             while (trimmed.endsWith("\r") || trimmed.endsWith("\n")) trimmed = trimmed.substring(0, trimmed.length() - 1);
-            Matcher m = KEY_LINE.matcher(trimmed);
+            Matcher m = KEY_LINE.matcher(in(trimmed));
             if (m.matches()) values.add(m.group(2).toLowerCase(Locale.ROOT));
         }
         return values;
@@ -163,21 +178,21 @@ final class DiagnosticRedactor {
         try {
             String s = text;
             for (int i = 0; i < prefixPatterns.size(); i++)
-                s = prefixPatterns.get(i).matcher(s).replaceAll(Matcher.quoteReplacement(prefixPlaceholders.get(i)));
-            if (keyValues != null) s = keyValues.matcher(s).replaceAll("[REDACTED]");
-            s = KEY_LINE.matcher(s).replaceAll("$1[REDACTED]");
+                s = prefixPatterns.get(i).matcher(in(s)).replaceAll(Matcher.quoteReplacement(prefixPlaceholders.get(i)));
+            if (keyValues != null) s = keyValues.matcher(in(s)).replaceAll("[REDACTED]");
+            s = KEY_LINE.matcher(in(s)).replaceAll("$1[REDACTED]");
             s = redactAssignments(s);
-            s = AUTHORIZATION.matcher(s).replaceAll("$1[REDACTED]");
-            s = URL_CREDENTIALS.matcher(s).replaceAll("$1[REDACTED]@");
-            s = QUERY_SECRET.matcher(s).replaceAll("$1[REDACTED]");
-            s = SECRET_ASSIGNMENT.matcher(s).replaceAll("$1[REDACTED]");
+            s = AUTHORIZATION.matcher(in(s)).replaceAll("$1[REDACTED]");
+            s = URL_CREDENTIALS.matcher(in(s)).replaceAll("$1[REDACTED]@");
+            s = QUERY_SECRET.matcher(in(s)).replaceAll("$1[REDACTED]");
+            s = SECRET_ASSIGNMENT.matcher(in(s)).replaceAll("$1[REDACTED]");
             s = redactIdentity(s);
             s = replacePaths(PRIVATE_PATH, s);
             s = replacePaths(HOME_PATH, s);
             s = replacePaths(ANDROID_PATH, s);
-            s = CONTENT_URI.matcher(s).replaceAll("$1[PRIVATE_PATH]");
-            s = UUID_SHAPE.matcher(s).replaceAll("[DEVICE_ID]");
-            s = KEY_MATERIAL.matcher(s).replaceAll("[KEY_MATERIAL]");
+            s = CONTENT_URI.matcher(in(s)).replaceAll("$1[PRIVATE_PATH]");
+            s = UUID_SHAPE.matcher(in(s)).replaceAll("[DEVICE_ID]");
+            s = KEY_MATERIAL.matcher(in(s)).replaceAll("[KEY_MATERIAL]");
             return controlsReplaced(s);
         } catch (RuntimeException | StackOverflowError error) {
             // A regex blow-up on hostile input must not leak the original text.
@@ -193,20 +208,21 @@ final class DiagnosticRedactor {
 
     /** redact.py redact_assignments: secret-looking keys hide their value up to the end of the token or quote. */
     private static String redactAssignments(String text) {
+        CharSequence t = in(text);   // 读字符经计数口（生产直通）
         StringBuilder pieces = new StringBuilder(text.length());
         int cursor = 0;
-        Matcher match = ASSIGNMENT_KEY.matcher(text);
+        Matcher match = ASSIGNMENT_KEY.matcher(in(text));
         while (match.find()) {
-            if (match.end() <= cursor || !SECRET.matcher(match.group(1)).find()) continue;
+            if (match.end() <= cursor || !SECRET.matcher(in(match.group(1))).find()) continue;
             int start = match.end();
-            char q = start < text.length() && (text.charAt(start) == '"' || text.charAt(start) == '\'') ? text.charAt(start) : 0;
+            char q = start < text.length() && (t.charAt(start) == '"' || t.charAt(start) == '\'') ? t.charAt(start) : 0;
             char quote = q;
             int end = start + (q != 0 ? 1 : 0);
-            while (end < text.length() && text.charAt(end) != '\r' && text.charAt(end) != '\n') {
-                char c = text.charAt(end);
+            while (end < text.length() && t.charAt(end) != '\r' && t.charAt(end) != '\n') {
+                char c = t.charAt(end);
                 if (quote != 0 && c == '\\') {
                     end++;
-                    if (end < text.length() && text.charAt(end) != '\r' && text.charAt(end) != '\n') end++;
+                    if (end < text.length() && t.charAt(end) != '\r' && t.charAt(end) != '\n') end++;
                 } else if (quote != 0) {
                     if (c == quote) quote = 0;
                     end++;
@@ -230,17 +246,17 @@ final class DiagnosticRedactor {
 
     private static String redactIdentity(String text) {
         String s = text;
-        for (int i = 0; i < IDENTITY.length; i++) s = IDENTITY[i].matcher(s).replaceAll(IDENTITY_REPLACEMENT[i]);
-        Matcher line = PHYSICAL_LINE.matcher(s);
+        for (int i = 0; i < IDENTITY.length; i++) s = IDENTITY[i].matcher(in(s)).replaceAll(IDENTITY_REPLACEMENT[i]);
+        Matcher line = PHYSICAL_LINE.matcher(in(s));
         StringBuffer out = new StringBuffer(s.length());   // appendReplacement(StringBuilder) 是 Java 9 API，desugaring 不覆盖
         while (line.find()) {
             String physical = line.group();
-            String replaced = DEVICE_CONTEXT.matcher(physical).find()
-                ? LEGACY_UDID.matcher(physical).replaceAll("[DEVICE_ID]") : physical;
+            String replaced = DEVICE_CONTEXT.matcher(in(physical)).find()
+                ? LEGACY_UDID.matcher(in(physical)).replaceAll("[DEVICE_ID]") : physical;
             line.appendReplacement(out, Matcher.quoteReplacement(replaced));
         }
         line.appendTail(out);
-        return DEVICE_NAME.matcher(out.toString()).replaceAll("[DEVICE_NAME]的$1");
+        return DEVICE_NAME.matcher(in(out.toString())).replaceAll("[DEVICE_NAME]的$1");
     }
 
     /** redact.py _private_path: Windows paths keep their length and depth, nothing else. */
@@ -254,27 +270,28 @@ final class DiagnosticRedactor {
 
     /** redact.py _measure_tail_start: where a trailing reading begins, or -1. */
     private static int measureTailStart(String text) {
-        Matcher end = MEASURE_END.matcher(text);
+        CharSequence t = in(text);   // 读字符经计数口（生产直通）
+        Matcher end = MEASURE_END.matcher(in(text));
         if (!end.find()) return -1;
         int start = end.start();
         while (true) {
             int cut = start;
-            while (cut > 0 && text.charAt(cut - 1) != ' ' && text.charAt(cut - 1) != '\t') cut--;   // the previous word
+            while (cut > 0 && t.charAt(cut - 1) != ' ' && t.charAt(cut - 1) != '\t') cut--;   // the previous word
             String word = text.substring(cut, start);
             int gap = cut;
-            while (gap > 0 && (text.charAt(gap - 1) == ' ' || text.charAt(gap - 1) == '\t')) gap--;
-            if (word.isEmpty() || gap == cut || !MEASURE_WORD.matcher(word).matches()) return start;
+            while (gap > 0 && (t.charAt(gap - 1) == ' ' || t.charAt(gap - 1) == '\t')) gap--;
+            if (word.isEmpty() || gap == cut || !MEASURE_WORD.matcher(in(word)).matches()) return start;
             start = gap;
         }
     }
 
     /** redact.py _private_path_keep_reason: a trailing strerror text from the known list, or a trailing reading, survives. */
     private static String replacePaths(Pattern pattern, String text) {
-        Matcher m = pattern.matcher(text);
+        Matcher m = pattern.matcher(in(text));
         StringBuffer out = new StringBuffer(text.length());
         while (m.find()) {
             String path = m.group();
-            Matcher tail = REASON_TAIL.matcher(path);
+            Matcher tail = REASON_TAIL.matcher(in(path));
             int at = tail.find() ? tail.start() : measureTailStart(path);   // a strerror tail at 0 still means "all path", as in redact.py
             String replaced = at > 0 ? privatePath(path.substring(0, at)) + path.substring(at) : privatePath(path);
             m.appendReplacement(out, Matcher.quoteReplacement(replaced));

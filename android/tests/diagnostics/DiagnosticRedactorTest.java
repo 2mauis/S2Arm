@@ -49,14 +49,12 @@ public final class DiagnosticRedactorTest {
         return b.append("12 ms").toString();
     }
 
-    private static long bestNanos(DiagnosticRedactor r, String line) {
-        long best = Long.MAX_VALUE;
-        for (int i = 0; i < 5; i++) {
-            long t0 = System.nanoTime();
-            r.redact(line);
-            best = Math.min(best, System.nanoTime() - t0);
-        }
-        return best;
+    /** 一次 redact 读了多少字符（经 DiagnosticRedactor.testReads 计数口；确定值，与机器负载无关） */
+    private static long reads(DiagnosticRedactor r, String line) {
+        java.util.concurrent.atomic.AtomicLong n = new java.util.concurrent.atomic.AtomicLong();
+        DiagnosticRedactor.testReads = n;
+        try { r.redact(line); } finally { DiagnosticRedactor.testReads = null; }
+        return n.get();
     }
 
     public static void main(String[] args) throws IOException {
@@ -106,12 +104,13 @@ public final class DiagnosticRedactorTest {
         };
         for (String[] c : readings) expect("路径后读数保留：" + c[0], c[1], plain.redact(c[0]));
         {   // linear: a path line full of spaces must not make the tail walk or the end pattern backtrack quadratically.
-            // Judged by how the time grows, not by a wall-clock limit (a loaded gate host ran the old 2 s limit at 2048 ms on linear code):
-            // the same machine, the same moment, 10x the length -> linear ~10x, quadratic ~100x. Best of 5 for each length.
+            // Judged by characters read (every regex match and hand-written scan goes through DiagnosticRedactor.testReads), not by
+            // time: a loaded gate host turned the old wall-clock ratio from ~10 into 55 (12-03). 10x the length -> linear ~10x, quadratic ~100x.
             String small = spacedPathLine(10000), large = spacedPathLine(100000);
-            long ts = bestNanos(plain, small), tl = bestNanos(plain, large);
-            double ratio = (double) tl / Math.max(1, ts);
-            expect("十万字路径行耗时是一万字的 30 倍以内（线性约 10、平方级约 100；实际 " + String.format("%.1f", ratio) + " 倍，" + ts / 1000000 + " → " + tl / 1000000 + " ms）",
+            long rs = reads(plain, small), rl = reads(plain, large);
+            double ratio = (double) rl / Math.max(1, rs);
+            System.out.println("路径行线性（读字符次数）：一万字 " + rs + " 次 → 十万字 " + rl + " 次，" + String.format("%.2f", ratio) + " 倍（线性约 10、平方级约 100，判据 < 30）");
+            expect("十万字路径行读字符次数是一万字的 30 倍以内（线性约 10、平方级约 100；实际 " + String.format("%.1f", ratio) + " 倍，" + rs + " → " + rl + " 次）",
                    "true", String.valueOf(ratio < 30));
             expect("十万字路径行尾的读数保留", "true", String.valueOf(plain.redact(large).endsWith(" 12 ms")));
         }
