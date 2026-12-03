@@ -36,6 +36,9 @@ def write_provider_apk(path, provider):
         z.writestr('lib/arm64-v8a/libs2arm_android.so', provider)
 
 
+# 出包版本（12-03）：这些用例换了假仓库根、全局替身 subprocess.run，packed_by 去跑 git 拿不到结果；版本号算法由 pack/jobs 的单测管，这里给固定值
+PACKED_BY = {'packed_by_version': 'v0.0.0-test', 'packed_by_build': '0123456789'[:9]}
+
 class SynthDeterminismTest(unittest.TestCase):
     def test_ngword_gzip_has_stable_header_and_payload(self):
         spec = importlib.util.spec_from_file_location('sysdata_synth', ROOT / 'pack/sysdata_synth.py')
@@ -288,7 +291,7 @@ class AndroidDeliveryTest(unittest.TestCase):
                 (dest / 'manifest.json').write_text('{}')
                 (dest / 'game-build-artifact.json').write_text(json.dumps(self.identity))
         with patch.object(mod, 'ROOT', repo), patch.object(mod, 'export_sources', side_effect=export), \
-             patch.object(mod, 'build_backend', return_value='docker'), \
+             patch.object(mod, 'build_backend', return_value='docker'), patch.object(mod, 'packed_by', return_value=PACKED_BY), \
              patch.dict(os.environ, {'S2A_REWRITE_SPIN': '1', 'S2A_CPATCH_TSV': '/malicious/patch', 'S2A_REWRITER': 'python', 'S2A_REWRITER_C': '/malicious/rewrite', 'PYTHONPATH': '/malicious/imports'}), \
              patch.object(mod.subprocess, 'run', side_effect=run):
             result = mod.package(product, self.base / 'out')
@@ -331,7 +334,7 @@ class AndroidDeliveryTest(unittest.TestCase):
         mod_env = {'S2A_ANDROID_DEBUG_BUILD': '1'}
         def again(extra_env):
             with patch.object(mod, 'ROOT', repo), patch.object(mod, 'export_sources', side_effect=export), \
-                 patch.object(mod, 'build_backend', return_value='docker'), patch.dict(os.environ, extra_env), \
+                 patch.object(mod, 'build_backend', return_value='docker'), patch.object(mod, 'packed_by', return_value=PACKED_BY), patch.dict(os.environ, extra_env), \
                  patch.object(mod.subprocess, 'run', side_effect=run):
                 return mod.package(product, self.base / 'out')
         again(mod_env)
@@ -420,7 +423,7 @@ class AndroidDeliveryTest(unittest.TestCase):
         printed = []
         with patch.object(mod, 'ROOT', repo), \
              patch.object(mod, 'export_sources', side_effect=lambda destination, env=None: shutil.copytree(repo, destination)), \
-             patch.object(mod, 'build_backend', return_value='docker'), \
+             patch.object(mod, 'build_backend', return_value='docker'), patch.object(mod, 'packed_by', return_value=PACKED_BY), \
              patch.object(mod, 'direct_vulkan_candidate', return_value=candidate) as probe, \
              patch('builtins.print', side_effect=lambda *a, **k: printed.append(' '.join(map(str, a)))), \
              patch.object(mod.subprocess, 'run', side_effect=run):
@@ -487,7 +490,7 @@ class AndroidDeliveryTest(unittest.TestCase):
              patch.object(mod.platform, 'system', return_value='Darwin'), \
              patch.object(mod.platform, 'machine', return_value='arm64'), \
              patch.dict(os.environ, {'PATH':'/nonexistent', 'ANDROID_HOME':str(sdk)}, clear=True), \
-             patch.object(mod, 'java_runtime_ok', return_value=True), patch.object(mod.subprocess, 'run', side_effect=run):
+             patch.object(mod, 'java_runtime_ok', return_value=True), patch.object(mod, 'packed_by', return_value=PACKED_BY), patch.object(mod.subprocess, 'run', side_effect=run):
             result = mod.package(product, self.base / 'out')
         self.assertTrue(Path(result['artifact']).is_file())
         self.assertEqual(next(env['S2A_REWRITE_SPIN'] for args, env in zip(calls, envs) if len(args) > 1 and args[1].endswith('make_pack.py')), '0')
