@@ -216,7 +216,7 @@ namespace S2A.DirectCompiler
                 parsed.TextureSetIndex != 2 || parsed.ImageSetIndex != 3)
                 throw new DirectCompileException("UNSUPPORTED_PROFILE", cw + " set indices must be 0/1/2/3");
             if (parsed.SupportsGeometryShaderPassthrough ||
-                parsed.SupportsTransformFeedback || parsed.SupportsLayerVertexTessellation ||
+                parsed.SupportsLayerVertexTessellation ||
                 parsed.SupportsViewportIndexVertexTessellation || parsed.SupportsViewportMask ||
                 parsed.S2AVertexPull || parsed.RequiresLinkedVaryingInterface)
                 throw new DirectCompileException("UNSUPPORTED_PROFILE",

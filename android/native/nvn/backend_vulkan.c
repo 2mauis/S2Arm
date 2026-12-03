@@ -63,7 +63,7 @@
 #include "spirv_compliance.h"   // #1865 统一装载闸：能力 / 扩展 / 存储类字节声明扫描
 #include "../capprobe/capprobe.h"
 #include "direct/sha256.h"
-_Static_assert(NVN_GPU_CONTRACT_VERSION == 29, "核对 Vulkan 后端与新版 NVN GPU 契约");
+_Static_assert(NVN_GPU_CONTRACT_VERSION == 30, "核对 Vulkan 后端与新版 NVN GPU 契约");
 #include "nvn_vk_pass_dep.h"
 // 通道外部依赖只挡片元阶段（pass_deps）：下一个通道的顶点 / 分块可以和上一个通道的片元重叠，不再每开一个通道排空一次
 //   （0100F2C0115B6000 洞穴每帧 130 个通道，小通道每个 0.05–0.07 ms 固定开销；放松上限 GPU 忙 31.4 → 27.8 ms）。
@@ -463,6 +463,11 @@ struct nvn_gpu_cmd_s {
     nvn_gpu_dyn dyn;
     int has_dyn;
     struct { nvn_gpu_buf buf; uint64_t off; } vbuf[16];
+    // 变换反馈（v30 nvn_gpu_xfb_set）：want = 游戏要求捕获；active = 本通道里 vkCmdBeginTransformFeedbackEXT 生效中；
+    //   bar = 本通道捕获过，结束通道后补屏障；fresh = 下次开始时从绑定起点写的槽；mask = 绑了的槽
+    nvn_gpu_xfb_desc xfb;
+    uint8_t xfb_want, xfb_active, xfb_bar;
+    uint32_t xfb_fresh, xfb_mask;
     struct { nvn_gpu_binding b; } binds[6][64];   // 每阶段一张表，bind 只替换该阶段
     uint32_t nbinds[6];
     uint8_t pool_active;
@@ -1947,11 +1952,13 @@ static void fill_caps(struct nvn_gpu_vk *vk, const nvn_gpu_open_desc *d) {
     // 每帧实际上屏时刻可报——能力位如实反映 advertise∧启用，时刻取不到时按契约报 UNKNOWN。
     if (vk->dev->has_display_timing) c->caps |= NVN_GPU_CAP_SHOWN_TIME;
     if (vk->dev->depth_clip_control_enabled) c->caps |= NVN_GPU_CAP_DEPTH_CLIP_CTL;
+    if (vk->dev->transform_feedback_enabled) c->caps |= NVN_GPU_CAP_XFB;   // v30 nvn_gpu_xfb_set
+    if (vk->dev->transform_feedback_draw) c->caps |= NVN_GPU_CAP_XFB_DRAW; // v30 nvn_gpu_draw_args.xfb_cnt
     if (vk->dev->draw_indirect_count_enabled && vk->dev->draw_indirect_count &&
         vk->dev->draw_indexed_indirect_count && f.multiDrawIndirect && f.drawIndirectFirstInstance)
         c->caps |= NVN_GPU_CAP_INDIRECT_COUNT;
     // HOST_IMPORT / GPU_VA / TILE_MEMORY / SAMP_MINMAX / LOD_BIAS / DEPTH_CLIP_CTL / GEOMETRY /
-    // XFB / LINKED_PIPE / GPU_DURATION / GPU_TIME_HOST / DYN_* / DESWIZZLE：
+    // LINKED_PIPE / GPU_DURATION / GPU_TIME_HOST / DYN_* / DESWIZZLE：
     // 本段没有实现或没实测生效，一律不置位（契约：后端不做近似）。
 
     if (vk->report_calibrate) c->caps |= NVN_GPU_CAP_REPORT_TIMESTAMP;
@@ -3225,6 +3232,8 @@ static nvn_gpu_rc buf_create_impl(uint64_t bytes, int mem, const void *init, int
                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
                VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT |
                VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT;
+    if (g.dev && g.dev->transform_feedback_enabled)   // 游戏的任何一段池内存都可能被绑成捕获目标；计数缓冲也走这里建
+        bi.usage |= VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT | VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_COUNTER_BUFFER_BIT_EXT;
     const int readback = memory_policy == BUF_READBACK_CACHED;
     if (readback) bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
@@ -3414,6 +3423,63 @@ static void mem_barrier(struct nvn_gpu_cmd_s *c, VkPipelineStageFlags src_stage,
     if (c->wb_active) xfer_batch_flush(c);
     if (c->tb_active) tex_batch_flush(c);
     mem_barrier_raw(c, src_stage, src_access, dst_stage, dst_access);
+}
+// ---- 变换反馈（v30，契约见 nvn_backend.h nvn_gpu_xfb_set）----
+// Vulkan 不许在捕获进行中换图形管线、重绑捕获缓冲，也不许捕获跨渲染通道：这几处之前先暂停（四个绑了的槽把写到的位置存进计数缓冲），
+// 下一笔游戏绘制前再续上（读计数缓冲接着写）。同 Ryujinx PipelineBase.Pause / ResumeTransformFeedbackInternal，只是它续上不带计数缓冲、从头重写。
+static void xfb_pause(struct nvn_gpu_cmd_s *c) {
+    if (!c->xfb_active) return;
+    VkBuffer ctr[4]; VkDeviceSize co[4];
+    for (int i = 0; i < 4; i++) { ctr[i] = (c->xfb_mask >> i & 1) ? c->xfb.ctr->buffer : VK_NULL_HANDLE; co[i] = c->xfb.ctr_off + 8u * (unsigned)i; }
+    vkCmdEndTransformFeedbackEXT(c->cb, 0, 4, ctr, co);
+    c->xfb_active = 0;
+}
+static void xfb_resume(struct nvn_gpu_cmd_s *c) {
+    if (!c->xfb_want || c->xfb_active) return;
+    VkBuffer ctr[4]; VkDeviceSize co[4];
+    for (int i = 0; i < 4; i++) {
+        const int bound = c->xfb_mask >> i & 1;
+        if (bound) {
+            VkBuffer b = c->xfb.buf[i]->buffer; VkDeviceSize o = c->xfb.off[i], n = c->xfb.size[i];
+            vkCmdBindTransformFeedbackBuffersEXT(c->cb, (uint32_t)i, 1, &b, &o, &n);
+        }
+        ctr[i] = bound && !(c->xfb_fresh >> i & 1) ? c->xfb.ctr->buffer : VK_NULL_HANDLE;   // 空句柄 = 从绑定起点写
+        co[i] = c->xfb.ctr_off + 8u * (unsigned)i;
+    }
+    vkCmdBeginTransformFeedbackEXT(c->cb, 0, 4, ctr, co);
+    c->xfb_fresh = 0; c->xfb_active = 1; c->xfb_bar = 1;
+}
+// 通道刚结束（vkCmdEndRenderPass 之后）：本通道捕获过就让捕获结果与计数对之后的一切读写可见（顶点读、拷贝、回读、下一次续上读计数）
+static void xfb_after_pass(struct nvn_gpu_cmd_s *c) {
+    if (!c->xfb_bar) return;
+    c->xfb_bar = 0;
+    mem_barrier(c, VK_PIPELINE_STAGE_TRANSFORM_FEEDBACK_BIT_EXT,
+                VK_ACCESS_TRANSFORM_FEEDBACK_WRITE_BIT_EXT | VK_ACCESS_TRANSFORM_FEEDBACK_COUNTER_WRITE_BIT_EXT,
+                VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+}
+void nvn_gpu_xfb_set(nvn_gpu_cmd ch, const nvn_gpu_xfb_desc *d) {
+    struct nvn_gpu_cmd_s *c = ch;
+    if (!c || !rc_is(c->sticky, NVN_GPU_OK)) return;
+    if (!(g.caps.caps & NVN_GPU_CAP_XFB)) { set_sticky(c, NVN_GPU_E_UNSUPPORTED, "xfb_set：设备没有启用变换反馈"); return; }
+    xfb_pause(c);
+    if (!d) { c->xfb_want = 0; return; }
+    uint32_t mask = 0;
+    if (!d->ctr || (d->ctr_off & 3) || d->ctr->bytes < 32 || d->ctr_off > d->ctr->bytes - 32) { set_sticky(c, NVN_GPU_E_ARG, "xfb_set：计数缓冲为空、放不下 32 字节或偏移没对齐"); return; }
+    for (int i = 0; i < 4; i++) {
+        const struct nvn_gpu_buf_s *b = d->buf[i];
+        if (!b) continue;
+        if ((d->off[i] & 3) || !d->size[i] || d->off[i] >= b->bytes || d->size[i] > b->bytes - d->off[i]) {
+            set_sticky(c, NVN_GPU_E_ARG, "xfb_set：槽 %d 偏移 %llu / 长度 %llu 越界或没对齐（缓冲 %llu 字节）", i,
+                       (unsigned long long)d->off[i], (unsigned long long)d->size[i], (unsigned long long)b->bytes);
+            return;
+        }
+        mask |= 1u << i;
+    }
+    if (!mask) { set_sticky(c, NVN_GPU_E_ARG, "xfb_set：四个槽都没绑"); return; }
+    cmd_ref(c, d->ctr, REF_BUF);
+    for (int i = 0; i < 4; i++) if (mask >> i & 1) cmd_ref(c, d->buf[i], REF_BUF);
+    if (!rc_is(c->sticky, NVN_GPU_OK)) return;
+    c->xfb = *d; c->xfb_mask = mask; c->xfb_fresh = d->fresh & mask; c->xfb_want = 1;
 }
 static void full_barrier(struct nvn_gpu_cmd_s *c) {
     mem_barrier(c, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
@@ -4423,6 +4489,7 @@ static int spv_req_have(int req) {
     case SPV_REQ_DRAW_PARAMETERS: return g.dev->shader_draw_parameters_enabled;
     case SPV_REQ_API_1_1: return g.dev->properties.apiVersion >= VK_API_VERSION_1_1;
     case SPV_REQ_DESCRIPTOR_INDEXING: return g.dev->descriptor_indexing_enabled;
+    case SPV_REQ_TRANSFORM_FEEDBACK: return g.dev->transform_feedback_enabled;
     case SPV_REQ_FLOAT16: case SPV_REQ_INT64: case SPV_REQ_FLOAT64: case SPV_REQ_INT8:
     case SPV_REQ_FLOAT_CONTROLS: case SPV_REQ_16BIT_STORAGE: case SPV_REQ_8BIT_STORAGE:
     case SPV_REQ_SBC_CLASS: case SPV_REQ_POST_DEPTH: case SPV_REQ_MULTIVIEW:
@@ -6650,9 +6717,11 @@ static int pass_reopen(struct nvn_gpu_cmd_s *c) {
     if (d.depth.view) { d.depth.load = NVN_GPU_LOAD_LOAD; d.depth.store = NVN_GPU_STORE_STORE; }
     if (d.stencil.view) { d.stencil.load = NVN_GPU_LOAD_LOAD; d.stencil.store = NVN_GPU_STORE_STORE; }
     if (c->tsq && c->ntsp < TS_PASS_MAX) { vkCmdWriteTimestamp(c->cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, c->tsq, 3 + 2 * c->ntsp); c->ntsp++; }
+    xfb_pause(c);   // 捕获不跨通道：下一笔绘制前在新通道里续上
     vkCmdEndRenderPass(c->cb);
     c->in_pass = 0;
     c->pass_occl = 0;
+    xfb_after_pass(c);
     pass_read_sync(c);
     VkImageView fb_views[9];
     VkAttachmentDescription att[9];
@@ -6880,9 +6949,11 @@ void nvn_gpu_pass_end(nvn_gpu_cmd ch) {
     if (!c->in_pass) { set_sticky(c, NVN_GPU_E_ORDER, "pass_end 时不在通道里"); return; }
     if (c->q_active >= 0) { vkCmdEndQuery(c->cb, c->q_active_pool, c->q_active_idx); c->q_active = -1; }   // 查询不跨通道（后端内部拆通道要接着数的，由 occl_spare_* 在新通道里续上）
     c->pass_occl = 0;
+    xfb_pause(c);   // 捕获不跨通道（want 留着：下一个通道的第一笔绘制前续上）
     vkCmdEndRenderPass(c->cb);
     c->in_pass = 0;
     c->pass_natt = 0;
+    xfb_after_pass(c);
     pass_read_sync(c);
     c->feedback_read_mask = 0;
     if (c->tsq && c->ntsp < TS_PASS_MAX) { vkCmdWriteTimestamp(c->cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, c->tsq, 3 + 2 * c->ntsp); c->ntsp++; }
@@ -7608,6 +7679,17 @@ void nvn_gpu_draw(nvn_gpu_cmd ch, const nvn_gpu_draw_args *a) {
     if (!c || !rc_is(c->sticky, NVN_GPU_OK)) return;
     if (!c->in_pass || !c->pipe || !a) { set_sticky(c, NVN_GPU_E_ORDER, "draw 缺通道 / 管线 / 参数"); return; }
     if (c->tsq && c->ntsp < TS_PASS_MAX) c->tsp[c->ntsp].draws++;
+    if (a->xfb_cnt) {   // v30 按捕获量画（NVN DrawTransformFeedback）
+        if (!(g.caps.caps & NVN_GPU_CAP_XFB_DRAW)) { set_sticky(c, NVN_GPU_E_UNSUPPORTED, "按捕获量画：设备没有 transformFeedbackDraw"); return; }
+        if (a->ibuf || a->ind || a->cnt || !a->xfb_stride || a->xfb_stride > g.dev->transform_feedback_max_stride ||
+            (a->xfb_cnt_off & 3) || a->xfb_cnt->bytes < 4 || a->xfb_cnt_off > a->xfb_cnt->bytes - 4) {
+            set_sticky(c, NVN_GPU_E_ARG, "按捕获量画：带了索引 / 间接，或步长 %u（上限 %u）/ 计数偏移 %llu 非法", a->xfb_stride,
+                       g.dev->transform_feedback_max_stride, (unsigned long long)a->xfb_cnt_off);
+            return;
+        }
+        cmd_ref(c, a->xfb_cnt, REF_BUF);
+        if (!rc_is(c->sticky, NVN_GPU_OK)) return;
+    }
     if (a->cnt) {
         if (!(g.caps.caps & NVN_GPU_CAP_INDIRECT_COUNT)) {
             set_sticky(c, NVN_GPU_E_UNSUPPORTED, "draw_indirect_count：设备未启用 KHR count / multiDrawIndirect / firstInstance"); return;
@@ -7656,7 +7738,8 @@ void nvn_gpu_draw(nvn_gpu_cmd ch, const nvn_gpu_draw_args *a) {
     if (c->has_dyn && (c->dyn.origin_ll != 0) != (p->key.origin_ll != 0)) { set_sticky(c, NVN_GPU_E_ARG, "绘制时的窗口原点（左下 = %d）与管线描述里的不一致", (int)c->dyn.origin_ll); return; }
     // 换游戏管线不动动态状态：所有游戏管线声明的动态状态是同一组（见建管线处的 dyn[7]），按规范切换时保留；
     // 只声明了一部分的管线（矩形清除的）用过之后整份影子作废（nvn_gpu_clear_rect）。
-    if (!c->es.gpipe || c->es.gpipe != p->pipe) { vkCmdBindPipeline(c->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p->pipe); c->es.gpipe = p->pipe; c->es_count[ES_PIPE]++; }
+    if (!c->es.gpipe || c->es.gpipe != p->pipe) { xfb_pause(c); vkCmdBindPipeline(c->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p->pipe); c->es.gpipe = p->pipe; c->es_count[ES_PIPE]++; }
+    xfb_resume(c);   // 通道和管线到这里都不会再变（拆通道、补区域在上面）
     VkViewport vp;
     if (c->has_dyn && c->dyn.nvp) {
         vp = (VkViewport){c->dyn.vp[0][0], c->dyn.vp[0][1], c->dyn.vp[0][2], c->dyn.vp[0][3], c->dyn.vp[0][4], c->dyn.vp[0][5]};
@@ -7791,6 +7874,8 @@ void nvn_gpu_draw(nvn_gpu_cmd ch, const nvn_gpu_draw_args *a) {
         } else {
             DIAG_DRAW(vkCmdDrawIndirect(c->cb, a->ind->buffer, a->ind_off, 1, stride));
         }
+    } else if (a->xfb_cnt) {   // 顶点数 = 计数（从绑定起点算的已写字节）÷ 步长；counterOffset 0
+        DIAG_DRAW(vkCmdDrawIndirectByteCountEXT(c->cb, inst, a->base_instance, a->xfb_cnt->buffer, a->xfb_cnt_off, 0, a->xfb_stride));
     } else {
         DIAG_DRAW(vkCmdDraw(c->cb, a->count, inst, a->first, a->base_instance));
     }

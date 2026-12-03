@@ -626,6 +626,10 @@ int nvn_vk_dbg_dq_thread_cpu_ns(uint64_t *ns) {   // 用例读：录制线程至
 #define vkCmdBlitImage w_vkCmdBlitImage
 #define vkCmdClearColorImage w_vkCmdClearColorImage
 #define vkCmdBindPipeline w_vkCmdBindPipeline
+#define vkCmdBindTransformFeedbackBuffersEXT w_vkCmdBindTransformFeedbackBuffersEXT   // 变换反馈（backend_vulkan.c xfb_*）：扩展函数没有导出符号，走设备取到的 r_*
+#define vkCmdBeginTransformFeedbackEXT w_vkCmdBeginTransformFeedbackEXT
+#define vkCmdEndTransformFeedbackEXT w_vkCmdEndTransformFeedbackEXT
+#define vkCmdDrawIndirectByteCountEXT w_vkCmdDrawIndirectByteCountEXT
 #define vkCmdResetQueryPool w_vkCmdResetQueryPool
 #define vkCmdEndQuery w_vkCmdEndQuery
 #define vkCmdDrawIndirectCount w_vkCmdDrawIndirectCount

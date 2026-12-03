@@ -315,6 +315,7 @@ int nvn_vk_cold_guard_draw(nvn_gpu_cmd c, const nvn_gpu_draw_args *draw) {
     // The layouts are compatible. Reuse the encoded descriptors, push data
     // and dynamic state. A second prepare pass could reopen a feedback pass.
     nvn_gpu_pipe b = c->cold.variant;
+    xfb_pause(c);   // 捕获进行中不能换管线（下一笔游戏绘制前续上）
     vkCmdBindPipeline(c->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, b->pipe);
     c->es.gpipe = b->pipe;
     c->es_count[ES_PIPE]++;

@@ -37,7 +37,7 @@ enum s2a_spv_req {
     SPV_REQ_FLOAT_CONTROLS, SPV_REQ_16BIT_STORAGE, SPV_REQ_8BIT_STORAGE,
     SPV_REQ_DESCRIPTOR_INDEXING, SPV_REQ_SBC_CLASS, SPV_REQ_POST_DEPTH,
     SPV_REQ_MULTIVIEW, SPV_REQ_STENCIL_EXPORT, SPV_REQ_SHADING_RATE,
-    SPV_REQ_VARIABLE_POINTERS, SPV_REQ_BUFFER_DEVICE_ADDRESS,
+    SPV_REQ_VARIABLE_POINTERS, SPV_REQ_BUFFER_DEVICE_ADDRESS, SPV_REQ_TRANSFORM_FEEDBACK,
 };
 static inline const char *s2a_spv_req_name(int req) {
     switch (req) {
@@ -75,6 +75,7 @@ static inline const char *s2a_spv_req_name(int req) {
     case SPV_REQ_SHADING_RATE: return "VK_KHR_fragment_shading_rate";
     case SPV_REQ_VARIABLE_POINTERS: return "VK_KHR_variable_pointers";
     case SPV_REQ_BUFFER_DEVICE_ADDRESS: return "VK_KHR_buffer_device_address";
+    case SPV_REQ_TRANSFORM_FEEDBACK: return "VK_EXT_transform_feedback";
     default: return "?";
     }
 }
@@ -137,6 +138,7 @@ static inline int s2a_spv_cap_req(uint32_t cap) {
     case SpvCapabilityPhysicalStorageBufferAddresses: return SPV_REQ_BUFFER_DEVICE_ADDRESS;
     case SpvCapabilityFragmentShadingRateKHR: return SPV_REQ_SHADING_RATE;
     case SpvCapabilityStencilExportEXT: return SPV_REQ_STENCIL_EXPORT;
+    case SpvCapabilityTransformFeedback: return SPV_REQ_TRANSFORM_FEEDBACK;
     case SpvCapabilityUniformBufferArrayNonUniformIndexing:
     case SpvCapabilitySampledImageArrayNonUniformIndexing:
     case SpvCapabilityStorageBufferArrayNonUniformIndexing:

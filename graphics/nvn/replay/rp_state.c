@@ -34,6 +34,8 @@ int rp_shader_stage_key(unsigned st, uint8_t key[8]) {
     return 1;
 }
 
+// 变换反馈状态代号：进程内单调（rp_state_reset 清零 rp_S 后也不会和清零前记下的代号撞上）
+static uint64_t g_tf_gen_ctr;
 void rp_state_reset(void) {
     ubo_dirty_split = -1;
     memset(rp_args_ubo, 0, sizeof rp_args_ubo);
@@ -186,9 +188,10 @@ int rp_state_op(uint32_t op, const void *a, uint32_t size) {
         case OP_VP_SWIZZLE: { const p_vp_swizzle *b = a; if (b->first < 0 || b->n < 0 || b->first + b->n > 16) return 1;
             memcpy(rp_S.vp_sw[b->first], b->sw, 4 * (size_t)b->n); return 1; }
         case OP_BLEND_COLOR: memcpy(rp_S.blend_color, ((const p_blend_color *)a)->rgba, 16); return 1;
-        case OP_TF_BIND: { const p_tf_bind *b = a; if (b->index >= 0 && b->index < 4) rp_S.tf[b->index] = *b; return 1; }
+        case OP_TF_BIND: { const p_tf_bind *b = a; if (b->index >= 0 && b->index < 4) { rp_S.tf[b->index] = *b; rp_S.tf_reset |= 1u << b->index; rp_S.tf_gen = ++g_tf_gen_ctr; } return 1; }
         case OP_TF_STATE: { const p_tf_state *b = a;
-            if (b->what == 0) { rp_S.tf_on = 1; rp_S.tf_ctl = b->ctl; memset(rp_S.tf_off, 0, sizeof rp_S.tf_off); } else rp_S.tf_on = b->what == 3;
+            if (b->what == 0) { rp_S.tf_on = 1; rp_S.tf_ctl = b->ctl; memset(rp_S.tf_off, 0, sizeof rp_S.tf_off); rp_S.tf_reset = 0xF; } else rp_S.tf_on = b->what == 3;
+            rp_S.tf_gen = ++g_tf_gen_ctr;
             return 1; }
         case OP_PRIM_RESTART: { const p_prim_restart *r = a;
             if ((r->on != 0) != (rp_S.restart.on != 0)) rp_pso_dirty = 1;

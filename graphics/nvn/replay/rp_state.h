@@ -21,6 +21,7 @@ struct rp_state {
     p_poly_offset po; float vp[16][4]; float dr[2]; int has_vp; int depth_clamp; uint8_t vp_sw[16][4];
     float blend_color[4];
     p_tf_bind tf[4]; uint64_t tf_off[4]; int tf_on, rast_discard; uint64_t tf_ctl;
+    uint64_t tf_gen; uint32_t tf_reset;   // 变换反馈：绑定 / 开停每变一次 +1（后端的捕获不跨状态变化，见 rp_draw.c xfb_draw_begin）；从绑定起点重新写的槽（Begin 全部、重绑的那个）
     int tex_base, samp_base;   // 当前绑定的贴图池 / 采样器池在宿主表里的起点
     int tex_pool_n, samp_pool_n;   // 当前绑定的两个描述符池的容量（0 = 没绑过）
     float alpha_ref;

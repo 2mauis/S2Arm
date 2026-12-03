@@ -445,6 +445,10 @@ int s2a_vk_device_create(struct s2a_vk_device *out, char *why, size_t why_size) 
         has_device_extension(out->physical, VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME);
     VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT gpl = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT};
+    // 变换反馈（NVN transform feedback）：列出扩展才查特性位；启用后直连编译器按控制段布局出 Xfb，后端录 Begin / End（rp_draw.c）
+    const int has_xfb = has_device_extension(out->physical, VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME);
+    VkPhysicalDeviceTransformFeedbackFeaturesEXT xfb = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT};
+    VkPhysicalDeviceTransformFeedbackFeaturesEXT xfb_enabled = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT};
     const int has_cache_ctl = has_device_extension(out->physical, VK_EXT_PIPELINE_CREATION_CACHE_CONTROL_EXTENSION_NAME);
     VkPhysicalDevicePipelineCreationCacheControlFeaturesEXT cache_ctl_supported = {0};
     cache_ctl_supported.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_CREATION_CACHE_CONTROL_FEATURES_EXT;
@@ -464,6 +468,7 @@ int s2a_vk_device_create(struct s2a_vk_device *out, char *why, size_t why_size) 
         if (has_hqr) { *tail = &hqr; tail = &hqr.pNext; *tail = NULL; }
         if (has_cache_ctl) { *tail = &cache_ctl_supported; tail = &cache_ctl_supported.pNext; *tail = NULL; }
         if (probe_gpl) { *tail = &gpl; tail = &gpl.pNext; *tail = NULL; }
+        if (has_xfb) { *tail = &xfb; tail = &xfb.pNext; *tail = NULL; }
         query.pNext = &draw_parameters;
         if (out->has_swapchain_maintenance1) {
             maintenance.pNext = &draw_parameters;
@@ -493,6 +498,17 @@ int s2a_vk_device_create(struct s2a_vk_device *out, char *why, size_t why_size) 
         out->placed_map = out->placed_ext && placed.memoryMapPlaced == VK_TRUE;
         out->placed_range = out->placed_ext && placed.memoryMapRangePlaced == VK_TRUE;
         out->placed_unmap_reserve = out->placed_ext && placed.memoryUnmapReserve == VK_TRUE;
+        out->transform_feedback_enabled = has_xfb && xfb.transformFeedback == VK_TRUE && prop_int("debug.s2a.nvk_xfb", 1) != 0;
+        if (out->transform_feedback_enabled) {   // NVN 有 4 个捕获槽，后端开始 / 暂停一次带满 4 个计数槽：设备给不到 4 个槽就不开
+            VkPhysicalDeviceTransformFeedbackPropertiesEXT xp; memset(&xp, 0, sizeof xp);
+            xp.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT;
+            VkPhysicalDeviceProperties2 xp2; memset(&xp2, 0, sizeof xp2);
+            xp2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2; xp2.pNext = &xp;
+            vkGetPhysicalDeviceProperties2(out->physical, &xp2);
+            out->transform_feedback_enabled = xp.maxTransformFeedbackBuffers >= 4;
+            out->transform_feedback_draw = out->transform_feedback_enabled && xp.transformFeedbackDraw == VK_TRUE;
+            out->transform_feedback_max_stride = xp.maxTransformFeedbackBufferDataStride;
+        }
         index_u8.pNext = NULL;   // 查询链拆掉；建设备的链在下面按启用情况重接
     }
     // C2 顶点 SPIR-V 声明 DrawParameters（gl_VertexIndex / gl_InstanceIndex）；没有该特征不能合法消费模块。
@@ -512,9 +528,10 @@ int s2a_vk_device_create(struct s2a_vk_device *out, char *why, size_t why_size) 
     const int want_cache_ctl = prop_int("debug.s2a.nvk_pipe_cache_ctl", 1) != 0;
     const int cache_ctl_enable = want_cache_ctl && has_cache_ctl &&
                                  cache_ctl_supported.pipelineCreationCacheControl == VK_TRUE;
-    const char *device_ext[28];
+    const char *device_ext[29];
     uint32_t device_ext_count = 0;
     if (hqr_enable) device_ext[device_ext_count++] = VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME;
+    if (out->transform_feedback_enabled) device_ext[device_ext_count++] = VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME;
     // 反馈没有独立的 feature 位。实例仍申请 1.1，物理设备报 1.3 也须实际启用 EXT。
     const int pipe_feedback_core = s2a_vk_effective_api(out->properties.apiVersion) >= VK_API_VERSION_1_3;
     const int pipe_feedback_ext = !pipe_feedback_core &&
@@ -751,6 +768,11 @@ int s2a_vk_device_create(struct s2a_vk_device *out, char *why, size_t why_size) 
         descriptor_enabled.shaderStorageImageArrayNonUniformIndexing = VK_TRUE;
         descriptor_enabled.pNext = (void *)device_info.pNext;
         device_info.pNext = &descriptor_enabled;
+    }
+    if (out->transform_feedback_enabled) {   // 只开 transformFeedback；几何流（geometryStreams）用不到
+        xfb_enabled.transformFeedback = VK_TRUE;
+        xfb_enabled.pNext = (void *)device_info.pNext;
+        device_info.pNext = &xfb_enabled;
     }
     VkPhysicalDeviceHostQueryResetFeaturesEXT hqr_enabled = {0};
     hqr_enabled.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES_EXT;

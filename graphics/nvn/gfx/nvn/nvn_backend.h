@@ -39,7 +39,7 @@
 extern "C" {
 #endif
 
-#define NVN_GPU_CONTRACT_VERSION 29   // 改任何签名或语义 +1；两个后端与核心同批改，t_nvn_backend.c 的签名表同批改
+#define NVN_GPU_CONTRACT_VERSION 30   // 改任何签名或语义 +1；两个后端与核心同批改，t_nvn_backend.c 的签名表同批改
 /* 定稿 #1（调用形式）：链接期直接调用 nvn_gpu_*。每个平台构建只链一个后端，Metal 3 / 4 的选择留在 Metal 后端内部。
    理由：零间接、可内联；同进程 A/B 对照没有真实消费者，不为它新增注册实体（vickwv 同意）。 */
 
@@ -93,7 +93,7 @@ enum {
     NVN_GPU_CAP_DEPTH_CLIP_CTL    = 1u << 5,   // 裁剪深度可设成 [-1, 1]（Metal 无，靠 main0_z；VK_EXT_depth_clip_control）
     NVN_GPU_CAP_GEOMETRY          = 1u << 6,   // 原生几何着色器（Metal 无，核心 nvn_geometry.inc 模拟）
     NVN_GPU_CAP_TESSELLATION      = 1u << 7,   // 原生曲面细分阶段
-    NVN_GPU_CAP_XFB               = 1u << 8,   // 原生变换反馈（Metal 无，核心 tf_draw 模拟）
+    NVN_GPU_CAP_XFB               = 1u << 8,   // 原生变换反馈（Metal 无，核心 tf_draw 模拟；v30 Vulkan：nvn_gpu_xfb_set）
     NVN_GPU_CAP_INDIRECT_COUNT    = 1u << 9,   // 带计数缓冲的间接多绘（Metal 无，核心 mdx_run 模拟）
     NVN_GPU_CAP_LINKED_PIPE       = 1u << 10,  // 后端有「链接版」首遇管线，且输出与完整版逐像素相同（契约用例 C19 证明过才许置位）。
                                                //   只有 VK_EXT_graphics_pipeline_library 不算：要有与 Metal 链接桩（link_glue.inc）等价的实现
@@ -115,6 +115,7 @@ enum {
     NVN_GPU_CAP_DRAW_TEX          = 1u << 24,  // v20：通道内画贴图矩形（NVN DrawTexture，nvn_gpu_draw_tex，#1452）。Vulkan 置位；
                                                //   Metal 后端不置位（iOS 由 nvn_mtl.m draw_tex 自己画），核心照旧记「未接 op OP_DRAW_TEX」跳过
     NVN_GPU_CAP_BC1_SNAPSHOT      = 1u << 25,  // v22：后端接收整图 CPU 快照，决定 BC1 存储或记录透明度诊断
+    NVN_GPU_CAP_XFB_DRAW          = 1u << 26,  // v30：按捕获量画（NVN DrawTransformFeedback；nvn_gpu_draw_args.xfb_cnt，Vulkan transformFeedbackDraw）
 };
 // 绑定资源类别（布局项 cls；描述符上限按它分）
 enum { NVN_GPU_RES_UBO = 0, NVN_GPU_RES_SSBO, NVN_GPU_RES_TEX, NVN_GPU_RES_SAMP, NVN_GPU_RES_TEX_SAMP, NVN_GPU_RES_IMAGE,
@@ -472,6 +473,9 @@ typedef struct {
     nvn_gpu_buf ind; uint64_t ind_off;
     nvn_gpu_buf cnt; uint64_t cnt_off;   // 要 CAP_INDIRECT_COUNT
     uint32_t max_draws, stride;
+    // v30：xfb_cnt 非空 = 按捕获量画（要 CAP_XFB_DRAW）：顶点数 = xfb_cnt 在 xfb_cnt_off 处的 4 字节捕获计数（字节）÷ xfb_stride，
+    //   count / first 不用；不能同时带索引 / 间接。计数由 nvn_gpu_xfb_set 那套暂停时写进（游戏控制缓冲里那个槽的位置）。
+    nvn_gpu_buf xfb_cnt; uint64_t xfb_cnt_off; uint32_t xfb_stride;
 } nvn_gpu_draw_args;
 void nvn_gpu_draw(nvn_gpu_cmd c, const nvn_gpu_draw_args *a);   // 线程：[提交]，通道内且已 set_pipe。出错：粘滞 ORDER / ARG / UNSUPPORTED
 void nvn_gpu_dispatch(nvn_gpu_cmd c, nvn_gpu_pipe cp, uint32_t x, uint32_t y, uint32_t z, nvn_gpu_buf ind, uint64_t ind_off);   // 通道外
@@ -544,6 +548,19 @@ typedef struct {
 //   UNSUPPORTED（没置 CAP_DRAW_TEX、源不是二维颜色视图或是整数 / 深度模板、颜色附件 0 是整数格式、高级混合、设备没开 dualSrcBlend 却给了双源因子、
 //   源正是本通道的附件）。这些核心都在调用前筛掉并具名记账；走到这里报的是核心的错。
 void nvn_gpu_draw_tex(nvn_gpu_cmd c, const nvn_gpu_draw_tex_desc *d);
+// v30：变换反馈（NVN Begin / End / Pause / Resume TransformFeedback）。要 NVN_GPU_CAP_XFB。对照 Ryujinx PipelineBase 的 Pause / ResumeTransformFeedbackInternal：
+//   捕获要求的状态记在 cmd 上；后端在换图形管线、结束通道（含后端自己拆通道）前暂停，之后第一笔 nvn_gpu_draw 前续上。比 Ryujinx 多一步：
+//   暂停时把四槽各自写到的位置存进 ctr（游戏的 32 字节控制缓冲：槽 i 在 ctr_off + 8i 的 4 字节，同 NVN 硬件把计数存在控制缓冲里），
+//   续上时接着写，不从绑定起点重写（Ryujinx 续上不带计数缓冲，同一次 Begin 里换管线后的捕获会盖掉前面的）。fresh 位 i：槽 i 下一次开始时从 off[i] 起写（游戏 Begin 了、或重绑了这个槽），其余槽读 ctr 里的位置。
+//   buf[i] 为空的槽不绑（程序不能往这个槽写）。按捕获量画（DrawTransformFeedback）读的就是这里存的计数（nvn_gpu_draw_args.xfb_cnt）。d = NULL：关掉捕获（正在捕获就先暂停、存位置）。
+//   结束通道时，若这个通道里捕获过，在通道外补一道「变换反馈写（含计数）→ 之后一切读写」的屏障，捕获结果对后面的顶点读 / 拷贝 / 回读可见。
+// 线程：[提交]。出错：粘滞 UNSUPPORTED（没置 CAP_XFB）/ ARG（ctr 为空或放不下 32 字节、ctr_off 不是 4 的倍数、四槽全空、某槽越界或偏移不是 4 的倍数）。
+typedef struct {
+    nvn_gpu_buf ctr; uint64_t ctr_off;     // 计数：游戏控制缓冲所在的缓冲与偏移（跨通道 / 跨段续写、按量画都读它）
+    nvn_gpu_buf buf[4]; uint64_t off[4], size[4];
+    uint32_t fresh;                        // 位 i：槽 i 从 off[i] 起写
+} nvn_gpu_xfb_desc;
+void nvn_gpu_xfb_set(nvn_gpu_cmd c, const nvn_gpu_xfb_desc *d);
 // NVN 屏障（NVNbarrierBits 原样）。
 /* 定稿 #7：核心只表达 NVN 的顺序与访问语义（这个位、这次拷贝、这次附件写）；Vulkan 后端自己跟踪每个子资源的 layout / stage / access 并据此发屏障，
    VkImageLayout 不进核心；Metal 4 后端同理自己补编码器间屏障，Metal 3 交给自动冒险追踪。经裸 GPU 地址的写后读只有 NVN 位能表达，核心照游戏原样传。 */

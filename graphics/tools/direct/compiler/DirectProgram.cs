@@ -246,8 +246,9 @@ namespace S2A.DirectCompiler
                 if (requestVersion == 1) stages = stages.OrderBy(s => s.IsVertex ? 0 : 1).ToList();
             }
             bool tf = JsonStrict.Bool(e, "transformFeedbackEnabled", where);
-            if (tf)
-                throw new DirectCompileException("UNSUPPORTED_PROGRAM", where + ".transformFeedbackEnabled is not implemented");
+            // 变换反馈：设备启用了 VK_EXT_transform_feedback 才编（各阶段从自己的控制段取布局，见 DirectGpuAccessor）；没启用照旧具名拒绝
+            if (tf && !profile.Caps.SupportsTransformFeedback)
+                throw new DirectCompileException("UNSUPPORTED_PROGRAM", where + ".transformFeedbackEnabled needs a device with VK_EXT_transform_feedback enabled");
 
             DirectGraphicsFacts graphics = kind == "graphics"
                 ? DirectGraphicsFacts.Parse(JsonStrict.Object(e, "graphicsState", where), where + ".graphicsState") : null;
