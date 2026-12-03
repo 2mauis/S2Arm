@@ -65,12 +65,51 @@ def gpu_arch(product_type, developer_dir):
     # Apple Vision Pro（RealityDevice*，按 iPad 兼容装）只登记在 visionOS 平台的设备特征库（XROS.platform），iPhone 平台库里只有一条
     #   「Apple Vision」家族占位（RealityFamily*），按机型号查不到——原先报「认不出机型的 GPU」挡住出包。理论支持、未真机验证
     platform = "XROS" if product_type.startswith("RealityDevice") else "iPhoneOS"
-    rows = _query(developer_dir, "select distinct t.GPUArchName " + JOIN +
-                  "where (d.ProductType = ? or d.ProductType like ? || '-%') and t.GPUArchName like 'applegpu_%'", (product_type, product_type), platform)
+    known = model_table().get(re.sub(r"-[A-Z]$", "", product_type))   # 随引擎的机型表：玩家的 Xcode 比机型旧（A20 iPhone19,x 在 Xcode 26 里没有）或没有设备特征库时用
+    try:
+        rows = _query(developer_dir, "select distinct t.GPUArchName " + JOIN +
+                      "where (d.ProductType = ? or d.ProductType like ? || '-%') and t.GPUArchName like 'applegpu_%'", (product_type, product_type), platform)
+    except TargetError:
+        if known:
+            return known
+        raise
     archs = sorted({r[0] for r in rows})
+    if not archs and known:
+        return known
     if len(archs) != 1:
         raise TargetError(f"这个 Xcode 认不出机型 {product_type} 的 GPU（{'查到多个：' + '、'.join(archs) if archs else '没有记录'}）：请把 Xcode 更新到最新版。", code="xcode_unavailable")  # 非玩家句
     return archs[0]
+
+
+MODEL_TABLE = Path(__file__).resolve().parents[1] / "gpu_models.tsv"
+_MODELS = None
+
+
+def model_table():
+    """随引擎的机型表 pack/gpu_models.tsv：机型号 → GPU 架构（target.py dump-models 从新版 Xcode 的设备特征库导出）。
+    玩家电脑上的 Xcode 比手机旧时 gpu_arch 查它：原先认不出就没有目标架构、随包管线整段不出（12-02 根因③）"""
+    global _MODELS
+    if _MODELS is None:
+        _MODELS = {}
+        try:
+            for line in MODEL_TABLE.read_text(encoding="utf-8").splitlines():
+                f = line.split("\t")
+                if len(f) == 2 and not line.startswith("#"):
+                    _MODELS[f[0]] = f[1]
+        except OSError:
+            pass
+    return _MODELS
+
+
+def dump_models(developer_dir):
+    """设备特征库 → 机型表行（机型号去掉 -A / -B 变体；同一机型查到几个架构的不收）"""
+    rows = _query(developer_dir, "select distinct d.ProductType, t.GPUArchName " + JOIN +
+                  "where (d.ProductType like 'iPhone%' or d.ProductType like 'iPad%') and t.GPUArchName like 'applegpu_%'")
+    m = {}
+    for pt, arch in rows:
+        m.setdefault(re.sub(r"-[A-Z]$", "", pt), set()).add(arch)
+    key = lambda k: (k.rstrip("0123456789,"), [int(x) for x in re.findall(r"\d+", k)])
+    return [f"{k}\t{next(iter(v))}" for k, v in sorted(m.items(), key=lambda kv: key(kv[0])) if len(v) == 1]
 
 
 def models(developer_dir):
@@ -373,6 +412,8 @@ if __name__ == "__main__":
         except TargetError as e:
             print(e, file=sys.stderr)
             sys.exit(1)
+    elif len(sys.argv) >= 2 and sys.argv[1] == "dump-models":
+        print("\n".join(dump_models(sys.argv[2] if len(sys.argv) > 2 else developer_dir())))
     elif len(sys.argv) >= 2 and sys.argv[1] == "device":
         try:
             r = pick(_arg(sys.argv[2:], "--device"))

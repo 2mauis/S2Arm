@@ -5,6 +5,8 @@
 //   ② 同一进程设备建好后再开：k1 还在、身份不变、归档打开且认得 k1
 //   ③ 下一次起局（另起子进程，一开始就有设备）：k1 还在、认得 k1——连续两次起局归档被复用
 //   ④ 手机上存着旧版本写的「gpu: ?」戳（12-02 玩家诊断 7 次因此整档删）：另起子进程开归档 → k1 还在、认得 k1、戳里 GPU 改写成本机名字
+//   ⑤ 随包管线按系统大版本分目录（par_bundle_dir）：有 pipelines.ios27 → iOS 27 用它；iOS 26 没有自己那份 → 用 pipelines/（老包形态）；
+//     只有单个 pipelines/ 的老包 → iOS 27 也用它；pipelines.ios27 是文件不是目录 → 不认
 #include "../gfx/nvn/nvn_mtl.m"
 #include <spawn.h>
 #include <sys/wait.h>
@@ -59,6 +61,19 @@ int main(int argc, char **argv) { @autoreleasepool {
     REQUIRE(posix_spawn(&pid, argv[0], NULL, NULL, cargv2, environ) == 0); REQUIRE(waitpid(pid, &st, 0) == pid);
     VERIFY(WIFEXITED(st) && WEXITSTATUS(st) == 0, "④ 存着旧版本的「gpu: ?」戳：期望 k1 在、认得 k1、戳改成本机 GPU 名 → 真结果 子进程退出 %d", WIFEXITED(st) ? WEXITSTATUS(st) : -1);
     [NSFileManager.defaultManager removeItemAtPath:dir2 error:nil];
+
+    char tmpl3[] = "/tmp/t_pso_bundle.XXXXXX"; REQUIRE(mkdtemp(tmpl3));
+    NSString *b = @(tmpl3), *fm_ios27 = [b stringByAppendingPathComponent:@"pipelines.ios27"], *plain = [b stringByAppendingPathComponent:@"pipelines"];
+    REQUIRE([NSFileManager.defaultManager createDirectoryAtPath:plain withIntermediateDirectories:YES attributes:nil error:nil]);
+    VERIFY([par_bundle_dir(b, @"ios", 27) isEqualToString:plain], "⑤a 老包只有 pipelines/：期望 iOS 27 用 pipelines → 真结果 %s", par_bundle_dir(b, @"ios", 27).lastPathComponent.UTF8String);
+    REQUIRE([@"x" writeToFile:fm_ios27 atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+    VERIFY([par_bundle_dir(b, @"ios", 27) isEqualToString:plain], "⑤b pipelines.ios27 是文件：期望 不认、用 pipelines → 真结果 %s", par_bundle_dir(b, @"ios", 27).lastPathComponent.UTF8String);
+    REQUIRE([NSFileManager.defaultManager removeItemAtPath:fm_ios27 error:nil]);
+    REQUIRE([NSFileManager.defaultManager createDirectoryAtPath:fm_ios27 withIntermediateDirectories:YES attributes:nil error:nil]);
+    VERIFY([par_bundle_dir(b, @"ios", 27) isEqualToString:fm_ios27], "⑤c 有 pipelines.ios27：期望 iOS 27 用它 → 真结果 %s", par_bundle_dir(b, @"ios", 27).lastPathComponent.UTF8String);
+    VERIFY([par_bundle_dir(b, @"ios", 26) isEqualToString:plain], "⑤d iOS 26 没有自己那份：期望 用 pipelines → 真结果 %s", par_bundle_dir(b, @"ios", 26).lastPathComponent.UTF8String);
+    VERIFY([par_bundle_dir(b, @"macos", 27) isEqualToString:plain], "⑤e macOS 27 不拿 iOS 那份：期望 用 pipelines → 真结果 %s", par_bundle_dir(b, @"macos", 27).lastPathComponent.UTF8String);
+    [NSFileManager.defaultManager removeItemAtPath:b error:nil];
 
     [NSFileManager.defaultManager removeItemAtPath:dir error:nil];
     printf("%s t_nvn_pso_identity：%u 项，%u 项不符\n", failures ? "✗" : "✓", checks, failures);

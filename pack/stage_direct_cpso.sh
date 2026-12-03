@@ -32,29 +32,38 @@ TTV=${S2A_METAL_TT:+fake}; [ -n "$TTV" ] || TTV=$(xcrun -sdk "$SDK" metal-tt -ve
 [ -n "$TTV" ] || soft "xcrun -sdk $SDK 找不到 metal-tt（要完整的 Xcode）"
 PAIRS=$("$PY" "$R/pack/jobs/archs.py" pairs "$PLAT" pso 2> "${TMPDIR:-/tmp}/cpso_pairs.$$") || { e=$(tail -1 "${TMPDIR:-/tmp}/cpso_pairs.$$" | cut -c1-200); rm -f "${TMPDIR:-/tmp}/cpso_pairs.$$"; soft "推不出目标 GPU 架构（pack/jobs/archs.py：${e}）"; }
 rm -f "${TMPDIR:-/tmp}/cpso_pairs.$$"
-OSV=$(cut -f2 <<< "$PAIRS" | sort -n | tail -1)
-ARCHS=$(awk -F'\t' -v v="$OSV" '$2 == v { print $1 }' <<< "$PAIRS" | sort -u | tr '\n' ' '); ARCHS=${ARCHS% }
-OTHER=$(cut -f2 <<< "$PAIRS" | sort -nu | grep -vx "$OSV" | tr '\n' ' '); OTHER=${OTHER% }
-[ -n "$OSV" ] && [ -n "$ARCHS" ] || soft "目标对是空的"
+# 按系统大版本分目录（12-02：iOS 27 设备不认 26 目标的归档，测试 iPhone 实测）：iPhone 包每个大版本一份 pipelines.ios<大版本>/，设备按自己的大版本取
+#   （pso_archive.h par_bundle_dir，没有自己那份退回 pipelines/）；Mac 包只给出包这台 Mac，照旧单个 pipelines/（多个大版本时取最高）
+VS=$(cut -f2 <<< "$PAIRS" | sort -nu | tr '\n' ' '); VS=${VS% }
+[ "$PLAT" = macos ] && VS=$(tr ' ' '\n' <<< "$VS" | tail -1)
+[ -n "$VS" ] || soft "目标对是空的"
+pdir() { if [ "$PLAT" = ios ]; then echo "pipelines.ios$1"; else echo pipelines; fi; }
 KT=$(stage_files_key direct_cpso "$R") || exit 1
-K=$(printf '%s\n%s\n%s\n%s\n%s\n' "$(cat "$CUR/.stage_direct" 2> /dev/null)" "$PLAT $OSV $ARCHS" "$TTV" "$KT" "$( { LC_ALL=C grep $'^R\t' "$D/pso_manifest.tsv"; cat "$D/shader_pairs.tsv"; } 2> /dev/null | shasum -a 256 | cut -c1-16)" | shasum -a 256 | cut -c1-16)   # 种子表的 R 行与配对表进键：基础管线的对取自两者之并（base_pipelines.py read_pairs），换了这一段要重出；种子表别的行（S / C / 网格 M、注释）这一段不读，不进键（只多网格行就整段重跑是白跑）；原件大小进键：预算随它变
+K=$(printf '%s\n%s\n%s\n%s\n%s\n' "$(cat "$CUR/.stage_direct" 2> /dev/null)" "$PLAT $(cut -f1,2 <<< "$PAIRS" | sort | tr '\t\n' ': ')" "$TTV" "$KT" "$( { LC_ALL=C grep $'^R\t' "$D/pso_manifest.tsv"; cat "$D/shader_pairs.tsv"; } 2> /dev/null | shasum -a 256 | cut -c1-16)" | shasum -a 256 | cut -c1-16)   # 种子表的 R 行与配对表进键：基础管线的对取自两者之并（base_pipelines.py read_pairs），换了这一段要重出；种子表别的行（S / C / 网格 M、注释）这一段不读，不进键（只多网格行就整段重跑是白跑）；原件大小进键：预算随它变
 KB=$K; K=$(stage_deps_key "$CUR" direct_cpso "$KB" "$SELF") || exit 1
 root_stage_done "$CUR" direct_cpso "$K" && { echo "🟢 $G 现行已是计算管线归档 ${K}，跳过"; exit 0; }
 TID=$(prog_id "$CUR")
 C=${S2A_DIRECT_CACHE:-${S2A_DIRECT_CACHE_ROOT:-${S2A_RUN_ROOT:-$HOME/.s2arm/run}/s2arm/cache/direct}/${TID:-unknown}}
 TAG=$(root_tag "$G" "cp-${K:0:8}"); W=$(root_begin "$G" "$TAG") || exit 1
-P=$W/shaders/direct/pipelines; rm -rf "$P"
+rm -rf "$W/shaders/direct/pipelines" "$W"/shaders/direct/pipelines.*
 # 路数用本单核数 S2A_JOBS（tools/cores.sh：不吃大内存的步骤用它），不用按每路 1.5 GB 定的 J：metal-tt 每路实测约 4 MB、编译服务约 7 MB、本工具约 0.1 GB，
 #   原先跟 J 走，开头空闲内存少时整段单路（16 GB 机器空闲 4.8 GB → J 1：一款体育游戏 6000 对基础管线二十多分钟）
-o=$("$PY" "$R/graphics/tools/direct/cs_pipelines.py" "$W/shaders/direct" "$P" --plat "$PLAT" --os "$OSV" $(printf -- '--arch %s ' $ARCHS) --cache "$C/store/cpso" -j "${S2A_JOBS:-${J:-$(getconf _NPROCESSORS_ONLN)}}" 2>&1); rc=$?
-if [ "$rc" != 0 ] && [ "$rc" != 3 ]; then root_abort "$G" "$TAG"; soft "cs_pipelines.py 退出 ${rc}：$(tail -1 <<< "$o" | cut -c1-200)"; fi
-ob=$("$PY" "$R/graphics/tools/direct/base_pipelines.py" "$W/shaders/direct" "$P" --plat "$PLAT" --os "$OSV" $(printf -- '--arch %s ' $ARCHS) --cache "$C/store/cpso" -j "${S2A_JOBS:-${J:-$(getconf _NPROCESSORS_ONLN)}}" 2>&1); rb=$?
-if [ "$rb" != 0 ] && [ "$rb" != 3 ]; then root_abort "$G" "$TAG"; soft "base_pipelines.py 退出 ${rb}：$(tail -1 <<< "$ob" | cut -c1-200)"; fi
-NOTE=; [ "$rc" = 3 ] && NOTE="；🟡 有支没编成，照旧首遇现编（$(grep -c '^【黄】计算管线' <<< "$o") 条示例见日志）"
-[ "$rb" = 3 ] && NOTE="${NOTE}；🟡 有对的拉取基础管线没编成，照旧设备后台建（$(grep -c '^【黄】拉取基础管线' <<< "$ob") 条示例见日志）"
-[ -z "$OTHER" ] || NOTE="${NOTE}；🟡 目标对另有系统大版本 ${OTHER}：一个归档文件同一架构只装一个大版本，那些设备照旧首遇现编"
+NOTE=; OUTS=; SUMS=
+for OSV in $VS; do
+  ARCHS=$(awk -F'\t' -v v="$OSV" '$2 == v { print $1 }' <<< "$PAIRS" | sort -u | tr '\n' ' '); ARCHS=${ARCHS% }
+  PD=$(pdir "$OSV"); P=$W/shaders/direct/$PD; OUTS="$OUTS shaders/direct/$PD"
+  o=$("$PY" "$R/graphics/tools/direct/cs_pipelines.py" "$W/shaders/direct" "$P" --plat "$PLAT" --os "$OSV" $(printf -- '--arch %s ' $ARCHS) --cache "$C/store/cpso" -j "${S2A_JOBS:-${J:-$(getconf _NPROCESSORS_ONLN)}}" 2>&1); rc=$?
+  if [ "$rc" != 0 ] && [ "$rc" != 3 ]; then root_abort "$G" "$TAG"; soft "cs_pipelines.py（${PLAT} ${OSV}）退出 ${rc}：$(tail -1 <<< "$o" | cut -c1-200)"; fi
+  ob=$("$PY" "$R/graphics/tools/direct/base_pipelines.py" "$W/shaders/direct" "$P" --plat "$PLAT" --os "$OSV" $(printf -- '--arch %s ' $ARCHS) --cache "$C/store/cpso" -j "${S2A_JOBS:-${J:-$(getconf _NPROCESSORS_ONLN)}}" 2>&1); rb=$?
+  if [ "$rb" != 0 ] && [ "$rb" != 3 ]; then root_abort "$G" "$TAG"; soft "base_pipelines.py（${PLAT} ${OSV}）退出 ${rb}：$(tail -1 <<< "$ob" | cut -c1-200)"; fi
+  [ "$rc" = 3 ] && NOTE="${NOTE}；🟡 ${PLAT} ${OSV} 有支计算管线没编成，照旧首遇现编（$(grep -c '^【黄】计算管线' <<< "$o") 条示例见日志）"
+  [ "$rb" = 3 ] && NOTE="${NOTE}；🟡 ${PLAT} ${OSV} 有对的拉取基础管线没编成，照旧设备后台建（$(grep -c '^【黄】拉取基础管线' <<< "$ob") 条示例见日志）"
+  grep '^【黄】' <<< "$o" | head -8; grep '^【黄】' <<< "$ob" | head -8
+  SUMS="${SUMS}🟢 $G ${PD}：$(tail -1 <<< "$ob")
+🟢 $G ${PD}：$(tail -1 <<< "$o")
+"
+done
 stage_deps_save "$W" direct_cpso "$KB" "$SELF" > "$W/.stage_direct_cpso" || { root_abort "$G" "$TAG"; exit 1; }
-ROOT_REPLAY='shaders/direct/pipelines .stage_direct_cpso .stage_direct_cpso.deps' root_commit "$G" "$TAG" || exit 1
-grep '^【黄】' <<< "$o" | head -8; grep '^【黄】' <<< "$ob" | head -8
-echo "🟢 $G $(tail -1 <<< "$ob")"
-echo "🟢 $G $(tail -1 <<< "$o")${NOTE}（现行 → $(basename "$(root_cur "$G")")）"
+ROOT_REPLAY="${OUTS# } .stage_direct_cpso .stage_direct_cpso.deps" root_commit "$G" "$TAG" || exit 1
+printf '%s' "$SUMS"
+echo "🟢 $G 随包管线：$(printf '%s ' $OUTS | sed 's#shaders/direct/##g')${NOTE}（现行 → $(basename "$(root_cur "$G")")）"

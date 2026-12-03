@@ -11238,5 +11238,37 @@
  {
   "source": "这款有部分着色器没能提前编好，第一次进新场景可能会卡一下，遇到请反馈",
   "en": "Some of this game's shaders were not prebuilt, so it may stutter briefly the first time you enter a new scene. Please report it if you notice this."
+ },
+ {
+  "source": "这次没带上 {0} 的随包管线：这台电脑的 Metal 开发工具版本不支持",
+  "en": "Prebuilt pipelines for {0} were not included this time: the Metal developer tools on this computer do not support it"
+ },
+ {
+  "source": "这次没带上 {0} 的随包管线：出包时没编成",
+  "en": "Prebuilt pipelines for {0} were not included this time: they could not be compiled during this export"
+ },
+ {
+  "source": "这款没带上随包管线：电脑上的 Xcode 认不出要装的设备的 GPU，请把 Xcode 更新到最新版",
+  "en": "Prebuilt pipelines were not included: the Xcode on this computer does not recognize the target device's GPU. Update Xcode to the latest version"
+ },
+ {
+  "source": "这款没带上随包管线：导出时没选要装的设备，这台电脑也没连过 iPhone / iPad",
+  "en": "Prebuilt pipelines were not included: no target device was selected for this export, and this computer has never been connected to an iPhone or iPad"
+ },
+ {
+  "source": "这款没带上随包管线：出包时没编成",
+  "en": "Prebuilt pipelines were not included: they could not be compiled during this export"
+ },
+ {
+  "source": "随包管线按常见机型出了：{0}；你的设备不在其中的话，首次遇到的画面会现编",
+  "en": "Prebuilt pipelines were made for common devices: {0}. If your device is not among them, scenes met for the first time are compiled on the device"
+ },
+ {
+  "source": "不用做什么。想让你的设备也不卡：导出时勾上它，或先把它连到这台电脑一次，再重新出包。",
+  "en": "Nothing to do. To make it smooth on your device too, tick it when exporting, or connect it to this computer once, then export again."
+ },
+ {
+  "source": "游戏照常能玩，只是第一次遇到的画面要手机现编，开头会卡一下、更费电（编过的会记住）。导出时勾上要装的设备，或先把设备连到这台电脑一次，再重新出包就能带上。",
+  "en": "The game still plays normally, but scenes you meet for the first time have to be compiled on the device, so the start stutters a little and uses more power (compiled ones are remembered). Tick the device you will install on when exporting, or connect it to this computer once, then export again to include them."
  }
 ]

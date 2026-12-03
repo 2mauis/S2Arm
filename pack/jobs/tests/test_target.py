@@ -138,6 +138,17 @@ class TargetTests(JobCase):
             result = target.probe(self.c)
         self.assertEqual(result, dict(connected=[], connectedError="读取设备列表超时：解锁手机，重新插一次数据线再试。", models=fixture, osChoices=[27, 26]))   # 读失败要说出来，不当「没连」
 
+    def test_gpu_arch_falls_back_to_model_table(self):
+        """根因③（12-02）：玩家的 Xcode 比手机旧 / 没有设备特征库 → 原先认不出 GPU、随包管线整段不出。改后查随引擎的 pack/gpu_models.tsv。
+        期望手写：iPhone19,7（A20）= applegpu_g19p、iPad17,4-A 去变体后 = applegpu_g17g；表里也没有的照旧报认不出"""
+        empty = self.root / "no-xcode"
+        self.assertEqual(target.gpu_arch("iPhone19,7", empty), "applegpu_g19p")
+        self.assertEqual(target.gpu_arch("iPad17,4-A", empty), "applegpu_g17g")
+        with self.assertRaises(target.TargetError):
+            target.gpu_arch("iPhone99,1", empty)
+        with patch.object(target, "_query", return_value=[]):   # 库在、只是没有这台的记录
+            self.assertEqual(target.gpu_arch("iPhone19,2", empty), "applegpu_g19p")
+
     def test_min_os_is_18_metal3_range_accepted(self):
         # 期望（10-26 维护者：直连下限 iOS 18 / macOS 15，18–25 走 Metal 3 兼容路径）：A14（applegpu_g13p）+ iOS 18 能出包；iOS 17 拒、提示写「iOS 18」；A13（g12）拒
         ok = target.check(dict(gpuArch="applegpu_g13p", os=18, model="iPhone 12"))

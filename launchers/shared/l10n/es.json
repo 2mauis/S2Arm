@@ -4593,6 +4593,18 @@
   "这款有 {0} 处用了兼容写法，个别场景可能不稳定，遇到请反馈": "Este juego usa una solución de compatibilidad en {0} lugares; algunas escenas pueden ser inestables. Si te encuentras con algún problema, avísanos.",
   "这款有 {0} 处程序代码暂时没法改写、保持原样，玩到用到它们的地方可能出错，遇到请反馈": "Todavía no se pueden convertir {0} partes del código de este juego, así que se dejaron como estaban; el juego puede fallar donde las use. Si te encuentras con algún problema, avísanos.",
   "这款的着色器没能提前编好，第一次进新场景会卡一下，遇到请反馈": "Los sombreadores de este juego no se precompilaron, así que habrá un pequeño tirón la primera vez que entres en una escena nueva. Si lo notas, avísanos.",
-  "这款有部分着色器没能提前编好，第一次进新场景可能会卡一下，遇到请反馈": "Algunos sombreadores de este juego no se precompilaron, así que puede haber un pequeño tirón la primera vez que entres en una escena nueva. Si lo notas, avísanos."
+  "这款有部分着色器没能提前编好，第一次进新场景可能会卡一下，遇到请反馈": "Algunos sombreadores de este juego no se precompilaron, así que puede haber un pequeño tirón la primera vez que entres en una escena nueva. Si lo notas, avísanos.",
+  "这次没带上 {0} 的随包管线：这台电脑的 Metal 开发工具版本不支持": "Esta vez no se incluyeron los pipelines precompilados para {0}: las herramientas de desarrollo de Metal de este ordenador no lo admiten",
+  "这次没带上 {0} 的随包管线：出包时没编成": "Esta vez no se incluyeron los pipelines precompilados para {0}: no se pudieron compilar durante esta exportación",
+  "这款没带上随包管线：电脑上的 Xcode 认不出要装的设备的 GPU，请把 Xcode 更新到最新版": "No se incluyeron los pipelines precompilados: el Xcode de este ordenador no reconoce la GPU del dispositivo de destino. Actualiza Xcode a la última versión",
+  "这款没带上随包管线：导出时没选要装的设备，这台电脑也没连过 iPhone / iPad": "No se incluyeron los pipelines precompilados: no se eligió ningún dispositivo de destino para esta exportación y este ordenador nunca se ha conectado a un iPhone o iPad",
+  "这款没带上随包管线：出包时没编成": "No se incluyeron los pipelines precompilados: no se pudieron compilar durante esta exportación",
+  "随包管线按常见机型出了：{0}；你的设备不在其中的话，首次遇到的画面会现编": "Los pipelines precompilados se generaron para los dispositivos más comunes: {0}. Si tu dispositivo no está entre ellos, las escenas vistas por primera vez se compilan en el dispositivo",
+  "随包管线按常见机型出": "Pipelines precompilados para dispositivos comunes",
+  "不用做什么。想让你的设备也不卡：导出时勾上它，或先把它连到这台电脑一次，再重新出包。": "No hace falta hacer nada. Para que también vaya fluido en tu dispositivo, márcalo al exportar o conéctalo una vez a este ordenador y vuelve a exportar.",
+  "第一次遇到的画面，常见机型直接用随包的，别的设备要现编。": "Las escenas vistas por primera vez usan los pipelines incluidos en los dispositivos comunes; los demás dispositivos los compilan.",
+  "游戏照常能玩，只是第一次遇到的画面要手机现编，开头会卡一下、更费电（编过的会记住）。导出时勾上要装的设备，或先把设备连到这台电脑一次，再重新出包就能带上。": "El juego funciona con normalidad, pero las escenas que ves por primera vez se compilan en el dispositivo, así que al principio hay tirones y más consumo (lo compilado se recuerda). Marca el dispositivo en el que vas a instalar al exportar, o conéctalo una vez a este ordenador, y vuelve a exportar para incluirlos.",
+  "没带上随包管线": "Pipelines precompilados no incluidos",
+  "第一次遇到的画面要手机现编，开头会卡一下、更费电。": "Las escenas vistas por primera vez se compilan en el dispositivo, así que al principio hay tirones y más consumo."
  }
 }
