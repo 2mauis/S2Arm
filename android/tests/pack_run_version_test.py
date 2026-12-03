@@ -59,7 +59,13 @@ class PackRunVersionTest(unittest.TestCase):
             package.write_run_version(Path(tmp))
             props = dict(line.split('=', 1) for line in (Path(tmp) / 'build/s2a-version.properties').read_text(encoding='ascii').splitlines())
         self.assertEqual(props['commit'], commit)
-        self.assertTrue(props['displayVersion'].startswith('v'), props)
+        # 版本字只在仓库有发版 tag（v<数字>…）时才有；门禁树等不带 tag 的检出里按约定为空（不编一个版本字）
+        tagged = any(t[1:2].isdigit() for t in subprocess.run(['git', '-C', str(ROOT), 'tag', '-l', 'v[0-9]*'],
+                                                              capture_output=True, text=True, check=True).stdout.split())
+        if tagged:
+            self.assertTrue(props['displayVersion'].startswith('v'), props)
+        else:
+            self.assertEqual(props['displayVersion'], '', props)
 
     def test_both_make_pack_calls_carry_packed_flags(self):
         src = (ROOT / 'pack/targets/android/package.py').read_text(encoding='utf-8')
