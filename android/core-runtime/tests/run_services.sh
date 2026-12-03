@@ -16,4 +16,15 @@ dotnet=${DOTNET:-dotnet}
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE=1 DOTNET_NOLOGO=1
 "$dotnet" build "$here/AndroidServices.Tests.csproj" -c Release --disable-build-servers \
     -p:ArtifactsPath="$art" -p:NuGetAudit=false --verbosity quiet
-"$dotnet" "$art/bin/AndroidServices.Tests/release/AndroidServices.Tests.dll"
+dll=$art/bin/AndroidServices.Tests/release/AndroidServices.Tests.dll
+"$dotnet" "$dll"
+# 游戏语言（按款选）落到宿主：真跑 Host.Boot 到语言挂点，一个进程一种情形（VirtualFileSystem 一个进程只能建一次）
+for scenario in follow chosen marker; do
+    "$dotnet" "$dll" game-language-boot "$scenario"
+done
+echo '【负对照开始】'
+if "$dotnet" "$dll" game-language-boot negative-follow-marked; then
+    echo '🔴 负对照没红：跟随系统设了环境变量，ExplicitSystemLanguage 那条断言没抓到' >&2
+    exit 1
+fi
+echo '【负对照结束】 game-language-boot negative-follow-marked 按设计红'

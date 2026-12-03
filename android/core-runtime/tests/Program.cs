@@ -148,6 +148,15 @@ internal static unsafe class Program
             Console.WriteLine($"hostui-nohook: {_checks} assertions passed（不应到达：挂点断言应先红）");
             return;
         }
+#if !FULL_RUNTIME
+        if (args.Length == 2 && args[0] == "game-language-boot")
+        {
+            // 独立进程：真跑 Host.Boot 到语言挂点（VirtualFileSystem 一个进程只能建一次，不和主夹具混）
+            GameLanguageBootTests.Run(Check, args[1]);
+            Console.WriteLine($"Android game language boot {args[1]}: {_checks} assertions passed; actual Host.BootCore up to the language hooks, stops before Switch/Horizon");
+            return;
+        }
+#endif
 #if FULL_RUNTIME
         if (args.Length != 0)
         {

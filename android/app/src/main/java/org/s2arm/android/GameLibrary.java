@@ -123,6 +123,7 @@ final class GameLibrary {
                     if (!selectedTitle.equals(boot.titleId)) throw new IOException("selected game identity differs from the private revision");
                     phase = GameFingerprint.Timing.start(timing);
                     BootSpec spec = BootSpecSource.build(context, gamesDir, boot);
+                    GameLanguageSettings.applyTo(spec);   // 库页给这款选了游戏语言：HostApi 冻结的语言标签换成选的那种
                     GameFingerprint.Timing.end(timing, "boot_spec", phase);
                     spec.mode = "game";
                     phase = GameFingerprint.Timing.start(timing);

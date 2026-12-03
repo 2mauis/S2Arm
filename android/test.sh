@@ -528,6 +528,17 @@ s2a_gate_step javac -encoding UTF-8 -d "$out/java" \
     "$android_dir/tests/CommunityPatchesTest.java"
 s2a_gate_step java -cp "$out/java" org.s2arm.android.CommunityPatchesTest "$android_dir/app/src/main/res" "$android_dir/../ios/l10n" \
     "$android_dir/../runtime/tests/cpatch" "$android_dir/app/src/main/java/org/s2arm/android"
+# 游戏语言（GameLanguages / GameLanguageSettings，按款选，同 iOS）：列表、位序、写法、文案对 iOS 与宿主枚举；选了才设 S2A_SYSTEM_LANGUAGE、换语言标签；
+# 18 种的标签逐个对服务层 SystemLocale.Map、支持位对 community.py（C# / Python 当参照，含负对照）；宿主那一侧（ExplicitSystemLanguage）在 core-runtime/tests/run_services.sh
+s2a_gate_step javac -encoding UTF-8 -d "$out/java" \
+    "$android_dir/app/src/main/java/org/s2arm/android/Json.java" \
+    "$android_dir/app/src/main/java/org/s2arm/android/BootContract.java" \
+    "$android_dir/app/src/main/java/org/s2arm/android/BootSpec.java" \
+    "$android_dir/app/src/main/java/org/s2arm/android/GameLanguages.java" \
+    "$android_dir/tests/GameLanguagesTest.java"
+s2a_gate_step java -cp "$out/java" org.s2arm.android.GameLanguagesTest "$android_dir/.." "$android_dir/app/src/main/res"
+s2a_gate_step "$PY" "$android_dir/tests/game_language_reference_test.py"
+s2a_gate_step "$PY" "$android_dir/tests/game_language_settings_test.py"
 s2a_gate_step "$PY" "$android_dir/tests/deploy_game_test.py"
 s2a_gate_step "$PY" "$android_dir/tests/test_app_id_test.py"
 s2a_gate_step "$PY" "$android_dir/tests/apk_assemble_test.py"   # 预编引擎 APK 组装：aapt2 造引擎，aapt2 dump / apksigner 判包名 / 显示名 / 图标 / 对齐 / v2 签名

@@ -318,6 +318,8 @@ public class MainActivity extends Activity
         legacyTextInput = new LegacyTextInput(this);
         dguardNotice = new DguardNotice(this);
         applyGameWindow();
+        // 库页给这款选的游戏语言（起局时放进 intent）：在游戏库建这一局的 BootSpec 之前设好（S2A_SYSTEM_LANGUAGE + 语言标签），一个进程只设一次
+        if (gameMode) GameLanguageSettings.apply(getIntent());
         library = new GameLibrary(getApplicationContext(), new GameLibrary.Listener() {
             @Override public void onStatus(String text) { runOnUiThread(() -> {
                 if (isDestroyed()) return;

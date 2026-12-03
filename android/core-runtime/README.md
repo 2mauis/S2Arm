@@ -65,6 +65,11 @@ Java 原合同：`userRoot = files/user/0`，`saveRoot = userRoot/saves/<titleId
 
 Android typed 配置不使用 `S2A_GAME_DATA`、`S2A_RYU_DATA`、`S2A_SYSTEM_LANGUAGE`、
 `S2A_REGION`、`S2A_TIMEZONE`、`S2A_DOCKED` 或 `S2A_SAVE_DIR` 覆盖冻结值。
+游戏语言（游戏库按款选）也守这条：语言值仍以 HostApi 冻结的语言标签为准（`Host.Language` 经 `SystemLocale.Map`），
+选了某种语言时 :game 把 BootSpec 的语言标签换成那种（`GameLanguages.tag`，18 种逐个对 `SystemLocale.Map`）；
+同时设的 `S2A_SYSTEM_LANGUAGE`（宿主枚举名）只作「玩家明确选了」的标记，给 `S2AHooks.ExplicitSystemLanguage`
+（合成控制数据 / 支持位为 0 时听玩家的），不改语言。跟随系统两样都不设，标记为 false
+（`tests/GameLanguageBootTests.cs` 真跑 `Host.Boot` 到这两个挂点核）。
 尤其 `Saves.Dir()` 在 typed 模式关闭 Apple seed 导入路径，绝不把 saveRoot 当 seed
 清空再复制。Apple 不传 typed 配置，既有 seed 与无参 `S2A_Init` ABI 保留。
 非 UTC 时区需要游戏 systemdata 中的实际时区数据；缺失会明确失败，不能伪装为 UTC。
