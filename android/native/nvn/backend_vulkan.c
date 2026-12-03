@@ -248,6 +248,7 @@ struct nvn_gpu_shader_s {
     const char *missing_vertex_feature;   // #1072：顶点阶段写存储 / 写裁剪、剔除距离要的特性设备没启用（特性名）；NULL = 不缺
     nvn_gpu_stage stage;
     uint8_t precompiled;
+    uint8_t xfb;                 // 模块声明了 OpExecutionMode Xfb（变换反馈输出）：只有这样的顶点前末阶段才能在捕获开着时画（xfb_resume）
     struct s2a_write_bound *write_bounds;  // immutable, indexed by the shader layout entry
     uint8_t stage_key[8], spirv_digest[32];  // 库阶段键与实际交给 Vulkan 的模块摘要
     uint8_t src_key[8];          // 装载时调用方给的阶段键（现编 / 出库都有，只作日志；stage_key 只在出库件上填）
@@ -3428,6 +3429,27 @@ static void mem_barrier(struct nvn_gpu_cmd_s *c, VkPipelineStageFlags src_stage,
     mem_barrier_raw(c, src_stage, src_access, dst_stage, dst_access);
 }
 // ---- 变换反馈（v30，契约见 nvn_backend.h nvn_gpu_xfb_set）----
+// 模块里有没有 OpExecutionMode <入口> Xfb（opcode 16，模式 11）。规范 VUID-vkCmdBeginTransformFeedbackEXT-None-04128：
+//   开始捕获时，绑定的图形管线最后一个顶点前阶段必须声明 Xfb。没声明的管线上开捕获，Adreno 830 原厂驱动去取管线的捕获输出信息为空，
+//   读 0x4 崩在录制线程（12-03 真机 010074F013262000 局，计数槽空句柄 / 空槽都排除后仍崩在同一处）。
+static int spv_declares_xfb(const uint32_t *w, size_t bytes) {
+    const size_t n = bytes / 4;
+    for (size_t i = 5; i < n;) {
+        const uint32_t wc = w[i] >> 16, op = w[i] & 0xFFFFu;
+        if (!wc || i + wc > n) return 0;
+        if (op == 16 && wc >= 3 && w[i + 2] == 11) return 1;   // OpExecutionMode %entry Xfb
+        if (op == 54) return 0;   // OpFunction：执行模式都在函数之前声明，后面不用看了
+        i += wc;
+    }
+    return 0;
+}
+// 管线最后一个顶点前阶段（有 GS 取 GS，否则 TES，否则 VS）声明了 Xfb 没有
+static int pipe_xfb_capable(const struct nvn_gpu_pipe_s *p) {
+    const struct nvn_gpu_shader_s *last = p->key.st[NVN_GPU_SH_GS].sh ? p->key.st[NVN_GPU_SH_GS].sh
+                                        : p->key.st[NVN_GPU_SH_TES].sh ? p->key.st[NVN_GPU_SH_TES].sh : p->key.st[NVN_GPU_SH_VS].sh;
+    return last && last->xfb;
+}
+static _Atomic uint64_t g_xfb_noxfb_draws;   // 捕获开着、管线却没声明 Xfb 而不开始捕获的绘制笔数（信息计数）
 // Vulkan 不许在捕获进行中换图形管线、重绑捕获缓冲，也不许捕获跨渲染通道：这几处之前先暂停（四个绑了的槽把写到的位置存进计数缓冲），
 // 下一笔游戏绘制前再续上（读计数缓冲接着写）。同 Ryujinx PipelineBase.Pause / ResumeTransformFeedbackInternal，只是它续上不带计数缓冲、从头重写。
 // 开始 / 暂停带满 4 个计数槽时，4 个槽都要绑着捕获缓冲：Adreno 830 原厂驱动对计数范围里的每个槽都去取已绑的捕获缓冲，
@@ -3476,8 +3498,16 @@ static void xfb_pause(struct nvn_gpu_cmd_s *c) {
     vkCmdEndTransformFeedbackEXT(c->cb, 0, 4, ctr, co);
     c->xfb_active = 0;
 }
-static void xfb_resume(struct nvn_gpu_cmd_s *c) {
+static void xfb_resume(struct nvn_gpu_cmd_s *c, const struct nvn_gpu_pipe_s *p) {
     if (!c->xfb_want || c->xfb_active) return;
+    if (!pipe_xfb_capable(p)) {   // 管线没声明 Xfb：这一笔照画、不捕获（开了就是非法调用，Adreno 崩）；下一笔换成声明了的管线再续上
+        const uint64_t k = atomic_fetch_add(&g_xfb_noxfb_draws, 1) + 1;
+        if ((k & (k - 1)) == 0) {
+            char m[160]; snprintf(m, sizeof m, "变换反馈：游戏要捕获，但这笔的管线顶点前末阶段没声明 Xfb，本笔照画不捕获（累计 %llu 笔）", (unsigned long long)k);
+            nvn_plat_log(NVN_PLAT_LOG_WARN, "gpu", m);
+        }
+        return;
+    }
     VkBuffer ctr[4], bb[4]; VkDeviceSize co[4], bo[4], bn[4];
     for (int i = 0; i < 4; i++) {
         const int bound = c->xfb_mask >> i & 1;
@@ -4764,6 +4794,7 @@ nvn_gpu_rc nvn_gpu_shader_load(const nvn_gpu_shader_src *s, nvn_gpu_shader *out,
             s2a_sha256_final(&hash, sh->spirv_digest);
         }
         VkResult module_result = vkCreateShaderModule(g.d, &ci, NULL, &sh->mod);
+        if (module_result == VK_SUCCESS) sh->xfb = spv_declares_xfb(ci.pCode, ci.codeSize);
         if (module_result == VK_SUCCESS && s->precompiled) {
             sh->precompiled = 1;
             memcpy(sh->stage_key, s->key, sizeof sh->stage_key);
@@ -7786,7 +7817,7 @@ void nvn_gpu_draw(nvn_gpu_cmd ch, const nvn_gpu_draw_args *a) {
     // 换游戏管线不动动态状态：所有游戏管线声明的动态状态是同一组（见建管线处的 dyn[7]），按规范切换时保留；
     // 只声明了一部分的管线（矩形清除的）用过之后整份影子作废（nvn_gpu_clear_rect）。
     if (!c->es.gpipe || c->es.gpipe != p->pipe) { xfb_pause(c); vkCmdBindPipeline(c->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p->pipe); c->es.gpipe = p->pipe; c->es_count[ES_PIPE]++; }
-    xfb_resume(c);   // 通道和管线到这里都不会再变（拆通道、补区域在上面）
+    xfb_resume(c, p);   // 通道和管线到这里都不会再变（拆通道、补区域在上面）
     VkViewport vp;
     if (c->has_dyn && c->dyn.nvp) {
         vp = (VkViewport){c->dyn.vp[0][0], c->dyn.vp[0][1], c->dyn.vp[0][2], c->dyn.vp[0][3], c->dyn.vp[0][4], c->dyn.vp[0][5]};

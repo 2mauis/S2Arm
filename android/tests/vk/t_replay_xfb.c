@@ -48,7 +48,7 @@ static nvn_gpu_shader shader(const char *dir,const char *name,nvn_gpu_stage stag
 int g_s2a_logfd=2,s2a_nvn_rast_flip;
 enum { GUEST_BYTES = 0x3000, TF_OFF = 0x1000, TF_BYTES = 0x400, CTL_OFF = 0x2000, NE = 12 };   // 顶点在前 4 KiB；捕获缓冲从 4 KiB 起（看前 NE 项）；控制缓冲在 8 KiB
 static alignas(4096) unsigned char guest[GUEST_BYTES];
-static struct rp_prog prog7,prog9,progp,*cur;static p_set_rt target;static tex_t target_tex;
+static struct rp_prog prog7,prog9,progp,prognx,*cur;static p_set_rt target;static tex_t target_tex;
 static nvn_gpu_view target_view;static nvn_gpu_cmd active;
 static uint64_t serial=1;static unsigned emitted;static int pass_open,expect_no_draw;
 // 计数缓冲数组里不许有 VK_NULL_HANDLE：规范允许，但 Adreno 830 原厂驱动读空句柄崩在录制线程（12-03 真机）。lavapipe 照收空句柄、
@@ -154,6 +154,7 @@ int main(int argc,char **argv){
  memset(&prog7,0,sizeof prog7);prog7.sh[0]=shader(dir,"xfb7.vert",NVN_GPU_SH_VS,NULL);prog7.sh[1]=shader(dir,"quad.frag",NVN_GPU_SH_FS,NULL);prog7.attr_mask=3;prog7.color_out_mask=15;
  prog9=prog7;prog9.sh[0]=shader(dir,"xfb9.vert",NVN_GPU_SH_VS,NULL);
  progp=prog7;progp.sh[0]=shader(dir,"xfb_points.vert",NVN_GPU_SH_VS,NULL);progp.attr_mask=0;
+ prognx=prog7;prognx.sh[0]=shader(dir,"noxfb.vert",NVN_GPU_SH_VS,NULL);   // 不声明 Xfb：捕获开着时这笔照画不捕获
  memset(guest,0,sizeof guest);
  float (*v)[8]=(float(*)[8])(void*)guest;const float xy[6][2]={{-1,-1},{1,-1},{-1,1},{-1,1},{1,-1},{1,1}};
  for(unsigned j=0;j<6;j++){v[j][0]=xy[j][0];v[j][1]=xy[j][1];v[j][3]=v[j][7]=1;}
@@ -163,7 +164,7 @@ int main(int argc,char **argv){
  p_tf_bind b={0,0,(uint64_t)(uintptr_t)(guest+TF_OFF),TF_BYTES};REQUIRE(rp_state_op(OP_TF_BIND,&b,sizeof b));
  // 段 1
  nvn_gpu_cmd c=seg();pass(c,1);use(&prog7);
- tf_state(0);draw(c,0);rp_pass_flush(c);draw(c,3);use(&prog9);draw(c,0);tf_state(1);use(&prog7);draw(c,0);
+ tf_state(0);draw(c,0);use(&prognx);draw(c,0);use(&prog7);rp_pass_flush(c);draw(c,3);use(&prog9);draw(c,0);tf_state(1);use(&prog7);draw(c,0);   // 第二笔的管线没声明 Xfb：不开始捕获、捕获结果不变
  const float w1[NE][2]={{0,7},{1,7},{2,7},{3,7},{4,7},{5,7},{0,9},{1,9},{2,9}};
  unsigned bad=check(c,"segment 1 (resume across pass / pipeline change, stop at End)",w1);
  // 段 2、3
@@ -186,8 +187,8 @@ int main(int argc,char **argv){
  if(tfc_skips){fprintf(stderr,"FAIL: transform_feedback_count skipped %u\n",tfc_skips);bad++;}
  const unsigned skipped=(unsigned)nvn_unimpl_count("draw","transform_feedback_active");
  if(!tf_ctr_calls||tf_ctr_null||tf_ctr_unbound){fprintf(stderr,"FAIL: Begin/End transform feedback calls %u (want > 0), VK_NULL_HANDLE counter buffers %u, counter slots without a bound transform feedback buffer %u (both want 0; Adreno 830 crashes)\n",tf_ctr_calls,tf_ctr_null,tf_ctr_unbound);bad++;}
- if(emitted!=7||skipped||tf_reg<3){fprintf(stderr,"FAIL: draws emitted %u (want 7), transform_feedback_active skips %u, writeback registrations %u (want >= 3)\n",emitted,skipped,tf_reg);bad++;}
- rp_draw_reset();rp_buf_reset();nvn_gpu_shader_release(prog7.sh[0]);nvn_gpu_shader_release(prog9.sh[0]);nvn_gpu_shader_release(progp.sh[0]);nvn_gpu_buf_release(pb,NULL,NULL);nvn_gpu_shader_release(prog7.sh[1]);nvn_gpu_view_release(target_view);nvn_gpu_tex_release(tex);
+ if(emitted!=8||skipped||tf_reg<3){fprintf(stderr,"FAIL: draws emitted %u (want 8), transform_feedback_active skips %u, writeback registrations %u (want >= 3)\n",emitted,skipped,tf_reg);bad++;}
+ rp_draw_reset();rp_buf_reset();nvn_gpu_shader_release(prognx.sh[0]);nvn_gpu_shader_release(prog7.sh[0]);nvn_gpu_shader_release(prog9.sh[0]);nvn_gpu_shader_release(progp.sh[0]);nvn_gpu_buf_release(pb,NULL,NULL);nvn_gpu_shader_release(prog7.sh[1]);nvn_gpu_view_release(target_view);nvn_gpu_tex_release(tex);
  int t=atomic_load(&retired)+1;nvn_gpu_buf_release(rb,retirement,NULL);struct timespec pause={0,1000000};for(int i=0;i<5000&&atomic_load(&retired)<t;i++)nanosleep(&pause,NULL);
  GPU(nvn_gpu_close(5000000000ull,&err));REQUIRE(!s2a_vk_device_destroy(&d,1));
  printf("%s replay transform feedback: %u bad entries, draws %u, writeback registrations %u, Begin/End calls %u with null counter buffers %u, unbound counter slots %u\n",bad?"FAIL":"PASS",bad,emitted,tf_reg,tf_ctr_calls,tf_ctr_null,tf_ctr_unbound);

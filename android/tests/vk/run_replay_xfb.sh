@@ -22,7 +22,7 @@ if [ -z "$glslc" ]; then echo '【红】缺 glslc' >&2; exit 2; fi
 mkdir -p "$repo/build/vk-xfb-tmp"
 out=$(mktemp -d "$repo/build/vk-xfb-tmp/run.XXXXXX")
 trap 'rm -rf "$out"' EXIT
-for s in xfb7.vert xfb9.vert xfb_points.vert quad.frag; do "$glslc" --target-env=vulkan1.1 "$repo/android/tests/vk/shaders/$s" -o "$out/$s.spv"; done
+for s in xfb7.vert xfb9.vert xfb_points.vert noxfb.vert quad.frag; do "$glslc" --target-env=vulkan1.1 "$repo/android/tests/vk/shaders/$s" -o "$out/$s.spv"; done
 inc=(); for d in android/tests/vkhost graphics/nvn/third_party/vulkan-headers/include graphics/nvn graphics/nvn/replay graphics/nvn/gfx/nvn graphics/nvn/gfx/nvn/include android/native android/native/nvn android/native/direct runtime/include; do inc+=(-I "$repo/$d"); done
 src=("$repo/android/tests/vk/t_replay_xfb.c")
 for f in graphics/nvn/replay/rp_draw.c graphics/nvn/replay/rp_buf.c graphics/nvn/replay/rp_state.c graphics/nvn/replay/nvn_unimpl.c android/native/nvn/backend_vulkan.c android/native/nvn/nvn_pipe_flight.c android/native/nvn/nvn_vk_pipe_once.c android/native/direct/vk_device.c android/native/direct/gs_path.c android/native/capprobe/capprobe_host.c android/native/nvn/nvn_vk_format.c graphics/nvn/gfx/nvn/nvn_fmt_expand.c android/native/nvn/nvn_vk_bcdec.c android/native/nvn/nvn_vk_driver_cache.c android/native/direct/sha256.c; do src+=("$repo/$f"); done
