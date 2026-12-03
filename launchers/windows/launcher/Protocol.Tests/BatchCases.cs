@@ -107,6 +107,14 @@ public static class BatchCases
         check(ImportOutcome.AfterImport(Json("""{"imports":[{"id":"0100bbbb00000000"}]}"""), libAB, wasEmpty: false) == ("0100BBBB00000000", null), "after import: id case follows the catalogue");
         check(ImportOutcome.AfterImport(importB, new[] { G("0100AAAA00000000"), G("0100BBBB00000000", hidden: true) }, wasEmpty: false) == (null, null), "after import: imported game hidden → nothing chosen");
         check(ImportOutcome.AfterImport(Json("""{"imports":[]}"""), libAB, wasEmpty: true) == (null, null), "after import: nothing imported → nothing chosen");
+        // #2390：点顶栏品牌名回到欢迎页（welcomeHome）时库里已有游戏也算在走欢迎页，导入的这一款记成欢迎页那一款（第 2 步打勾）
+        var catAB = new LibraryCatalog(libAB, true, "");
+        check(ImportOutcome.InWelcomeFlow(null, false), "welcome flow: no catalogue yet");
+        check(ImportOutcome.InWelcomeFlow(new LibraryCatalog(new[] { G("0100AAAA00000000", hidden: true) }, true, ""), false), "welcome flow: only hidden games");
+        check(!ImportOutcome.InWelcomeFlow(catAB, false), "welcome flow: library with visible games, not on the welcome page → no");
+        check(ImportOutcome.InWelcomeFlow(catAB, true), "welcome flow: library with visible games but back on the welcome page via the brand → yes");
+        check(ImportOutcome.AfterImport(importB, libAB, ImportOutcome.InWelcomeFlow(catAB, true)) == ("0100BBBB00000000", "0100BBBB00000000"),
+              "welcome flow: re-importing B from the welcome page makes B the welcome game (step 2 done)");
         // #2390：导入回成功却一款可见的都没加进来 → 弹窗写明、不静默关；有可见的 / 有认不出的 / 只缺本体的都不算
         check(ImportOutcome.NothingAdded(Json("""{"imports":[]}"""), libAB), "nothing added: no imports at all");
         check(ImportOutcome.NothingAdded(importB, new[] { G("0100AAAA00000000"), G("0100BBBB00000000", hidden: true) }), "nothing added: the imported game is hidden in the library");
