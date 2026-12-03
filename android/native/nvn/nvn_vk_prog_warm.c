@@ -589,7 +589,7 @@ int nvk_prog_warm_load(void) {
     }
     uint32_t n = g.n, plan_n = 0, loaded = 0;
     if (n) memcpy(merged, g.v, (size_t)n * sizeof *merged);
-    int cs = nvn_plat_flag("nvk_compute_warm", 0);
+    int cs = nvn_plat_flag("nvk_compute_warm", 1);
     for (uint32_t i = 0; i < usable; i++) {
         uint32_t at;
         // writer 的磁盘条目身份唯一；只需与 load 前的本局记录查重，

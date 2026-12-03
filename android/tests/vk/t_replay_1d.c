@@ -269,6 +269,8 @@ int main(int argc, char **argv) {
     clear_attachment(&a);
     check_layered_attachment(&a);
     store(argv[1], &t, &a);
+    // 夹具直调后端派发，存储写与下一笔采样之间需显式发布。
+    nvn_gpu_barrier(active, NVN_BARRIER_ORDER_PRIMITIVES_BIT | NVN_BARRIER_INVALIDATE_TEXTURE_BIT);
     const uint64_t rejected = nvn_unimpl_count("tex", "clear_target");
     CHECK(rejected == 0, "1D clear_target rejected=%llu", (unsigned long long)rejected);
     nvn_gpu_view one = rp_view_by_id_decl(1, NVN_TEXTURE_TARGET_2D + 1, 0, 0, active, NULL);

@@ -329,7 +329,82 @@ static int run(enum scenario scenario, const char* reason) {
   CHECK(t.mode == locked);
   return 0;
 }
+// 实测窗口：后段收益落入噪声且尾延迟升高，决策应重新试测。
+static int recorded_drift_retry(void) {
+  static const struct la_window raw[LA_WINDOWS] = {
+      {.frames = 150, .draws = 920.4,
+       .m = {29.96, 28.14, 61.60, 61.18, 0.500, 0.000, 0.500, 0.000, 0.12, 0.19, 0.23, 0.82, 1.33, 13.49},
+       .work = {6710550400ULL, 3650, 150, 0, 0, 0, 0}},
+      {.frames = 130, .draws = 922.4,
+       .m = {25.77, 25.67, 62.49, 57.42, 0.508, 0.008, 0.520, 0.000, 0.11, 0.16, 0.19, 4.88, 14.36, 16.82},
+       .work = {5771073344ULL, 3139, 129, 0, 0, 0, 0}},
+      {.frames = 128, .draws = 922.4,
+       .m = {25.40, 25.02, 68.27, 59.08, 0.531, 0.000, 0.560, 0.000, 0.11, 0.18, 0.22, 5.05, 15.86, 17.79},
+       .work = {5726334976ULL, 3114, 128, 0, 0, 0, 0}},
+      {.frames = 127, .draws = 920.0,
+       .m = {25.34, 26.06, 65.15, 64.58, 0.559, 0.008, 0.520, 0.000, 0.12, 0.21, 0.26, 5.36, 15.94, 17.19},
+       .work = {5636862336ULL, 3066, 126, 0, 0, 0, 0}},
+      {.frames = 120, .draws = 920.8,
+       .m = {23.78, 23.17, 68.62, 63.21, 0.558, 0.000, 0.565, 0.000, 0.12, 0.18, 0.26, 6.14, 16.67, 18.21},
+       .work = {5368440320ULL, 2920, 120, 0, 0, 0, 0}},
+      {.frames = 120, .draws = 920.0,
+       .m = {24.00, 24.40, 67.23, 67.09, 0.517, 0.008, 0.500, 0.000, 0.11, 0.18, 0.21, 5.81, 17.40, 18.44},
+       .work = {5413178688ULL, 2945, 121, 0, 0, 0, 0}},
+      {.frames = 123, .draws = 921.3,
+       .m = {24.54, 25.38, 62.99, 62.13, 0.537, 0.008, 0.520, 0.000, 0.12, 0.19, 0.24, 6.13, 16.37, 18.11},
+       .work = {5457915008ULL, 2969, 122, 0, 0, 0, 0}},
+      {.frames = 159, .draws = 922.4,
+       .m = {31.77, 32.61, 41.35, 37.93, 0.409, 0.006, 0.406, 0.000, 0.11, 0.16, 0.23, 5.32, 16.56, 18.38},
+       .work = {7157919744ULL, 3893, 160, 3893, 7157919744ULL, 0, 0}},
+      {.frames = 155, .draws = 921.7,
+       .m = {30.86, 31.10, 43.20, 39.46, 0.484, 0.000, 0.548, 0.000, 0.11, 0.15, 0.25, 5.81, 16.41, 22.27},
+       .work = {6889497728ULL, 3747, 154, 3747, 6889497728ULL, 0, 0}},
+      {.frames = 164, .draws = 920.2,
+       .m = {32.62, 37.50, 95.83, 35.73, 0.299, 0.006, 0.135, 0.000, 0.13, 0.34, 0.42, 4.12, 16.16, 25.97},
+       .work = {7336867072ULL, 3990, 164, 3990, 7336867072ULL, 0, 0}},
+      {.frames = 148, .draws = 920.2,
+       .m = {29.35, 29.42, 67.78, 52.46, 0.507, 0.007, 0.517, 0.000, 0.11, 0.16, 0.29, 1.16, 4.76, 5.95},
+       .work = {6621075712ULL, 3601, 148, 0, 0, 0, 0}},
+  };
+  struct la_trial t = {.index = LA_OFF2, .qualified = LA_OFF2, .restarts = 1};
+  memcpy(t.windows, raw, sizeof raw);
+  CHECK(!la_calibrate(&t));
+  const double fps_noise = t.noise[LA_FPS];
+  unsigned tails = 0;
+  const char* late_pair = la_compare(&raw[LA_OFF2], &raw[LA_ON2], t.noise, &tails);
+  CHECK(late_pair && !strcmp(late_pair, LA_REASON_OFF_FPS_WITHIN_NOISE));
+  CHECK(raw[LA_ON2].m[LA_P99] - raw[LA_OFF2].m[LA_P99] > t.noise[LA_P99]);
+  la_complete_window(&t);
+  printf("recorded drift early/late %.2f/%.2f FPS: AA %.3f, late pair %s, mode=%d reason=%s retries=%u\n",
+         raw[LA_ON1].m[LA_FPS], raw[LA_ON2].m[LA_FPS], fps_noise, late_pair,
+         t.mode, t.reason ? t.reason : "retry", t.restarts);
+  CHECK(!t.reason && !t.mode && t.restarts == LA_MAX_RESTARTS && t.index == 0 && t.epoch == 1);
+  CHECK(!t.qualified && !t.windows[LA_OFF2].frames && !t.noise[LA_FPS]);
+
+  // 同一批窗再现时不能反复回到试测。零收益与负收益直接锁 R0。
+  const double factors[] = {1.0, 0.95};
+  for (unsigned i = 0; i <= sizeof factors / sizeof *factors; i++) {
+    const int exhausted = i == sizeof factors / sizeof *factors;
+    t = (struct la_trial){.index = LA_OFF2, .qualified = LA_OFF2,
+                         .restarts = exhausted ? LA_MAX_RESTARTS : 0};
+    memcpy(t.windows, raw, sizeof raw);
+    if (!exhausted) {
+      t.windows[LA_ON1].m[LA_FPS] = raw[LA_BASE].m[LA_FPS] * factors[i];
+      t.windows[LA_ON2].m[LA_FPS] = raw[LA_OFF2].m[LA_FPS] * factors[i];
+    }
+    CHECK(!la_calibrate(&t));
+    la_complete_window(&t);
+    CHECK(!t.mode && t.reason && !strcmp(t.reason, LA_REASON_OFF_R0_DRIFT));
+    CHECK(t.restarts == (exhausted ? LA_MAX_RESTARTS : 0) && t.qualified == LA_WINDOWS);
+    printf("9400 drift control %s: mode=%d reason=%s retries=%u\n",
+           exhausted ? "retry-exhausted" : i ? "negative-gain" : "zero-gain",
+           t.mode, t.reason, t.restarts);
+  }
+  return 0;
+}
+
 int main(void) {
+  CHECK(!recorded_drift_retry());
   CHECK(fc_value("nvk_land_readback", "auto") == 2 && fc_value("nvk_land_readback", "1") == 1);
   CHECK(fc_value("nvk_land_readback", "0") == 0 && fc_value("nvk_land_readback", "2") == 0);
   CHECK(fc_value("unrelated", "auto") == 0 && fc_value("unrelated", "12") == 12);

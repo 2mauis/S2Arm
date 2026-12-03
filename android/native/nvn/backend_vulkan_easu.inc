@@ -7,6 +7,7 @@
 // （ci.imageUsage 本来就带 COLOR_ATTACHMENT_BIT）。由 backend_vulkan_wsi.inc 的 present 决定开/关。
 #include "nvn_vk_easu_spv.h"
 #include "nvn_vk_wsi_rotate_spv.h"
+#include "nvn_vk_wsi_single_pass_spv.h"
 
 // 打包校验用的标记：libs2arm_android.so 里带上这串字符串就要求 APK 带 assets/licenses/easu-fsr1-LICENSE.txt；
 // 不带就不求（见 android/verify-apk.py 的 LICENSE_MARKERS）。
@@ -34,12 +35,12 @@ static int easu_is_bgr(VkFormat f) {
 }
 
 #define EASU_FB_N 8
-enum present_pipe { PRESENT_EASU, PRESENT_ROTATE, PRESENT_PIPE_COUNT };
+enum present_pipe { PRESENT_EASU, PRESENT_ROTATE, PRESENT_SINGLE_PASS, PRESENT_PIPE_COUNT };
 static struct {
     VkShaderModule vs, fs[PRESENT_PIPE_COUNT];
     VkDescriptorSetLayout dsl;
     VkPipelineLayout layout;
-    VkSampler sampler;
+    VkSampler sampler, linear_sampler;
     VkRenderPass pass;
     VkPipeline pipe[PRESENT_PIPE_COUNT];
     VkFormat fmt;
@@ -106,6 +107,7 @@ static void easu_close(void) {
     if (g_easu.vs) vkDestroyShaderModule(g.d, g_easu.vs, NULL);
     if (g_easu.layout) vkDestroyPipelineLayout(g.d, g_easu.layout, NULL);
     if (g_easu.dsl) vkDestroyDescriptorSetLayout(g.d, g_easu.dsl, NULL);
+    if (g_easu.linear_sampler) vkDestroySampler(g.d, g_easu.linear_sampler, NULL);
     if (g_easu.sampler) vkDestroySampler(g.d, g_easu.sampler, NULL);
     memset(&g_easu, 0, sizeof g_easu);
     pthread_mutex_unlock(&g_easu_mu);
@@ -117,8 +119,21 @@ static int easu_module(const uint32_t *words, size_t bytes, VkShaderModule *out)
     return vkCreateShaderModule(g.d, &ci, NULL, out) == VK_SUCCESS;
 }
 
+// 调用者持 g_easu_mu。EASU 的 gather 和旋转共用最近邻采样器。
+static VkSampler present_sampler_locked(VkFilter filter) {
+    VkSampler *sampler = filter == VK_FILTER_LINEAR ? &g_easu.linear_sampler : &g_easu.sampler;
+    if (!*sampler) {
+        VkSamplerCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+            .magFilter = filter, .minFilter = filter, .mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
+            .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+            .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE};
+        if (vkCreateSampler(g.d, &ci, NULL, sampler) != VK_SUCCESS) return VK_NULL_HANDLE;
+    }
+    return *sampler;
+}
+
 // 调用者持 g_easu_mu。渲染通道只带一个颜色附件、开时清黑。
-// 注意 LOAD_OP_CLEAR 只作用于渲染区：渲染区之外的边框由调用方先整张清黑。
+// 单遍呈现用全图 renderArea 清背景，用 scissor 限定画面。
 // 首末布局都用 COLOR_ATTACHMENT_OPTIMAL：present 自己负责 UNDEFINED→附件、附件→PRESENT。
 static int easu_pipelines_locked(VkFormat fmt, enum present_pipe mode) {
     if (g_easu.failed[mode]) return 0;
@@ -132,9 +147,12 @@ static int easu_pipelines_locked(VkFormat fmt, enum present_pipe mode) {
         if (g_easu.pass) { vkDestroyRenderPass(g.d, g_easu.pass, NULL); g_easu.pass = VK_NULL_HANDLE; }
     }
     if (!g_easu.vs && !easu_module(k_easu_vs, sizeof k_easu_vs, &g_easu.vs)) { g_easu.failed[mode] = 1; return 0; }
-    const uint32_t *fs = mode == PRESENT_EASU ? k_easu_fs : k_wsi_rotate_fs;
-    const size_t fs_size = mode == PRESENT_EASU ? sizeof k_easu_fs : sizeof k_wsi_rotate_fs;
-    if (!g_easu.fs[mode] && !easu_module(fs, fs_size, &g_easu.fs[mode])) { g_easu.failed[mode] = 1; return 0; }
+    static const struct { const uint32_t *words; size_t bytes; } shaders[PRESENT_PIPE_COUNT] = {
+        [PRESENT_EASU] = {k_easu_fs, sizeof k_easu_fs},
+        [PRESENT_ROTATE] = {k_wsi_rotate_fs, sizeof k_wsi_rotate_fs},
+        [PRESENT_SINGLE_PASS] = {k_wsi_single_pass_fs, sizeof k_wsi_single_pass_fs},
+    };
+    if (!g_easu.fs[mode] && !easu_module(shaders[mode].words, shaders[mode].bytes, &g_easu.fs[mode])) { g_easu.failed[mode] = 1; return 0; }
     if (!g_easu.dsl) {
         VkDescriptorSetLayoutBinding b; memset(&b, 0, sizeof b);
         b.binding = 0; b.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; b.descriptorCount = 1;
@@ -150,14 +168,7 @@ static int easu_pipelines_locked(VkFormat fmt, enum present_pipe mode) {
         ci.pushConstantRangeCount = 1; ci.pPushConstantRanges = &push;
         if (vkCreatePipelineLayout(g.d, &ci, NULL, &g_easu.layout) != VK_SUCCESS) { g_easu.failed[mode] = 1; return 0; }
     }
-    if (!g_easu.sampler) {
-        // textureGather 不看过滤方式；地址模式要 CLAMP_TO_EDGE，边界按边缘像素延拓。
-        VkSamplerCreateInfo ci; memset(&ci, 0, sizeof ci);
-        ci.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-        ci.magFilter = ci.minFilter = VK_FILTER_NEAREST; ci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
-        ci.addressModeU = ci.addressModeV = ci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-        if (vkCreateSampler(g.d, &ci, NULL, &g_easu.sampler) != VK_SUCCESS) { g_easu.failed[mode] = 1; return 0; }
-    }
+    if (!present_sampler_locked(VK_FILTER_NEAREST)) { g_easu.failed[mode] = 1; return 0; }
     if (!g_easu.pass) {
         VkAttachmentDescription a; memset(&a, 0, sizeof a);
         a.format = fmt; a.samples = VK_SAMPLE_COUNT_1_BIT;

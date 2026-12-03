@@ -29,11 +29,9 @@
 #include "direct/libpack_vk.h"
 #include <sys/stat.h>
 
-// 调试开关 nvk_lp_used_slots 缺省关（玩家包走旧口径：任何一个非对齐绑定都挡库）。本夹具对账的是新口径（只看程序真用到的槽），
-// 所以像调试包设了 debug.s2a.nvk_lp_used_slots=1 那样读成 1；其余开关照后端夹具原样。「属性没设走旧口径」由 nvk_shader_pool_test.c --lp-gate 管。
+// 属性未设置，直接验证生产的槽证明与像素结果。
 int nvn_plat_flag(const char *name, int dflt);
 int nvn_plat_flag(const char *name, int dflt) {
-    if (!strcmp(name, "nvk_lp_used_slots")) return 1;
     return backend_fixture_plat_flag(name, dflt);
 }
 static int compile_calls;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 S2Arm contributors
 // 大块纹理上传暂存池 + 宿主纹理上传窄屏障与多区域 vkCmdCopyBufferToImage 合并
-// 开关：debug.s2a.nvk_tex_upload_pool（缺省 0，nvn_gpu_open 锁存；0 = 100% 退回原路径）。
+// 开关：debug.s2a.nvk_tex_upload_pool（缺省 1，nvn_gpu_open 锁存；0 = 100% 退回原路径）。
 // 动机（通用 Vulkan 1.1，无任何设备/游戏特化）：
 //   1) 原 seg_give_stg 只留 VK_ARENA_MIN(256KB) 标准块，所有 >256KB 的纹理/BC/解排上传每段新建
 //      vkCreateBuffer+vkAllocateMemory+vkMapMemory 并在段末立刻销毁，引发高频驱动分配与缺页。

@@ -8,7 +8,7 @@ static void pool_destroy_locked(struct nvn_gpu_pool_table_s *t) {
     if (t->objects) for (uint32_t i = 0; i <= t->count; i++)
         if (t->objects[i]) unref_locked(&g, t->objects[i], t->kind == NVN_GPU_POOL_IMAGE ? REF_VIEW : REF_SAMP);
     free(t->uviews); free(t->unext); free(t->ikey); free(t->ihead);
-    free(t->objects); free(t->images); free(t);
+    free(t->objects); free(t->images); free(t->changed); free(t);
 }
 
 // 图像池的按图索引（建表时调一次，之后只读）：objects[0..count] 先按视图指针去重（占位视图会占掉很多项），再按 VkImage 串链。
@@ -47,6 +47,13 @@ int nvn_gpu_pool_has_texture(nvn_gpu_pool_table t, nvn_gpu_tex tex) {
     return 0;
 }
 
+nvn_gpu_tex nvn_gpu_pool_texture_at(nvn_gpu_pool_table t, uint32_t index) {
+    if (!t || t->kind != NVN_GPU_POOL_IMAGE || index >= t->count || t->objects[index] == t->objects[t->count])
+        return NULL;
+    const struct nvn_gpu_view_s *v = t->objects[index];
+    return v ? v->tex : NULL;
+}
+
 static int pool_view_class(const struct nvn_gpu_view_s *v) {
     nvn_fmt_info info;
     if (!v || !v->tex || !v->view || !nvn_fmt_info_of(v->nvn_format, &info)) return -1;
@@ -61,6 +68,39 @@ static struct nvn_gpu_samp_s *pool_live_samp(nvn_gpu_samp h) {
     struct nvn_gpu_samp_s *s = g.samps;
     while (s && s != h) s = s->all_next;
     return s && !s->released ? s : NULL;
+}
+
+static int pool_normalize_item(uint32_t kind, uint32_t integer, void *dummy, int cls,
+                               nvn_gpu_pool_item item, void **obj, VkDescriptorImageInfo *image,
+                               const char **reason) {
+    if (item.state == NVN_GPU_POOL_UNAVAILABLE) {
+        *reason = "pool registered resource unavailable"; return NVN_GPU_E_UNSUPPORTED;
+    }
+    if (item.state != NVN_GPU_POOL_EMPTY && item.state != NVN_GPU_POOL_READY) {
+        *reason = "pool item state invalid"; return NVN_GPU_E_ARG;
+    }
+    if (kind == NVN_GPU_POOL_IMAGE) {
+        struct nvn_gpu_view_s *dv = dummy, *v = dv;
+        if (item.state == NVN_GPU_POOL_READY) {
+            v = pool_live_view(item.resource.view);
+            if (!v) { *reason = "pool image handle invalid or released"; return NVN_GPU_E_ARG; }
+            int got = pool_view_class(v);
+            if (v->buffer_view) v = dv;
+            else if (got < 0) { *reason = "pool image numeric type unproven"; return NVN_GPU_E_UNSUPPORTED; }
+            else if (got != cls || v->type != dv->type || v->aspect != dv->aspect || v->tex->samples != dv->tex->samples) v = dv;
+            else if (!(v->tex->usage & VK_IMAGE_USAGE_SAMPLED_BIT)) {
+                *reason = "pool image is not sampleable"; return NVN_GPU_E_UNSUPPORTED;
+            }
+        }
+        *obj = v;
+        *image = (VkDescriptorImageInfo){.imageView = v->view, .imageLayout = VK_IMAGE_LAYOUT_GENERAL};
+    } else {
+        struct nvn_gpu_samp_s *s = item.state == NVN_GPU_POOL_READY ? pool_live_samp(item.resource.samp) : dummy;
+        if (!s) { *reason = "pool sampler handle invalid or released"; return NVN_GPU_E_ARG; }
+        *obj = s;
+        *image = (VkDescriptorImageInfo){.sampler = integer ? s->int_sampler : s->sampler};
+    }
+    return NVN_GPU_OK;
 }
 
 nvn_gpu_rc nvn_gpu_pool_create(const nvn_gpu_pool_desc *d, nvn_gpu_pool_table *out, nvn_gpu_err *err) {
@@ -79,7 +119,7 @@ nvn_gpu_rc nvn_gpu_pool_create(const nvn_gpu_pool_desc *d, nvn_gpu_pool_table *o
         return fail(err, NVN_GPU_E_UNSUPPORTED, "pool descriptor count exceeds stage, set or layout limit");
     struct nvn_gpu_pool_table_s *t = calloc(1, sizeof *t);
     if (!t) return fail(err, NVN_GPU_E_OOM, "pool table allocation failed");
-    t->kind = d->kind; t->count = d->count;
+    t->kind = d->kind; t->count = d->count; t->sampler_integer = d->sampler_integer;
     t->objects = calloc((size_t)d->count + 1, sizeof *t->objects);
     t->images = calloc((size_t)d->count + 1, sizeof *t->images);
     if (!t->objects || !t->images) { free(t->objects); free(t->images); free(t); return fail(err, NVN_GPU_E_OOM, "pool entries allocation failed"); }
@@ -94,28 +134,13 @@ nvn_gpu_rc nvn_gpu_pool_create(const nvn_gpu_pool_desc *d, nvn_gpu_pool_table *o
         ds = pool_live_samp(d->dummy.samp);
         if (!ds) { error = NVN_GPU_E_ARG; reason = "pool dummy sampler invalid"; goto failed; }
     }
+    void *dummy = dv ? (void *)dv : ds;
+    const int type = dv ? REF_VIEW : REF_SAMP;
     for (uint32_t i = 0; i <= d->count; i++) {
-        uint32_t state = i == d->count ? NVN_GPU_POOL_EMPTY : d->items[i].state;
-        if (state == NVN_GPU_POOL_UNAVAILABLE) { error = NVN_GPU_E_UNSUPPORTED; reason = "pool registered resource unavailable"; goto failed; }
-        if (state != NVN_GPU_POOL_EMPTY && state != NVN_GPU_POOL_READY) { error = NVN_GPU_E_ARG; reason = "pool item state invalid"; goto failed; }
-        if (d->kind == NVN_GPU_POOL_IMAGE) {
-            struct nvn_gpu_view_s *v = dv;
-            if (state == NVN_GPU_POOL_READY) {
-                v = pool_live_view(d->items[i].resource.view);
-                if (!v) { error = NVN_GPU_E_ARG; reason = "pool image handle invalid or released"; goto failed; }
-                int got = pool_view_class(v);
-                if (v->buffer_view) v = dv;
-                else if (got < 0) { error = NVN_GPU_E_UNSUPPORTED; reason = "pool image numeric type unproven"; goto failed; }
-                else if (got != cls || v->type != dv->type || v->aspect != dv->aspect || v->tex->samples != dv->tex->samples) v = dv;
-                else if (!(v->tex->usage & VK_IMAGE_USAGE_SAMPLED_BIT)) { error = NVN_GPU_E_UNSUPPORTED; reason = "pool image is not sampleable"; goto failed; }
-            }
-            t->objects[i] = v; ref_bump(v, REF_VIEW);
-            t->images[i].imageView = v->view; t->images[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-        } else {
-            struct nvn_gpu_samp_s *s = state == NVN_GPU_POOL_READY ? pool_live_samp(d->items[i].resource.samp) : ds;
-            if (!s) { error = NVN_GPU_E_ARG; reason = "pool sampler handle invalid or released"; goto failed; }
-            t->objects[i] = s; ref_bump(s, REF_SAMP); t->images[i].sampler = d->sampler_integer ? s->int_sampler : s->sampler;
-        }
+        const nvn_gpu_pool_item item = i == d->count ? (nvn_gpu_pool_item){.state = NVN_GPU_POOL_EMPTY} : d->items[i];
+        error = pool_normalize_item(t->kind, t->sampler_integer, dummy, cls, item, &t->objects[i], &t->images[i], &reason);
+        if (error != NVN_GPU_OK) goto failed;
+        ref_bump(t->objects[i], type);
     }
     if (d->kind == NVN_GPU_POOL_IMAGE) pool_build_index(t);
     t->uid = ++g_pool_uid;
@@ -126,6 +151,73 @@ failed:
     pool_destroy_locked(t);
     pthread_mutex_unlock(&g_mu);
     return fail(err, error, "%s", reason);
+}
+
+nvn_gpu_rc nvn_gpu_pool_update(nvn_gpu_pool_table old, const nvn_gpu_pool_patch *changes, uint32_t n,
+                              nvn_gpu_pool_table *out, nvn_gpu_err *err) {
+    if (!out) return fail(err, NVN_GPU_E_ARG, "pool out is null");
+    *out = NULL;
+    if (!old || !changes || !n || n >= UINT16_MAX) return fail(err, NVN_GPU_E_ARG, "pool delta invalid");
+    if (!session_accepting()) return fail(err, NVN_GPU_E_STOPPED, "pool session closed");
+    const char *reason = "pool delta allocation failed";
+    int error = NVN_GPU_E_OOM;
+    struct pool_update_entry { uint32_t slot; void *object; VkDescriptorImageInfo image; };
+    struct pool_update_entry local[16], *pending = n <= 16 ? local : malloc((size_t)n * sizeof *pending);
+    if (!pending) return fail(err, error, "%s", reason);
+    struct nvn_gpu_pool_table_s *t = NULL;
+    pthread_mutex_lock(&g_mu);
+    if (g.closing) { error = NVN_GPU_E_STOPPED; reason = "pool session closing"; goto done; }
+    struct nvn_gpu_pool_table_s *prev = g.pools;
+    while (prev && prev != old) prev = prev->next;
+    if (!prev || prev->released || n > prev->count) { error = NVN_GPU_E_ARG; reason = "pool delta base invalid"; goto done; }
+    void *dummy = prev->objects[prev->count];
+    const int is_image = prev->kind == NVN_GPU_POOL_IMAGE;
+    const int cls = is_image ? pool_view_class(dummy) : -1;
+    uint32_t changed = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        const uint32_t at = changes[i].index;
+        if (at >= prev->count || (i && at <= changes[i - 1].index)) {
+            error = NVN_GPU_E_ARG; reason = "pool delta slots not strictly increasing or out of range"; goto done;
+        }
+        struct pool_update_entry *entry = &pending[changed];
+        error = pool_normalize_item(prev->kind, prev->sampler_integer, dummy, cls, changes[i].item,
+                                    &entry->object, &entry->image, &reason);
+        if (error != NVN_GPU_OK) goto done;
+        if (entry->object != prev->objects[at]) { entry->slot = at; changed++; }
+    }
+    if (!changed) { *out = old; goto done; }   // 同一视图或采样器，RT 唤醒后无需复制整表。
+    error = NVN_GPU_E_OOM;
+    reason = "pool delta allocation failed";
+    t = calloc(1, sizeof *t);
+    if (!t) goto done;
+    const uint32_t count = prev->count + 1;
+    t->kind = prev->kind; t->count = prev->count; t->sampler_integer = prev->sampler_integer;
+    t->objects = malloc((size_t)count * sizeof *t->objects);
+    t->images = malloc((size_t)count * sizeof *t->images);
+    t->changed = malloc((size_t)changed * sizeof *t->changed);
+    if (!t->objects || !t->images || !t->changed) goto done;
+    memcpy(t->objects, prev->objects, (size_t)count * sizeof *t->objects);
+    memcpy(t->images, prev->images, (size_t)count * sizeof *t->images);
+    t->nchanged = changed;
+    for (uint32_t i = 0; i < changed; i++) {
+        const uint32_t at = pending[i].slot;
+        t->changed[i] = at;
+        t->objects[at] = pending[i].object;
+        t->images[at] = pending[i].image;
+    }
+    for (uint32_t i = 0; i < count; i++) ref_bump(t->objects[i], is_image ? REF_VIEW : REF_SAMP);
+    if (is_image) pool_build_index(t);
+    t->parent_uid = prev->uid;
+    t->uid = ++g_pool_uid;
+    t->next = g.pools; g.pools = t;
+    *out = t;
+    t = NULL;
+    error = NVN_GPU_OK;
+done:
+    pthread_mutex_unlock(&g_mu);
+    if (pending != local) free(pending);
+    if (t) { free(t->objects); free(t->images); free(t->changed); free(t); }
+    return error == NVN_GPU_OK ? rc(error) : fail(err, error, "%s", reason);
 }
 
 // Limits apply to the full pipeline layout, including bindings outside the pool.
@@ -262,7 +354,7 @@ static inline uint64_t pool_key_mix2(uint32_t binding, uint64_t uid) {
 
 // 本笔哪些组带整池数组（mask），以及每组的键与第一张池快照（info[set]；组内同一池绑定被多个阶段共用只算一次）。
 static int pool_set_mask(struct nvn_gpu_cmd_s *c, const struct nvn_gpu_pipe_s *p, int compute, uint32_t *mask, struct pool_set_info *info) {
-    *mask = 0; for (int s = 0; s < 4; s++) { info[s].k1 = info[s].k2 = 0; info[s].own = NULL; }
+    *mask = 0;
     nvn_gpu_pool_table seen[4][32] = {{0}}; uint32_t bind[4][32] = {{0}}, n[4] = {0};
     for (int st = compute ? NVN_GPU_SH_CS : 0; st < (compute ? NVN_GPU_SH_CS + 1 : 5); st++) {
         for (uint32_t i = 0; i < 64; i++) {
@@ -278,6 +370,11 @@ static int pool_set_mask(struct nvn_gpu_cmd_s *c, const struct nvn_gpu_pipe_s *p
                 if (k == 32) { set_sticky(c, NVN_GPU_E_LAYOUT, "too many pool bindings"); return 0; }
                 bind[e->set][k] = e->binding; seen[e->set][k] = t; n[e->set]++;
                 info[e->set].k1 += pool_key_mix1(e->binding, t->uid); info[e->set].k2 += pool_key_mix2(e->binding, t->uid);
+                if (t->parent_uid) {
+                    info[e->set].prior_k1 += pool_key_mix1(e->binding, t->parent_uid) - pool_key_mix1(e->binding, t->uid);
+                    info[e->set].prior_k2 += pool_key_mix2(e->binding, t->parent_uid) - pool_key_mix2(e->binding, t->uid);
+                    info[e->set].delta = 1;
+                }
                 if (!info[e->set].own) info[e->set].own = t;
             } else if (seen[e->set][k] != t) { set_sticky(c, NVN_GPU_E_LAYOUT, "shared pool binding differs across stages"); return 0; }
             *mask |= 1u << e->set;
@@ -407,7 +504,8 @@ static int prs_take(struct nvn_gpu_cmd_s *c, const struct nvn_gpu_pipe_s *p, uin
         if (!n) { __atomic_fetch_add(&g_prs_why[0], 1, __ATOMIC_RELAXED); __atomic_fetch_add(&g_pool_n[PN_RFALL], 1, __ATOMIC_RELAXED); return 0; }
         c->prs_use = n; c->prs_cap = cap;
     }
-    struct pool_rs *rs = NULL, *dead = NULL; struct pool_rbin *b = NULL; int hit = 0, reserve = 0, why = -1; uint64_t nb = 0;
+    struct pool_rs *rs = NULL, *dead = NULL; struct pool_rbin *b = NULL;
+    int hit = 0, predecessor = 0, reserve = 0, why = -1; uint64_t nb = 0;
     if (pthread_mutex_trylock(&g_prs_mu) != 0) why = 0;
     else {
         if (g_prs_closed) why = 0;
@@ -419,7 +517,13 @@ static int prs_take(struct nvn_gpu_cmd_s *c, const struct nvn_gpu_pipe_s *p, uin
             else {
                 uint32_t at = b->nfree;
                 for (uint32_t i = b->nfree; i-- > 0;) if (b->free[i]->k1 == si->k1 && b->free[i]->k2 == si->k2) { at = i; hit = 1; break; }
-                if (!hit && b->nfree) at = 0;   // 键都对不上：拿最老的
+                if (!hit && si->delta)
+                    for (uint32_t i = b->nfree; i-- > 0;)
+                        if (b->free[i]->k1 == si->k1 + si->prior_k1 &&
+                            b->free[i]->k2 == si->k2 + si->prior_k2) {
+                            at = i; predecessor = 1; break;
+                        }
+                if (!hit && !predecessor && b->nfree) at = 0;
                 if (at < b->nfree) {
                     rs = b->free[at];
                     memmove(b->free + at, b->free + at + 1, (size_t)(b->nfree - at - 1) * sizeof *b->free);
@@ -454,6 +558,7 @@ static int prs_take(struct nvn_gpu_cmd_s *c, const struct nvn_gpu_pipe_s *p, uin
     }
     c->prs_use[c->prs_n].rs = rs; c->prs_use[c->prs_n].bin = b; c->prs_use[c->prs_n].patch = NULL; c->prs_use[c->prs_n].npatch = 0;
     *uidx = c->prs_n++; *out = rs->set; *valid = hit;
+    if (predecessor) *valid = POOL_SET_DELTA;
     __atomic_fetch_add(&g_pool_n[hit ? PN_RHIT : reserve ? PN_RNEW : PN_RMISS], 1, __ATOMIC_RELAXED);
     if (tm) __atomic_fetch_add(&g_pool_ns[2], now_ns() - t0, __ATOMIC_RELAXED);
     return 1;
@@ -612,21 +717,42 @@ static int pool_write_sets(struct nvn_gpu_cmd_s *c, const struct nvn_gpu_pipe_s 
     for (uint32_t k = 0; k < n; k++) free(copies[k]);
     return 1;
 }
-static int pool_check_layouts(struct nvn_gpu_cmd_s *c, const struct nvn_gpu_pipe_s *p, int compute) {
-    (void)p;
-    if (!c->opt) return 1;
-    for (int st = compute ? NVN_GPU_SH_CS : 0; st < (compute ? NVN_GPU_SH_CS + 1 : 5); st++)
+
+// 组已在前身的段完成后放回。其余槽都由当前快照保活，仅写直接后继的变更槽。
+static void pool_write_delta(struct nvn_gpu_cmd_s *c, const struct nvn_gpu_pipe_s *p, int compute, uint32_t mask) {
+    VkWriteDescriptorSet writes[64];
+    uint32_t n = 0, elems = 0;
+    uint32_t seen[4][32], counts[4] = {0};
+    const int tm = g_draw_tm;
+    const uint64_t begin = tm ? now_ns() : 0;
+    for (int st = compute ? NVN_GPU_SH_CS : 0; st < (compute ? NVN_GPU_SH_CS + 1 : 5); st++) {
         for (uint32_t i = 0; i < 64; i++) {
-            nvn_gpu_pool_table t = c->pool_binds[st][i]; if (!t || t->kind != NVN_GPU_POOL_IMAGE) continue;
-            for (uint32_t j = 0; j <= t->count; j++) {
-                struct nvn_gpu_view_s *v = t->objects[j];
-                if (feedback_view(c, v) != v->view) continue;
-                if (lay_cur(c, v->tex) != VK_IMAGE_LAYOUT_GENERAL) {
-                    set_sticky(c, NVN_GPU_E_UNSUPPORTED, "pool image requires GENERAL layout"); return 0;
-                }
+            const struct nvn_gpu_pool_table_s *t = c->pool_binds[st][i];
+            if (!t || !t->nchanged) continue;
+            const nvn_gpu_layout_ent *e = &p->stage_ents[st][i];
+            if (!(mask & (1u << e->set))) continue;
+            uint32_t k = 0;
+            while (k < counts[e->set] && seen[e->set][k] != e->binding) k++;
+            if (k < counts[e->set]) continue;
+            seen[e->set][counts[e->set]++] = e->binding;   // pool_set_mask 已验证每组至多 32 个池绑定
+            for (uint32_t j = 0; j < t->nchanged;) {
+                const uint32_t first = t->changed[j++];
+                uint32_t count = 1;
+                while (j < t->nchanged && t->changed[j] == first + count) { j++; count++; }
+                writes[n++] = (VkWriteDescriptorSet){
+                    .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = c->desc_sets[e->set],
+                    .dstBinding = e->binding, .dstArrayElement = first, .descriptorCount = count,
+                    .descriptorType = t->kind == NVN_GPU_POOL_IMAGE ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_SAMPLER,
+                    .pImageInfo = t->images + first,
+                };
+                elems += count;
+                if (n == sizeof writes / sizeof writes[0]) { vkUpdateDescriptorSets(g.d, n, writes, 0, NULL); n = 0; }
             }
         }
-    return 1;
+    }
+    if (n) vkUpdateDescriptorSets(g.d, n, writes, 0, NULL);
+    __atomic_fetch_add(&g_pool_n[PN_ELEMS], elems, __ATOMIC_RELAXED);
+    if (tm) __atomic_fetch_add(&g_pool_ns[1], now_ns() - begin, __ATOMIC_RELAXED);
 }
 
 #ifdef S2A_NVK_POOL_HOST_TEST

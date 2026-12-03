@@ -32,16 +32,17 @@ static int test_mrt(int compatible) {
     nvn_gpu_set_dyn(cmd,&dyn);
     nvn_gpu_draw_args args={.prim=4,.count=3,.instances=1}; nvn_gpu_draw(cmd,&args);
     nvn_gpu_pass_end(cmd);
-    for (int i=test_fout_adapt ? 0 : 1;i<4;i++) nvn_gpu_copy_tex_buf(cmd,tex[i],0,0,NULL,pixels,i*64,16,64);
+    const int check_slot0 = test_fout_adapt && !test_fout_adapt_off;
+    for (int i=check_slot0 ? 0 : 1;i<4;i++) nvn_gpu_copy_tex_buf(cmd,tex[i],0,0,NULL,pixels,i*64,16,64);
     if (!OK(nvn_gpu_cmd_commit(cmd,1,on_done,NULL,&err)) || !OK(nvn_gpu_fence_wait(1,5000000000ull,&err))) return 2;
     const uint8_t expected[4][4]={{255,0,255,255},{13,37,69,255},{21,58,95,121},{1,1,1,2}};
-    for (int slot=test_fout_adapt ? 0 : 1;slot<4;slot++) for (int pixel=0;pixel<16;pixel++)
+    for (int slot=check_slot0 ? 0 : 1;slot<4;slot++) for (int pixel=0;pixel<16;pixel++)
         CHECK(!memcmp(buf_cpu(pixels)+slot*64+pixel*4,expected[slot],4), "MRT slot %d pixel %d",slot,pixel);
     nvn_gpu_buf_release(pixels,NULL,NULL);
     for (int i=0;i<4;i++) { nvn_gpu_view_release(views[i]); nvn_gpu_tex_release(tex[i]); }
     rp_shader_reset();
     CHECK(OK(nvn_gpu_close(5000000000ull,&err)),"close MRT session"); s2a_vk_device_destroy(&g_dev,1);
-    if (test_fout_adapt) printf("libpack MRT adapter: pixels=64 compiler=%d failures=%d\n", compile_calls, g_fail);
+    if (check_slot0) printf("libpack MRT adapter: pixels=64 compiler=%d failures=%d\n", compile_calls, g_fail);
     else printf("libpack MRT compatible=%d compiler=%d integer_pixels=48 failures=%d\n",compatible,compile_calls,g_fail);
     return g_fail!=0;
 }

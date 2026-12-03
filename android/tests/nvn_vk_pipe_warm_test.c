@@ -375,7 +375,7 @@ static int mode_dedup(void) {
 
 // 计算管线使用同一清单的去重、跨会话排序及借用合同；重建时必须走计算入口。
 static int mode_compute(void) {
-    setenv("S2A_COMPUTE_WARM", "1", 1);
+    unsetenv("S2A_COMPUTE_WARM");
     prog_setup(0x31); g_prog.is_compute = 1; g_prog.sh[1] = NULL;
     nvn_gpu_pipe_desc d; memset(&d, 0, sizeof d); d.st[0].sh = g_prog.sh[0];
     CHECK(nvk_pipe_warm_note_prog(&d, &g_prog, NULL), "compute first note");
@@ -399,7 +399,7 @@ static int mode_compute(void) {
 // 本局预热集里计算配方排最前：图形配方热（uses 大）在文件里排前面，计算配方后记、uses 小；预热线程先拿到的必须是计算那条
 //   （单条计算管线驱动建要 7–8 秒，排在几千条图形后面时玩家先撞上）。开关关时不排计算配方由 compute_off 管（另起进程）。
 static int mode_compute_first(void) {
-    setenv("S2A_COMPUTE_WARM", "1", 1);
+    unsetenv("S2A_COMPUTE_WARM");
     uint8_t gid[32]; ident_fill(gid, 0x41);
     nvn_gpu_pipe_desc pd; base_desc(&pd);
     for (int i = 0; i < 5; i++) nvk_pipe_warm_note(&pd, gid);

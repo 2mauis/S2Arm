@@ -30,14 +30,15 @@
 static int compile_calls;
 static int test_outputs;
 static int test_fout_adapt;
+static int test_fout_adapt_off;
 enum warm_mode { WARM_NONE, WARM_DONOR, WARM_REUSE, WARM_LATE, WARM_ALIGNED, WARM_DIFFERENT };
 static enum warm_mode warm_mode;
 static const char profile_hash[] = "sha256-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 static const char translator_closure[] = "libpack-c0-test";
 static char warm_cache[1024], warm_manifest[1024];
 int nvn_plat_flag(const char *name, int dflt) {
-    if (!strcmp(name, "nvk_libpack_fout_adapt") && test_fout_adapt) return 1;
-    if (warm_mode && !strcmp(name, "nvk_lp_used_slots")) return warm_mode != WARM_DONOR;
+    if (test_fout_adapt_off && !strcmp(name, "nvk_libpack_fout_adapt")) return 0;
+    if (warm_mode == WARM_DONOR && !strcmp(name, "nvk_lp_used_slots")) return 0;
     if (warm_mode && !strcmp(name, "nvk_resolve_check")) return 1;
     return backend_fixture_flag(name, dflt);
 }
@@ -270,6 +271,7 @@ static void test_warm_depth(nvn_gpu_tex depth) {
     struct nvk_pipe_rec recipe = {0};
     const struct rp_prog *prebuilt = NULL;
     const unsigned before = __atomic_load_n(&g_plc_rec.gp, __ATOMIC_RELAXED);
+    const unsigned libraries_before = __atomic_load_n(&g_plc_rec.gp_libraries, __ATOMIC_RELAXED);
     if (!donor) {
         if (nvk_prog_warm_load() != 1 || nvk_prog_warm_seed_dir(NULL, 0) != 1 ||
             !nvk_prog_warm_take(&seed) || nvk_pipe_warm_load() != 1 ||
@@ -311,7 +313,7 @@ static void test_warm_depth(nvn_gpu_tex depth) {
     nvn_gpu_buf_release(readback, NULL, NULL);
     const unsigned created = __atomic_load_n(&g_plc_rec.gp, __ATOMIC_RELAXED) - before;
     const unsigned expected = donor || late || reuse ? 1 : 2;
-    CHECK(created == expected, "warm depth: real Vk graphics creates %u, expected %u", created, expected);
+    CHECK(created == expected, "warm depth: Vulkan executable pipelines %u, expected %u", created, expected);
     CHECK(nvn_gpu_pipe_warm_hits() - hits == (uint64_t)reuse, "warm depth: replay hit the exact warm pipe only for reuse");
 
     const struct rp_shader_req q = {.prim = 4};
@@ -346,12 +348,14 @@ static void test_warm_depth(nvn_gpu_tex depth) {
     } else {
         CHECK(compile_calls == 0, "warm depth: no live translation");
     }
-    printf("libpack warm mode=%d creates=%u depth_pixels=16 failures=%d\n", warm_mode, created, g_fail);
+    printf("libpack warm mode=%d creates=%u libraries=%u depth_pixels=16 failures=%d\n",
+           warm_mode, created, __atomic_load_n(&g_plc_rec.gp_libraries, __ATOMIC_RELAXED) - libraries_before, g_fail);
 }
 
 int main(int argc, char **argv) {
     const int clip_control = argc == 3 && !strcmp(argv[2], "--clip-control");
-    test_fout_adapt = argc == 3 && (!strcmp(argv[2], "mrt-adapt-low") || !strcmp(argv[2], "mrt-adapt-high"));
+    test_fout_adapt_off = argc == 3 && !strcmp(argv[2], "mrt-adapt-low-off");
+    test_fout_adapt = test_fout_adapt_off || (argc == 3 && (!strcmp(argv[2], "mrt-adapt-low") || !strcmp(argv[2], "mrt-adapt-high")));
     test_outputs = test_fout_adapt || (argc == 3 && (!strcmp(argv[2], "mrt-float") || !strcmp(argv[2], "mrt-uint")));
     if (argc != 2 && argc != 3) return 2;
     if (argc == 3 && !clip_control && !test_outputs) {
@@ -367,7 +371,7 @@ int main(int argc, char **argv) {
     size_t vs_n = 0, fs_n = 0;
     snprintf(path, sizeof path, "%s/%s.vert.spv", argv[1], clip_control ? "libpack_clip_control" : "libpack_depth");
     uint8_t *vs_spv = read_file(path, &vs_n);
-    snprintf(path, sizeof path, "%s/%s.spv", argv[1], test_outputs ? argv[2] : "libpack_support.frag"); uint8_t *fs_spv = read_file(path, &fs_n);
+    snprintf(path, sizeof path, "%s/%s.spv", argv[1], test_fout_adapt_off ? "mrt-adapt-low" : test_outputs ? argv[2] : "libpack_support.frag"); uint8_t *fs_spv = read_file(path, &fs_n);
     if (!vs_spv || !fs_spv) return 2;
     memset(&guest_program, 0, sizeof guest_program); guest_program.magic = MAGIC('P','R','O','G'); guest_program.serial = 100; guest_program.nstage = 2;
     memset(guest_stages, 0xff, sizeof guest_stages);
@@ -390,7 +394,7 @@ int main(int argc, char **argv) {
     CHECK(rp_state_op(OP_SET_TEX_POOL, &t, sizeof t) && rp_state_op(OP_SET_SAMP_POOL, &sm, sizeof sm), "descriptor pools accepted");
     if (test_outputs) {
         free(vs_spv); free(fs_spv);
-        int result = test_mrt(test_fout_adapt || !strcmp(argv[2], "mrt-uint"));
+        int result = test_mrt((test_fout_adapt && !test_fout_adapt_off) || !strcmp(argv[2], "mrt-uint"));
         nvk_shader_stop();
         return result;
     }

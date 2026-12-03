@@ -6,11 +6,11 @@
 #undef nvn_plat_flag
 #undef main
 
-static int enable_bound;
+static int force_off;
 static size_t copied_bytes;
 int nvn_plat_flag(const char* name, int fallback) {
-  if (enable_bound && !strcmp(name, "nvk_land_bound"))
-    return 1;
+  if (force_off && !strcmp(name, "nvk_land_bound"))
+    return 0;
   return barrier_fixture_flag(name, fallback);
 }
 int rp_post_gpu_write_prefix(uint64_t addr, uint64_t len, uint64_t copy_len) {
@@ -30,9 +30,10 @@ void rp_test_land_copy(void* dst, const void* src, size_t bytes) {
 static void run_arm(const char* shaders, const char* arm) {
   nw = 0;
   copied_bytes = 0;
-  enable_bound = strcmp(arm, "default") != 0;
+  force_off = !strcmp(arm, "off");
   const int dynamic = !strcmp(arm, "dynamic"), atomic_write = !strcmp(arm, "atomic");
-  const int translated = !strcmp(arm, "translated");
+  const int over_bound = !strcmp(arm, "over-bound");
+  const int translated = over_bound || !strcmp(arm, "translated");
   const int indirect = !strcmp(arm, "indirect");
   struct s2a_vk_device dev;
   char why[256];
@@ -57,11 +58,11 @@ static void run_arm(const char* shaders, const char* arm) {
     prog.nent[0]++;
   }
   layout.nent = prog.nent[0];
-  prog.sh[0] = shader(shaders, dynamic || atomic_write || translated ? arm : "linear", &layout);
+  prog.sh[0] = shader(shaders, translated ? "translated" : dynamic || atomic_write ? arm : "linear", &layout);
 
   uint32_t expected[sizeof guest / sizeof(uint32_t)];
   for (unsigned i = 0; i < sizeof expected / sizeof *expected; ++i)
-    expected[i] = 0xa5a5a5a5u;
+    expected[i] = 0xa5a50000u + i;
   for (unsigned i = 0; i < 32; ++i)
     expected[900 + i] = 700 + i;
   const uint32_t groups[3] = {2, 1, 1};
@@ -78,7 +79,11 @@ static void run_arm(const char* shaders, const char* arm) {
   nvn_unimpl_reset();
   rp_S.ssbo[5][0].addr = (uintptr_t)guest;
   // 间接参数在同池另一区间，客体绑定不包含它。
-  rp_S.ssbo[5][0].size = 3840;
+  // The translated shader writes through byte 2543 at the aligned address.
+  // Its static worst case is 2604 bytes. A 2560-byte binding is legal but
+  // cannot be shortened using that proof.
+  const uint32_t bound_bytes = over_bound ? 2560 : 3840;
+  rp_S.ssbo[5][0].size = bound_bytes;
   GPU(nvn_gpu_cmd_begin(NULL, &active, &err));
   p_dispatch dp = {.x = 2, .y = 1, .z = 1};
   if (indirect)
@@ -89,9 +94,9 @@ static void run_arm(const char* shaders, const char* arm) {
   GPU(nvn_gpu_fence_wait(1, 5000000000ull, &err));
   rp_buf_gpu_write_land(wkey[0], wid[0], 1);
   REQUIRE(!memcmp(guest, expected, sizeof guest));
-  size_t want = sizeof(uint32_t) * 960;
-  if (!strcmp(arm, "linear")) want = 2544;
-  if (translated) want = 2604;  // 63 B worst-case descriptor bias, truncated to words
+  size_t want = bound_bytes;
+  if (!strcmp(arm, "linear") || !strcmp(arm, "default")) want = 2544;
+  if (translated && !over_bound) want = 2604;  // 63 B worst-case descriptor bias, truncated to words
   printf("land-bound %s copied=%zu expected=%zu all_guest_bytes_match=1\n", arm, copied_bytes,
          want);
   rp_draw_reset();
@@ -105,8 +110,8 @@ static void run_arm(const char* shaders, const char* arm) {
 int main(int argc, char** argv) {
   REQUIRE(argc == 3);
   if (!strcmp(argv[2], "reopen")) {
+    run_arm(argv[1], "off");
     run_arm(argv[1], "default");
-    run_arm(argv[1], "linear");
   } else {
     run_arm(argv[1], argv[2]);
   }

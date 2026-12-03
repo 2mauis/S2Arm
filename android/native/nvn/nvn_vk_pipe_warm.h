@@ -1,4 +1,4 @@
-// 管线预热清单：本机真实建过的图形 / 计算管线配方（跨会话、设备侧增长）。计算预热以 debug.s2a.nvk_compute_warm 隔离，缺省关。下次开局由预热线程
+// 管线预热清单：本机真实建过的图形 / 计算管线配方（跨会话、设备侧增长）。设备通过图形与计算队列探测后，计算预热缺省开启，debug.s2a.nvk_compute_warm=0 关闭。下次开局由预热线程
 // 用同一份配方提前 nvn_gpu_pipe_get，装进后端的管线缓存；真实 draw 拿同一份 nvn_gpu_pipe_desc 取时
 // 命中缓存、直接拿到预建对象（验收看 backend 的 warm 命中计数 nvn_gpu_pipe_warm_hits）。
 //

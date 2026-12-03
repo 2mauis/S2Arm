@@ -34,9 +34,7 @@ SETTINGS
 export VK_LAYER_SETTINGS_PATH="$out/vk_layer_settings.txt"
 printf 'feedback validation: sync=1 shader_accesses_heuristic=1 settings=%s\n' "$VK_LAYER_SETTINGS_PATH"
 failed=0
-# 案例数：0–11（12）+ 深度 2 + 中止 1 + 16 / 17 + 守卫 18 + 整池组回收 20 = 19；opt=0 另有 15 / 19（要求池里的图都是 GENERAL），共 21；opt=1 共 19。
-cases_want() { echo $((21 - 2 * $1)); }
-# 白名单（只用于缺省档 opt=0 / pool_fb=0）：整池数组与「本笔写着的附件」别名，着色器真去采样它时，同步校验必然（也应当）报「采样读 ↔ 颜色附件写」冒险。
+# 白名单用于整池数组和当前写附件的采样读写别名。其余同步冒险和核心校验错误均判红。
 # 只放过这一类：案例 10 / 15 / 18 / 19 里，校验 ID 为 SYNC-HAZARD-READ-AFTER-WRITE 或 SYNC-HAZARD-WRITE-AFTER-READ、命令是 vkCmdDraw、
 # 一方是 SYNC_FRAGMENT_SHADER_SHADER_SAMPLED_READ、另一方是 SYNC_COLOR_ATTACHMENT_OUTPUT_COLOR_ATTACHMENT_WRITE。
 # 理由：整池数组按设计不追踪反馈环（对齐 Ryujinx 的数组段），描述符里留着原图，读不读由运行时下标决定；这类冒险是该设计的固有结果，不是漏了屏障。
@@ -54,66 +52,31 @@ hazard_check() {
         END { for (c in hit) printf "hazard-whitelist case=%s hits=%d\n", c, hit[c]; exit bad ? 1 : 0 }
     ' "$1"
 }
-# 旧行为（nvk_pool_fb=1）：整池数组也为写着的附件拷快照。同步校验开着，必须零冒险、零校验报错。
+# 21 个案例均按 GENERAL 布局录制，保留两档录制队列。
 for dq in 0 1; do
-    for opt in 0 1; do
-        set +e
-        timeout 120 "$out/test" "$out/shaders" "$dq" "$opt" 1 1 2>&1 | tee "$out/dq$dq-opt$opt.log"
-        rc=${PIPESTATUS[0]}
-        set -e
-        if [ "$rc" -ne 0 ] || grep -qE 'Validation Error|VUID-' "$out/dq$dq-opt$opt.log" ||
-           ! grep -q "feedback cases=$(cases_want $opt) failures=0" "$out/dq$dq-opt$opt.log"; then
-            echo "【红】feedback DQ=$dq OPT=$opt pool_fb=1 rc=$rc or validation failure" >&2; failed=1
-        fi
-    done
+    log="$out/dq$dq.log"
+    set +e
+    timeout 120 "$out/test" "$out/shaders" "$dq" 1 2>&1 | tee "$log"
+    rc=${PIPESTATUS[0]}
+    set -e
+    if [ "$rc" -ne 0 ] || ! grep -q 'feedback cases=21 failures=0' "$log"; then
+        echo "【红】feedback DQ=$dq rc=$rc or case failure" >&2
+        failed=1
+    fi
+    if ! rep=$(hazard_check "$log"); then
+        echo "【红】feedback DQ=${dq}：白名单之外的校验报错：" >&2
+        echo "$rep" | head -n 12 >&2
+        failed=1
+    elif [ -n "$rep" ]; then
+        echo "$rep" | sort | sed "s/^/DQ=$dq /"
+    fi
 done
-# 缺省（nvk_pool_fb=0）：整池数组与写着的附件重叠，不拷快照、不拆通道（对齐 Ryujinx：数组段不做反馈环追踪）。同步校验照开。
-#   opt=0：案例 10（常量下标真读本通道附件）、15（只登记、不读）、18（守卫探针）、19（推送常量下标真读）故意保留描述符别名。
-#          同步校验照开：只放过上面白名单里那一类（采样读 ↔ 颜色附件写），其余冒险与全部核心校验报错照红。
-#          本机校验层（1.3.275）不跟踪整池数组的描述符访问，这一类实际 0 条；换成会跟踪的校验层时靠白名单放行。
-#   opt=1：沿用旧行为，同步校验照开，必须零冒险（案例 15 / 19 要求池里的图都是 GENERAL，该模式不跑；免拷的守卫由案例 18 在 opt=1 下钉住：照旧拷快照）。
-#   案例 16 / 17：池里登记的是「本笔没写」的附件，缺省与旧行为一样照旧拷快照、拆通道。
-for dq in 0 1; do
-    for opt in 0 1; do
-        set +e
-        timeout 120 "$out/test" "$out/shaders" "$dq" "$opt" 1 0 2>&1 | tee "$out/dq$dq-opt$opt-poolskip.log"
-        rc=${PIPESTATUS[0]}
-        set -e
-        log="$out/dq$dq-opt$opt-poolskip.log"
-        if [ "$rc" -ne 0 ] || ! grep -q "feedback cases=$(cases_want $opt) failures=0" "$log"; then
-            echo "【红】feedback DQ=$dq OPT=$opt pool_fb=0 rc=$rc or case failure" >&2; failed=1
-        fi
-        if [ "$opt" -eq 0 ]; then
-            if ! rep=$(hazard_check "$log"); then
-                echo "【红】feedback DQ=$dq OPT=0 pool_fb=0：白名单之外的校验报错：" >&2; echo "$rep" | head -n 12 >&2; failed=1
-            elif [ -n "$rep" ]; then
-                echo "$rep" | sort | sed "s/^/DQ=$dq OPT=0 /"
-            else
-                # 本机校验层（1.3.275）不跟踪整池数组（partially-bound / update-after-bind 的变长描述符）的描述符访问：
-                # 案例 10 / 15 / 19 的别名对同步校验不可见（对照：下面「快照路径整条关掉」的负控里，显式绑定的案例 2 / 3 / 12 / 13 报了冒险，池案例一条都没有）。
-                # 所以这一档零报错，白名单一条没用上；换成会跟踪池数组的校验层时，那一类冒险走白名单放行，其余照红。
-                echo "DQ=$dq OPT=0 hazard-whitelist: 0 条命中（本机校验层不跟踪整池数组的描述符访问）"
-            fi
-        elif grep -qE 'Validation Error|VUID-' "$log"; then
-            echo "【红】feedback DQ=$dq OPT=1 pool_fb=0：校验报错（该档沿用旧行为，必须零冒险）" >&2; failed=1
-        fi
-    done
-done
-# 缺省与旧行为的读数必须真的不同（防止开关没接上、两边测的是同一件事）。逐项写死：
-#   案例 15 / 19：缺省拷 0 份、整个命令只开 3 次通道；旧行为拷 2 份、多重开 2 次（19：真读附件，旧行为经快照读，像素值有定义）。
-#   案例 18（守卫，只录制不提交）：opt=0 缺省拷 0 份开 3 次；opt=1 与 pool_fb=1 照旧拷 2 份开 5 次——同一份录制，只差 opt 档。
-#   免拷逐条日志：缺省每个案例恰好 1 行（两笔 draw 只记一次），旧行为 0 行。
+# 核对整池别名、免拷与逐案例日志。
 pairs=(
-  "$out/dq0-opt0-poolskip.log|pool_fb=0 case=15 draws=2 live-overlap=2 copies=0 copy-bad=0 begins=3 "
-  "$out/dq0-opt0-poolskip.log|pool_fb=0 case=19 draws=2 live-overlap=2 copies=0 copy-bad=0 begins=3 "
-  "$out/dq0-opt0.log|pool_fb=1 case=15 draws=2 live-overlap=0 copies=2 copy-bad=0 begins=5 "
-  "$out/dq0-opt0.log|pool_fb=1 case=19 draws=2 live-overlap=0 copies=2 copy-bad=0 begins=5 "
-  "$out/dq0-opt0-poolskip.log|feedback guard dq=0 opt=0 pool_fb=0 case=18 draws=2 live-overlap=4 copies=0 copy-bad=0 begins=3 begins-bad=0 overlap-bad=0 skip-logs=1 logs-bad=0"
-  "$out/dq0-opt1-poolskip.log|feedback guard dq=0 opt=1 pool_fb=0 case=18 draws=2 live-overlap=0 copies=2 copy-bad=0 begins=5 begins-bad=0 overlap-bad=0 skip-logs=0 logs-bad=0"
-  "$out/dq0-opt0.log|feedback guard dq=0 opt=0 pool_fb=1 case=18 draws=2 live-overlap=0 copies=2 copy-bad=0 begins=5 begins-bad=0 overlap-bad=0 skip-logs=0 logs-bad=0"
-  "$out/dq1-opt1-poolskip.log|feedback guard dq=1 opt=1 pool_fb=0 case=18 draws=2 live-overlap=0 copies=2 copy-bad=0 begins=5 begins-bad=0 overlap-bad=0 skip-logs=0 logs-bad=0"
-  "$out/dq0-opt0-poolskip.log|pool_fb=0 case=10 draws=2 live-overlap=4 copies=0 copy-bad=0 begins=3 begins-bad=0 overlap-bad=0 pixel-bad=0 skip-logs=1 logs-bad=0"
-  "$out/dq0-opt0.log|pool_fb=1 case=10 draws=2 live-overlap=0 copies=2 copy-bad=0 begins=5 begins-bad=0 overlap-bad=0 pixel-bad=0 skip-logs=0 logs-bad=0"
+  "$out/dq0.log|case=15 draws=2 live-overlap=2 copies=0 copy-bad=0 begins=3 "
+  "$out/dq0.log|case=19 draws=2 live-overlap=2 copies=0 copy-bad=0 begins=3 "
+  "$out/dq0.log|feedback guard dq=0 case=18 draws=2 live-overlap=4 copies=0 copy-bad=0 begins=3 begins-bad=0 overlap-bad=0 skip-logs=1 logs-bad=0"
+  "$out/dq0.log|case=10 draws=2 live-overlap=4 copies=0 copy-bad=0 begins=3 begins-bad=0 overlap-bad=0 pixel-bad=0 skip-logs=1 logs-bad=0"
 )
 for p in "${pairs[@]}"; do
     f=${p%%|*}; pat=${p#*|}
@@ -122,7 +85,7 @@ for p in "${pairs[@]}"; do
     fi
 done
 # 案例 20（整池组回收，反馈补丁段完成时还原）：每一档都必须读到「第 2 段取回 1 个回收组、4 条补丁、没有已销毁的视图被采样」。
-for p in dq0-opt0 dq0-opt1 dq1-opt0 dq1-opt1 dq0-opt0-poolskip dq0-opt1-poolskip dq1-opt0-poolskip dq1-opt1-poolskip; do
+for p in dq0 dq1; do
     if ! grep -qE 'feedback rec-restore .* case=20 draws=4 copies=2 dead-samples=0 overlap=0 rec-hit=0/1 patches=4 draws-bad=0 copy-bad=0 dead-bad=0 overlap-bad=0 hit-bad=0 patch-bad=0' "$out/$p.log"; then
         echo "【红】feedback 案例 20（整池组回收）没有读到预期：$p" >&2; grep 'rec-restore' "$out/$p.log" >&2 || true; failed=1
     fi
@@ -142,7 +105,7 @@ cc -D_POSIX_C_SOURCE=200809L -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-unused-p
     -ffunction-sections -fdata-sections -DS2A_ANDROID_VK_BACKEND_NVN_VK=1 -DS2A_NVK_POOL_HOST_TEST=1 \
     "${inc[@]}" "${msrc[@]}" "${wrap[@]}" -Wl,--gc-sections -lvulkan -lpthread -lm -o "$out/test-mut"
 set +e
-timeout 120 "$out/test-mut" "$out/shaders" 0 0 1 1 > "$out/rec-restore-neg.log" 2>&1
+timeout 120 "$out/test-mut" "$out/shaders" 0 1 > "$out/rec-restore-neg.log" 2>&1
 mut_rc=$?
 set -e
 if [ "$mut_rc" -eq 0 ] || ! grep -qE 'feedback rec-restore .* case=20 .* dead-samples=[1-9][0-9]* .* dead-bad=1' "$out/rec-restore-neg.log"; then
@@ -153,12 +116,12 @@ fi
 # Negative control disables the whole snapshot path (copy + barriers + descriptor
 # substitution), with the same binary and real driver / validation configuration.
 set +e
-timeout 120 "$out/test" "$out/shaders" 1 0 0 1 > "$out/negative.log" 2>&1
+timeout 120 "$out/test" "$out/shaders" 1 0 > "$out/negative.log" 2>&1
 negative_rc=$?
 set -e
 if [ "$negative_rc" -ne 1 ] ||
    ! grep -q 'case=3 draws=2 live-overlap=2 copies=0 copy-bad=1 begins=[0-9]* begins-bad=0 overlap-bad=1 pixel-bad=0' "$out/negative.log" ||
-   ! grep -q "feedback cases=$(cases_want 0) failures=" "$out/negative.log" ||
+   ! grep -q "feedback cases=21 failures=" "$out/negative.log" ||
    ! grep -q 'SYNC-HAZARD-READ-AFTER-WRITE' "$out/negative.log"; then
     echo '【红】feedback negative did not reach the expected alias failure' >&2
     tail -n 40 "$out/negative.log";failed=1

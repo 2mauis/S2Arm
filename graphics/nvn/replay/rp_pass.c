@@ -8,6 +8,8 @@
 // 还没接：通道合并与存储前瞻（TBDR 上省带宽的手段，不影响画面）。
 #include <time.h>
 #include "rp_exec.h"
+#include "rp_access.h"
+#include "rp_auto_window.h"
 #include "rp_state.h"
 #include "rp_res.h"
 #include "nvn_first_use.h"   // 首用跳过判据的 fresh 标记（iOS rt_fresh_now）
@@ -20,10 +22,14 @@
 
 // 弱链接登记（tools/weak_link_decl.py，场合 replay = 回放核心宿主单测）：后端 / 首用模块的可选件，缺实现时地址为空、走不到调用
 // 弱链接[replay]：s2a_fu_rt_mark_fresh
+// 弱链接[replay]：nvn_gpu_pass_area_saved
+#pragma weak nvn_gpu_pass_area_saved
 
 // 首用跳过开关（安卓 demand 层，弱引用）：iOS / 鸿蒙 / 宿主单测没有实现 → 不标记，行为同现状。
 int nvn_vk_pipe_demand_on(void) __attribute__((weak));
 #pragma weak s2a_fu_rt_mark_fresh   // 只编回放核的宿主门禁可能没链接 nvn_first_use.c；缺实现时 enabled 为假、不会调用
+// 弱链接[replay]：nvk_fu_reflect_on
+int nvk_fu_reflect_on(void) __attribute__((weak));
 static int rp_pass_fu_enabled(void) { return nvn_vk_pipe_demand_on && nvn_vk_pipe_demand_on(); }
 
 static struct {
@@ -40,6 +46,8 @@ static struct {
     uint32_t cur_kpix;            // 当前通道的千像素（读数用：0–1 笔通道各吃掉多少像素）
     // 渲染区域（开关 debug.s2a.nvk_pass_area）：附件只在区域内载入 / 保存。区域只按「裁剪矩形」收缩——后端把裁剪矩形原样交给
     // Vulkan，光栅出来的像素一定在它里面，所以收缩一定安全；视口带原点翻转，先不参与（要按窗口原点翻 y，等有真机验证再加）。
+    struct rp_auto_window area_window;
+    int area_sample, area_cut;
     int area_on; int32_t ax, ay; uint32_t aw, ah;   // 当前通道的区域（帧缓冲坐标）
     int area_want; int32_t wx, wy; uint32_t ww, wh; // 下一笔绘制要求的区域（rp_pass_prepare_draw 设，rp_pass_begin 用）
     // 上一个通道的管线形状（各颜色槽的附件格式、深度 / 模板格式、采样数）：Vulkan 的管线对象与渲染通道的格式绑在一起，
@@ -329,9 +337,11 @@ typedef struct {
     tex_t tex;
     nvn_gpu_view view;
     nvn_gpu_tex image;
+    nvn_gpu_access_span span;
     nvn_gpu_clear value;
     uint32_t level, layer;
     int is_int;
+    uint8_t delayed;
 } parked_tex_clear;
 static parked_tex_clear g_tex_clear[TEX_CLEAR_SLOTS];
 static nvn_gpu_cmd g_tex_clear_cmd;
@@ -347,10 +357,15 @@ static unsigned g_tex_clear_write_count;
 static uint64_t g_tex_clear_write_seg;
 
 static struct rp_tex_fold_stats g_tex_fold_stats;
+static int tex_clear_delay_on(void) { return nvn_plat_flag("nvk_clear_tex_delay", 1) != 0; }
 
 void rp_tex_fold_stats_take(struct rp_tex_fold_stats *stats) {
     for (int i = 0; i < RP_TF_N; i++)
         stats->counts[i] = __atomic_exchange_n(&g_tex_fold_stats.counts[i], 0, __ATOMIC_RELAXED);
+    stats->delayed = __atomic_exchange_n(&g_tex_fold_stats.delayed, 0, __ATOMIC_RELAXED);
+    stats->delayed_hit = __atomic_exchange_n(&g_tex_fold_stats.delayed_hit, 0, __ATOMIC_RELAXED);
+    stats->delayed_fallback = __atomic_exchange_n(&g_tex_fold_stats.delayed_fallback, 0, __ATOMIC_RELAXED);
+    stats->crossed_passes = __atomic_exchange_n(&g_tex_fold_stats.crossed_passes, 0, __ATOMIC_RELAXED);
     stats->read_cuts = __atomic_exchange_n(&g_tex_fold_stats.read_cuts, 0, __ATOMIC_RELAXED);
     stats->other_cuts = __atomic_exchange_n(&g_tex_fold_stats.other_cuts, 0, __ATOMIC_RELAXED);
 }
@@ -368,6 +383,7 @@ static void tex_clear_emit(nvn_gpu_cmd c, const parked_tex_clear *p, enum rp_tex
     const nvn_gpu_clear *cl = &p->value;
     nvn_gpu_clear_kept_view(c, p->view, cl->value.f, cl->value.u, p->is_int);
     rp_tex_fold_count(reason);
+    if (p->delayed) __atomic_fetch_add(&g_tex_fold_stats.delayed_fallback, 1, __ATOMIC_RELAXED);
 }
 
 static void tex_clear_land(nvn_gpu_cmd c, uint32_t mask, enum rp_tex_fold_result reason) {
@@ -394,6 +410,13 @@ void rp_pass_land_tex_clear(nvn_gpu_cmd c, enum rp_tex_fold_result reason) { tex
 static int tex_clear_same_texture(const tex_t *t, const tex_t *s) {
     return t->serial == s->serial && t->mem == s->mem && t->pool == s->pool &&
            t->off == s->off && t->L.size == s->L.size && !memcmp(&t->d, &s->d, sizeof t->d);
+}
+
+// 同一底图只有在后端能确认有效 mip / 层 / 面范围时才可按子资源分开。
+static int tex_clear_view_overlaps(const parked_tex_clear *p, nvn_gpu_view view) {
+    nvn_gpu_access_span span;
+    return !p->span.storage || !view || !nvn_gpu_view_access_span(view, &span) ||
+           p->span.storage != span.storage || rp_access_intersects(&p->span, &span);
 }
 
 static int tex_clear_ranges_overlap(uint64_t a, uint64_t n, uint64_t b, uint64_t m) {
@@ -434,10 +457,13 @@ int rp_pass_tex_clear_xfer(nvn_gpu_cmd c, const struct rp_tex_clear_access *acce
     const int unknown_tex = t && (!t->mem || !t->pool || !t->L.size ||
         (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) || (t->d.flags & NVN_TEXTURE_FLAGS_SPARSE));
     if (rp_tex_clear_active) {
+        const int exact = access->has_level && access->image && t && tex_clear_delay_on();
         uint32_t conflicts = 0;
         for (int i = 0; i < rp_tex_clear_active; i++) {
             const parked_tex_clear *p = &g_tex_clear[i];
-            if (access->image == p->image || tex_clear_overlap(t, &p->tex) ||
+            const int separate_mip = exact && access->image == p->image && p->span.storage &&
+                tex_clear_same_texture(t, &p->tex) && access->level != p->level;
+            if ((!separate_mip && (access->image == p->image || tex_clear_overlap(t, &p->tex))) ||
                 tex_clear_ranges_overlap(access->addr, access->len, (uintptr_t)p->tex.mem, p->tex.L.size))
                 conflicts |= UINT32_C(1) << i;
         }
@@ -484,9 +510,13 @@ enum rp_tex_fold_result rp_pass_park_tex_clear(nvn_gpu_cmd c, const tex_t *t, co
     for (int i = 0; i < rp_tex_clear_active; i++)
         if (image == g_tex_clear[i].image) conflicts |= UINT32_C(1) << i;
     tex_clear_land(c, conflicts, RP_TF_FALL_ALIAS);
+    nvn_gpu_access_span span = {0};
+    if (tex_clear_delay_on() && (!nvn_gpu_view_access_span(gpu, &span) || span.aspects != 1 ||
+        span.level != v->base_level || span.levels != 1 || span.layer != v->min_layer || span.layers != 1))
+        memset(&span, 0, sizeof span);
     g_tex_clear_cmd = c;
     g_tex_clear[rp_tex_clear_active++] = (parked_tex_clear){
-        .tex = *t, .view = gpu, .image = image, .value = *value,
+        .tex = *t, .view = gpu, .image = image, .span = span, .value = *value,
         .level = v->base_level, .layer = v->min_layer, .is_int = is_int,
     };
     tex_clear_remember(t, image);
@@ -672,11 +702,16 @@ void rp_pass_land_reads(nvn_gpu_cmd c, const rp_pass_read *reads, int n) {
     if (!c || n <= 0) return;
     if (rp_tex_clear_active) {
         uint32_t conflicts = 0;
+        const int delayed = tex_clear_delay_on();
         for (int i = 0; i < n; i++) {
             // 整池快照可能含按不同描述建立的别名，后端贴图身份不足以排除。
             if (reads[i].pool) { conflicts = UINT32_MAX; break; }
-            for (int j = 0; j < rp_tex_clear_active; j++)
-                if (reads[i].tex == g_tex_clear[j].image) conflicts |= UINT32_C(1) << j;
+            for (int j = 0; j < rp_tex_clear_active; j++) {
+                const parked_tex_clear *p = &g_tex_clear[j];
+                if (reads[i].tex == p->image &&
+                    (!delayed || tex_clear_view_overlaps(p, reads[i].view)))
+                    conflicts |= UINT32_C(1) << j;
+            }
         }
         tex_clear_land(c, conflicts, RP_TF_FALL_READ);
     }
@@ -694,6 +729,14 @@ void rp_pass_land_reads(nvn_gpu_cmd c, const rp_pass_read *reads, int n) {
 static int pass_end_checked(nvn_gpu_cmd c) {
     int copied = 1;
     if (P.open) rp_perf_add(RP_PERF_PASSEND_N, 1);
+    if (P.open && c && P.area_sample) {
+        unsigned extra = 0;
+        uint64_t saved = nvn_gpu_pass_area_saved(c, &extra);
+        unsigned cuts = extra + (unsigned)P.area_cut;
+        // A split reopens with full LOAD/STORE. Give its local prefix no net credit.
+        rp_auto_observe(&P.area_window, cuts ? 0 : saved, (uint64_t)P.pass_w * P.pass_h, cuts);
+    }
+    P.area_sample = P.area_cut = 0;
     if (P.open && c) { nvn_gpu_pass_end(c); for (int i = 0; i < 8; i++) if (g_shu[i].base && !shadow_copy(c, i, 1)) copied = 0; }   // 画进影子的内容拷回各自的深度贴图
     if (P.open) { if (P.has_ds) { rp_perf_add(RP_PERF_P_DS, 1); if (!P.ds_used) rp_perf_add(RP_PERF_P_DS_IDLE, 1); } if (P.ndraw <= 1) rp_perf_add(RP_PERF_P_ONE, 1);
                   if (!P.ndraw) rp_perf_add(RP_PERF_P_CLEARONLY, 1);
@@ -736,16 +779,29 @@ void rp_pass_prepare_draw(nvn_gpu_cmd c, uint32_t color_write_mask) {
         uint32_t w = 0, h = 0;
         if (noatt_extent(&w, &h) && (w > P.na_w || h > P.na_h)) rp_pass_end(c);
     }
+    if (P.open && !P.area_on) return;
     p_scissor sc;
-    const int known = nvn_plat_flag("nvk_pass_area", 0) && !rp_occl_want() && pass_area(&sc);
+    const int mode = nvn_plat_flag("nvk_pass_area", 2);
+    const int known = (mode == 1 || (mode == 2 && nvn_gpu_pass_area_saved)) && !rp_occl_want() && pass_area(&sc);
     if (P.open) {
-        if (P.area_on && (!known || !pass_area_contains(sc.x, sc.y, (uint32_t)sc.w, (uint32_t)sc.h))) rp_pass_end(c);
+        if (P.area_on && (!known || !pass_area_contains(sc.x, sc.y, (uint32_t)sc.w, (uint32_t)sc.h))) {
+            P.area_cut = 1;
+            rp_pass_end(c);
+        }
         return;
     }
-    if (known) { P.area_want = 1; P.wx = sc.x; P.wy = sc.y; P.ww = (uint32_t)sc.w; P.wh = (uint32_t)sc.h; }
+    if (known) { P.area_want = mode; P.wx = sc.x; P.wy = sc.y; P.ww = (uint32_t)sc.w; P.wh = (uint32_t)sc.h; }
 }
 // 大附件的整张清除不能折进较小公共区域：先用原视图单独清整张，再让公共通道 LOAD。
 // 不经 pass_begin_colors 递归，不换逻辑目标；影子附件沿用本次视图，最终由 rp_pass_end 拷回。
+static int fu_ds_clear(const nvn_gpu_pass_desc *d) {
+    const int depth = d->depth.view && d->depth.load == NVN_GPU_LOAD_CLEAR;
+    const int stencil = d->stencil.view && d->stencil.load == NVN_GPU_LOAD_CLEAR;
+    if (!(depth || stencil)) return 0;
+    if (!nvk_fu_reflect_on || !nvk_fu_reflect_on()) return 1;
+    return (!d->depth.view || depth) && (!d->stencil.view || stencil);
+}
+
 static void pass_land_full(nvn_gpu_cmd c, nvn_gpu_pass_desc *d, int color,
                            uint32_t w, uint32_t h, const tex_t *t) {
     nvn_gpu_pass_desc one; memset(&one, 0, sizeof one);
@@ -760,7 +816,8 @@ static void pass_land_full(nvn_gpu_cmd c, nvn_gpu_pass_desc *d, int color,
     nvn_gpu_pass_end(c);
     rp_perf_add(RP_PERF_PASSES, 1);
     rp_tex_mark_gpu_written(t);
-    if (rp_pass_fu_enabled()) s2a_fu_rt_mark_fresh(t->serial, rp_frame());
+    if (rp_pass_fu_enabled() && (color >= 0 || !nvk_fu_reflect_on || !nvk_fu_reflect_on() || fu_ds_clear(&one)))
+        s2a_fu_rt_mark_fresh(t->serial, rp_frame());
     if (color >= 0) d->color[color].load = NVN_GPU_LOAD_LOAD;
     else { d->depth.load = NVN_GPU_LOAD_LOAD; d->stencil.load = NVN_GPU_LOAD_LOAD; }
     rp_dirty_all();
@@ -850,16 +907,21 @@ static int tex_clear_view_matches(const parked_tex_clear *p, nvn_gpu_view v) {
     return v && nvn_gpu_view_texture(v) == p->image;
 }
 
-static int tex_clear_att_matches(const parked_tex_clear *p, const tex_t *t, const nvn_gpu_att *a) {
-    return (a->view && (tex_clear_overlap(t, &p->tex) || tex_clear_view_matches(p, a->view))) ||
-           tex_clear_view_matches(p, a->resolve);
+static int tex_clear_att_matches(const parked_tex_clear *p, const tex_t *t, const nvn_gpu_att *a,
+                                 int exact) {
+    if (tex_clear_view_matches(p, a->resolve)) return 1;
+    if (!a->view) return 0;
+    const int same_image = tex_clear_view_matches(p, a->view);
+    if (exact && same_image && t && tex_clear_same_texture(t, &p->tex))
+        return tex_clear_view_overlaps(p, a->view);
+    return same_image || tex_clear_overlap(t, &p->tex);
 }
 
-static int tex_clear_pass_matches(const parked_tex_clear *p, const nvn_gpu_pass_desc *d) {
-    if (tex_clear_att_matches(p, P.rt.depth, &d->depth) || tex_clear_att_matches(p, P.rt.depth, &d->stencil))
+static int tex_clear_pass_matches(const parked_tex_clear *p, const nvn_gpu_pass_desc *d, int exact) {
+    if (tex_clear_att_matches(p, P.rt.depth, &d->depth, 0) || tex_clear_att_matches(p, P.rt.depth, &d->stencil, 0))
         return 1;
     for (uint32_t i = 0; i < d->ncolor; i++)
-        if (tex_clear_att_matches(p, P.rt.color[i], &d->color[i])) return 1;
+        if (tex_clear_att_matches(p, P.rt.color[i], &d->color[i], exact && !g_shu[i].base)) return 1;
     return 0;
 }
 
@@ -876,17 +938,17 @@ static int tex_clear_attachment_identity(const tex_t *t, const view_t *v) {
     return 1;
 }
 
-static int tex_clear_slot(const parked_tex_clear *p, const nvn_gpu_pass_desc *d) {
+static int tex_clear_slot(const parked_tex_clear *p, const nvn_gpu_pass_desc *d, int exact) {
     if (d->w != p->value.w || d->h != p->value.h ||
-        tex_clear_att_matches(p, P.rt.depth, &d->depth) ||
-        tex_clear_att_matches(p, P.rt.depth, &d->stencil)) return -1;
+        tex_clear_att_matches(p, P.rt.depth, &d->depth, 0) ||
+        tex_clear_att_matches(p, P.rt.depth, &d->stencil, 0)) return -1;
     int found = -1;
     for (uint32_t i = 0; i < d->ncolor; i++) {
         if (tex_clear_view_matches(p, d->color[i].resolve)) return -1;
         if (!d->color[i].view) continue;
         const tex_t *t = P.rt.color[i];
         const nvn_gpu_tex image = nvn_gpu_view_texture(d->color[i].view);
-        if (!tex_clear_overlap(t, &p->tex) && image != p->image) continue;
+        if (!tex_clear_att_matches(p, t, &d->color[i], exact && !g_shu[i].base)) continue;
         const int hv = P.rt.has_cview[i];
         const view_t *v = &P.rt.cview[i];
         const uint32_t level = hv && v->set_levels ? v->base_level : 0;
@@ -998,31 +1060,47 @@ static int pass_begin_colors(nvn_gpu_cmd c, uint8_t colors, int layered, int cle
     const int diag_load = nvn_plat_flag("nvk_diag_load_dontcare", 0);
     const int diag_store = nvn_plat_flag("nvk_diag_store_dontcare", 0);
     const int trimmed = clear_only && !diag_load && !diag_store &&
-        nvn_plat_flag("nvk_clear_only_attachments", 0) && trim_park_clear(&d, cw, ch, dw, dh);
-    const int use_area = !clear_only && area_want && !diag_load && !diag_store && pass_area_safe(&d, cw, ch, dw, dh);
+        nvn_plat_flag("nvk_clear_only_attachments", 1) && trim_park_clear(&d, cw, ch, dw, dh);
+    const int use_area = !clear_only && area_want && !diag_load && !diag_store &&
+        (area_want != 2 || rp_auto_probe(&P.area_window)) && pass_area_safe(&d, cw, ch, dw, dh);
+    P.area_sample = use_area && area_want == 2;
     unsigned folded_tex = 0;
     if (rp_tex_clear_active) {
-        // 待清只等第一个通道：折入严格匹配的附件，其余在开遍前兑现。
+        // 仅跨过与待清子资源无交集的通道。相交但不能折入时，仍在开遍前按原视图兑现。
         // 缩过的区域保持原样，避免替一个颜色附件清除而扩大其他附件的载存。
+        const int delay = tex_clear_delay_on();
         const int local = use_area && (P.wx || P.wy || P.ww < d.w || P.wh < d.h);
         const int compatible = !clear_only && !diag_load && !diag_store && !layered && d.layers == 1 && !d.occlusion;
+        int kept = 0;
         for (int i = 0; i < rp_tex_clear_active; i++) {
-            const parked_tex_clear *p = &g_tex_clear[i];
+            parked_tex_clear *p = &g_tex_clear[i];
+            const int matches = tex_clear_pass_matches(p, &d, delay);
+            if (delay && !matches) {
+                if (!p->delayed) {
+                    p->delayed = 1;
+                    __atomic_fetch_add(&g_tex_fold_stats.delayed, 1, __ATOMIC_RELAXED);
+                }
+                if (kept != i) g_tex_clear[kept] = *p;
+                kept++;
+                continue;
+            }
             enum rp_tex_fold_result reason = RP_TF_FALL_TARGET;
             int slot = -1;
-            if (tex_clear_pass_matches(p, &d)) {
+            if (matches) {
                 if (!compatible) reason = RP_TF_FALL_PASS;
                 else if (local) reason = RP_TF_FALL_AREA;
-                else slot = tex_clear_slot(p, &d);
+                else slot = tex_clear_slot(p, &d, delay);
             }
             if (slot < 0) { tex_clear_emit(c, p, reason); continue; }
             rp_tex_fold_count(RP_TF_HIT);
+            if (p->delayed) __atomic_fetch_add(&g_tex_fold_stats.delayed_hit, 1, __ATOMIC_RELAXED);
             d.color[slot].load = NVN_GPU_LOAD_CLEAR;
             memcpy(&d.color[slot].clear, &p->value.value, sizeof d.color[slot].clear);
             folded_tex |= 1u << slot;
             color_loads--;
         }
-        rp_tex_clear_active = 0;
+        if (kept) __atomic_fetch_add(&g_tex_fold_stats.crossed_passes, 1, __ATOMIC_RELAXED);
+        rp_tex_clear_active = kept;
     }
     P.has_ds = d.depth.view || d.stencil.view; P.ds_used = pcd || pcs; P.ndraw = 0; P.sw_pend = P.sw_split = 0; P.nsb = P.sb_over = 0;
     if (!trimmed && color_loads) rp_perf_add(RP_PERF_P_LOADC, color_loads);
@@ -1065,8 +1143,7 @@ static int pass_begin_colors(nvn_gpu_cmd c, uint8_t colors, int layered, int cle
             for (uint32_t i = 0; i < d.ncolor && i < 8; i++)
                 if (!(folded_tex & (1u << i)) && d.color[i].view && d.color[i].load == NVN_GPU_LOAD_CLEAR && P.rt.color[i])
                     s2a_fu_rt_mark_fresh(P.rt.color[i]->serial, ff);
-            if (d.depth.view && d.depth.load == NVN_GPU_LOAD_CLEAR && P.rt.depth) s2a_fu_rt_mark_fresh(P.rt.depth->serial, ff);
-            if (d.stencil.view && d.stencil.load == NVN_GPU_LOAD_CLEAR && P.rt.depth) s2a_fu_rt_mark_fresh(P.rt.depth->serial, ff);
+            if (fu_ds_clear(&d) && P.rt.depth) s2a_fu_rt_mark_fresh(P.rt.depth->serial, ff);
         }
     }
     PB(RP_PERF_PB_BE);
@@ -1179,6 +1256,7 @@ static void clear_remainder_failed(const char *why, const nvn_gpu_clear *cl) {
 }
 static void pass_clear_rect(nvn_gpu_cmd c, const nvn_gpu_clear *cl) {
     if (P.area_on && !pass_area_contains(cl->x, cl->y, cl->w, cl->h)) {
+        P.area_cut = 1;
         const uint8_t colors = P.colors;
         const int layered = P.layered;
         rp_pass_end(c);
@@ -1281,6 +1359,8 @@ void rp_pass_clear_ds(nvn_gpu_cmd c, const p_clear_ds *cd, const void *rec) {
 // 对齐：iOS nvn_mtl.m OP_BARRIER（g_pass_swrite + ORDER_FRAGMENTS*，rp_end）；Ryujinx BarrierBatch.Flush（高通私有驱动 SupportsRenderPassBarrier = false → endRenderPass）。
 // 只有「屏障之前通道里已经有着色器写」才拆：没有写、或写在屏障之后的，屏障照旧只记位、不拆通道。
 void rp_pass_barrier(uint32_t bits) {
+    if (rp_tex_clear_active && tex_clear_delay_on())
+        rp_pass_land_tex_clear(g_tex_clear_cmd, RP_TF_FALL_BARRIER);
     P.barrier_bits |= bits;
     if (bits & (NVN_BARRIER_INVALIDATE_TEXTURE_BIT | NVN_BARRIER_ORDER_FRAGMENTS_BIT | NVN_BARRIER_ORDER_FRAGMENTS_TILED_BIT)) P.tex_bar_pend = 1;   // 反馈快照到屏障才重拍（见 nvn_gpu_note_texture_barrier）
     if (P.open && P.sw_pend && (bits & (NVN_BARRIER_ORDER_PRIMITIVES_BIT | NVN_BARRIER_ORDER_FRAGMENTS_BIT | NVN_BARRIER_ORDER_FRAGMENTS_TILED_BIT | NVN_BARRIER_ORDER_INDIRECT_DATA_BIT))) P.sw_split = 1;
@@ -1325,6 +1405,10 @@ void rp_pass_reset(void) {
     rp_tex_clear_active = 0;
     g_tex_clear_write_count = 0;
     for (int i = 0; i < RP_TF_N; i++) __atomic_store_n(&g_tex_fold_stats.counts[i], 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_tex_fold_stats.delayed, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_tex_fold_stats.delayed_hit, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_tex_fold_stats.delayed_fallback, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_tex_fold_stats.crossed_passes, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&g_tex_fold_stats.read_cuts, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&g_tex_fold_stats.other_cuts, 0, __ATOMIC_RELAXED);
     memset(&P, 0, sizeof P); memset(g_shu, 0, sizeof g_shu); park_drop_all();

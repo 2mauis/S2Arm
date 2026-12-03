@@ -11,7 +11,7 @@ rp=graphics/nvn/replay
 draw="$repo/$rp/rp_draw.c"; demand="$repo/android/native/nvn/nvn_vk_pipe_demand.c"
 case "${S2A_PA_NEG:-}" in
     '') ;;
-    skip_safe) python3 - "$draw" "$tmp/rp_draw.c" 'const int may_skip = rp_fu_skip_safe(rt);' 'const int may_skip = (rp_fu_skip_safe(rt), 1);' <<'PY'
+    skip_safe) python3 - "$draw" "$tmp/rp_draw.c" 'const int may_skip = rp_fu_skip_safe(rt, pd);' 'const int may_skip = (rp_fu_skip_safe(rt, pd), 1);' <<'PY'
 import sys; src, dst, a, b = sys.argv[1:]; s = open(src).read()
 if s.count(a) != 1: raise SystemExit('负对照锚点变了：' + a)
 open(dst, 'w').write(s.replace(a, b))
@@ -42,10 +42,12 @@ rc=0
 (cd "$repo" && timeout 60 "$tmp/t" main) || rc=1
 (cd "$repo" && timeout 60 "$tmp/t" unbounded) || rc=1
 if [ -z "${S2A_PA_NEG:-}" ]; then
+    (cd "$repo" && timeout 60 "$tmp/t" reflect-default) || rc=1
     "$cc" "${flags[@]}" -fsanitize=address -fno-omit-frame-pointer "${incs[@]}" -o "$tmp/ta" "${srcs[@]}" ${weak[@]+"${weak[@]}"} -lm
     leak=1; [ "$(uname -s)" = Darwin ] && leak=0
     (cd "$repo" && ASAN_OPTIONS=detect_leaks=$leak timeout 120 "$tmp/ta" main) || rc=1
     (cd "$repo" && ASAN_OPTIONS=detect_leaks=$leak timeout 120 "$tmp/ta" unbounded) || rc=1
+    (cd "$repo" && ASAN_OPTIONS=detect_leaks=$leak timeout 120 "$tmp/ta" reflect-default) || rc=1
 fi
 [ "$rc" = 0 ] && echo "nvk_pipe_async_draw: GREEN${S2A_PA_NEG:+（负对照 ${S2A_PA_NEG}）}" || echo "nvk_pipe_async_draw: RED${S2A_PA_NEG:+（负对照 ${S2A_PA_NEG}）}"
 exit $rc

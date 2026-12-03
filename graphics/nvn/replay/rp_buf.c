@@ -949,10 +949,12 @@ void rp_op_clear_buf(const p_clear_buf *cb, const void *rec) {   // 32 位样式
 // 缓冲到贴图：未落地的 GPU 写在池镜像中，纯 CPU 源仍走上传入口（含格式转换）。
 // 弱链接[replay]：rp_tex_backend_by_serial
 #pragma weak rp_tex_backend_by_serial
-static void clear_xfer_tex(nvn_gpu_cmd c, const tex_t *t) {
+static void clear_xfer_tex(nvn_gpu_cmd c, const tex_t *t, uint32_t level) {
     if (!rp_pass_tex_clear_xfer || !(&rp_tex_clear_active && rp_tex_clear_active)) return;
     nvn_gpu_tex g = rp_tex_backend_by_serial ? rp_tex_backend_by_serial(t->serial) : NULL;
-    rp_pass_tex_clear_xfer(c, &(struct rp_tex_clear_access){.tex = t, .image = g});
+    rp_pass_tex_clear_xfer(c, &(struct rp_tex_clear_access){
+        .tex = t, .image = g, .level = level, .has_level = level < (t->d.levels ? t->d.levels : 1u),
+    });
 }
 
 void rp_op_copy_b2t(nvn_gpu_cmd c, const p_copy_b2t *o, const void *rec) {
@@ -995,7 +997,7 @@ void rp_op_copy_b2t(nvn_gpu_cmd c, const p_copy_b2t *o, const void *rec) {
     }
     uint64_t total = img * nz;
     if (!in_pool(o->src, total)) { nvn_unimpl("buf", "b2t_source_outside_pools", rec); return; }
-    clear_xfer_tex(c, t);
+    clear_xfer_tex(c, t, level);
     if (&rp_tex_clear_active && rp_tex_clear_active) {
         const uint64_t canonical = buf_address(o->src, total);
         clear_xfer_buf(o->src, total);
@@ -1038,9 +1040,9 @@ void rp_op_copy_b2t(nvn_gpu_cmd c, const p_copy_b2t *o, const void *rec) {
 // 降采样记录（DM_COPY_RESOLVE）在两边采样数、格式、尺寸都相同时就是整张拷贝。缩放、换格式、镜像、多重采样解析：iOS 是画出来 / 解析出来的，这里还没接，分开记账。
 void rp_op_copy_t2t(nvn_gpu_cmd c, const p_copy_t2t *o, const void *rec) {
     const tex_t *s = o->src, *d = o->dst; if (!s || !d || !c) return;
-    clear_xfer_tex(c, s);
-    clear_xfer_tex(c, d);
     uint32_t sl = o->has_sv && o->sv.set_levels ? o->sv.base_level : 0, dl = o->has_dv && o->dv.set_levels ? o->dv.base_level : 0;
+    clear_xfer_tex(c, s, sl);
+    clear_xfer_tex(c, d, dl);
     uint32_t sz0 = o->has_sv && o->sv.set_layers ? o->sv.min_layer : 0, dz0 = o->has_dv && o->dv.set_layers ? o->dv.min_layer : 0;
     int sfmt = o->has_sv && o->sv.set_format ? o->sv.format : s->d.format, dfmt = o->has_dv && o->dv.set_format ? o->dv.format : d->d.format;
     int s3 = s->d.target == NVN_TEXTURE_TARGET_3D, d3 = d->d.target == NVN_TEXTURE_TARGET_3D;

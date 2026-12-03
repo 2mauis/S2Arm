@@ -35,6 +35,7 @@ cases = [
     ('prune-keeps-legacy', [('    { char pth[NVK_PROG_WARM_MAX_PATH]; if (snprintf(pth, sizeof pth, "%s/%s", dir, NVK_PROG_WARM_FILE) < (int)sizeof pth) unlink(pth); }\n', '')], 'legacy-named file is removed'),
     ('no-legacy-fallback', [('    if (!capture && rf && e == ENOENT) {', '    if (0 && rf && e == ENOENT) {')], 'legacy-named manifest of the same closure is accepted'),
     ('mismatch-red', [('nvn_plat_log(mismatch ? NVN_PLAT_LOG_WARN : NVN_PLAT_LOG_RED, "warm", m);', 'nvn_plat_log(NVN_PLAT_LOG_RED, "warm", m);')], 'yellow line with its own reason'),
+    ('compute-warm-default-off', [('    int cs = nvn_plat_flag("nvk_compute_warm", 1);', '    int cs = nvn_plat_flag("nvk_compute_warm", 0);')], 'compute warm default includes and prioritizes compute program'),
 ]
 for name, edits, expect in cases:
     t = text

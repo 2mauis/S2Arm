@@ -394,6 +394,8 @@ typedef struct {
 // 开 / 关渲染通道。load / store 全由核心定（TBDR 策略在核心）。通道内只许状态 / 绑定 / 绘制 / 遮挡查询。线程：[提交]。出错：粘滞 ORDER / ARG。
 void nvn_gpu_pass_begin(nvn_gpu_cmd c, const nvn_gpu_pass_desc *d);
 void nvn_gpu_pass_end(nvn_gpu_cmd c);
+// 可选：[提交] 开遍后、关遍前取实际对齐的区域比整遍少的像素数，含因区域越界产生的后端重开。
+uint64_t nvn_gpu_pass_area_saved(nvn_gpu_cmd c, unsigned *extra_cuts);
 
 typedef struct {
     float vp[16][6]; uint32_t nvp;   // NVN 视口 x, y, w, h, near, far（已叠加 DEPTH_RANGE）
@@ -445,6 +447,12 @@ typedef struct {
     union { nvn_gpu_view view; nvn_gpu_samp samp; } dummy;
 } nvn_gpu_pool_desc;
 nvn_gpu_rc nvn_gpu_pool_create(const nvn_gpu_pool_desc *d, nvn_gpu_pool_table *out, nvn_gpu_err *err);
+typedef struct { uint32_t index; nvn_gpu_pool_item item; } nvn_gpu_pool_patch;
+// 保留原快照，从递增的槽号列表建后继。若实际资源全相同，返回原表，所有权不变。
+nvn_gpu_rc nvn_gpu_pool_update(nvn_gpu_pool_table old, const nvn_gpu_pool_patch *changes, uint32_t n,
+                              nvn_gpu_pool_table *out, nvn_gpu_err *err) __attribute__((weak));
+// 当前快照保活的真实图像。零槽和类型不符的槽没有唤醒对象。
+nvn_gpu_tex nvn_gpu_pool_texture_at(nvn_gpu_pool_table table, uint32_t index) __attribute__((weak));
 nvn_gpu_rc nvn_gpu_pool_bind(nvn_gpu_cmd c, nvn_gpu_stage st, uint32_t ent, nvn_gpu_pool_table table, nvn_gpu_err *err);
 void nvn_gpu_pool_release(nvn_gpu_pool_table table);
 // v21：已建的图像快照是否引用这份贴图（任意子资源）。查实际描述符，包含已替换进去的占位视图。

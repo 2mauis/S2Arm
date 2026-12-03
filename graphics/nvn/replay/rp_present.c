@@ -4,7 +4,6 @@
 #include <time.h>
 #include <stdatomic.h>
 #include "rp_exec.h"
-#include "rp_shader.h"
 #include "rp_fps_seg.h"
 #include "rp_res.h"
 // 弱链接[replay]：rp_tex_afbc_take
@@ -22,8 +21,6 @@
 void nvn_gpu_seg_cost_take(uint64_t out[8]) __attribute__((weak));   // 后端命令段成本读数（安卓 Vulkan 后端提供；没有就全 0）
 
 // 弱链接登记（tools/weak_link_decl.py，场合 replay = 回放核心宿主单测）：后端 / 首用模块的可选件，缺实现时地址为空、走不到调用
-// 弱链接[replay]：rp_shader_live_compile_take
-#pragma weak rp_shader_live_compile_take
 // 弱链接[replay]：s2a_direct_diag_frame
 __attribute__((weak)) void s2a_direct_diag_frame(void);
 // 弱链接[replay]：rp_shader_tally_window
@@ -217,7 +214,8 @@ static void tex_fold_log_window(void) {
              "view_failed=%llu park_order=%llu park_ref=%llu "
              "alias=%llu capacity=%llu clear_boundary=%llu read=%llu buffer=%llu transfer=%llu "
              "boundary=%llu list_end=%llu subrect_RenderArea=%llu subrect_expanded=0 subrect_fallback=%llu pass_mode=%llu target=%llu "
-             "open_pass_cuts=%llu read_pass_cuts=%llu",
+             "open_pass_cuts=%llu read_pass_cuts=%llu barrier=%llu delayed=%llu delayed_hit=%llu "
+             "delayed_fallback=%llu crossed_passes=%llu",
              (unsigned long long)(hit + rejected + fallback), (unsigned long long)(hit + fallback),
              (unsigned long long)hit, (unsigned long long)rejected, (unsigned long long)fallback,
              (unsigned long long)hit, (unsigned long long)hit,
@@ -231,7 +229,10 @@ static void tex_fold_log_window(void) {
              (unsigned long long)counts[RP_TF_FALL_BOUNDARY], (unsigned long long)counts[RP_TF_FALL_END],
              (unsigned long long)counts[RP_TF_FALL_AREA], (unsigned long long)counts[RP_TF_FALL_AREA],
              (unsigned long long)counts[RP_TF_FALL_PASS], (unsigned long long)counts[RP_TF_FALL_TARGET],
-             (unsigned long long)(stats.read_cuts + stats.other_cuts), (unsigned long long)stats.read_cuts);
+             (unsigned long long)(stats.read_cuts + stats.other_cuts), (unsigned long long)stats.read_cuts,
+             (unsigned long long)counts[RP_TF_FALL_BARRIER], (unsigned long long)stats.delayed,
+             (unsigned long long)stats.delayed_hit, (unsigned long long)stats.delayed_fallback,
+             (unsigned long long)stats.crossed_passes);
     nvn_plat_log(NVN_PLAT_LOG_INFO, "tex-clear-fold", line);
 }
 
@@ -307,18 +308,6 @@ static uint64_t present_impl(const tex_t *t, double period_s, const int crop[4],
         *accepted = 1;
         if (s2a_direct_diag_frame) s2a_direct_diag_frame();
         if (s2a_frame_log_present_timed) s2a_frame_log_present_timed(acquire_ns, present_ns);
-        if (rp_shader_live_compile_take) {
-            struct rp_shader_live_compile_stats live;
-            rp_shader_live_compile_take(&live);
-            if (live.enqueued || live.wait_ns || live.pending || live.fallback || live.timeout || live.compiled) {
-                char b[400];
-                snprintf(b, sizeof b, "现编帧 %llu：排队 %llu、提交等待 %.3f ms、暂缓 %llu、启动失败回退 %llu、无结果 %llu；编译线程跑完 %llu 份、合计 %.3f ms、最长 %.3f ms",
-                         (unsigned long long)rp_frame(), (unsigned long long)live.enqueued, live.wait_ns / 1e6,
-                         (unsigned long long)live.pending, (unsigned long long)live.fallback, (unsigned long long)live.timeout,
-                         (unsigned long long)live.compiled, live.compile_ns / 1e6, live.compile_max_ns / 1e6);
-                nvn_plat_log(NVN_PLAT_LOG_INFO, "present", b);
-            }
-        }
         {   // 分时读数：每 5 秒一行（帧率低的时候「每 600 帧」等不到）
             static uint64_t t_last, n_last, d_last; struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); uint64_t now = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
             if (nvn_gpu_land_auto_present) {

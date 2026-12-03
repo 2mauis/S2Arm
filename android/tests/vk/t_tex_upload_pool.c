@@ -44,7 +44,7 @@ int nvn_plat_window_size(void *w, uint32_t *x, uint32_t *y) { return 0; }
 void nvn_plat_safepoint(void) {}
 int nvn_plat_flag(const char *n, int d) {
     if (!strcmp(n, "nvk_dq")) return g_dq_mode;
-    if (!strcmp(n, "nvk_tex_upload_pool")) return g_tp_flag;
+    if (!strcmp(n, "nvk_tex_upload_pool") && g_tp_flag >= 0) return g_tp_flag;
     return d;
 }
 void nvn_plat_log(int l, const char *c, const char *s) {
@@ -67,9 +67,46 @@ static void fill_u32(uint32_t *p, size_t n, uint32_t v) {
     for (size_t i = 0; i < n; i++) p[i] = v;
 }
 
+// Emulate a device that cannot allocate a rounded bucket. All smaller requests use Vulkan.
+extern __typeof__(vkCreateBuffer) __real_vkCreateBuffer, __wrap_vkCreateBuffer;
+static VkDeviceSize allocation_limit;
+static unsigned rejected_buffers;
+VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkCreateBuffer(VkDevice device, const VkBufferCreateInfo *info,
+        const VkAllocationCallbacks *allocator, VkBuffer *buffer) {
+    if (allocation_limit && info->size > allocation_limit) {
+        rejected_buffers++;
+        *buffer = VK_NULL_HANDLE;
+        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
+    return __real_vkCreateBuffer(device, info, allocator, buffer);
+}
+
+static void check_bucket_pressure(void) {
+    enum { BYTES = 300 * 1024 };
+    nvn_gpu_cmd cmd = NULL;
+    nvn_gpu_slice first = {0}, tail = {0};
+    GPU(nvn_gpu_cmd_begin(NULL, &cmd, &err));
+    allocation_limit = BYTES + 4;
+    nvn_gpu_rc result = nvn_gpu_arena_alloc(cmd, BYTES, 4, &first, &err);
+    CHECK(nvn_gpu_ok(result) && rejected_buffers == 1, "rounded bucket refused; requested size must still fit");
+    if (nvn_gpu_ok(result)) {
+        GPU(nvn_gpu_arena_alloc(cmd, 32, 4, &tail, &err));
+        CHECK(first.buf != tail.buf, "arena must use actual allocation capacity");
+    }
+    nvn_gpu_cmd_abort(cmd);
+    GPU(nvn_gpu_cmd_begin(NULL, &cmd, &err));
+    allocation_limit = BYTES;
+    result = nvn_gpu_arena_alloc(cmd, BYTES, 4, &first, &err);
+    CHECK(result.code == NVN_GPU_E_OOM && !first.buf, "both allocations refused must report OOM");
+    allocation_limit = 0;
+    nvn_gpu_cmd_abort(cmd);
+    printf("bucket pressure rejects=%u failures=%u\n", rejected_buffers, g_failures);
+}
+
 int main(int argc, char **argv) {
     REQUIRE(argc >= 2);
-    g_tp_flag = atoi(argv[1]);
+    REQUIRE(!strcmp(argv[1], "default") || !strcmp(argv[1], "0") || !strcmp(argv[1], "1"));
+    g_tp_flag = !strcmp(argv[1], "default") ? -1 : atoi(argv[1]);
     g_dq_mode = 1;
 
     struct s2a_vk_device dev = {0};
@@ -77,6 +114,13 @@ int main(int argc, char **argv) {
     REQUIRE(s2a_vk_device_create(&dev, why, sizeof why) == 0);
     nvn_gpu_open_desc od = { .host_device = &dev };
     GPU(nvn_gpu_open(&od, &err));
+
+    if (argc == 3 && !strcmp(argv[2], "pressure")) {
+        check_bucket_pressure();
+        GPU(nvn_gpu_close(5000000000ull, &err));
+        s2a_vk_device_destroy(&dev, 1);
+        return g_failures ? 1 : 0;
+    }
 
     // ---- Case 1: 48-subresource upload burst (6-layer x 8-mip 128x128 RGBA8 array) ----
     nvn_gpu_tex_desc arr_td = {0};
@@ -115,11 +159,9 @@ int main(int argc, char **argv) {
     uint64_t st1[8] = {0};
     if (nvn_vk_dbg_tex_pool_stat) nvn_vk_dbg_tex_pool_stat(st1, 0);
 
-    // Read back sample mips across all 6 layers (mip 0, mip 3, mip 7)
+    // Read back every initialized pixel at each mip and layer.
     for (uint32_t layer = 0; layer < 6; layer++) {
-        const uint32_t mips[3] = {0, 3, 7};
-        for (int mi = 0; mi < 3; mi++) {
-            uint32_t mip = mips[mi];
+        for (uint32_t mip = 0; mip < 8; mip++) {
             uint32_t w = 128u >> mip, h = 128u >> mip;
             nvn_gpu_cmd cmd = NULL;
             GPU(nvn_gpu_cmd_begin(NULL, &cmd, &err));
@@ -127,11 +169,12 @@ int main(int argc, char **argv) {
             submit_and_wait(cmd);
             const uint32_t *got = (const uint32_t *)nvn_gpu_buf_cpu(rb1);
             uint32_t want = 0xFF000000u | ((layer + 1u) << 16) | ((mip + 1u) << 8) | (layer * 16u + mip);
-            CHECK(got[0] == want && got[(size_t)w * h - 1u] == want,
-                  "c1 layer=%u mip=%u got=%#x/%#x want=%#x", layer, mip, got[0], got[(size_t)w * h - 1u], want);
+            size_t correct = 0;
+            for (size_t i = 0; i < (size_t)w * h; i++) correct += got[i] == want;
+            CHECK(correct == (size_t)w * h, "c1 layer=%u mip=%u correct=%zu/%u", layer, mip, correct, w * h);
         }
     }
-    if (g_tp_flag) {
+    if (g_tp_flag != 0) {
         CHECK(nvn_vk_dbg_tex_pool_stat != NULL, "c1(on) stat hook missing");
         CHECK(c1_recs <= 20, "c1(on) dq_recs=%llu want <= 20 (48 uploads coalesced)", (unsigned long long)c1_recs);
         CHECK(st1[0] == 48 && st1[1] == 0 && st1[2] == 2 && st1[3] <= 4 && st1[4] == 0,
@@ -193,11 +236,13 @@ int main(int argc, char **argv) {
     uint64_t st2[8] = {0};
     if (nvn_vk_dbg_tex_pool_stat) nvn_vk_dbg_tex_pool_stat(st2, 0);
     const uint32_t *ov_px = (const uint32_t *)nvn_gpu_buf_cpu(rb_ov);
-    CHECK(ov_px[0] == 0xFF112233u, "c2 corner=%#x want=0xff112233", ov_px[0]);
-    CHECK(ov_px[32u * 256u + 32u] == 0xFFAABBCCu, "c2 inner0=%#x want=0xffaabbcc", ov_px[32u * 256u + 32u]);
-    CHECK(ov_px[127u * 256u + 159u] == 0xFFAABBCCu, "c2 inner1=%#x want=0xffaabbcc", ov_px[127u * 256u + 159u]);
-    CHECK(ov_px[128u * 256u + 159u] == 0xFF112233u, "c2 outer=%#x want=0xff112233", ov_px[128u * 256u + 159u]);
-    if (g_tp_flag) {
+    size_t correct = 0;
+    for (unsigned y = 0; y < 160; y++) for (unsigned x = 0; x < 256; x++) {
+        const uint32_t want = x >= 32 && x < 160 && y >= 32 && y < 128 ? 0xFFAABBCCu : 0xFF112233u;
+        correct += ov_px[y * 256 + x] == want;
+    }
+    CHECK(correct == 256u * 160u, "c2 ordered overlap correct=%zu/%u", correct, 256u * 160u);
+    if (g_tp_flag != 0) {
         CHECK(st2[4] == 1, "c2(on) waw=%llu want=1", (unsigned long long)st2[4]);
     }
 
@@ -247,7 +292,7 @@ int main(int argc, char **argv) {
     const uint32_t *b1_px = (const uint32_t *)nvn_gpu_buf_cpu(rb_big);
     CHECK(b1_px[0] == 0xFF700005u && b1_px[512u * 512u - 1u] == 0xFF700005u,
           "c3 big1=%#x/%#x want=0xff700005", b1_px[0], b1_px[512u * 512u - 1u]);
-    if (g_tp_flag) {
+    if (g_tp_flag != 0) {
         // Note: 512x512x4 = 1 MiB, + align(4) rounds up to 2 MiB bucket! So BOTH 1 MiB and 1.5 MiB share the 2 MiB bucket -> 7 hits, 1 miss!
         CHECK(st3[5] >= 6 && st3[6] <= 2, "c3(on) stg_hit=%llu stg_miss=%llu want hit>=6 miss<=2",
               (unsigned long long)st3[5], (unsigned long long)st3[6]);
@@ -322,7 +367,7 @@ int main(int argc, char **argv) {
         uint64_t st4[8] = {0};
         if (nvn_vk_dbg_tex_pool_stat) nvn_vk_dbg_tex_pool_stat(st4, 0);
         evict_cnt = st4[7];
-        if (g_tp_flag) {
+        if (g_tp_flag != 0) {
             CHECK(evict_cnt >= 1, "c4(on) lru_evict=%llu want >= 1 (48 MiB > 32 MiB cap)",
                   (unsigned long long)evict_cnt);
         }
@@ -330,8 +375,8 @@ int main(int argc, char **argv) {
         nvn_gpu_tex_release(htex);
     }
 
-    printf("tex-upload-pool flag=%d c1_us=%llu c1_recs=%llu c1_full=%llu c1_img=%llu c1_cp=%llu c2_waw=%llu c3_us=%llu c3_hit=%llu c3_miss=%llu c4_evict=%llu cases=4 failures=%u\n",
-           g_tp_flag, (unsigned long long)c1_us, (unsigned long long)c1_recs,
+    printf("tex-upload-pool flag=%s c1_us=%llu c1_recs=%llu c1_full=%llu c1_img=%llu c1_cp=%llu c2_waw=%llu c3_us=%llu c3_hit=%llu c3_miss=%llu c4_evict=%llu cases=4 failures=%u\n",
+           argv[1], (unsigned long long)c1_us, (unsigned long long)c1_recs,
            (unsigned long long)st1[1], (unsigned long long)st1[2], (unsigned long long)st1[3],
            (unsigned long long)st2[4], (unsigned long long)c3_us,
            (unsigned long long)st3[5], (unsigned long long)st3[6],

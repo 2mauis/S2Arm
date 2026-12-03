@@ -19,7 +19,7 @@ uint32_t nvn_gpu_vk_test_occl_skip_begin(uint32_t n);     // 每段第 N 个续�
 uint32_t nvn_gpu_vk_test_occl_declared_miss(uint32_t on); // 声明槽那一段读回时当作没回来（0 = 不干预；提交前开、完成回调后关）；返回改之前的值
 
 static nvn_gpu_err err;
-static int dq_mode, opt_mode;
+static int dq_mode, stale_properties;
 static unsigned failures;
 #define REQUIRE(x) do { if (!(x)) { fprintf(stderr, "fixture failed line %d: %s rc=%d why=%s\n", __LINE__, #x, err.rc.code, err.why); exit(2); } } while (0)
 #define GPU(x) REQUIRE(nvn_gpu_ok(x))
@@ -29,8 +29,48 @@ const char *const *nvn_plat_vk_instance_exts(uint32_t *n) { *n = 0; return NULL;
 VkResult nvn_plat_vk_surface_create(VkInstance i, void *w, VkSurfaceKHR *s) { (void)i; (void)w; *s = VK_NULL_HANDLE; return VK_ERROR_EXTENSION_NOT_PRESENT; }
 int nvn_plat_window_size(void *w, uint32_t *x, uint32_t *y) { (void)w; (void)x; (void)y; return 0; }
 void nvn_plat_safepoint(void) {}
-int nvn_plat_flag(const char *n, int d) { if (!strcmp(n, "nvk_dq")) return dq_mode; if (!strcmp(n, "nvk_opt_layout")) return opt_mode; return d; }
+int nvn_plat_flag(const char *n, int d) {
+    if (!strcmp(n, "nvk_dq")) return dq_mode;
+    if (!strcmp(n, "nvk_opt_layout") || !strcmp(n, "nvk_occl_fast")) return stale_properties;
+    return d;
+}
 void nvn_plat_log(int l, const char *c, const char *s) { (void)l; fprintf(stderr, "[%s] %s\n", c ? c : "", s ? s : ""); }
+
+// Inspect driver calls: a permissive implementation may return exact values even
+// if the command did not request them. Include continuation slots and both queues.
+static unsigned clear_passes, non_general;
+static _Atomic unsigned queries, wrong_flags;
+static VkQueryControlFlags expected_flags;
+static PFN_vkCmdBeginQuery real_begin_query;
+static VKAPI_ATTR void VKAPI_CALL observe_query(VkCommandBuffer cb, VkQueryPool pool,
+                                                uint32_t slot, VkQueryControlFlags flags) {
+    atomic_fetch_add(&queries, 1);
+    if (flags != expected_flags) atomic_fetch_add(&wrong_flags, 1);
+    real_begin_query(cb, pool, slot, flags);
+}
+extern __typeof__(vkGetDeviceProcAddr) __real_vkGetDeviceProcAddr;
+VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL __wrap_vkGetDeviceProcAddr(VkDevice dev, const char *name) {
+    PFN_vkVoidFunction fn = __real_vkGetDeviceProcAddr(dev, name);
+    if (fn && !strcmp(name, "vkCmdBeginQuery")) {
+        real_begin_query = (PFN_vkCmdBeginQuery)fn;
+        return (PFN_vkVoidFunction)observe_query;
+    }
+    return fn;
+}
+extern __typeof__(vkCreateRenderPass) __real_vkCreateRenderPass;
+VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkCreateRenderPass(VkDevice dev, const VkRenderPassCreateInfo *ci,
+                                                          const VkAllocationCallbacks *alloc, VkRenderPass *out) {
+    if (ci->attachmentCount == 1 && ci->subpassCount && ci->pSubpasses[0].colorAttachmentCount == 1 &&
+        ci->pAttachments[0].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) {
+        const VkAttachmentDescription *a = ci->pAttachments;
+        clear_passes++;
+        if (a->initialLayout != VK_IMAGE_LAYOUT_GENERAL || a->finalLayout != VK_IMAGE_LAYOUT_GENERAL ||
+            ci->pSubpasses[0].pColorAttachments[0].layout != VK_IMAGE_LAYOUT_GENERAL) non_general++;
+    }
+    return __real_vkCreateRenderPass(dev, ci, alloc, out);
+}
+_Static_assert(__builtin_types_compatible_p(__typeof__(&observe_query), PFN_vkCmdBeginQuery), "NDK query");
+_Static_assert(__builtin_types_compatible_p(__typeof__(&__wrap_vkCreateRenderPass), PFN_vkCreateRenderPass), "NDK pass");
 
 // 完成回调里把读数拷出来（d->occlusion 只在回调期间有效）
 static struct { _Atomic int n; uint32_t status, nocc; uint64_t occ[8]; char why[200]; } g_done;
@@ -191,7 +231,7 @@ static void run_case(struct s2a_vk_device *device, const char *dir, const struct
     for (unsigned i = 0; i < 16; i++) if (bytes[i * 4] != red || bytes[i * 4 + 1] != 0 || bytes[i * 4 + 2] != 0 || bytes[i * 4 + 3] != 255) pixels_bad++;
     for (unsigned i = 64; i < 80; i++) if (bytes[i] != 0xa5) pixels_bad++;
     if (pixels_bad) { bad++; EXPECT(0, "像素不符 %u 处（期望红 %u）", pixels_bad, red); }
-    printf("feedback-occlusion case=%s dq=%d opt=%d draws=%u samples(期望→真结果)=%s lost=%u miss=%u red=%u pixel-bad=%u bad=%u\n", k->name, dq_mode, opt_mode, total, got[0] ? got : "-", lost, miss, red, pixels_bad, bad);
+    printf("feedback-occlusion case=%s dq=%d stale=%d draws=%u samples(期望→真结果)=%s lost=%u miss=%u red=%u pixel-bad=%u bad=%u\n", k->name, dq_mode, stale_properties, total, got[0] ? got : "-", lost, miss, red, pixels_bad, bad);
     nvn_gpu_buf_release(rb, NULL, NULL);
     nvn_gpu_shader_release(vs); nvn_gpu_shader_release(fs);
     GPU(nvn_gpu_close(5000000000ull, &err));
@@ -199,11 +239,12 @@ static void run_case(struct s2a_vk_device *device, const char *dir, const struct
 
 int main(int argc, char **argv) {
     if (argc != 4) return 2;
-    dq_mode = atoi(argv[2]); opt_mode = atoi(argv[3]);
-    REQUIRE((dq_mode == 0 || dq_mode == 1) && (opt_mode == 0 || opt_mode == 1));
+    dq_mode = atoi(argv[2]); stale_properties = atoi(argv[3]);
+    REQUIRE((dq_mode == 0 || dq_mode == 1) && (stale_properties == 0 || stale_properties == 1));
     struct s2a_vk_device device;
     char why[256];
     if (s2a_vk_device_create(&device, why, sizeof why)) { fprintf(stderr, "%s\n", why); return 2; }
+    expected_flags = device.core_features.occlusionQueryPrecise ? VK_QUERY_CONTROL_PRECISE_BIT : 0;
     const unsigned K = nvn_gpu_vk_test_occl_chunk();   // 一块续段槽的槽数；下面的笔数都按它算，不把常量抄进用例
     REQUIRE(K >= 4 && K <= 4096);
     // 每笔反馈绘制 16 个样本；一笔一次拆通道 = 一个续段槽
@@ -220,6 +261,11 @@ int main(int argc, char **argv) {
         {"声明槽那一段没回来：这个查询读 0，名下的续段不再并进来", 1, 0, 1, {3}, 0, 0, 0, 0, 1, 1},
     };
     for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++) run_case(&device, argv[1], &cases[i]);
+    EXPECT(clear_passes && !non_general, "clear passes=%u non-GENERAL=%u", clear_passes, non_general);
+    EXPECT(atomic_load(&queries) && !atomic_load(&wrong_flags), "query begins=%u expected flags=%u wrong=%u",
+           atomic_load(&queries), expected_flags, atomic_load(&wrong_flags));
+    printf("observed clear passes=%u non-GENERAL=%u query begins=%u flags=%u wrong=%u\n",
+           clear_passes, non_general, atomic_load(&queries), expected_flags, atomic_load(&wrong_flags));
     REQUIRE(!s2a_vk_device_destroy(&device, 1));
     printf("feedback-occlusion cases=%u failures=%u chunk=%u\n", (unsigned)(sizeof cases / sizeof cases[0]), failures, K);
     return failures ? 1 : 0;

@@ -6,6 +6,60 @@
 #undef main
 #include "nvn_bcdec.h"
 
+static VkDeviceSize texmem_test_need, texmem_allocation;
+static unsigned texmem_queries, texmem_allocs;
+static PFN_vkGetImageMemoryRequirements2 real_requirements2;
+
+// 保留真实的类型位与对齐，只把池复用测试需要的容量放大。
+static void texmem_adjust_requirement(VkMemoryRequirements *req) {
+    if (!texmem_test_need) return;
+    if (texmem_test_need > req->size) req->size = texmem_test_need;
+    ++texmem_queries;
+}
+
+extern __typeof__(vkGetImageMemoryRequirements) __real_vkGetImageMemoryRequirements;
+VKAPI_ATTR void VKAPI_CALL __wrap_vkGetImageMemoryRequirements(VkDevice device, VkImage image, VkMemoryRequirements *req) {
+    __real_vkGetImageMemoryRequirements(device, image, req);
+    texmem_adjust_requirement(req);
+}
+
+static VKAPI_ATTR void VKAPI_CALL traced_requirements2(VkDevice device,
+    const VkImageMemoryRequirementsInfo2 *info, VkMemoryRequirements2 *req) {
+    real_requirements2(device, info, req);
+    texmem_adjust_requirement(&req->memoryRequirements);
+}
+
+extern __typeof__(vkGetDeviceProcAddr) __real_vkGetDeviceProcAddr;
+VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL __wrap_vkGetDeviceProcAddr(VkDevice device, const char *name) {
+    PFN_vkVoidFunction fn = __real_vkGetDeviceProcAddr(device, name);
+    if (!fn || strcmp(name, "vkGetImageMemoryRequirements2")) return fn;
+    real_requirements2 = (PFN_vkGetImageMemoryRequirements2)fn;
+    return (PFN_vkVoidFunction)traced_requirements2;
+}
+
+extern __typeof__(vkAllocateMemory) __real_vkAllocateMemory;
+VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkAllocateMemory(VkDevice device, const VkMemoryAllocateInfo *info,
+    const VkAllocationCallbacks *allocator, VkDeviceMemory *memory) {
+    if (texmem_test_need) { ++texmem_allocs; texmem_allocation = info->allocationSize; }
+    return __real_vkAllocateMemory(device, info, allocator, memory);
+}
+
+static void bc_texmem_probe(void) {
+    const VkDeviceSize bytes = 128 * 1024;
+    texmem_test_need = bytes;
+    nvn_gpu_tex first = make_tex(4, 4, NVN_FORMAT_RGBA8, NVN_GPU_TEX_SAMPLED);
+    nvn_gpu_tex_release(first);
+    nvn_gpu_tex second = make_tex(4, 4, NVN_FORMAT_RGBA8, NVN_GPU_TEX_SAMPLED);
+    texmem_test_need = 0;
+    CHECK(first && second && real_requirements2 && texmem_queries == 2 &&
+          texmem_allocs == 1 && texmem_allocation == bytes,
+          "BC3D Requirements2 and texture pool should query twice and reuse the %llu-byte allocation",
+          (unsigned long long)bytes);
+    printf("BC3D Requirements2 texture pool: queries=%u allocations=%u bytes=%llu\n",
+           texmem_queries, texmem_allocs, (unsigned long long)texmem_allocation);
+    nvn_gpu_tex_release(second);
+}
+
 enum {
     BC_WIDTH = 7, BC_HEIGHT = 5, BC_DEPTH = 4, BC_LEVELS = 3,
     BC_PIXELS = 7 * 5 * 4 + 3 * 2 * 2 + 1, BC_SLICES = 4 + 2 + 1,
@@ -293,6 +347,7 @@ int main(int argc, char **argv) {
     g_desc.host_device = &g_dev;
     g_desc.app_label = "nvn-bc-3d-test";
     if (!open_backend()) return 1;
+    bc_texmem_probe();
     nvn_gpu_shader shader = NULL;
     nvn_gpu_pipe pipe = bc_sample_pipe(argv[1], &shader);
     nvn_gpu_samp sampler = NULL;

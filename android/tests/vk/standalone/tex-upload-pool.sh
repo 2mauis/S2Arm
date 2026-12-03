@@ -26,7 +26,7 @@ build_bin() {
         -I "$inc_dir" "${inc[@]}" \
         "$repo/android/tests/vk/t_tex_upload_pool.c" "$repo/graphics/nvn/replay/nvn_unimpl.c" \
         "$backend_c" "${common_src[@]}" \
-        -Wl,--gc-sections -lvulkan -lpthread -lm -o "$bin"
+        -Wl,--wrap=vkCreateBuffer -Wl,--gc-sections -lvulkan -lpthread -lm -o "$bin"
 }
 
 build_bin "$repo/android/native/nvn" "$repo/android/native/nvn/backend_vulkan.c" "$out/test"
@@ -50,15 +50,24 @@ run_cfg() {
     timeout 120 "$bin" "$flag" 2>&1 | tee "$log"
     local rc=${PIPESTATUS[0]}
     set -e
-    if [ "$rc" -ne 0 ] || grep -qE 'Validation Error|VUID-' "$log" ||
+    if [ "$rc" -ne 0 ] || grep -qE 'Validation Error|VUID-|SYNC-HAZARD-' "$log" ||
        ! grep -q "tex-upload-pool flag=${flag} .* cases=4 failures=0" "$log"; then
         echo "【红】tex-upload-pool ${tag}: rc=${rc} or validation failure" >&2
         failed=1
     fi
 }
 
+run_cfg "$out/test" default "default"
 run_cfg "$out/test" 0 "f0"
 run_cfg "$out/test" 1 "f1"
+
+if ! timeout 60 "$out/test" default pressure > "$out/pressure.log" 2>&1 ||
+   grep -qE 'Validation Error|VUID-|SYNC-HAZARD-' "$out/pressure.log"; then
+    cat "$out/pressure.log"
+    failed=1
+else
+    grep '^bucket pressure' "$out/pressure.log"
+fi
 
 # 变异负对照：跳过 tex_batch_overlaps 重叠区检测，使 Case 2 跨两次 vkCmdCopyBufferToImage 的同 mip 重叠写
 # 不插图像 WAW 屏障，确认 Khronos SyncVal 立即拦截 SYNC-HAZARD-WRITE-AFTER-WRITE 与计数断言（不回流主输出）。
@@ -87,6 +96,35 @@ if [ "$mut_sync" -eq 0 ] || [ "$mut_vvl" -eq 0 ] || [ "$mut_rc" -eq 0 ] || [ "$m
     failed=1
 else
     echo "tex-upload-pool 变异负对照 PASS：SyncVal 与断言已拦截（rc=${mut_rc}, WAW命中=${mut_sync}, 校验命中=${mut_vvl}, 断言命中=${mut_fail}）"
+fi
+echo "【负对照结束】"
+
+# 变异负对照 2：撤掉 512 KiB 桶分配 OOM 后回退精确请求大小的路径，确认 pressure 用例拦截（不回流主输出）。
+echo "【负对照开始】tex-upload-pool：撤掉桶分配 OOM 回退精确大小（预期 pressure 断言拦截，不回流主输出）"
+mut_oom="$out/mut-oom"
+mkdir -p "$mut_oom"
+cp "$repo/android/native/nvn/backend_vulkan_tex_pool.inc" "$mut_oom/backend_vulkan_tex_pool.inc"
+python3 - "$repo/android/native/nvn/backend_vulkan.c" "$mut_oom/backend_vulkan.c" <<'PY'
+import sys
+src = open(sys.argv[1], 'r', encoding='utf-8').read()
+old = 'if (rc_is(result, NVN_GPU_E_OOM) && cap > requested)'
+new = 'if (0 && rc_is(result, NVN_GPU_E_OOM) && cap > requested)'
+assert src.count(old) == 1, 'tex-upload-pool oom fallback mutation anchor missing'
+open(sys.argv[2], 'w', encoding='utf-8').write(src.replace(old, new, 1))
+PY
+build_bin "$mut_oom" "$mut_oom/backend_vulkan.c" "$mut_oom/test"
+set +e
+(timeout 60 "$mut_oom/test" default pressure > "$mut_oom/run.log" 2>&1) 2>/dev/null
+oom_rc=$?
+set -e
+oom_vvl=$(grep -cE 'Validation Error|VUID-|SYNC-HAZARD-' "$mut_oom/run.log" || true)
+oom_fail=$(grep -c 'FAIL rounded bucket refused; requested size must still fit' "$mut_oom/run.log" || true)
+if [ "$oom_rc" -eq 0 ] || [ "$oom_fail" -eq 0 ] || [ "$oom_vvl" -ne 0 ]; then
+    echo "【红】tex-upload-pool 桶回退变异负对照未按预期拦截（rc=${oom_rc}, fail=${oom_fail}, vvl=${oom_vvl}）" >&2
+    cat "$mut_oom/run.log" >&2
+    failed=1
+else
+    echo "tex-upload-pool 桶回退变异负对照 PASS：pressure 断言已拦截（rc=${oom_rc}, 断言命中=${oom_fail}）"
 fi
 echo "【负对照结束】"
 

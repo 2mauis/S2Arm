@@ -15,7 +15,7 @@ static nvn_gpu_cmd active;
 static int enabled, watching;
 static nvn_gpu_pass_desc observed[3];
 static unsigned passes, transfer_clears, transfers_at_first_pass;
-static int fold_mode, hide_fold_cap;
+static int fold_mode, hide_fold_cap, clear_delay_off;
 
 extern uint32_t __real_nvn_gpu_format_caps(uint32_t fmt);
 uint32_t __wrap_nvn_gpu_format_caps(uint32_t fmt) {
@@ -25,7 +25,8 @@ uint32_t __wrap_nvn_gpu_format_caps(uint32_t fmt) {
 
 int nvn_plat_flag(const char *name, int dflt) {
     if (fold_mode && !strcmp(name, "nvk_pass_area")) return 1;
-    if (!strcmp(name, "nvk_clear_only_attachments")) return enabled ? 1 : dflt;
+    if (clear_delay_off && !strcmp(name, "nvk_clear_tex_delay")) return 0;
+    if (!strcmp(name, "nvk_clear_only_attachments")) return enabled < 0 ? dflt : enabled;
     return backend_fixture_flag(name, dflt);
 }
 void rp_perf_add(int index, uint64_t value) { (void)index; (void)value; }
@@ -186,8 +187,33 @@ static void run_clear(const char *dir, enum shape shape, int expect_trim) {
     watching = 0;
     const int trimmed = expect_trim && (shape == TRIM || partial_ds);
     CHECK(passes == (shape == MIXED ? 2u : 1u), "shape %d passes=%u", shape, passes);
-    CHECK((observed[shape == MIXED].color[1].view == NULL) == trimmed,
-          "clear-only attachment behavior shape=%d expected_trim=%d", shape, trimmed);
+    const nvn_gpu_pass_desc *clear_pass = &observed[shape == MIXED];
+    unsigned loads = 0, stores = 0;
+    for (unsigned i = 0; i < clear_pass->ncolor; i++) {
+        if (!clear_pass->color[i].view) continue;
+        loads += clear_pass->color[i].load == NVN_GPU_LOAD_LOAD;
+        stores += clear_pass->color[i].store == NVN_GPU_STORE_STORE;
+    }
+    int routes_ok = (clear_pass->color[1].view == NULL) == trimmed;
+    if (shape == TRIM || partial_ds) {
+        unsigned preserve = trimmed ? 0u : partial_ds ? 2u : 1u;
+        routes_ok = routes_ok && loads == preserve && stores == preserve + !partial_ds;
+        printf("clear-only shape=%d color_load=%u color_store=%u\n", shape, loads, stores);
+    }
+    CHECK(routes_ok, "clear-only attachment behavior shape=%d expected_trim=%d loads=%u stores=%u",
+          shape, trimmed, loads, stores);
+
+    if (shape == TRIM) {
+        // The following draw uses the original MRT set without another SetRenderTargets.
+        watching = 1;
+        rp_pass_prepare_draw(active, 0xff);
+        int began = rp_pass_begin(active);
+        CHECK(began && passes == 2 && observed[1].color[0].view && observed[1].color[1].view &&
+              observed[1].color[0].load == NVN_GPU_LOAD_LOAD && observed[1].color[1].load == NVN_GPU_LOAD_LOAD,
+              "restored pass reloads both attachments");
+        if (began) rp_pass_end(active);
+        watching = 0;
+    }
 
     nvn_gpu_tex at = rp_tex_resolve(&a, active), bt = rp_tex_resolve(&b, active);
     nvn_gpu_buf ra = make_buf(W * H * 4, NVN_GPU_MEM_SHARED, NULL);
@@ -526,16 +552,21 @@ static void run_clear_chain(const char *dir, int expect_fold) {
     for (unsigned p = 0; p < 2; p++)
         for (unsigned i = 0; i < observed[p].ncolor; i++)
             folded += observed[p].color[i].view && observed[p].color[i].load == NVN_GPU_LOAD_CLEAR;
-    printf("clear chain fold=%u hit=%llu park_order=%llu target=%llu read=%llu open_pass_cuts=%llu read_pass_cuts=%llu transfers=%u passes=%u\n",
+    // 跨遍挂起在屏障处兑现。关闭跨遍挂起时保留原先首目标折清的路径。
+    const int fold_first = expect_fold && clear_delay_off;
+    const int land_at_barrier = expect_fold && !clear_delay_off;
+    printf("clear chain fold=%u hit=%llu park_order=%llu target=%llu barrier=%llu read=%llu open_pass_cuts=%llu read_pass_cuts=%llu transfers=%u passes=%u\n",
            folded, (unsigned long long)counts[RP_TF_HIT], (unsigned long long)counts[RP_TF_PARK_ORDER],
-           (unsigned long long)counts[RP_TF_FALL_TARGET], (unsigned long long)counts[RP_TF_FALL_READ],
+           (unsigned long long)counts[RP_TF_FALL_TARGET], (unsigned long long)counts[RP_TF_FALL_BARRIER],
+           (unsigned long long)counts[RP_TF_FALL_READ],
            (unsigned long long)(stats.read_cuts + stats.other_cuts), (unsigned long long)stats.read_cuts, transfer_clears, passes);
-    CHECK(folded == (expect_fold ? 1u : 0u) &&
+    CHECK(folded == (fold_first ? 1u : 0u) &&
           counts[RP_TF_FORMAT_VALUE] == (expect_fold ? 0u : 6u) &&
-          counts[RP_TF_HIT] == (expect_fold ? 1u : 0u) && !counts[RP_TF_FALL_READ] &&
-          !counts[RP_TF_PARK_ORDER] && counts[RP_TF_FALL_TARGET] == (expect_fold ? 5u : 0u) &&
+          counts[RP_TF_HIT] == (fold_first ? 1u : 0u) && !counts[RP_TF_FALL_READ] &&
+          !counts[RP_TF_PARK_ORDER] && counts[RP_TF_FALL_TARGET] == (fold_first ? 5u : 0u) &&
+          counts[RP_TF_FALL_BARRIER] == (land_at_barrier ? 6u : 0u) &&
           !stats.read_cuts && !stats.other_cuts &&
-          transfer_clears == (expect_fold ? 5u : 6u) &&
+          transfer_clears == (fold_first ? 5u : 6u) &&
           transfers_at_first_pass == transfer_clears && passes == 2,
           "clear chain route");
     CHECK(observed[0].depth.load == NVN_GPU_LOAD_CLEAR, "clear chain depth load");
@@ -568,8 +599,9 @@ int main(int argc, char **argv) {
     const int chain = argc == 5 && !strcmp(argv[4], "chain");
     fold_mode = chain || (argc == 5 && !strcmp(argv[4], "fold"));
     if (argc != 4 && !fold_mode) return 2;
-    enabled = fold_mode || atoi(argv[2]);
+    enabled = fold_mode ? 1 : !strcmp(argv[2], "default") ? -1 : atoi(argv[2]);
     hide_fold_cap = fold_mode && !strcmp(argv[2], "no-cap");
+    clear_delay_off = chain && !strcmp(argv[2], "no-delay");
     const int expect_trim = atoi(argv[3]);
     char why[256] = {0};
     if (s2a_vk_device_create(&g_dev, why, sizeof why)) { fprintf(stderr, "device: %s\n", why); return 2; }

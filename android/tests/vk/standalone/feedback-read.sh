@@ -25,6 +25,8 @@ for fn in vkCmdSetStencilWriteMask vkCreatePipelineLayout vkCreateGraphicsPipeli
 cc -D_POSIX_C_SOURCE=200809L -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter \
     -ffunction-sections -fdata-sections -DS2A_ANDROID_VK_BACKEND_NVN_VK=1 \
     "${inc[@]}" "${src[@]}" "${wrap[@]}" -Wl,--gc-sections -lvulkan -lpthread -lm -o "$out/test"
+# 观察器要从一个 VkGraphicsPipelineCreateInfo 读取附件写掩码与着色阶段。
+env_gpl=('debug.s2a.nvk_pipe_gpl=0')
 export VK_ICD_FILENAMES="$S2A_LAVAPIPE_ICD" VK_LAYER_PATH="$S2A_VK_LAYER_DIR" VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
 # run.sh 在调用此独立入口之后才开同步校验，不能依赖父进程或本地包装器。
 # 同计算写入负控一样同时打开 shader 访问启发式；仅加载 validation 层不够。
@@ -39,7 +41,7 @@ if [ "${1:-}" = --mask-repro ]; then
     # 独立诊断入口：同 shader 两笔 mask=0。任何 VVL 错误仍返回红，不能当正常绿测。
     log="$out/mask-repro.log"
     set +e
-    timeout 120 "$out/test" "$out/shaders" 1 1 1 0 --mask-repro > "$log" 2>&1
+    env "${env_gpl[@]}" timeout 120 "$out/test" "$out/shaders" 1 1 0 --mask-repro > "$log" 2>&1
     result=$?
     set -e
     cat "$log"
@@ -47,11 +49,12 @@ if [ "${1:-}" = --mask-repro ]; then
     exit 0
 fi
 failed=0
-for config in '0 0 1 0' '0 1 1 0' '1 0 1 0' '1 1 1 0' '1 1 0 0' '1 1 1 1'; do
-    read -r dq opt ro hidden <<< "$config"
-    log="$out/dq$dq-opt$opt-read$ro-hide$hidden.log"
+configs=('0 -1 0' '1 -1 0' '1 1 0' '1 0 0' '1 -1 1' '1 1 1')
+for config in "${configs[@]}"; do
+    read -r dq ro hidden <<< "$config"
+    log="$out/dq$dq-read$ro-hide$hidden.log"
     set +e
-    timeout 120 "$out/test" "$out/shaders" "$dq" "$opt" "$ro" "$hidden" > "$log" 2>&1
+    env "${env_gpl[@]}" timeout 120 "$out/test" "$out/shaders" "$dq" "$ro" "$hidden" > "$log" 2>&1
     result=$?
     set -e
     cat "$log"

@@ -62,3 +62,9 @@ wsi[2] = '// Generated from blit_shaders/wsi_rotate.frag by blit_shaders/generat
 with tempfile.TemporaryDirectory(prefix='s2a-wsi-shader-') as directory:
     emit(directory, 'wsi_rotate.frag', 'fs', wsi, 'k_wsi_rotate_')
 (here.parent/'nvn_vk_wsi_rotate_spv.h').write_text('\n'.join(wsi)+'\n')
+
+single = lines[:5]
+single[2] = '// Generated from blit_shaders/wsi_single_pass.frag by blit_shaders/generate.py.'
+with tempfile.TemporaryDirectory(prefix='s2a-wsi-single-pass-shader-') as directory:
+    emit(directory, 'wsi_single_pass.frag', 'fs', single, 'k_wsi_single_pass_')
+(here.parent/'nvn_vk_wsi_single_pass_spv.h').write_text('\n'.join(single)+'\n')

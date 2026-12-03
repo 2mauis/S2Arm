@@ -34,8 +34,10 @@ void nvn_gpu_draw(nvn_gpu_cmd c, const nvn_gpu_draw_args *a);
 int nvn_gpu_pipe_lookup(const nvn_gpu_pipe_desc *d, nvn_gpu_pipe *out);
 
 // ---------- 开关：两组值（进程参数选） ----------
+static int g_reflect_override;
 static int g_item_ms = 20, g_frame_ms = 100, g_unsafe_ms = 300;
 int nvn_plat_flag(const char *name, int dflt) {
+    if (!strcmp(name, "nvk_fu_reflect_safe")) return g_reflect_override < 0 ? dflt : g_reflect_override;
     if (!strcmp(name, "nvk_pipe_async")) return 1;
     if (!strcmp(name, "fu_item_ms")) return g_item_ms;
     if (!strcmp(name, "fu_frame_ms")) return g_frame_ms;
@@ -98,12 +100,18 @@ int rp_shader_prog_borrow(const uint8_t identity[32], const struct rp_prog **out
 void rp_shader_prog_return(const uint8_t identity[32]) { (void)identity; __atomic_fetch_add(&g_returns, 1, __ATOMIC_RELAXED); }
 
 // ---------- 一帧：清目标（可选）→ 可选绑 SSBO / 开 TF → 若干笔绘制；返回这次提交的墙钟（毫秒） ----------
-enum { F_CLEAR = 1, F_SSBO = 2, F_TF = 4, F_OCC = 8 };
+enum { F_CLEAR = 1, F_SSBO = 2, F_TF = 4, F_READONLY = 8, F_STORAGE = 16, F_QUERY = 32, F_OCC = 64 };
 static int prim_count(int prim) { return prim == 0 ? 1 : (prim == 1 || prim == 3) ? 2 : 3; }
 static double run_frame(uint64_t frame, int flags, const int *prims, int n) {
     nvn_be_set_frame(frame);
     stream s = {0}; q_env(&s);
+    if (flags & F_READONLY) g_fprog.fu_readonly_stages = 3;
+    if (flags & F_STORAGE) {
+        g_fprog.fu_readonly_stages = 1;
+        g_fprog.fu_storage_stages = 2;
+    }
     memset(g_fprog.identity, 0, sizeof g_fprog.identity); g_fprog.identity[0] = 0x5a; g_fprog.identity[31] = 0xa5;   // 有内容身份才走异步
+    if (flags & F_QUERY) q_counter(&s, OP_RESET_COUNTER, NVN_COUNTER_TYPE_SAMPLES_PASSED, NULL);
     if (flags & F_CLEAR) { p_clear_color *cc = put(&s, OP_CLEAR_COLOR, sizeof *cc); cc->index = 0; cc->mask = 0xf; cc->rgba[3] = 1; }
     if (flags & F_SSBO) { p_bind_buf *b = put(&s, OP_BIND_SSBO, sizeof *b); b->stage = 1; b->index = 0; b->addr = 0x10000; b->size = 64; }
     if (flags & F_TF) { p_tf_state *t = put(&s, OP_TF_STATE, sizeof *t); t->what = 0; }
@@ -293,11 +301,32 @@ static void c_unbounded(void) {
     session_end(); CASE_END("unsafe 上限 0（不设限）：一直等到建好再画");
 }
 
+static void c_reflect(int proof, int expected_draws) {
+    CASE_BEGIN(); session_begin();
+    steady_target();
+    const int k = bg_entered(); gate_hold(k);
+    struct rel r = {k, 80}; pthread_t t = release_after(&r);
+    const int pts[] = {0};
+    run_frame(3, F_CLEAR | F_SSBO | proof, pts, 1);
+    pthread_join(t, NULL);
+    CHECK(g_gdraws == expected_draws && g_bad_draw == 0);
+    printf("首用反射：override=%d proof=%d draws=%d expected=%d\n", g_reflect_override, proof, g_gdraws, expected_draws);
+    session_end(); CASE_END("首用反射实际判决");
+}
+
 int main(int argc, char **argv) {
     g_main = pthread_self();
     const char *mode = argc > 1 ? argv[1] : "main";
     if (!strcmp(mode, "unbounded")) { g_item_ms = 20; g_frame_ms = 100; g_unsafe_ms = 0; c_unbounded(); }
-    else {
+    else if (!strcmp(mode, "reflect-default")) {
+        g_reflect_override = -1;
+        c_reflect(F_READONLY, 2);
+        c_reflect(F_STORAGE, 3);
+        c_reflect(0, 3);
+        c_reflect(F_READONLY | F_QUERY, 3);
+        g_reflect_override = 0;
+        c_reflect(F_READONLY, 3);
+    } else {
         g_item_ms = 30; g_frame_ms = 100; g_unsafe_ms = 300;
         c_steady_skip(); c_first_frame_waits(); c_ssbo_waits(); c_occl_waits(); c_tf_not_fu_skip(); c_frame_budget(); c_stuck_cap(); c_stop_discards();
     }

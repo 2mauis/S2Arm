@@ -30,6 +30,7 @@ static int checks, failures;
 // ---- 平台替身：缓存目录、调试开关、日志 ----
 static char g_dir[512];
 static int g_warm_max = -1;
+static int g_compute_warm = -1;
 static char g_profile[128] = "profile-A";
 static char g_closure[64] = "closure-A";
 static int32_t g_abi = 7;
@@ -37,6 +38,7 @@ static char g_last_red[512], g_last_warn[512], g_last_info[2048];
 const char *nvn_plat_dir(int which) { return which == NVN_PLAT_DIR_CACHE && g_dir[0] ? g_dir : NULL; }
 int nvn_plat_flag(const char *name, int dflt) {
     if (!strcmp(name, "nvk_warm_max")) return g_warm_max >= 0 ? g_warm_max : dflt;
+    if (!strcmp(name, "nvk_compute_warm")) return g_compute_warm >= 0 ? g_compute_warm : dflt;
     return dflt;
 }
 void nvn_plat_log(int level, const char *cls, const char *text) {
@@ -634,6 +636,31 @@ int main(void) {
         { struct nvk_prog_rec r = mkrec(3, 3); nvk_prog_warm_note(&r); }
         nvk_prog_warm_save();
         CHECK(exists(file) && !exists(legacy), "save writes the per-closure name and drops the legacy one");
+        unlink(file);
+    }
+    // 12) 计算程序预热计划缺省开启（nvk_compute_warm 未设读生产缺省 1 并置顶），显式设 0 时从预热计划排除。
+    {
+        dir_reset();
+        g_compute_warm = -1;
+        struct nvk_prog_rec gfx = mkrec(1, 3), cs = mkrec(2, 32);
+        gfx.uses = 10; cs.uses = 1;
+        nvk_prog_warm_note(&gfx); nvk_prog_warm_note(&cs);
+        nvk_prog_warm_save();
+        nvk_prog_warm_reset();
+        CHECK(load_now() == 2, "compute warm default: manifest loads both entries");
+        struct nvk_prog_rec first = {0}, second = {0}, end = {0};
+        CHECK(nvk_prog_warm_take(&first) == 1 && first.stage_mask == 32u && rec_is(&first, 2),
+              "compute warm default includes and prioritizes compute program");
+        CHECK(nvk_prog_warm_take(&second) == 1 && second.stage_mask == 3u && rec_is(&second, 1),
+              "compute warm default keeps graphics program after compute");
+        CHECK(nvk_prog_warm_take(&end) == 0, "compute warm default plan has two entries");
+        g_compute_warm = 0;
+        nvk_prog_warm_reset();
+        CHECK(load_now() == 2, "compute warm off: manifest still loads entries");
+        CHECK(nvk_prog_warm_take(&first) == 1 && first.stage_mask == 3u && rec_is(&first, 1),
+              "compute warm off yields graphics entry only");
+        CHECK(nvk_prog_warm_take(&second) == 0, "compute warm off excludes compute entry from plan");
+        g_compute_warm = -1;
         unlink(file);
     }
     printf("nvn_vk_prog_warm: %d checks, %d failed\n", checks, failures);

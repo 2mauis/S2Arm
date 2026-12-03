@@ -16,7 +16,6 @@
 #include "nvn_fmt_info.h"
 #include "nvn_hmap.h"
 #include "direct/compile_request.h"
-#include "direct/compile_worker.h"
 #include "direct/input_identity.h"
 #include "direct/source_store.h"
 #include "direct/texture_facts.h"
@@ -57,18 +56,11 @@
 // merely until the managed compiler returns.
 #define NVK_SHADER_STOP_BIT (1u << 31)
 static _Atomic unsigned g_shader_admission;
-static _Atomic int g_libpack_fout_adapt;
-static int g_live_compile;   // 0 = 对照档，1 = 后台，-1 = 启动失败（具名退回原路径）；会话准备时定
-static uint32_t g_live_frame_ms, g_live_unsafe_ms;
+static _Atomic int g_fu_reflection;
+static _Atomic int g_libpack_fout_adapt, g_libpack_c0_reads;
 static uint64_t now_ns(void);
-static uint64_t g_live_budget_frame, g_live_spent_ns;   // 提交 owner 独占
-static _Atomic uint64_t g_live_enqueued, g_live_wait_ns, g_live_pending, g_live_fallback, g_live_timeout;
-static _Atomic uint64_t g_live_cmp_n, g_live_cmp_ns, g_live_cmp_max_ns;   // 编译线程跑完一份（成败都算）的次数 / 总耗时 / 最长一份（worker 线程写，现编帧读数取走）
-static int live_worker(void *, uint64_t, uint64_t, const char *, size_t, uint8_t **, size_t *, char *, size_t);
 void nvk_shader_stop(void) {
     atomic_fetch_or_explicit(&g_shader_admission, NVK_SHADER_STOP_BIT, memory_order_acq_rel);
-    // 先唤醒等待者，不在 Stop 入口 join。执行 managed 的 worker 自己持准入，现有停局限时等它。
-    if (g_live_compile == 1) (void)s2a_compile_worker_stop_bounded(0, NULL, 0);
 }
 unsigned nvk_shader_inflight(void) { return atomic_load_explicit(&g_shader_admission, memory_order_acquire) & ~NVK_SHADER_STOP_BIT; }
 // 会话级在途 / 静默 / 代际清场（定义在下面的状态变量之后：open 在文件前面，用前向声明）。
@@ -78,26 +70,9 @@ int nvk_shader_open(void) {
     if (atomic_compare_exchange_strong_explicit(&g_shader_admission, &expected, 0, memory_order_acq_rel, memory_order_acquire)) {
         shader_session_state_reset();   // 在途 / 静默位 / 代际清场
     } else if (expected != 0) return -1;
-    g_live_compile = 0;
-    atomic_store_explicit(&g_libpack_fout_adapt, nvn_plat_flag("nvk_libpack_fout_adapt", 0), memory_order_relaxed);
-    g_live_budget_frame = 0;
-    g_live_spent_ns = 0;
-    struct rp_shader_live_compile_stats discarded;
-    rp_shader_live_compile_take(&discarded);
-    // 9400 冷局开启后前推帧率下降 9.2%，按 #1501 决议缺省关。
-    // https://github.com/jhaizhou-ops/S2Arm/issues/1501#issuecomment-7101654735
-    if (nvn_plat_flag("nvk_live_compile_async", 0)) {
-        const int frame_ms = nvn_plat_flag("fu_frame_ms", 100);
-        const int unsafe_ms = nvn_plat_flag("fu_unsafe_ms", 10000);
-        g_live_frame_ms = frame_ms > 0 ? (uint32_t)frame_ms : 0;
-        g_live_unsafe_ms = unsafe_ms > 0 ? (uint32_t)unsafe_ms : 0;
-        char why[160] = "";
-        const int configured = nvn_plat_flag("nvk_live_compile_slots", 0);
-        unsigned slots = configured > 0 ? (unsigned)configured : s2a_compile_worker_recommended_slots();
-        if (slots > S2A_CW_SLOTS_MAX) slots = S2A_CW_SLOTS_MAX;
-        g_live_compile = s2a_compile_worker_start_pool(live_worker, NULL, slots, why, sizeof why) ? -1 : 1;
-        if (why[0]) nvn_plat_log(g_live_compile < 0 ? NVN_PLAT_LOG_RED : NVN_PLAT_LOG_WARN, "shader", why);
-    }
+    atomic_store_explicit(&g_fu_reflection, nvn_plat_flag("nvk_fu_reflect_safe", 1) == 1, memory_order_relaxed);
+    atomic_store_explicit(&g_libpack_fout_adapt, nvn_plat_flag("nvk_libpack_fout_adapt", 1), memory_order_relaxed);
+    atomic_store_explicit(&g_libpack_c0_reads, nvn_plat_flag("nvk_libpack_c0_reads", 1), memory_order_relaxed);
     return 0;
 }
 static int shader_enter(void) {
@@ -126,9 +101,9 @@ static nvn_hmap g_res_tab = {.klen = 32};
 static _Atomic uint64_t g_n_alias_fg, g_n_alias_bg, g_n_alias_probe, g_n_alias_nores, g_n_alias_nofile, g_n_alias_badfile;   // 合并（前台 / 预热带）/ 读头次数 / 头好但没有比对键一致的常驻程序 / 没有缓存文件 / 缓存文件坏
 static int alias_on(void) { static int v = -1; if (v < 0) v = nvn_plat_flag("nvk_alias", 1) ? 1 : 0; return v; }
 // 事实复用放宽（nvk_shader_fact_cache.h 头注释）：完整组合表后面允许带高槽直连事实、认请求开关 requiresLinkedVaryingInterface 这个依赖来源。
-// 缺省关（#2166 定案：缺省开不开按 #2044 判，天玑 / Mali 第二台设备判过才开）；改缺省只动 NVK_FACT_WIDE_DEFAULT 这一行，测试跟着宏走。
+// 缺省启用。只有完整组合表、已识别的依赖与反射证明成立时才复用，其他请求继续按完整身份查找。
 // debug.s2a.nvk_fact_wide=1 / 0 在调试包里强制开 / 关（出包版恒走缺省）；关 = 原来的两道闸。g_n_fact：事实复用命中的新身份数（「程序累计」读数）。
-#define NVK_FACT_WIDE_DEFAULT 0
+#define NVK_FACT_WIDE_DEFAULT 1
 static _Atomic uint64_t g_n_fact;
 static int fact_wide(void) { static int v = -1; if (v < 0) v = nvn_plat_flag("nvk_fact_wide", NVK_FACT_WIDE_DEFAULT) ? 1 : 0; return v; }
 // g_progs 与「同身份在途」表共用一把锁：nvn_hm 不是线程安全的，而预热带（[后台]）与提交线程都会查找/发布。
@@ -1269,6 +1244,17 @@ static struct entry *build(const uint8_t *bytes, size_t len, const struct s2a_so
             e->prog.nent[st]++;
         }
         if (e->failed) break;
+        if (atomic_load_explicit(&g_fu_reflection, memory_order_relaxed)) {
+            // Both LibPack and live builds reach here with the loaded module and its checked layout.
+            static const unsigned model[RP_PROG_STAGES] = {0, 4, 3, 1, 2};
+            int need = s2a_spirv_storage_need(fp.stage[st].spirv, fp.stage[st].spirv_bytes, model[st]);
+            // SSBO access is a required compiler reflection fact. Image layouts are
+            // conservatively RW even for NonWritable images, so use the module proof for them.
+            for (uint32_t i = 0; i < e->prog.nent[st]; ++i)
+                if (ent[i].cls == NVN_GPU_RES_SSBO && (ent[i].access & NVN_GPU_ACC_W)) need = 1;
+            if (need == 0) e->prog.fu_readonly_stages |= 1u << st;
+            if (need > 0) e->prog.fu_storage_stages |= 1u << st;
+        }
         nvn_gpu_layout L = {0}; L.ent = ent; L.nent = e->prog.nent[st]; L.support_bytes = fp.support_bytes; L.id_src = "s2a-direct-program-v1";
         nvn_gpu_shader_src src = {0}; src.stage = (nvn_gpu_stage)st; src.kind = NVN_GPU_BLOB_SPIRV;
         src.blob = fp.stage[st].spirv; src.bytes = fp.stage[st].spirv_bytes; src.entry = "main"; src.layout = &L;
@@ -1558,18 +1544,19 @@ static struct s2a_libpack *libpack_for_locked(const char *root) {
 //   每次都重读库件、整份核 JSON、把 SPIR-V 转 base64 再合成，是回放线程第一大项。改为按键备忘合成好的字节，命中拷一份
 //   （调用方照旧 free）。本局常量逐字比对，不一致按没备忘走原路并替换；库句柄换了整表清空。总量封顶 LP_MEMO_CAP，
 //   满了不再新记（照走原路，结果不变）。只记命中：没有 / 坏照旧每次如实取。几何程序（0x7）按输入图元挑变体，不进备忘。
-enum { LP_MEMO_KLEN = 68, LP_MEMO_CAP = 64u << 20 };
+enum { LP_MEMO_KLEN = 69, LP_MEMO_CAP = 64u << 20 };
 struct lp_memo { uint8_t *json; size_t n; uint32_t abi; char *profile_hash, *closure; };
 static nvn_hmap g_lp_memo; static int g_lp_memo_init; static const struct s2a_libpack *g_lp_memo_lp; static size_t g_lp_memo_bytes;
 static _Atomic uint64_t g_n_lp_memo_hit, g_n_lp_memo_full;
 static void lp_memo_free(void *v) { struct lp_memo *m = v; free(m->json); free(m->profile_hash); free(m->closure); free(m); }
 static int lp_streq(const char *a, const char *b) { return !strcmp(a ? a : "", b ? b : ""); }
 static void lp_memo_key(uint8_t k[LP_MEMO_KLEN], const uint8_t keys[6][8], uint32_t stages,
-                        uint32_t state, uint32_t storage_alignment, const struct s2a_libpack_color_outputs *color) {
+                        uint32_t state, const struct s2a_libpack_gfx *gfx) {
+    const struct s2a_libpack_color_outputs *color = gfx->color_outputs;
     memcpy(k, keys, 48);
     memcpy(k + 48, &stages, 4);
     memcpy(k + 52, &state, 4);
-    memcpy(k + 56, &storage_alignment, 4);
+    memcpy(k + 56, &gfx->storage_alignment, 4);
     uint32_t writes = 0, types = 0;
     if (color) {
         writes = color->write_components;
@@ -1578,6 +1565,7 @@ static void lp_memo_key(uint8_t k[LP_MEMO_KLEN], const uint8_t keys[6][8], uint3
     }
     memcpy(k + 60, &writes, 4);
     memcpy(k + 64, &types, 4);
+    k[68] = (uint8_t)gfx->static_c0_reads;
 }
 static struct lp_memo *lp_memo_get_locked(const struct s2a_libpack *lp, const uint8_t k[LP_MEMO_KLEN], const struct s2a_direct_compile_context *pc) {
     if (!g_lp_memo_init) { nvn_hm_init(&g_lp_memo, LP_MEMO_KLEN); g_lp_memo_init = 1; }
@@ -1660,6 +1648,7 @@ static int libpack_fetch(const uint8_t identity[32], const uint8_t (*gkeys)[8], 
             .profile_bytes = pc->profile_bytes,
             .storage_alignment = caps.min_ssbo_align,
             .require_ssbo_window = state_ok == LIBPACK_SSBO_WINDOW,
+            .static_c0_reads = atomic_load_explicit(&g_libpack_c0_reads, memory_order_relaxed) != 0,
             .color_outputs = (color.uint_locations | color.sint_locations) ? &color : NULL,
         };
         if (ckey) {
@@ -1679,7 +1668,7 @@ static int libpack_fetch(const uint8_t identity[32], const uint8_t (*gkeys)[8], 
             for (int st = 0; st < (stages == 0x7u ? 3 : stages == 0x3u ? 2 : 1); st++) memcpy(keys[st], gkeys[st], 8);
             const int memo_ok = stages != 0x7u;   // 几何程序按输入图元挑变体，不进备忘
             uint8_t mk[LP_MEMO_KLEN];
-            lp_memo_key(mk, (const uint8_t (*)[8])keys, stages, state_ok, g.storage_alignment, g.color_outputs);
+            lp_memo_key(mk, (const uint8_t (*)[8])keys, stages, state_ok, &g);
             const struct lp_memo *m = memo_ok ? lp_memo_get_locked(lp, mk, pc) : NULL;
             if (m && (*bytes = malloc(m->n ? m->n : 1))) {
                 memcpy(*bytes, m->json, m->n); *len = m->n; lrc = S2A_LIBPACK_HIT;
@@ -1753,8 +1742,7 @@ static void lp_gate_probe(const struct work_snap *s) {
 //   几何输入图元没有那一份 / 这一段的 SPIR-V 带 PhysicalStorageBufferAddresses 能力（按地址直接访问内存，不经槽）/ 库被关掉）就退回旧口径——不猜。
 //   只有真有非对齐绑定的阶段才查：这个阶段的绑定全对齐，它用哪些槽都不受影响。
 //   槽集按阶段键取，归一后的非对齐位进编译身份。快路还记是否因槽证明清位，以区分旧种采用和真正对齐。
-//   只在旧口径说「有非对齐」时才查（其余情形答案本来就是「没有」）。开关 debug.s2a.nvk_lp_used_slots 缺省关（= 旧口径，玩家包就是这样）；
-//   调试包设 1 才走新口径。缺省开要等 Mali 9000 / 9400 整局零致命读数到齐（#2145 条件 (c)）。
+//   缺省启用逐阶段槽证明。debug.s2a.nvk_lp_used_slots=0 可恢复整阶段地址判断。
 // 提交线程独占（同 g_comb_sig 的约定）：缓存不加锁；读库那一下在 g_lp_mu 下（和工作线程共用容器句柄）。
 //   判定结果按阶段键（键 + 阶段号 + 几何输入图元）缓存，开放寻址、只增不换：同一个阶段键一局里只读一次库，
 //   后面不管来多少种新的绑定 / 状态组合，都只是查表。读库的次数、命中缓存的次数、读库的耗时都进读数行（lp_ssbo_text）。
@@ -1812,10 +1800,9 @@ static int sbu_stage_slots(const uint8_t key[8], unsigned nvn, uint32_t prim, ui
     *mask = m;
     return st;
 }
-static int g_sbu_on = -1;   // 开关 debug.s2a.nvk_lp_used_slots（缺省关 = 旧口径；调试包设 1 才走新口径，A/B 对照与 Mali 整局读数用）：每局第一次用到时读一次（rp_shader_reset 清回 -1），不每笔绘制都读系统属性
+static int g_sbu_on = -1;   // 每局第一次用到时读取，rp_shader_reset 清回 -1。
 static int ssbo_used_slots_on(void) {
-    // 缺省关（#2145 / #2153 复审定的合入口径）：玩家包的开关一律取缺省（plat_nvn.c），所以玩家包走旧口径；等 Mali 9000 / 9400 整局零致命读数到齐（#2145 条件 (c)）再改缺省。
-    if (g_sbu_on < 0) g_sbu_on = nvn_plat_flag("nvk_lp_used_slots", 0) != 0;
+    if (g_sbu_on < 0) g_sbu_on = nvn_plat_flag("nvk_lp_used_slots", 1) != 0;
     return g_sbu_on;
 }
 // any = 阶段 0..4 里有没有绑过存储缓冲；un = 这个程序的编译结果会不会受存储缓冲非对齐影响（口径见上）。
@@ -2040,121 +2027,21 @@ static void reject_context(const struct work_snap *s, const char *reason, const 
     nvn_plat_log(NVN_PLAT_LOG_INFO, "shader", line);
 }
 
-// 仅 worker 执行 managed 翻译。生命周期准入在 worker 本线程持有，与提交者是否还等结果无关。
-static int live_worker(void *ctx, uint64_t session, uint64_t generation, const char *json, size_t len,
-                       uint8_t **bytes, size_t *bytes_len, char *why, size_t why_size) {
-    (void)ctx;
-    if (shader_enter()) return -1;
-    struct s2a_compile_outcome oc = {0};
-    const int admitted = shader_compile_admit();
-    const uint64_t cmp_t0 = admitted ? now_ns() : 0;
-    int ran = admitted ? s2a_compile_request_execute(session, generation, json, len, &oc) : -1;
-    if (admitted) {   // 一份真编花多久：回放线程在等的就是它；读数看「均 / 最长」判断是该并行还是该让每份更快
-        const uint64_t dt = now_ns() - cmp_t0;
-        atomic_fetch_add_explicit(&g_live_cmp_n, 1, memory_order_relaxed);
-        atomic_fetch_add_explicit(&g_live_cmp_ns, dt, memory_order_relaxed);
-        uint64_t mx = atomic_load_explicit(&g_live_cmp_max_ns, memory_order_relaxed);
-        while (dt > mx && !atomic_compare_exchange_weak_explicit(&g_live_cmp_max_ns, &mx, dt, memory_order_relaxed, memory_order_relaxed)) {}
-    }
-    const int ok = !ran && oc.bytes && oc.bytes_len;
-    if (ok) {
-        *bytes = oc.bytes;
-        *bytes_len = oc.bytes_len;
-        oc.bytes = NULL;
-    } else snprintf(why, why_size, "%s", oc.summary[0] ? oc.summary : "compile stopped or produced no result");
-    s2a_compile_outcome_free(&oc);
-    shader_leave();
-    return ok ? 0 : -1;
-}
-
-enum live_status { LIVE_OK, LIVE_REJECTED, LIVE_PENDING, LIVE_ABORT };
+enum live_status { LIVE_OK, LIVE_REJECTED, LIVE_ABORT };
 uint64_t nvk_shader_live_compile_total(void) { return atomic_load_explicit(&g_n_compiled,memory_order_relaxed); }
 
-void rp_shader_live_compile_take(struct rp_shader_live_compile_stats *s) {
-    s->enqueued = atomic_exchange_explicit(&g_live_enqueued, 0, memory_order_relaxed);
-    s->wait_ns = atomic_exchange_explicit(&g_live_wait_ns, 0, memory_order_relaxed);
-    s->pending = atomic_exchange_explicit(&g_live_pending, 0, memory_order_relaxed);
-    s->fallback = atomic_exchange_explicit(&g_live_fallback, 0, memory_order_relaxed);
-    s->timeout = atomic_exchange_explicit(&g_live_timeout, 0, memory_order_relaxed);
-    s->compiled = atomic_exchange_explicit(&g_live_cmp_n, 0, memory_order_relaxed);
-    s->compile_ns = atomic_exchange_explicit(&g_live_cmp_ns, 0, memory_order_relaxed);
-    s->compile_max_ns = atomic_exchange_explicit(&g_live_cmp_max_ns, 0, memory_order_relaxed);
-}
-
-// Worker 的键按实际请求字节（包括 c1），而非 g_progs 的较粗身份。没就绪/队满/停局均不缓存成编译器拒收。
 static enum live_status live_compile(uint64_t session, uint64_t generation, const char *json, size_t len,
-                                     const uint8_t identity[32], unsigned stages, const struct rp_shader_req *q,
-                                     struct s2a_compile_outcome *oc) {
+                                     const uint8_t identity[32], unsigned stages, struct s2a_compile_outcome *oc) {
     if (!shader_compile_admit()) {
         nvn_unimpl("shader", "compile_stopped", NULL);
         return LIVE_ABORT;
     }
-    if (g_live_compile != 1) {
-        if (g_texpool_diag) g_pool_attempts++;
-        if (g_live_compile < 0) atomic_fetch_add_explicit(&g_live_fallback, 1, memory_order_relaxed);
-        const uint64_t trace = diag_begin(identity, stages, 1);
-        const int ran = s2a_compile_request_execute(session, generation, json, len, oc);
-        const int ok = !ran && oc->bytes && oc->bytes_len;
-        diag_end(trace, ok);
-        return ok ? LIVE_OK : LIVE_REJECTED;
-    }
-    uint8_t key[32];
-    s2a_sha256 hash;
-    s2a_sha256_init(&hash);
-    s2a_sha256_update(&hash, &session, sizeof session);
-    s2a_sha256_update(&hash, &generation, sizeof generation);
-    s2a_sha256_update(&hash, json, len);
-    s2a_sha256_final(&hash, key);
-    int w = s2a_compile_worker_poll(key, &oc->bytes, &oc->bytes_len, oc->summary, sizeof oc->summary);
-    if (shader_stopped()) return LIVE_ABORT;
-    if (w == 0 && oc->bytes && oc->bytes_len) return LIVE_OK;
-    if (w == 2) return LIVE_REJECTED;
-    if (w == 1) s2a_compile_worker_promote(key);
-    uint64_t frame = 0;
-    const int may_defer = q && q->compile_defer_frame && q->compile_defer_frame(&frame);
-    const uint64_t start = now_ns();
-    uint64_t budget = (uint64_t)g_live_unsafe_ms * 1000000;
-    if (may_defer) {
-        if (frame != g_live_budget_frame) {
-            g_live_budget_frame = frame;
-            g_live_spent_ns = 0;
-        }
-        budget = (uint64_t)g_live_frame_ms * 1000000;
-        budget = g_live_spent_ns < budget ? budget - g_live_spent_ns : 0;
-    }
-    while (w == 3 && !shader_stopped()) {
-        int sr = s2a_compile_worker_submit_async(session, generation, json, len, key, oc->summary, sizeof oc->summary);
-        if (sr == 0) {
-            atomic_fetch_add_explicit(&g_live_enqueued, 1, memory_order_relaxed);
-            if (g_texpool_diag) g_pool_attempts++;
-        }
-        if (sr == 0 || sr == 2) {
-            w = s2a_compile_worker_poll(key, &oc->bytes, &oc->bytes_len, oc->summary, sizeof oc->summary);
-            break;
-        }
-        if (sr < 0) { w = -1; break; }
-        const uint64_t elapsed = now_ns() - start;
-        const uint32_t left = elapsed < budget ? (uint32_t)((budget - elapsed) / 1000000) : 0;
-        if (!left) break;
-        if (s2a_compile_worker_pump(left) < 0) break;
-    }
-    const uint64_t elapsed = now_ns() - start;
-    const uint32_t wait_ms = elapsed < budget ? (uint32_t)((budget - elapsed) / 1000000) : 0;
-    if (w == 1 && wait_ms)
-        w = s2a_compile_worker_wait_async(key, wait_ms, &oc->bytes, &oc->bytes_len, oc->summary, sizeof oc->summary);
-    const uint64_t spent = now_ns() - start;
-    atomic_fetch_add_explicit(&g_live_wait_ns, spent, memory_order_relaxed);
-    if (may_defer) g_live_spent_ns += spent;
-    if (shader_stopped()) return LIVE_ABORT;
-    if (w == 0 && oc->bytes && oc->bytes_len) return LIVE_OK;
-    if (w == 2) return LIVE_REJECTED;
-    if (may_defer && (w == 1 || w == 3)) {
-        atomic_fetch_add_explicit(&g_live_pending, 1, memory_order_relaxed);
-        return LIVE_PENDING;
-    }
-    atomic_fetch_add_explicit(&g_live_timeout, 1, memory_order_relaxed);
-    red1(w == 1 ? "live_compile_timeout" : "live_compile_unavailable", "后台着色器在等待时限内没有可用结果");
-    return LIVE_ABORT;
+    if (g_texpool_diag) g_pool_attempts++;
+    const uint64_t trace = diag_begin(identity, stages, 1);
+    const int ran = s2a_compile_request_execute(session, generation, json, len, oc);
+    const int ok = !ran && oc->bytes && oc->bytes_len;
+    diag_end(trace, ok);
+    return ok ? LIVE_OK : LIVE_REJECTED;
 }
 
 #ifdef S2A_ANDROID_DEBUG_ENV
@@ -2267,8 +2154,8 @@ unproven:
 }
 
 // [提交] 只吃快照：离线库 → 跨局缓存 → 现场编译 → parse + 建后端着色器。
-// 仅真实编译器拒收生成 failed entry；预算用尽和 Stop 不作永久失败缓存。
-static struct entry *work_run(const struct work_snap *s, const struct rp_shader_req *q, int *pending) {
+// 仅真实编译器拒收生成 failed entry；Stop 不作永久失败缓存。
+static struct entry *work_run(const struct work_snap *s) {
     uint8_t *bytes = NULL; size_t len = 0; char why[256] = "";
 #ifdef S2A_ANDROID_DEBUG_ENV
     char *capture_json = NULL;
@@ -2357,7 +2244,7 @@ static struct entry *work_run(const struct work_snap *s, const struct rp_shader_
         char *json = NULL; size_t jl = 0; char gaps[1024] = "";
         if (s2a_compile_request_build(&in, &json, &jl, gaps, sizeof gaps)) { red1("request_build_failed", gaps); return NULL; }
         struct s2a_compile_outcome oc; memset(&oc, 0, sizeof oc);
-        enum live_status status = live_compile(in.session, in.generation, json, jl, s->identity, s->stages, q, &oc);
+        enum live_status status = live_compile(in.session, in.generation, json, jl, s->identity, s->stages, &oc);
 #ifdef S2A_ANDROID_DEBUG_ENV
         if (status == LIVE_OK && oc.bytes && s->preimage) {
             capture_json = json;
@@ -2366,8 +2253,7 @@ static struct entry *work_run(const struct work_snap *s, const struct rp_shader_
         }
 #endif
         free(json);
-        if (status == LIVE_PENDING || status == LIVE_ABORT) {
-            *pending = status == LIVE_PENDING;
+        if (status == LIVE_ABORT) {
             s2a_compile_outcome_free(&oc);
             return NULL;
         }
@@ -3044,11 +2930,10 @@ static int resolve_candidate(const struct rp_shader_req *q, const struct rp_prog
     }
 #endif
     g_ubo_learned = 0;
-    int pending = 0;
-    if (!snap || !(ne = work_run(snap, q, &pending))) {
+    if (!snap || !(ne = work_run(snap))) {
         snap_free(snap);
         if (claimed) inflight_abort(sha);
-        return pending ? 1 : -1;
+        return -1;
     }
     idg_work(group, atomic_load(&g_n_compiled) > dg_c0);   // 身份粒度诊断：这份身份是现场编出来的还是读盘/离线库拿到的
     idg_log();
@@ -3217,7 +3102,7 @@ static uint64_t compute_input_sig(const struct s2a_direct_compile_context *pc) {
 static int resolve_compute_slow(const struct rp_prog **out, const struct s2a_direct_compile_context *pcp);
 // 记录实际计算程序；按与 libpack 同一口径保留存储缓冲对齐事实。
 static void compute_warm_note(const struct rp_prog *p, const struct s2a_direct_compile_context *pc) {
-    if (!nvn_plat_flag("nvk_compute_warm", 0)) return;
+    if (!nvn_plat_flag("nvk_compute_warm", 1)) return;
     struct nvk_prog_rec rec = {0};
     memcpy(rec.identity, p->identity, 32); rec.stage_mask = 32;
     memcpy(rec.keys[0], rp_S.skey[5], 8);
@@ -3341,7 +3226,7 @@ static int resolve_compute_slow(const struct rp_prog **out, const struct s2a_dir
         }
         if (!bytes && !lpe) {
             struct s2a_compile_outcome oc; memset(&oc, 0, sizeof oc);
-            enum live_status status = live_compile(rq.session, rq.generation, rq.json, rq.json_bytes, rq.identity, 32u, NULL, &oc);
+            enum live_status status = live_compile(rq.session, rq.generation, rq.json, rq.json_bytes, rq.identity, 32u, &oc);
             if (status == LIVE_ABORT) {
                 s2a_compile_outcome_free(&oc);
                 nvk_compute_request_release(&rq);

@@ -39,6 +39,53 @@ extern VkResult __real_vkCreateGraphicsPipelines(VkDevice, VkPipelineCache, uint
 
 static int g_hide_ext, g_hide_feat, g_flag_off, g_no_plc, g_serial_mode;
 static unsigned g_probe_calls, g_probe_hits, g_probe_misses, g_full_builds, g_dev_ext_enabled, g_dev_feat_enabled;
+static const char *gpl_mode;
+static unsigned device_gpl_requests, device_gpl_rejections;
+static unsigned libraries[4], links, monolithic, bad_links, independent_layouts, rejected_layouts;
+static unsigned gpl_rejections, fallback_attempts, bad_fallback_layout;
+static VkPipelineLayout fallback_layout;
+static int gpl_arm(const char *arm) { return gpl_mode && !strcmp(gpl_mode, arm); }
+static int gpl_fallback_arm(void) {
+    return gpl_arm("gpl-library-reject") || gpl_arm("gpl-link-reject") || gpl_arm("gpl-link-device-lost") ||
+           gpl_arm("gpl-both-reject");
+}
+
+extern __typeof__(vkCreatePipelineLayout) __real_vkCreatePipelineLayout;
+VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkCreatePipelineLayout(VkDevice dev, const VkPipelineLayoutCreateInfo *ci,
+                                                              const VkAllocationCallbacks *alloc, VkPipelineLayout *out) {
+    if (ci->flags & VK_PIPELINE_LAYOUT_CREATE_INDEPENDENT_SETS_BIT_EXT) {
+        __atomic_fetch_add(&independent_layouts, 1, __ATOMIC_RELAXED);
+        if (gpl_arm("gpl-layout")) {
+            ++rejected_layouts;
+            return VK_ERROR_FEATURE_NOT_PRESENT;
+        }
+    }
+    VkResult r = __real_vkCreatePipelineLayout(dev, ci, alloc, out);
+    if (r == VK_SUCCESS && !ci->flags && gpl_rejections) fallback_layout = *out;
+    return r;
+}
+_Static_assert(__builtin_types_compatible_p(__typeof__(&__wrap_vkCreatePipelineLayout), PFN_vkCreatePipelineLayout),
+               "NDK pipeline layout signature");
+
+static void observe_gpl(const VkGraphicsPipelineCreateInfo *ci) {
+    const VkGraphicsPipelineLibraryCreateInfoEXT *subset = NULL;
+    const VkPipelineLibraryCreateInfoKHR *link = NULL;
+    for (const VkBaseInStructure *b = ci->pNext; b; b = b->pNext) {
+        if (b->sType == VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT)
+            subset = (const VkGraphicsPipelineLibraryCreateInfoEXT *)b;
+        if (b->sType == VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR)
+            link = (const VkPipelineLibraryCreateInfoKHR *)b;
+    }
+    if (ci->flags & VK_PIPELINE_CREATE_LIBRARY_BIT_KHR) {
+        for (unsigned i = 0; i < 4; ++i)
+            if (subset && subset->flags == (1u << i)) { ++libraries[i]; return; }
+        ++bad_links;
+    } else if (link) {
+        ++links;
+        if (link->libraryCount != 4 || (ci->flags & VK_PIPELINE_CREATE_LINK_TIME_OPTIMIZATION_BIT_EXT))
+            ++bad_links;
+    } else ++monolithic;
+}
 static uint32_t g_cached_mask_bits;
 static int g_disk_cache_loaded;
 static pthread_mutex_t g_gate_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -55,7 +102,7 @@ static uint32_t pipe_mask_bit(const VkGraphicsPipelineCreateInfo *info) {
 }
 
 VkResult __wrap_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice phys, const char *layer, uint32_t *count, VkExtensionProperties *props) {
-    if (!g_hide_ext || layer) return __real_vkEnumerateDeviceExtensionProperties(phys, layer, count, props);
+    if ((!g_hide_ext && !gpl_arm("gpl-ext") && !gpl_arm("gpl-dependency")) || layer) return __real_vkEnumerateDeviceExtensionProperties(phys, layer, count, props);
     uint32_t total = 0;
     VkResult r = __real_vkEnumerateDeviceExtensionProperties(phys, NULL, &total, NULL);
     if (r != VK_SUCCESS) return r;
@@ -65,7 +112,9 @@ VkResult __wrap_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice phys, cons
     if (r != VK_SUCCESS) { free(tmp); return r; }
     uint32_t kept = 0;
     for (uint32_t i = 0; i < total; i++) {
-        if (!strcmp(tmp[i].extensionName, VK_EXT_PIPELINE_CREATION_CACHE_CONTROL_EXTENSION_NAME)) continue;
+        if ((g_hide_ext && !strcmp(tmp[i].extensionName, VK_EXT_PIPELINE_CREATION_CACHE_CONTROL_EXTENSION_NAME)) ||
+            (gpl_arm("gpl-ext") && !strcmp(tmp[i].extensionName, VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME)) ||
+            (gpl_arm("gpl-dependency") && !strcmp(tmp[i].extensionName, VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME))) continue;
         tmp[kept++] = tmp[i];
     }
     if (!props) { *count = kept; free(tmp); return VK_SUCCESS; }
@@ -78,15 +127,22 @@ VkResult __wrap_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice phys, cons
 
 void __wrap_vkGetPhysicalDeviceFeatures2(VkPhysicalDevice phys, VkPhysicalDeviceFeatures2 *features) {
     __real_vkGetPhysicalDeviceFeatures2(phys, features);
-    if (!g_hide_feat || !features) return;
+    if ((!g_hide_feat && !gpl_arm("gpl-feature")) || !features) return;
     for (VkBaseOutStructure *b = features->pNext; b; b = b->pNext) {
-        if (b->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_CREATION_CACHE_CONTROL_FEATURES_EXT)
+        if (gpl_arm("gpl-feature") && b->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT)
+            ((VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT *)b)->graphicsPipelineLibrary = VK_FALSE;
+        if (g_hide_feat && b->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_CREATION_CACHE_CONTROL_FEATURES_EXT)
             ((VkPhysicalDevicePipelineCreationCacheControlFeaturesEXT *)b)->pipelineCreationCacheControl = VK_FALSE;
     }
 }
 
 VkResult __wrap_vkCreateDevice(VkPhysicalDevice phys, const VkDeviceCreateInfo *ci, const VkAllocationCallbacks *alloc, VkDevice *out) {
     if (ci) {
+        for (uint32_t i = 0; i < ci->enabledExtensionCount; i++)
+            if (!strcmp(ci->ppEnabledExtensionNames[i], VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME)) {
+                ++device_gpl_requests;
+                if (gpl_arm("gpl-device")) { ++device_gpl_rejections; return VK_ERROR_EXTENSION_NOT_PRESENT; }
+            }
         for (uint32_t i = 0; i < ci->enabledExtensionCount; i++)
             if (!strcmp(ci->ppEnabledExtensionNames[i], VK_EXT_PIPELINE_CREATION_CACHE_CONTROL_EXTENSION_NAME))
                 g_dev_ext_enabled++;
@@ -113,7 +169,38 @@ VkResult __wrap_vkCreateGraphicsPipelines(VkDevice dev, VkPipelineCache cache, u
         }
         pthread_mutex_unlock(&g_gate_mu);
     }
+    if (count == 1 && gpl_fallback_arm()) {
+        const int library_failure = gpl_arm("gpl-library-reject");
+        int library = 0, link = 0, pre_raster = 0;
+        for (const VkBaseInStructure *p = infos[0].pNext; p; p = p->pNext) {
+            if (p->sType == VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT) {
+                library = 1;
+                const VkGraphicsPipelineLibraryCreateInfoEXT *part = (const VkGraphicsPipelineLibraryCreateInfoEXT *)p;
+                pre_raster = part->flags == VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT;
+            }
+            if (p->sType == VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR) link = 1;
+        }
+        if (!gpl_rejections && (library_failure ? pre_raster : link)) {
+            ++gpl_rejections;
+            *pipes = VK_NULL_HANDLE;
+            if (gpl_arm("gpl-link-device-lost")) return VK_ERROR_DEVICE_LOST;
+            return library_failure ? VK_ERROR_FEATURE_NOT_PRESENT : VK_ERROR_UNKNOWN;
+        }
+        if (gpl_rejections && !fallback_attempts && !library && !link) {
+            ++fallback_attempts;
+            bad_fallback_layout += !fallback_layout || infos[0].layout != fallback_layout;
+            if (gpl_arm("gpl-both-reject")) {
+                *pipes = VK_NULL_HANDLE;
+                return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            }
+        }
+    }
     VkResult r = __real_vkCreateGraphicsPipelines(dev, cache, count, infos, alloc, pipes);
+    if (gpl_mode && r == VK_SUCCESS) {
+        pthread_mutex_lock(&g_gate_mu);
+        for (uint32_t i = 0; i < count; ++i) observe_gpl(&infos[i]);
+        pthread_mutex_unlock(&g_gate_mu);
+    }
     if (is_probe) {
         if (r == VK_PIPELINE_COMPILE_REQUIRED && cache != VK_NULL_HANDLE &&
             __atomic_load_n(&g_disk_cache_loaded, __ATOMIC_ACQUIRE) && count == 1) {
@@ -168,7 +255,7 @@ int rp_shader_prog_borrow(const uint8_t identity[32], const struct rp_prog **out
 }
 void rp_shader_prog_return(const uint8_t identity[32]) { (void)identity; }
 
-struct serial_kick_arg {
+struct probe_kick_arg {
     const nvn_gpu_pipe_desc *desc;
     const uint8_t *ident;
     int rc;
@@ -177,8 +264,8 @@ struct serial_kick_arg {
     pthread_mutex_t mu;
     pthread_cond_t cv;
 };
-static void *serial_kick_main(void *opaque) {
-    struct serial_kick_arg *a = opaque;
+static void *probe_kick_main(void *opaque) {
+    struct probe_kick_arg *a = opaque;
     a->rc = nvn_vk_pipe_demand_kick(a->desc, a->ident, &a->pipe);
     pthread_mutex_lock(&a->mu);
     a->done = 1;
@@ -211,11 +298,11 @@ static int load_spv(const char *path, void **buf, size_t *len) {
 
 enum { W = 16, H = 16, BYTES = W * H * 4 };
 
-static int draw_and_readback(nvn_gpu_pipe pipe, uint64_t signal, uint8_t rgba_out[BYTES]) {
+static int draw_format(nvn_gpu_pipe pipe, uint64_t signal, uint8_t rgba_out[BYTES], int format) {
     nvn_gpu_err err = {0};
     nvn_gpu_tex_desc td = {0};
     td.d.width = W; td.d.height = H; td.d.depth = 1; td.d.levels = 1;
-    td.d.target = NVN_TEXTURE_TARGET_2D; td.d.format = NVN_FORMAT_RGBA8;
+    td.d.target = NVN_TEXTURE_TARGET_2D; td.d.format = format;
     td.usage = NVN_GPU_TEX_RENDER;
     nvn_gpu_tex tex = NULL;
     GPU(nvn_gpu_tex_create(&td, &tex, &err));
@@ -247,6 +334,10 @@ static int draw_and_readback(nvn_gpu_pipe pipe, uint64_t signal, uint8_t rgba_ou
     return 0;
 }
 
+static int draw_and_readback(nvn_gpu_pipe pipe, uint64_t signal, uint8_t rgba_out[BYTES]) {
+    return draw_format(pipe, signal, rgba_out, NVN_FORMAT_RGBA8);
+}
+
 static nvn_gpu_pipe_desc make_desc(nvn_gpu_shader vs, nvn_gpu_shader fs, uint32_t chmask) {
     nvn_gpu_pipe_desc d = {0};
     d.st[NVN_GPU_SH_VS].sh = vs;
@@ -273,6 +364,126 @@ static int check_solid(const uint8_t rgba[BYTES], uint8_t r, uint8_t g, uint8_t 
     return 0;
 }
 
+struct gpl_job {
+    pthread_barrier_t *start;
+    nvn_gpu_pipe_desc desc;
+    nvn_gpu_pipe pipe;
+    nvn_gpu_rc result;
+    nvn_gpu_err error;
+};
+static void *get_gpl_pipe(void *arg) {
+    struct gpl_job *job = arg;
+    pthread_barrier_wait(job->start);
+    job->result = nvn_gpu_pipe_get(&job->desc, NVN_GPU_PIPE_SYNC, &job->pipe, &job->error);
+    return NULL;
+}
+static int test_gpl_parallel(nvn_gpu_shader vs, nvn_gpu_shader fs) {
+    const unsigned masks[] = {1, 2, 3, 4};
+    pthread_barrier_t start;
+    pthread_t threads[4];
+    struct gpl_job jobs[4] = {0};
+    REQUIRE(!pthread_barrier_init(&start, NULL, 4));
+    unsigned before[4];
+    memcpy(before, libraries, sizeof before);
+    const unsigned old_links = links;
+    for (unsigned i = 0; i < 4; ++i) {
+        jobs[i].desc = make_desc(vs, fs, masks[i]);
+        jobs[i].start = &start;
+        REQUIRE(!pthread_create(&threads[i], NULL, get_gpl_pipe, &jobs[i]));
+    }
+    for (unsigned i = 0; i < 4; ++i) REQUIRE(!pthread_join(threads[i], NULL));
+    pthread_barrier_destroy(&start);
+    for (unsigned i = 0; i < 4; ++i)
+        REQUIRE(libraries[i] - before[i] == (i == 3 ? 4u : 1u));
+    REQUIRE(links - old_links == 4 && !bad_links);
+    for (unsigned i = 0; i < 4; ++i) {
+        uint8_t rgba[BYTES];
+        REQUIRE(nvn_gpu_ok(jobs[i].result) && jobs[i].pipe);
+        REQUIRE(draw_and_readback(jobs[i].pipe, i + 1, rgba) == 0);
+        REQUIRE(check_solid(rgba, 0, (masks[i] & 2) ? 255 : 0, 0, 255) == 0);
+    }
+    printf("pipe-gpl parallel=4 creates=1/1/1/4 links=4 pixels=%u\n", W * H * 4);
+    return 0;
+}
+
+// Each distinct state must change only the affected library. Count real driver
+// creations around the lookups so render-pass helpers do not enter the totals.
+static int test_gpl(nvn_gpu_shader vs, nvn_gpu_shader fs) {
+    const int active = gpl_arm("gpl-on") || gpl_arm("gpl-default");
+    unsigned created[4] = {0}, reuse[4] = {0}, fast = 0, full = 0;
+    int shape_ok = 1;
+    for (unsigned arm = 0; arm < 4; ++arm) {
+        nvn_gpu_pipe_desc d = make_desc(vs, fs, arm == 1 ? 1 : 15);
+        if (arm == 2) d.poly.cull = 3;
+        if (arm == 3) d.cfmt[0] = NVN_FORMAT_RGBA8_SRGB;
+        const unsigned old_links = links, old_full = monolithic;
+        unsigned before[4];
+        memcpy(before, libraries, sizeof before);
+        nvn_gpu_pipe pipe = NULL;
+        nvn_gpu_err err = {0};
+        GPU(nvn_gpu_pipe_get(&d, NVN_GPU_PIPE_SYNC, &pipe, &err));
+        fast += links - old_links;
+        full += monolithic - old_full;
+        for (unsigned i = 0; i < 4; ++i) {
+            unsigned delta = libraries[i] - before[i];
+            created[i] += delta;
+            if (links > old_links && !delta) ++reuse[i];
+            if (arm < 3 && delta != (unsigned)(active && (arm == 0 || (arm == 1 && i == 3) ||
+                                                            (arm == 2 && i == 1)))) shape_ok = 0;
+        }
+        uint8_t rgba[BYTES];
+        REQUIRE(draw_format(pipe, arm + 1, rgba, d.cfmt[0]) == 0);
+        REQUIRE(check_solid(rgba, 0, (arm == 0 || arm == 3) ? 255 : 0, 0, 255) == 0);
+    }
+    printf("pipe-gpl mode=%s creates=%u/%u/%u/%u reused=%u/%u/%u/%u links=%u full=%u pixels=%u rejected_layouts=%u\n",
+           gpl_mode, created[0], created[1], created[2], created[3], reuse[0], reuse[1], reuse[2], reuse[3],
+           fast, full, 4 * W * H, rejected_layouts);
+    REQUIRE(fast == (active ? 4u : 0u) && full == (active ? 0u : 4u));
+    REQUIRE(shape_ok && !bad_links);
+    REQUIRE(!active || (independent_layouts && created[3] == 3 && reuse[0] >= 2 && reuse[2] >= 2));
+    REQUIRE(rejected_layouts == (gpl_arm("gpl-layout") ? 1u : 0u));
+    REQUIRE(device_gpl_rejections == (gpl_arm("gpl-device") ? 1u : 0u));
+    REQUIRE(device_gpl_requests == (unsigned)(active || gpl_arm("gpl-layout") || gpl_arm("gpl-device")));
+    printf("pipe-gpl startup mode=%s requests=%u device_rejected=%u\n", gpl_mode, device_gpl_requests, device_gpl_rejections);
+    return 0;
+}
+
+static int test_gpl_fallback(nvn_gpu_shader vs, nvn_gpu_shader fs) {
+    nvn_gpu_pipe_desc d = make_desc(vs, fs, 15);
+    nvn_gpu_pipe pipe = NULL;
+    nvn_gpu_err err = {0};
+    const unsigned old_full = monolithic, old_links = links;
+    const nvn_gpu_rc rc = nvn_gpu_pipe_get(&d, NVN_GPU_PIPE_SYNC, &pipe, &err);
+    printf("pipe-gpl mode=%s rejected=%u full_attempts=%u rc=%d why=%s\n", gpl_mode, gpl_rejections,
+           fallback_attempts, rc.code, err.why);
+    REQUIRE(gpl_rejections == 1 && !bad_fallback_layout);
+    if (gpl_arm("gpl-link-device-lost")) {
+        REQUIRE(rc.code == NVN_GPU_E_DEVICE && !pipe && fallback_attempts == 0);
+        return 0;
+    }
+    if (gpl_arm("gpl-both-reject")) {
+        REQUIRE(rc.code == NVN_GPU_E_OOM && !pipe && fallback_attempts == 1);
+        return 0;
+    }
+    GPU(rc);
+    REQUIRE(pipe && fallback_attempts == 1 && monolithic == old_full + 1 && links == old_links);
+    uint8_t rgba[BYTES];
+    REQUIRE(draw_and_readback(pipe, 1, rgba) == 0);
+    REQUIRE(check_solid(rgba, 0, 255, 0, 255) == 0);
+
+    // The rejected build must release its pins. A different recipe can
+    // still link through the cache and the successful fallback is reused.
+    nvn_gpu_pipe found = NULL;
+    REQUIRE(nvn_gpu_pipe_lookup(&d, &found) && found == pipe);
+    d.chmask.mask = 1;
+    GPU(nvn_gpu_pipe_get(&d, NVN_GPU_PIPE_SYNC, &found, &err));
+    REQUIRE(found && found != pipe && links == old_links + 1 && monolithic == old_full + 1);
+    REQUIRE(draw_and_readback(found, 2, rgba) == 0);
+    REQUIRE(check_solid(rgba, 0, 0, 0, 255) == 0);
+    printf("pipe-gpl mode=%s full=1 next_link=1 pixels=%u/%u\n", gpl_mode, 2 * W * H, 2 * W * H);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     // argv: <shader_dir> <cache_dir> <mode: on|off|hqr-off|hide-ext|hide-feat|no-plc|serial-busy|withdraw>
     if (argc != 4) {
@@ -282,6 +493,10 @@ int main(int argc, char **argv) {
     const char *sdir = argv[1];
     const char *cdir = argv[2];
     const char *mode = argv[3];
+    if (!strncmp(mode, "gpl-", 4)) gpl_mode = mode;
+    if (!gpl_mode || gpl_arm("gpl-off")) setenv("debug.s2a.nvk_pipe_gpl", "0", 1);
+    else if (gpl_arm("gpl-on")) setenv("debug.s2a.nvk_pipe_gpl", "1", 1);
+    else unsetenv("debug.s2a.nvk_pipe_gpl");
     const int is_withdraw = !strcmp(mode, "withdraw");
     const int is_serial_busy = !strcmp(mode, "serial-busy");
     const int is_hqr_off = !strcmp(mode, "hqr-off");
@@ -296,7 +511,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(mode, "hide-feat")) g_hide_feat = 1;
         else if (!strcmp(mode, "no-plc")) g_no_plc = 1;
         else if (is_serial_busy) g_serial_mode = 1;
-        else if (!is_hqr_off && strcmp(mode, "on") != 0) return 2;
+        else if (!is_hqr_off && !gpl_mode && strcmp(mode, "on") != 0) return 2;
     }
 
     const int expect_ctl = !strcmp(mode, "on") || is_hqr_off || is_withdraw || is_serial_busy;
@@ -318,7 +533,7 @@ int main(int argc, char **argv) {
     char why[256] = "";
     REQUIRE(s2a_vk_device_create(&dev1, why, sizeof why) == 0);
     REQUIRE(dev1.host_query_reset_enabled == expect_hqr && (dev1.reset_query_pool != NULL) == expect_hqr);
-    REQUIRE(dev1.pipeline_creation_cache_control_enabled == (expect_probe_active || g_no_plc));
+    REQUIRE(dev1.pipeline_creation_cache_control_enabled == (gpl_mode || expect_probe_active || g_no_plc));
     nvn_gpu_open_desc od = {0};
     od.host_device = &dev1;
     od.cache_dir = cdir;
@@ -332,6 +547,20 @@ int main(int argc, char **argv) {
     nvn_gpu_shader_src fsd = {.stage = NVN_GPU_SH_FS, .kind = NVN_GPU_BLOB_SPIRV, .blob = fspv, .bytes = flen, .entry = "main", .layout = &empty_layout};
     GPU(nvn_gpu_shader_load(&vsd, &vs1, &err));
     GPU(nvn_gpu_shader_load(&fsd, &fs1, &err));
+    if (gpl_mode) {
+        int result;
+        if (gpl_arm("gpl-parallel")) result = test_gpl_parallel(vs1, fs1);
+        else if (gpl_fallback_arm()) result = test_gpl_fallback(vs1, fs1);
+        else result = test_gpl(vs1, fs1);
+        nvn_vk_pipe_demand_stop();
+        nvn_gpu_shader_release(vs1);
+        nvn_gpu_shader_release(fs1);
+        GPU(nvn_gpu_close(5000000000ull, &err));
+        s2a_vk_device_destroy(&dev1, 1);
+        free(vspv);
+        free(fspv);
+        return result;
+    }
     memset(&g_prog_a, 0, sizeof g_prog_a);
     g_prog_a.sh[NVN_GPU_SH_VS] = vs1;
     g_prog_a.sh[NVN_GPU_SH_FS] = fs1;
@@ -403,8 +632,7 @@ int main(int argc, char **argv) {
     nvn_gpu_pipe_desc pd_b2 = make_desc(vs2, fs2, 0x8u);
     nvn_gpu_pipe pb = NULL;
     if (is_serial_busy) {
-        // 串行模式持锁零阻塞：后台编译 pd_b2 持着 g_create_mu 时，前台对另一配方 pd_c2 做 kick
-        // 绝不得在 g_create_mu 上阻塞（trylock 失败即当未命中交后台），且连续重复 kick 不重复探测
+        // 保留旧调试属性的进程：后台 B 暂停时，前台 C 仍向驱动探测一次，重复需求只合并。
         pthread_mutex_lock(&g_gate_mu);
         g_hold_mask_bit = 1u << 0x8u;
         g_hold_active = 1;
@@ -423,11 +651,11 @@ int main(int argc, char **argv) {
 
         const unsigned probes_while_held = g_probe_calls;
         nvn_gpu_pipe_desc pd_c2 = make_desc(vs2, fs2, 0x4u);
-        struct serial_kick_arg sk = { .desc = &pd_c2, .ident = g_ident_c };
+        struct probe_kick_arg sk = { .desc = &pd_c2, .ident = g_ident_c };
         pthread_mutex_init(&sk.mu, NULL);
         pthread_cond_init(&sk.cv, NULL);
         pthread_t sk_th;
-        REQUIRE(pthread_create(&sk_th, NULL, serial_kick_main, &sk) == 0);
+        REQUIRE(pthread_create(&sk_th, NULL, probe_kick_main, &sk) == 0);
         struct timespec kdl; clock_gettime(CLOCK_REALTIME, &kdl);
         kdl.tv_nsec += 500000000L;
         if (kdl.tv_nsec >= 1000000000L) { kdl.tv_sec++; kdl.tv_nsec -= 1000000000L; }
@@ -442,14 +670,14 @@ int main(int argc, char **argv) {
             // 放开持锁门避免进程挂死，再如实报红
             pthread_mutex_lock(&g_gate_mu); g_hold_active = 0; pthread_cond_broadcast(&g_gate_cv); pthread_mutex_unlock(&g_gate_mu);
             pthread_join(sk_th, NULL);
-            fprintf(stderr, "【红】serial-busy: foreground kick blocked on g_create_mu while background build held lock\n");
+            fprintf(stderr, "【红】serial-busy: foreground probe blocked while another recipe was building\n");
             return 1;
         }
         pthread_join(sk_th, NULL);
         REQUIRE(sk.rc == NVK_DEMAND_PENDING && !sk.pipe);
-        REQUIRE(g_probe_calls == probes_while_held);
+        REQUIRE(g_probe_calls == probes_while_held + 1);
 
-        // 在途期间重复 kick 4 次：断言 dedup 涨 4 且 g_probe_calls 仍为 probes_while_held
+        // 在途期间重复 kick 四次，去重增加四次，驱动探测次数不再增加。
         struct nvn_pipe_demand_stats ds0 = {0}, ds1 = {0};
         nvn_vk_pipe_demand_stats(&ds0);
         for (int i = 0; i < 4; i++) {
@@ -458,7 +686,7 @@ int main(int argc, char **argv) {
         }
         nvn_vk_pipe_demand_stats(&ds1);
         REQUIRE(ds1.dedup == ds0.dedup + 4);
-        REQUIRE(g_probe_calls == probes_while_held);
+        REQUIRE(g_probe_calls == probes_while_held + 1);
 
         // 放开持锁门，等 pd_b2 与 pd_c2 均建成并逐像素核对
         pthread_mutex_lock(&g_gate_mu); g_hold_active = 0; g_hold_mask_bit = 0; pthread_cond_broadcast(&g_gate_cv); pthread_mutex_unlock(&g_gate_mu);

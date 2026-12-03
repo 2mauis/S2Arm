@@ -26,9 +26,13 @@ nvn_gpu_rc nvn_gpu_shader_load(const nvn_gpu_shader_src *s, nvn_gpu_shader *o, n
     return (nvn_gpu_rc){NVN_GPU_OK};
 }
 void nvn_gpu_shader_release(nvn_gpu_shader s) { (void)s; }
-// 平台桩：开关取缺省值；红行记下最后一条（失败时好定位）
+// 平台桩：开关默认取生产缺省值；红行记下最后一条（失败时好定位）
 static char g_last_red[256];
-int nvn_plat_flag(const char *name, int dflt) { (void)name; return dflt; }
+static int g_fu_reflect_flag = -1;
+int nvn_plat_flag(const char *name, int dflt) {
+    if (!strcmp(name, "nvk_fu_reflect_safe") && g_fu_reflect_flag >= 0) return g_fu_reflect_flag;
+    return dflt;
+}
 const char *nvn_plat_dir(int which) { (void)which; return NULL; }
 void nvn_plat_safepoint(void) {}
 void nvn_plat_log(int level, const char *cls, const char *text) {
@@ -96,7 +100,50 @@ static int map_img(int slot, int count, const char *extra, uint32_t dim, nvn_gpu
     return ok;
 }
 
-int main(void) {
+static void fu_reflection(const char *fragment, int writable) {
+    char json[16384];
+    int n = snprintf(json, sizeof json,
+        "{\"schema\":\"s2a-direct-program-v2\",\"content\":{\"contract\":\"s2a-direct-program-content-v2\","
+        "\"stages\":[{\"stage\":\"vs\",\"spirv\":\"%s\"},{\"stage\":\"fs\",\"spirv\":\"%s\"}],"
+        "\"bindings\":[{\"stage\":\"fs\",\"kind\":\"image\",\"set\":3,\"binding\":0,\"count\":1,\"slot\":72}]}}",
+        S2A_TEST_VERT_1, fragment);
+    CHECK(n > 0 && (size_t)n < sizeof json, "test program fits");
+    if (n <= 0 || (size_t)n >= sizeof json) return;
+    struct s2a_source_entry_view views[RP_PROG_STAGES] = {0};
+    uint8_t id[32] = {1};
+    // 1) 未设属性：经 nvk_shader_open() 走 nvk_shader.c 生产缺省（nvk_fu_reflect_safe=1）
+    g_fu_reflect_flag = -1;
+    CHECK(nvk_shader_open() == 0, "open shader session for default fu reflection");
+    for (int lib = 0; lib <= 1; ++lib) {
+        struct entry *e = build((const uint8_t *)json, (size_t)n, views, 3u, id, lib);
+        CHECK(e && !e->failed, "graphics image program accepted");
+        if (e && !e->failed) {
+            CHECK(e->prog.fu_readonly_stages == (writable ? 1 : 3), "final module read-only proof");
+            CHECK(e->prog.fu_storage_stages == (writable ? 2 : 0), "store or atomic veto");
+        }
+    }
+    nvk_shader_stop();
+    rp_shader_reset();
+    // 2) 显式关闭对照组（nvk_fu_reflect_safe=0）
+    g_fu_reflect_flag = 0;
+    CHECK(nvk_shader_open() == 0, "open shader session with fu reflection off");
+    for (int lib = 0; lib <= 1; ++lib) {
+        struct entry *e = build((const uint8_t *)json, (size_t)n, views, 3u, id, lib);
+        CHECK(e && !e->failed, "graphics image program accepted when reflection off");
+        if (e && !e->failed) {
+            CHECK(e->prog.fu_readonly_stages == 0 && e->prog.fu_storage_stages == 0, "reflection off leaves fu proof empty");
+        }
+    }
+    nvk_shader_stop();
+    rp_shader_reset();
+    g_fu_reflect_flag = -1;
+}
+
+int main(int argc, char **argv) {
+    if (argc == 3) {
+        fu_reflection(argv[1], atoi(argv[2]));
+        return fails ? 1 : 0;
+    }
     nvn_gpu_layout_ent e;
     char why[192];
     int tex;

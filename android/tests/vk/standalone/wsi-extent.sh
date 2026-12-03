@@ -5,7 +5,7 @@
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../../../.." && pwd)
 mode=${1:-}
-case "$mode" in ''|--negative-size|--negative-zero|--negative-transform|--negative-revoke) ;; *) exit 64 ;; esac
+case "$mode" in ''|--negative-size|--negative-zero|--negative-transform|--negative-revoke|--negative-single-flip) ;; *) exit 64 ;; esac
 out="$repo/build/vk-wsi-extent"
 mkdir -p "$out"
 : "${S2A_LAVAPIPE_ICD:?lavapipe required}" "${S2A_VK_LAYER_DIR:?validation required}"
@@ -34,6 +34,12 @@ if mode == '--negative-size':
 elif mode == '--negative-zero':
     before = 'if (!ext.width || !ext.height || !caps->maxImageExtent.width || !caps->maxImageExtent.height)'
     after = 'if (0 && (!ext.width || !ext.height || !caps->maxImageExtent.width || !caps->maxImageExtent.height))'
+elif mode == '--negative-single-flip':
+    before = '(float)(d->flip_y ? r.sy + r.sh : r.sy)'
+    after = '(float)r.sy'
+    step = '(float)(d->flip_y ? -r.sh : r.sh) / r.dh'
+    assert source.count(step) == 1
+    source = source.replace(step, '(float)r.sh / r.dh')
 elif mode == '--negative-revoke':
     before = 'int unavailable = s->gen ? NVN_GPU_E_OUTDATED : NVN_GPU_E_REVOKED;'
     after = 'int unavailable = NVN_GPU_E_REVOKED;'
@@ -53,7 +59,9 @@ fi
 cc -D_POSIX_C_SOURCE=200809L -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter \
     -ffunction-sections -fdata-sections -DS2A_ANDROID_VK_BACKEND_NVN_VK=1 "${inc[@]}" "${src[@]}" \
     -Wl,--wrap=vkGetPhysicalDeviceSurfaceCapabilitiesKHR -Wl,--wrap=vkCreateSwapchainKHR \
-    -Wl,--wrap=vkQueuePresentKHR -Wl,--wrap=vkGetSwapchainImagesKHR -Wl,--gc-sections -lvulkan -lpthread -lm -o "$binary"
+    -Wl,--wrap=vkQueuePresentKHR -Wl,--wrap=vkGetSwapchainImagesKHR \
+    -Wl,--wrap=vkCmdBlitImage -Wl,--wrap=vkCmdClearColorImage \
+    -Wl,--wrap=vkCmdCopyImage -Wl,--wrap=vkCmdBeginRenderPass -Wl,--wrap=vkGetDeviceProcAddr -Wl,--gc-sections -lvulkan -lpthread -lm -o "$binary"
 export VK_ICD_FILENAMES="$S2A_LAVAPIPE_ICD" VK_DRIVER_FILES="$S2A_LAVAPIPE_ICD"
 export VK_LAYER_PATH="$S2A_VK_LAYER_DIR" VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
 cat > "$out/vk_layer_settings.txt" <<'SETTINGS'
@@ -61,11 +69,19 @@ khronos_validation.validate_sync = true
 khronos_validation.syncval_shader_accesses_heuristic = true
 SETTINGS
 export VK_LAYER_SETTINGS_PATH="$out/vk_layer_settings.txt"
+args=()
+if [ "$mode" = --negative-single-flip ]; then args=(--single-on); fi
 set +e
-timeout 120 "$binary" > "$log" 2>&1
+timeout 120 "$binary" "${args[@]}" > "$log" 2>&1
 rc=$?
 set -e
 if grep -qE 'Validation Error|VUID-|SYNC-HAZARD-|fixture failure' "$log"; then cat "$log"; exit 1; fi
+if [ "$mode" = --negative-single-flip ]; then
+    [ "$rc" = 1 ] && grep -qx 'wsi-single-pass enabled=1 cases=20 pixel_bad=13824 clear=0 blit=0 copy=0 passes=20 route_ok=1' "$log" ||
+        { cat "$log"; exit 1; }
+    echo 'wsi-extent --negative-single-flip: PASS (4 flipped crop frames rejected, validation clean)'
+    exit 0
+fi
 if [ "$mode" = --negative-transform ]; then
     [ "$rc" = 1 ] && grep -q 'wsi-extent cases=20 failures=0' "$log" || { cat "$log"; exit 1; }
     [ "$(grep -c '^wsi-pixels transform=0x1 .*bad=0$' "$log")" = 2 ] &&
@@ -90,4 +106,14 @@ cat "$log"
 grep -q 'wsi-extent cases=20 failures=0' "$log"
 grep -q 'wsi-pixels cases=13 bad=0' "$log"
 echo '【绿】WSI extent: 20 cases, 13 readbacks, validation 0 errors'
-for mutant in size zero transform revoke; do bash "$0" "--negative-$mutant"; done
+for arm in off on auto; do
+    log="$out/single-$arm.log"
+    timeout 120 "$binary" "--single-$arm" >"$log" 2>&1 || { cat "$log"; exit 1; }
+    if grep -Eq 'Validation Error|VUID-|SYNC-HAZARD-|fixture failure' "$log"; then cat "$log"; exit 1; fi
+    grep -E '^wsi-single-pass .* cases=20 pixel_bad=0 .* route_ok=1$' "$log"
+done
+log="$out/single-no-color-attachment.log"
+timeout 120 "$binary" --single-no-color-attachment >"$log" 2>&1 || { cat "$log"; exit 1; }
+if grep -Eq 'Validation Error|VUID-|SYNC-HAZARD-|fixture failure' "$log"; then cat "$log"; exit 1; fi
+grep -x 'wsi-single-pass enabled=-1 cases=5 pixel_bad=0 clear=5 blit=5 copy=2 passes=0 route_ok=1' "$log"
+for mutant in size zero transform revoke single-flip; do bash "$0" "--negative-$mutant"; done
