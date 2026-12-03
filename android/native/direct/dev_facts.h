@@ -52,6 +52,7 @@ struct s2a_dev_facts {
     int have_host_import; VkDeviceSize host_align;
     VkDeviceSize max_alloc; uint32_t max_per_set;            // maintenance3（have_core11）
     uint32_t subgroup_size; VkShaderStageFlags subgroup_stages; VkSubgroupFeatureFlags subgroup_ops; VkBool32 subgroup_quad_all;
+    int have_fc; VkPhysicalDeviceFloatControlsProperties fc;   // 1.2 核心 / VK_KHR_shader_float_controls：非规格化冲零 / 保留（翻译器比较前冲零模拟能否改用执行模式，12-03）
     // 逐格式能力：与 s2a_dev_facts_format_name(i) 同序；fmt_have[i] = 查了（扩展格式只在扩展列出时查）
     VkFormatProperties fmt[S2A_DEV_FACTS_FORMATS];
     uint8_t fmt_have[S2A_DEV_FACTS_FORMATS];
