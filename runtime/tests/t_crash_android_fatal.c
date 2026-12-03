@@ -15,6 +15,7 @@
 #endif
 #include "../src/native.h"
 #include "../src/crash_android_fatal.inc"
+#include <pthread.h>
 #include <setjmp.h>
 #include <stdio.h>
 #include <string.h>
@@ -350,8 +351,25 @@ static void check_signal(int sig, int ws, const char *what) {
     eq(what, sig, WIFSIGNALED(ws) ? WTERMSIG(ws) : -1);
 }
 
+// 现场注记（#2464）：注记只属于记它的线程；别的线程的注记、清掉的注记都不能出现在本线程的致命行里
+static void *note_other_thread(void *arg) { (void)arg; s2a_fatal_note("pipe vs=ffffffffffffffff"); return NULL; }
+static void check_fatal_note(char *out, size_t cap) {
+    s2a_fatal_note("pipe vs=0011223344556677 fs=8899aabbccddeeff");
+    emit_line(out, cap, 0x7000000080, 0, 0, NULL, 0);
+    eq("注记：本线程记的注记出现在致命行（doing=pipe vs=… fs=…）", 1, count_str(out, " doing=pipe vs=0011223344556677 fs=8899aabbccddeeff"));
+    s2a_fatal_note(NULL);
+    pthread_t t; pthread_create(&t, NULL, note_other_thread, NULL); pthread_join(t, NULL);
+    emit_line(out, cap, 0x7000000080, 0, 0, NULL, 0);
+    eq("注记：本线程清掉后、别的线程记了，致命行都不带 doing=", 0, count_str(out, " doing="));
+    s2a_fatal_note("cpipe cs=0102030405060708");
+    emit_line(out, cap, 0x7000000080, 1, 0, NULL, 0);
+    eq("注记：doing= 在 chained 之前", 1, count_str(out, " doing=cpipe cs=0102030405060708 chained"));
+    s2a_fatal_note(NULL);
+}
+
 int main(void) {
     static char out[8192];
+    check_fatal_note(out, sizeof out);
     // ① SIGABRT：abort() 必须按 SIGABRT 终止，不是 exit(134)；无旧处置可链 → 行尾无 chained
     int ws = run_case(SIGABRT, TRIG_ABORT, MODE_DEFAULT, out, sizeof out);
     check_fatal_line(out, SIGABRT);
