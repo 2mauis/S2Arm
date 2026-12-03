@@ -685,6 +685,39 @@ def direct(run, cur, target, jobs, tid=None, name='direct'):
     return out
 
 
+def cpso(run, dlib, jobs, tid):
+    """随包计算管线 + 拉取基础管线（同 Mac pack/stage_direct_cpso.sh 那一段，graphics/tools/direct/cs_pipelines.py / base_pipelines.py）→ <直连库输出>/pipelines.ios<大版本>/，
+    组工作根时随 shaders/direct 联进包（product）。目标对同 Mac：pack/jobs/archs.py pairs ios pso（作业层按选的 / 配对过的设备或常见机型表给 S2A_PSO_PAIRS）。
+    原先 Windows 一键出包没有这一段，Windows 出的包一份随包管线都没有、首遇全靠设备现编（12-02 根因②）。出不了照常出包：打黄、记事件，作业层完成页明说没带上"""
+    if not dlib or not Path(dlib).is_dir():
+        return
+    p = subprocess.run([PY, '-X', 'utf8', str(R / 'pack/jobs/archs.py'), 'pairs', 'ios', 'pso'], capture_output=True, text=True, encoding='utf-8', errors='replace', env=dict(os.environ, PYTHONUTF8='1'))
+    if p.returncode:
+        why = (p.stderr.strip().splitlines() or ['推不出目标对'])[-1][:200]
+        run.say(f'【黄】随包管线这次没出：{why}'); run.ev('cpso_skipped', reason='no_pairs'); return
+    rows = [l.split('\t') for l in p.stdout.splitlines() if l.count('\t') >= 2]
+    croot = os.environ.get('S2A_DIRECT_CACHE_ROOT'); cache = (Path(croot) / tid.upper() if croot and tid else run.out / 'dcache') / 'store' / 'cpso'
+    env = dict(os.environ, PYTHONUTF8='1', S2A_METAL_BIN=mixed(metal_bin()))
+    for d in Path(dlib).glob('pipelines*'): rmtree_loud(d)
+    # 按系统大版本分目录（同 Mac pack/stage_direct_cpso.sh：iOS 27 设备不认 26 目标的归档）；Windows Metal 工具出不了的大版本（12-02 Windows 出包机上的
+    #   32023.850 不认 iOS 27、不认 g19p）这一份就没有，记事件，作业层完成页按缺的大版本明说（pack/jobs/ipa.py base_pipelines_note）
+    got, miss = [], []
+    for osv in sorted({int(r[1]) for r in rows}, reverse=True):
+        archs = sorted({r[0] for r in rows if int(r[1]) == osv}); out = Path(dlib) / f'pipelines.ios{osv}'
+        arg = ['--plat', 'ios', '--os', str(osv)] + [x for a in archs for x in ('--arch', a)] + ['--cache', mixed(cache), '-j', str(jobs)]
+        try:
+            for tool in ('cs_pipelines', 'base_pipelines'):
+                run.step(f'随包管线 iOS {osv}（{tool}）', lambda: run.sh([PY, '-X', 'utf8', mixed(R / f'graphics/tools/direct/{tool}.py'), mixed(dlib), mixed(out)] + arg,
+                                                                   f'{tool}_ios{osv}.log', env=env, ok=(0, 3)))
+        except Fail as e:
+            run.say(f'【黄】随包管线 iOS {osv} 这次没出：{e}')
+        n = sum(1 for f in out.glob('p*.mtl4archive*')) if out.is_dir() else 0
+        if n: got.append(f'iOS {osv} × {" ".join(archs)}：{n} 对')
+        else: rmtree_loud(out, strict=False); miss.append(osv)
+    if miss: run.ev('cpso_skipped', reason='tool', os=miss); run.say(f'【黄】随包管线 iOS {"、".join(map(str, miss))} 没出（这台的 Metal 开发工具出不了），这些系统版本的设备首次遇到的画面现编')
+    if got: run.say('🟢 随包管线：' + '；'.join(got))
+
+
 def rmtree_loud(p, strict=True):
     """删整棵目录：不在就算删完；只读文件（只读位，os.unlink 不认、报 WinError 5）先去掉只读再删；还删不掉的报出来——
     strict 抛错（之后要在原处重建的输出目录，残留会混进新产物），否则说一句黄（只是收尾清理）。原先 rmtree(ignore_errors=True) 静默留残留"""
@@ -963,6 +996,7 @@ def main(argv=None):
             return 0
         early = Early(run, a, cur, game).start() if a.install and a.target == 'ios' else None
         dlib = direct(run, cur, a.target, a.jobs, tid)
+        if WIN and a.target == 'ios': cpso(run, dlib, a.jobs, tid)
         w = run.step('组工作根', lambda: product(run, cur, dlib))
         sub_programs(run, a, x, w, src_dir)
         if a.target == 'ios':

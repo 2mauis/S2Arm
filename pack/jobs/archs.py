@@ -5,6 +5,7 @@
 #   tools/stage_inputs.py 把它和它的 import 一起算进出包阶段键；target.py 顶部带启动器代码（diag / core），进了键就成了
 #   「改界面一行 → 九款直连库整份重出」。本模块只用标准库。
 # 缺省按包的用途推导，不靠人记（优先级从高到低）：
+#   0. 显式 S2A_PSO_PAIRS：逐对「架构:大版本」（大版本空 = 同 1 的缺省），作业层按设备给，不做全组合
 #   1. 显式 S2A_PSO_ARCHS（覆盖用）：给的架构 × 给的大版本（macOS 读 S2A_MAC_OS、iOS 读 S2A_PSO_OS，空格分隔；没给 = macOS 本机 / iOS SDK 大版本）
 #   2. S2A_PSO_ARCHS_ALL=1：目标表里本平台全部「出」的行（社区共享缓存这类），不看大版本变量（tools/toolchain.sh 总会给 S2A_PSO_OS 缺省，看了就只剩一个版本）
 #   3. 用户包（S2A_PACK_PURPOSE=user，启动器设）：这个包要装的设备那几对——iPhone 包由启动器按目标设备传 S2A_PSO_ARCHS / S2A_PSO_OS（走 1），
@@ -161,7 +162,13 @@ def pairs(plat, use):
         raise TargetError(f'用法：pairs <ios|macos> pso（给的 {plat} {use}）')  # 非玩家句
     table = target_table()
     vs = _versions(plat)
-    if os.environ.get('S2A_PSO_ARCHS', '').strip():
+    if os.environ.get('S2A_PSO_PAIRS', '').strip():   # 逐对给（作业层 ipa.pso_env：每台设备的真实「架构 × 系统大版本」、常见机型表），不做全组合
+        want = []
+        for x in dict.fromkeys(os.environ['S2A_PSO_PAIRS'].split()):
+            a, _, v = x.partition(':')
+            want.append((a, int(v) if v.isdigit() else (host_pair()[1] if plat == 'macos' else _ios_sdk_major())))
+        src = '显式 S2A_PSO_PAIRS'  # 非玩家句
+    elif os.environ.get('S2A_PSO_ARCHS', '').strip():
         if not vs:
             vs = [host_pair()[1]] if plat == 'macos' else [_ios_sdk_major()]
         want, src = [(a, v) for v in vs for a in dict.fromkeys(os.environ['S2A_PSO_ARCHS'].split())], '显式 S2A_PSO_ARCHS'  # 非玩家句
