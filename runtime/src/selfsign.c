@@ -617,6 +617,81 @@ CFArrayRef s2a_selfsign_chain_for(SecCertificateRef leaf) {
     }
     return a;
 }
+// ---------- 签名证书报告（D-HAKS：团队号对得上、程序库注册签名仍 errno=1 时，诊断里分清是哪种）----------
+// 叶证书 TBSCertificate 里第 k 个字段（0 序列号 / 1 签名算法 / 2 签发者 / 3 有效期 / 4 主体）的内容与长度；0 = 取到
+static int cert_field(const uint8_t *der, size_t n, int k, uint8_t *tag, const uint8_t **v, size_t *vl) {
+    const uint8_t *end = der + n, *nx, *c; uint8_t t; size_t l;
+    if (!(c = der_read(der, end, &t, &l, &nx)) || t != 0x30) return -1;
+    const uint8_t *tend; if (!(c = der_read(c, c + l, &t, &l, &tend)) || t != 0x30) return -1;
+    const uint8_t *p = c, *pend = c + l;
+    if (p < pend && *p == 0xa0) { if (!der_read(p, pend, &t, &l, &nx)) return -1; p = nx; }
+    for (int i = 0; ; i++) { if (!(c = der_read(p, pend, &t, &l, &nx))) return -1; if (i == k) { *tag = t; *v = c; *vl = l; return 0; } p = nx; }
+}
+// 名字（签发者 / 主体）里 OID 为 oid 的那一项 → out（没有给空串）
+static void name_attr(const uint8_t *nm, size_t nl, const uint8_t *oid, size_t oid_n, char *out, size_t on) {
+    const uint8_t *nx; uint8_t t; size_t l; out[0] = 0;
+    for (const uint8_t *q = nm, *qend = nm + nl; q < qend; ) {
+        const uint8_t *set = der_read(q, qend, &t, &l, &nx); if (!set || t != 0x31) return; q = nx;
+        for (const uint8_t *r = set, *rend = set + l; r < rend; ) {
+            const uint8_t *nx2, *av = der_read(r, rend, &t, &l, &nx2); if (!av || t != 0x30) return; r = nx2;
+            const uint8_t *nx3, *o = der_read(av, av + l, &t, &l, &nx3); if (!o || t != 0x06) return;
+            if (l != oid_n || memcmp(o, oid, l)) continue;
+            const uint8_t *nx4, *s = der_read(nx3, nx2, &t, &l, &nx4); if (!s) return;
+            size_t m = l < on - 1 ? l : on - 1; memcpy(out, s, m); out[m] = 0; return;
+        }
+    }
+}
+static const uint8_t SS_OID_CN[] = {0x55, 0x04, 0x03};
+// 一行证书报告：签发者 CN / OU、序列号、到期日、是否在本 App 描述文件的证书里（identity/app.json cert_sha1）、吊销查询（net = 允许联网查 OCSP）。
+//   der = 叶证书；chain = s2a_selfsign_chain_for 的链（叶 + 中间 + 根，根当信任锚）；sha = 叶证书 sha1（小写十六进制）
+void s2a_selfsign_cert_report(const uint8_t *der, size_t n, CFArrayRef chain, const char *home, const char *sha, int net, char *out, size_t on) {
+    uint8_t t; const uint8_t *v; size_t l; char cn[128] = "?", ou[64] = "", ser[80] = "?", exp[32] = "?", prof[64] = "描述文件证书表读不到", rev[160] = "没查";
+    if (!cert_field(der, n, 2, &t, &v, &l) && t == 0x30) { name_attr(v, l, SS_OID_CN, sizeof SS_OID_CN, cn, sizeof cn); name_attr(v, l, SS_OID_OU, sizeof SS_OID_OU, ou, sizeof ou); }
+    if (!cert_field(der, n, 0, &t, &v, &l) && t == 0x02) { size_t k = 0; for (size_t i = 0; i < l && k + 3 < sizeof ser; i++) k += (size_t)snprintf(ser + k, sizeof ser - k, "%02x", v[i]); }
+    if (!cert_field(der, n, 3, &t, &v, &l) && t == 0x30) {   // 有效期 SEQUENCE { notBefore, notAfter }：UTCTime YYMMDD… / GeneralizedTime YYYYMMDD…
+        const uint8_t *vend = v + l, *nx, *a = der_read(v, vend, &t, &l, &nx), *b = a ? der_read(nx, vend, &t, &l, &nx) : NULL;
+        if (b && t == 0x17 && l >= 6) snprintf(exp, sizeof exp, "%s%.2s-%.2s-%.2s", b[0] >= '5' ? "19" : "20", b, b + 2, b + 4);
+        else if (b && t == 0x18 && l >= 8) snprintf(exp, sizeof exp, "%.4s-%.2s-%.2s", b, b + 4, b + 6);
+    }
+    if (home && sha) {
+        char p[1200]; snprintf(p, sizeof p, "%s/Library/Application Support/S2Arm/identity/app.json", home);
+        size_t jn = 0; uint8_t *jb = slurp(p, &jn); char *js = jb ? realloc(jb, jn + 1) : NULL;
+        if (js) { js[jn] = 0; const char *cs = strstr(js, "\"cert_sha1\"");
+                  snprintf(prof, sizeof prof, "%s", !cs ? "描述文件证书表读不到" : strcasestr(cs, sha) ? "是装本 App 的那张" : "不在本 App 描述文件里（不是装 App 的那张）"); free(js); }
+        else free(jb);
+    }
+    if (chain && CFArrayGetCount(chain) >= 1) {   // 吊销：OCSP（证书里没有查询地址 / 不联网 / 超时 → 系统记「没查成」，照实写）
+        SecPolicyRef pol[2] = {SecPolicyCreateBasicX509(), SecPolicyCreateRevocation(kSecRevocationOCSPMethod)};
+        CFArrayRef pols = CFArrayCreate(NULL, (const void **)pol, 2, &kCFTypeArrayCallBacks); SecTrustRef tr = NULL;
+        if (!SecTrustCreateWithCertificates(chain, pols, &tr) && tr) {
+            const void *root = CFArrayGetValueAtIndex(chain, CFArrayGetCount(chain) - 1); CFArrayRef anc = CFArrayCreate(NULL, &root, 1, &kCFTypeArrayCallBacks);
+            SecTrustSetAnchorCertificates(tr, anc); SecTrustSetNetworkFetchAllowed(tr, net ? true : false); CFRelease(anc);
+            CFErrorRef err = NULL; bool ok = SecTrustEvaluateWithError(tr, &err); CFIndex code = err ? CFErrorGetCode(err) : 0;
+            CFDictionaryRef res = SecTrustCopyResult(tr); CFBooleanRef chk = res ? CFDictionaryGetValue(res, kSecTrustRevocationChecked) : NULL; int checked = chk && CFBooleanGetValue(chk);
+            if (code == errSecCertificateRevoked) snprintf(rev, sizeof rev, "已吊销（OCSP）");
+            else if (ok) snprintf(rev, sizeof rev, "%s", checked ? "OCSP 查过：没吊销" : "没查成（证书没有查询地址 / 不联网 / 超时）、信任链通过");
+            else snprintf(rev, sizeof rev, "%s、信任评估没过（%ld）", checked ? "OCSP 查过：没吊销" : "没查成", (long)code);
+            if (res) CFRelease(res); if (err) CFRelease(err); CFRelease(tr);
+        }
+        CFRelease(pols); for (int i = 0; i < 2; i++) if (pol[i]) CFRelease(pol[i]);
+    }
+    snprintf(out, on, "证书 %s：签发者 %s%s%s，序列号 %s，到期 %s，%s，吊销 %s", sha ? sha : "?", cn, ou[0] ? " / " : "", ou, ser, exp, prof, rev);
+}
+int s2a_identity_keychain(const char *sha, SecKeyRef *key, SecCertificateRef *cert);
+// 起局注册签名被拒时调（runtime/src/launchctx.c）：报现在这张证书（identity/current.json）的上面那一行
+void s2a_selfsign_report_current(const char *home) {
+    if (!home) return;
+    char cur[1200], sha[64] = ""; snprintf(cur, sizeof cur, "%s/Library/Application Support/S2Arm/identity/current.json", home);
+    size_t cn = 0; uint8_t *cb = slurp(cur, &cn); char *cs = cb ? realloc(cb, cn + 1) : NULL;
+    if (cs) { cs[cn] = 0; json_str(cs, "cert_sha1", sha, sizeof sha); free(cs); } else free(cb);
+    if (!sha[0]) { LOG("签名证书报告：手机上没有现用证书（identity/current.json 没有 cert_sha1）"); return; }
+    SecKeyRef key = NULL; SecCertificateRef c = NULL;
+    if (s2a_identity_keychain(sha, &key, &c) || !c) { LOG("签名证书报告：钥匙串里没有证书 %s 的签名身份", sha); return; }
+    CFDataRef d = SecCertificateCopyData(c); CFArrayRef chain = s2a_selfsign_chain_for(c); char line[700] = "";
+    if (d) s2a_selfsign_cert_report(CFDataGetBytePtr(d), (size_t)CFDataGetLength(d), chain, home, sha, 1, line, sizeof line);
+    LOG("签名证书报告：%s", line[0] ? line : "证书读不出");
+    if (d) CFRelease(d); if (chain) CFRelease(chain); CFRelease(c); if (key) CFRelease(key);
+}
 // 钥匙串里证书 sha1 为 sha 的那个签名身份（电脑交来的、手机上导入的都在，按证书各存一份）。0 = 取到（调用方 CFRelease 两样）；-1 = 没有
 int s2a_identity_keychain(const char *sha, SecKeyRef *key, SecCertificateRef *cert) {
     if (!sha || !*sha) return -1;

@@ -539,6 +539,10 @@ const char *s2a_launch_ctx_select(const char *gid) {
                 LOG("启动上下文：%s 的程序库注册签名失败（%s），已用手机上的签名身份重签 → 再注册%s", gid, w0, rc ? "仍失败" : "成功");
             }
         }
+        if (rc == 3) {   // 签名不认：把现用证书的签发者 / 序列号 / 到期 / 是否装 App 那张 / 吊销查询记一行（D-HAKS：团队对得上仍被拒，诊断要分得清是哪种，不用再问玩家）
+            void (*rep)(const char *) = (void (*)(const char *))dlsym(RTLD_DEFAULT, "s2a_selfsign_report_current");
+            if (rep) rep(getenv("HOME"));
+        }
         if (rc == 3) { if (rsw[0]) snprintf(why, sizeof why, "ios_program_resign：游戏 %s 的程序库签名本机不认（%s），手机上也重签不了：%s", gid, w, rsw);
                        else snprintf(why, sizeof why, "ios_program_resign：游戏 %s 的程序库签名本机不认（%s）：要在电脑上重新签名这款", gid, w); g_sel_kind = S2A_SELECT_NEEDS_RESIGN; r = why; goto out; }   // 3 = S2A_IMG_ESIGN（runtime/src/imgpack.h）
         if (rc) { snprintf(why, sizeof why, "游戏 %s 的程序库坏了或不完整（%s）：在电脑上重新把这一款推到 iPhone", gid, w); g_sel_kind = S2A_SELECT_APP_INCOMPLETE; r = why; goto out; }
