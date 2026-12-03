@@ -11222,5 +11222,21 @@
  {
   "source": "不用做什么，照常玩；手机上原来那份着色器库没动。想知道这次为什么没更新成，可以导出诊断反馈给我们。",
   "en": "Nothing to do; just play as usual. The shader library already on your device was left as it was. If you want to know why it could not be updated this time, export diagnostics and send them to us."
+ },
+ {
+  "source": "这款有 {0} 处用了兼容写法，个别场景可能不稳定，遇到请反馈",
+  "en": "This game uses a compatibility workaround in {0} places; a few scenes may be unstable. Please report it if you run into problems."
+ },
+ {
+  "source": "这款有 {0} 处程序代码暂时没法改写、保持原样，玩到用到它们的地方可能出错，遇到请反馈",
+  "en": "{0} places in this game's code can't be converted yet and were left as they are; the game may go wrong where it uses them. Please report it if you run into problems."
+ },
+ {
+  "source": "这款的着色器没能提前编好，第一次进新场景会卡一下，遇到请反馈",
+  "en": "This game's shaders were not prebuilt, so it will stutter briefly the first time you enter a new scene. Please report it if you notice this."
+ },
+ {
+  "source": "这款有部分着色器没能提前编好，第一次进新场景可能会卡一下，遇到请反馈",
+  "en": "Some of this game's shaders were not prebuilt, so it may stutter briefly the first time you enter a new scene. Please report it if you notice this."
  }
 ]
