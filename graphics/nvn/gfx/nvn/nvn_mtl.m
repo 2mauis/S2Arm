@@ -14159,21 +14159,20 @@ int nvn_pso_harvest(const char *dir) {
     return atomic_load(&g_par_written) ? 0 : 1;
 }
 static id<MTLDepthStencilState> dss_get(int has_depth, int has_stencil) {
-    struct { ds_st ds; uint32_t vm[2], wm[2]; int hd, hs; } k;
-    memset(&k, 0, sizeof k); k.ds = S.ds; memcpy(k.vm, S.st_vmask, 8); memcpy(k.wm, S.st_wmask, 8); k.hd = has_depth; k.hs = has_stencil;
+    nvn_dss_key k = nvn_dss_key_of(S.ds, S.st_vmask, S.st_wmask, has_depth, has_stencil);   // 键只含生效字段（nvn_obj.h），描述也按它建
     if (!g_dss.klen) g_dss.klen = sizeof k;
     id<MTLDepthStencilState> s = hm_get_id(&g_dss, &k);
     if (s) return s;
     MTLDepthStencilDescriptor *d = [MTLDepthStencilDescriptor new];
-    if (has_depth && S.ds.dt) { d.depthCompareFunction = (MTLCompareFunction)(S.ds.df - 1); d.depthWriteEnabled = S.ds.dw; }
-    if (has_stencil && S.ds.st) {
+    if (k.ds.dt) { d.depthCompareFunction = (MTLCompareFunction)(k.ds.df - 1); d.depthWriteEnabled = k.ds.dw; }
+    if (k.ds.st) {
         MTLStencilDescriptor *f = [MTLStencilDescriptor new], *b = [MTLStencilDescriptor new];
-        f.stencilCompareFunction = (MTLCompareFunction)(S.ds.sf_f - 1); f.stencilFailureOperation = (MTLStencilOperation)(S.ds.fail_f - 1);
-        f.depthFailureOperation = (MTLStencilOperation)(S.ds.zfail_f - 1); f.depthStencilPassOperation = (MTLStencilOperation)(S.ds.zpass_f - 1);
-        f.readMask = S.st_vmask[0]; f.writeMask = S.st_wmask[0];
-        b.stencilCompareFunction = (MTLCompareFunction)(S.ds.sf_b - 1); b.stencilFailureOperation = (MTLStencilOperation)(S.ds.fail_b - 1);
-        b.depthFailureOperation = (MTLStencilOperation)(S.ds.zfail_b - 1); b.depthStencilPassOperation = (MTLStencilOperation)(S.ds.zpass_b - 1);
-        b.readMask = S.st_vmask[1]; b.writeMask = S.st_wmask[1];
+        f.stencilCompareFunction = (MTLCompareFunction)(k.ds.sf_f - 1); f.stencilFailureOperation = (MTLStencilOperation)(k.ds.fail_f - 1);
+        f.depthFailureOperation = (MTLStencilOperation)(k.ds.zfail_f - 1); f.depthStencilPassOperation = (MTLStencilOperation)(k.ds.zpass_f - 1);
+        f.readMask = k.vm[0]; f.writeMask = k.wm[0];
+        b.stencilCompareFunction = (MTLCompareFunction)(k.ds.sf_b - 1); b.stencilFailureOperation = (MTLStencilOperation)(k.ds.fail_b - 1);
+        b.depthFailureOperation = (MTLStencilOperation)(k.ds.zfail_b - 1); b.depthStencilPassOperation = (MTLStencilOperation)(k.ds.zpass_b - 1);
+        b.readMask = k.vm[1]; b.writeMask = k.wm[1];
         d.frontFaceStencil = f; d.backFaceStencil = b;
     }
     s = [g_dev newDepthStencilStateWithDescriptor:d];

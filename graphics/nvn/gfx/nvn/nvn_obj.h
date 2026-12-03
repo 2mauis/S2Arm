@@ -248,6 +248,20 @@ static inline void nvn_state_canon(int kind, void *bytes) {
     if (!bits) return;
     memcpy(&v, bytes, n); v &= (1ull << bits) - 1; memcpy(bytes, &v, n);
 }
+// 深度 / 模板状态对象的缓存键（nvn_mtl.m dss_get）：只留会进 MTLDepthStencilDescriptor 的字段——本遍有深度且深度测试开才取写入 / 比较函数，
+//   本遍有模板且模板测试开才取两面模板函数 / 操作与读写掩码；关着的那一半、ds_st 的 25 位填充一律清零。描述也从这个键建（同源）。
+//   #2393：原先整份 ds_st 8 字节 + 掩码进键，iPad 旷野之息 96 分钟长局缓存 128 → 151430 项，每个新键都在提交线程现建一个状态对象
+typedef struct { ds_st ds; uint32_t vm[2], wm[2]; } nvn_dss_key;
+static inline nvn_dss_key nvn_dss_key_of(ds_st ds, const uint32_t vm[2], const uint32_t wm[2], int has_depth, int has_stencil) {
+    nvn_dss_key k; memset(&k, 0, sizeof k);
+    if (has_depth && ds.dt) { k.ds.dt = 1; k.ds.dw = ds.dw; k.ds.df = ds.df; }
+    if (has_stencil && ds.st) {
+        k.ds.st = 1; k.ds.sf_f = ds.sf_f; k.ds.sf_b = ds.sf_b; k.ds.fail_f = ds.fail_f; k.ds.zfail_f = ds.zfail_f; k.ds.zpass_f = ds.zpass_f;
+        k.ds.fail_b = ds.fail_b; k.ds.zfail_b = ds.zfail_b; k.ds.zpass_b = ds.zpass_b;
+        k.vm[0] = vm[0]; k.vm[1] = vm[1]; k.wm[0] = wm[0]; k.wm[1] = wm[1];
+    }
+    return k;
+}
 typedef struct { int32_t first, n; uint32_t st[16]; } p_bind_vattr;
 typedef struct { int32_t first, n; vs_st st[16]; } p_bind_vstream;
 typedef struct { int32_t first, n; NVNbufferRange r[16]; } p_bind_vbuf;
