@@ -6,6 +6,7 @@
 //   第 0、2 笔：存储图像 = 附件 A 自己（重叠）→ 必须整笔跳过：A 的这两列留着清屏值，计数 +1
 //   第 1、3 笔：存储图像 = 另一张图 B（不重叠）→ 照常画：A 的这两列是绿色，B 的这两列红通道 +0.25
 #include "nvn_backend.h"
+#include "vk_die.h"
 #include "nvn_plat_vk.h"
 #include "vk_device.h"
 #include "nvn_unimpl.h"
@@ -16,7 +17,7 @@
 static nvn_gpu_err err;
 static int dq_mode;
 static volatile uint32_t done_status = 99;
-#define REQUIRE(x) do { if (!(x)) { fprintf(stderr, "fixture failed line %d: %s rc=%d why=%s\n", __LINE__, #x, err.rc.code, err.why); exit(2); } } while (0)
+#define REQUIRE(x) do { if (!(x)) { fprintf(stderr, "fixture failed line %d: %s rc=%d why=%s\n", __LINE__, #x, err.rc.code, err.why); s2a_vk_die(2); } } while (0)
 #define GPU(x) REQUIRE(nvn_gpu_ok(x))
 const char *const *nvn_plat_vk_instance_exts(uint32_t *n) { *n = 0; return NULL; }
 VkResult nvn_plat_vk_surface_create(VkInstance i, void *w, VkSurfaceKHR *s) { (void)i; (void)w; *s = VK_NULL_HANDLE; return VK_ERROR_EXTENSION_NOT_PRESENT; }

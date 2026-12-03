@@ -16,6 +16,7 @@
 // Bilinear reference convention (matches EASU's con0 mapping, i.e. pixel centres):
 //   src = (dst + 0.5) * (srcSize / dstSize) - 0.5, clamped to the source edge.
 #include <stdio.h>
+#include "vk_die.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
@@ -31,7 +32,7 @@
 
 static void die(const char *what, VkResult r) {
     fprintf(stderr, "【红】%s failed: %d\n", what, (int)r);
-    exit(1);
+    s2a_vk_die(1);
 }
 #define VKTRY(call) do { VkResult r_ = (call); if (r_ != VK_SUCCESS) die(#call, r_); } while (0)
 
@@ -56,7 +57,7 @@ static uint32_t mem_type(VkPhysicalDevice pd, uint32_t bits, VkMemoryPropertyFla
     for (uint32_t i = 0; i < mp.memoryTypeCount; i++)
         if ((bits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & want) == want) return i;
     fprintf(stderr, "【红】no memory type for bits=%u props=%u\n", bits, want);
-    exit(1);
+    s2a_vk_die(1);
 }
 
 typedef struct { VkBuffer buf; VkDeviceMemory mem; void *map; VkDeviceSize size; } Buf;
@@ -286,7 +287,7 @@ static void chunk(FILE *f, const char *type, const uint8_t *data, size_t n) {
     fwrite(hdr, 1, 8, f);
     if (n) fwrite(data, 1, n, f);
     uint8_t *tmp = malloc(n + 4);
-    if (!tmp) { fprintf(stderr, "【红】PNG alloc\n"); exit(1); }
+    if (!tmp) { fprintf(stderr, "【红】PNG alloc\n"); s2a_vk_die(1); }
     memcpy(tmp, type, 4);
     if (n) memcpy(tmp + 4, data, n);
     be32(hdr, crc32_buf(tmp, n + 4));
@@ -297,7 +298,7 @@ static void write_png(const char *path, const uint8_t *rgba, int w, int h) {
     size_t stride = (size_t)w * 3;
     size_t raw_n = (stride + 1) * (size_t)h;
     uint8_t *raw = malloc(raw_n);
-    if (!raw) { fprintf(stderr, "【红】PNG alloc\n"); exit(1); }
+    if (!raw) { fprintf(stderr, "【红】PNG alloc\n"); s2a_vk_die(1); }
     for (int y = 0; y < h; y++) {
         uint8_t *row = raw + (stride + 1) * (size_t)y;
         row[0] = 0;
@@ -312,7 +313,7 @@ static void write_png(const char *path, const uint8_t *rgba, int w, int h) {
     if (nblk == 0) nblk = 1;
     size_t z_n = 2 + raw_n + nblk * 5 + 4;
     uint8_t *z = malloc(z_n);
-    if (!z) { fprintf(stderr, "【红】PNG alloc\n"); exit(1); }
+    if (!z) { fprintf(stderr, "【红】PNG alloc\n"); s2a_vk_die(1); }
     size_t o = 0;
     z[o++] = 0x78; z[o++] = 0x01;
     size_t pos = 0;
@@ -329,7 +330,7 @@ static void write_png(const char *path, const uint8_t *rgba, int w, int h) {
     be32(z + o, (bb << 16) | a); o += 4;
 
     FILE *f = fopen(path, "wb");
-    if (!f) { fprintf(stderr, "【红】cannot open %s\n", path); exit(1); }
+    if (!f) { fprintf(stderr, "【红】cannot open %s\n", path); s2a_vk_die(1); }
     static const uint8_t sig[8] = { 137, 80, 78, 71, 13, 10, 26, 10 };
     fwrite(sig, 1, 8, f);
     uint8_t ihdr[13];

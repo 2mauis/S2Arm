@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 S2Arm contributors
 #include "nvn_backend.h"
+#include "vk_die.h"
 #include "nvn_plat_vk.h"
 #include "vk_device.h"
 #include <stdio.h>
@@ -14,7 +15,7 @@ extern uint64_t nvn_gpu_vk_test_prs(int which);          // 回收：0 现存组
 static nvn_gpu_err err;
 static int dq_mode,copy_mode=1;
 static unsigned failures,begins,ncases;
-#define REQUIRE(x) do { if(!(x)){fprintf(stderr,"fixture failed line %d: %s rc=%d why=%s\n",__LINE__,#x,err.rc.code,err.why);exit(2);} } while(0)
+#define REQUIRE(x) do { if(!(x)){fprintf(stderr,"fixture failed line %d: %s rc=%d why=%s\n",__LINE__,#x,err.rc.code,err.why);s2a_vk_die(2);} } while(0)
 #define GPU(x) REQUIRE(nvn_gpu_ok(x))
 #include "feedback_observer.h"
 static void on_begin(const VkRenderPassBeginInfo *p){(void)p;begins++;}   // 物理渲染通道的开始次数（反馈重开会多一次）

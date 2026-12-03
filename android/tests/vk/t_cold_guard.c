@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 S2Arm contributors
 #include "nvn_vk_cold_guard.h"
+#include "vk_die.h"
 #include "nvn_vk_cold_asset.h"
 #include "nvn_refl.h"
 #include "vk_device.h"
@@ -27,7 +28,7 @@ static PFN_vkCmdDispatch real_dispatch;
 static PFN_vkCmdDrawIndirect real_indirect;
 static PFN_vkCmdBindPipeline real_bind;
 
-#define REQUIRE(x) do { if (!(x)) { fprintf(stderr, "fixture setup line %d: %s (%s)\n", __LINE__, #x, err.why); exit(2); } } while (0)
+#define REQUIRE(x) do { if (!(x)) { fprintf(stderr, "fixture setup line %d: %s (%s)\n", __LINE__, #x, err.why); s2a_vk_die(2); } } while (0)
 #define GPU(x) REQUIRE(nvn_gpu_ok(x))
 
 static VKAPI_ATTR void VKAPI_CALL observe_dispatch(VkCommandBuffer c, uint32_t x, uint32_t y, uint32_t z) {
