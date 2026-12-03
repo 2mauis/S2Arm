@@ -193,6 +193,19 @@ public final class BootContractTest {
         check(game.contentRoot.startsWith("sha256-"), "content root");
         check(game.modules.size() == 1 && game.modules.get(0).name.equals("main"), "module list");
         check(game.rewriteAbi.equals(BootContract.REWRITE_ABI), "rewrite ABI");
+        check(game.packedByVersion == null && game.packedByBuild == null, "artifact without packed_by_*: pack version not recorded");
+        {   // 出包版本（12-03）：artifact 记了就读出来；不参与校验，非字符串当没记
+            File packedRoot = valid();
+            String withPacked = artifact(BootContract.REWRITE_ABI, "modules/main.patched.bin", "modules/main.fixups.tsv")
+                .replace("  \"romfs\": \"romfs\",\n", "  \"romfs\": \"romfs\",\n  \"packed_by_version\": \"v0.6.13-dev+5bcee33\",\n  \"packed_by_build\": \"5bcee33ab\",\n");
+            check(withPacked.contains("packed_by_build"), "test artifact carries packed_by_*");
+            replaceArtifact(packedRoot, withPacked);
+            BootContract.Game packed = BootContract.open(packedRoot);
+            check("v0.6.13-dev+5bcee33".equals(packed.packedByVersion) && "5bcee33ab".equals(packed.packedByBuild), "packed_by_* read from the artifact");
+            replaceArtifact(packedRoot, withPacked.replace("\"packed_by_build\": \"5bcee33ab\"", "\"packed_by_build\": 5"));
+            BootContract.Game odd = BootContract.open(packedRoot);
+            check("v0.6.13-dev+5bcee33".equals(odd.packedByVersion) && odd.packedByBuild == null, "non-string packed_by_build counts as not recorded, game still opens");
+        }
         check(game.summary().startsWith("Validated"), "validated summary");
         BootContract.Game mapped = BootContract.openAndMap(root, g -> "modules main map R|X (TARGET android, 4 KiB)");
         check(mapped.modulesDir.equals(game.modulesDir), "mapped module directory");

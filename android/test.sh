@@ -266,6 +266,11 @@ s2a_gate_step javac -encoding UTF-8 -d "$out/java" \
     "$android_dir/app/src/main/java/org/s2arm/android/BootContract.java" \
     "$android_dir/tests/BootContractTest.java"
 s2a_gate_step java -cp "$out/java" org.s2arm.android.BootContractTest
+# 出包版本 / 运行版本两行（12-03，同 iOS launchctx.c s2a_version_lines 原文；诊断卡头认这两行）
+s2a_gate_step javac -encoding UTF-8 -d "$out/java" \
+    "$android_dir/app/src/main/java/org/s2arm/android/RunVersion.java" \
+    "$android_dir/tests/RunVersionTest.java"
+s2a_gate_step java -cp "$out/java" org.s2arm.android.RunVersionTest
 # B6-1 F01 data/editor model: reads the existing iOS reference; no SDK or device evidence.
 s2a_gate_step "$PY" "$android_dir/tests/strings_translation_test.py"
 s2a_gate_step "$PY" "$android_dir/tests/touch_layout_model_test.py"
@@ -614,6 +619,8 @@ s2a_gate_step "$PY" "$android_dir/tests/native_rewriter_test.py"
 s2a_gate_step "$PY" "$android_dir/tests/native_rewriter_packaging_test.py" --format-fixture
 s2a_gate_step "$PY" "$android_dir/contracts/validate.py"
 s2a_gate_step "$PY" "$android_dir/tests/contract_validation_test.py"
+# 出包版本 / 运行版本（12-03）出包侧：artifact 记 packed_by_*、导出树写运行版本（手机侧见 RunVersionTest / BootContractTest）
+s2a_gate_step "$PY" "$android_dir/tests/pack_run_version_test.py"
 s2a_gate_step "$PY" "$android_dir/tests/copy_3d_depth_test.py"
 s2a_gate_step "$PY" "$android_dir/tests/guest_window_crop_test.py"
 s2a_gate_step "$PY" "$android_dir/core-runtime/metrics-tests/cli_test.py"

@@ -207,7 +207,7 @@ final class AndroidDirectorySync { static void sync(File directory) throws IOExc
  GameInstall.syncDirectoryOnHost(directory);
 } }''',
 'org/s2arm/android/DebugGate.java': 'package org.s2arm.android; class DebugGate { static boolean enabled; static boolean open(){return enabled;} }',
-'org/s2arm/android/BuildConfig.java': '''package org.s2arm.android; public class BuildConfig { public static final boolean DEBUG=false; }''',
+'org/s2arm/android/BuildConfig.java': '''package org.s2arm.android; public class BuildConfig { public static final boolean DEBUG=false; public static final String S2A_DISPLAY_VERSION="", S2A_COMMIT=""; }''',   # 运行版本行（RunVersion）读这两项；空 = 取不到
 'org/s2arm/android/ImportProbe.java': '''package org.s2arm.android;
 import java.io.*; import java.nio.file.*; import java.lang.reflect.*; import java.util.concurrent.*;
 public class ImportProbe {

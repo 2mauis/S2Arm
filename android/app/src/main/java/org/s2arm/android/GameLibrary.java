@@ -121,6 +121,8 @@ final class GameLibrary {
                     BootContract.Game boot = BootContract.open(new File(gamesDir, selectedTitle));
                     GameFingerprint.Timing.end(timing, "library_open", phase);
                     if (!selectedTitle.equals(boot.titleId)) throw new IOException("selected game identity differs from the private revision");
+                    for (String line : RunVersion.lines(boot.packedByVersion, boot.packedByBuild, BuildConfig.S2A_DISPLAY_VERSION, BuildConfig.S2A_COMMIT))
+                        Log.i("S2Arm", line);   // 出包版本 / 运行版本（12-03，同 iOS 起局日志两行；诊断卡头读它）
                     phase = GameFingerprint.Timing.start(timing);
                     BootSpec spec = BootSpecSource.build(context, gamesDir, boot);
                     GameLanguageSettings.applyTo(spec);   // 库页给这款选了游戏语言：HostApi 冻结的语言标签换成选的那种
