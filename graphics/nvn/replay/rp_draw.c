@@ -1926,7 +1926,13 @@ static int cold_prepare(nvn_gpu_cmd c, const nvn_gpu_pipe_desc *recipe, const nv
     return 1;
 }
 
+#ifdef S2A_RP_STATE_TEST
+uint64_t rp_state_probe_tex;   // 跨线程延续守卫（t_rp_state）读的观察点：解析前读槽字，解析会轮转它
+#endif
 void rp_draw(nvn_gpu_cmd c, const p_draw *dr, const p_draw_idx *di, const void *rec) {
+#ifdef S2A_RP_STATE_TEST
+    rp_state_probe_tex = rp_S.tex[1][5];
+#endif
     if (!c) return;
     g_cold_drv.buf = NULL;
     memset(g_ind_drv_ok, 0, sizeof g_ind_drv_ok);
