@@ -932,7 +932,7 @@ static int write_via_alias(uintptr_t a, uintptr_t e, const void *src) {
         void *alias = NULL;
         int error = s2a_track_platform_alias(pb, g_pg, PROT_READ | PROT_WRITE, &alias);
         if (error) FATAL("回写共享别名失败 errno=%d", error);
-        memcpy((uint8_t *)alias + (a - pb), src, e - a);
+        guest_store((uint8_t *)alias + (a - pb), src, e - a);   // 同苹果分支：2 / 4 / 8 字节对齐一条存储写完（11-06 撕裂修法），三端一份写法
         if (s2a_track_platform_unalias(alias, g_pg)) FATAL("释放共享写别名失败");
         atomic_fetch_add(&g_wa_pages, 1);
         return 1;
@@ -976,7 +976,7 @@ static int write_via_alias(uintptr_t a, uintptr_t e, const void *src) {
 #ifdef S2A_TRACK_TEST
         if (s2a_track_test_write_alias_ready) s2a_track_test_write_alias_ready();
 #endif
-        memcpy((uint8_t *)alias + (a - pb), src, e - a);
+        guest_store((uint8_t *)alias + (a - pb), src, e - a);   // 同苹果分支：2 / 4 / 8 字节对齐一条存储写完（11-06 撕裂修法），三端一份写法
         error = s2a_track_platform_unalias(alias, g_pg);
         s2a_track_platform_writer_leave();
         if (!error) break;
