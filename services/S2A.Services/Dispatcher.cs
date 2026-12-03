@@ -341,8 +341,9 @@ namespace S2A.Services
         [ThreadStatic] private static uint _snapNum;
         // 即时存档恢复重放入口（SnapLog.Replay 调）：同生产 Svc 的会话建立 / 请求路径
         internal uint SnapConnect() { EnterServiceThread(); return NewSessionHandle(Sm); }
-        // 摄像头会话是原生层直接建的（CameraNoDevice.Open，不经服务请求），请求日志里没有建它的那条；原生句柄表按快照把它的句柄格放回、指向原 cookie，
-        //   服务层会话表里却没有它：按原 cookie 补一个同样的「没插摄像头」会话（不建原生句柄），之后发给它的请求照常重放。修前修后存的快照都走这条（#2476）
+        // 摄像头会话是原生层直接建的（CameraNoDevice.Open，不经服务请求），请求日志里没有建它的那条，重放不会再建：服务层会话表里没有它，
+        //   原生句柄格也是空的（等重放建、却没人建）。这里按原 cookie 补一个同样的「没插摄像头」会话（不建新句柄），调用方随后让原生侧按快照
+        //   把同 cookie 的句柄按原格原代放回（thread.c s2a_snap_adopt_session_handle），之后发给它的请求照常重放。修前修后存的快照都走这条（#2476）
         internal bool SnapAdoptCamera(ulong cookie)
         {
             EnterServiceThread();

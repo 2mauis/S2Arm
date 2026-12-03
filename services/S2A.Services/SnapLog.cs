@@ -145,6 +145,7 @@ namespace S2A.Services
         [DllImport("s2a_native")] private static extern int s2a_snap_replay_begin(int seq);
         [DllImport("s2a_native")] private static extern int s2a_snap_replay_end(int seq);
         [DllImport("s2a_native")] private static extern int s2a_snap_need_handle(uint h);
+        [DllImport("s2a_native")] private static extern int s2a_snap_adopt_session_handle(ulong cookie);
         [DllImport("s2a_native")] private static extern void s2a_snap_hcommit(int seq);
 
         // ---------- HIPC 描述符 ----------
@@ -873,6 +874,7 @@ namespace S2A.Services
                     {
                         bool ok = d.SnapAdoptCamera(cookie);
                         Console.Error.WriteLine($"[s2a] {(ok ? "" : "【红】")}即时存档恢复：摄像头会话不在会话表（原生层直接建的，日志里没有建它那条），按原 cookie 补建{(ok ? "" : "失败：原格已被占")}");
+                        if (ok) s2a_snap_adopt_session_handle(cookie);   // 原生句柄格也按快照放回（重放不会再建它）；结果原生侧自己打日志
                     }
                     uint rc = d.SnapRequest(num, cookie, (byte*)msgAddr, size);
                     Ryujinx.HLE.S2AHooks.SnapNrrAddress = 0;   // 这条不是 LoadNrr / 没走到登记：不留给下一条

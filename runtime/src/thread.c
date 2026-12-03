@@ -2767,7 +2767,7 @@ int s2a_snap_kernel_save(FILE *f) {
 // ---------- 即时存档恢复（阶段 2）：句柄表 / 事件 / 传输内存 / 游戏自建共享内存 / 线程 ----------
 static int sr(FILE *f, void *p, size_t n) { return fread(p, 1, n, f) == n ? 0 : -1; }
 static int snap_last_create_cs(uint32_t h);
-static struct { uint32_t idx, kind; uint16_t gen; int signaled; uint64_t aobj; } *g_skip;
+static struct { uint32_t idx, kind; uint16_t gen; int signaled; uint64_t aobj, cookie; } *g_skip;
 static struct { uint32_t idx, kind; uint16_t gen; void *obj; uint64_t cookie; int placed; } *g_defer; static int g_ndefer, g_capdefer;
 static void snap_closes_upto(int hi);   // 执行到第 hi 条之后的句柄关闭（下面重放一节）
 static uint32_t g_temp[64]; static int g_ntemp;   // 重放临时造的游戏句柄（请求后摘掉）
@@ -2795,6 +2795,22 @@ int s2a_snap_need_handle(uint32_t h) {
 // 重放结束后：放剩下的游戏句柄
 int s2a_snap_defer_finish(void) { snap_closes_upto(INT_MAX); int bad = 0, n = 0; glock(); for (int j = 0; j < g_ndefer; j++) if (!g_defer[j].placed) { bad += defer_place(j) != 0; n++; } pthread_mutex_unlock(&G);
     LOG("%s即时存档恢复：游戏句柄放回 %d 个，失败 %d", bad ? "【红】" : "", n, bad); return bad ? -1 : 0; } static int g_nskip, g_capskip;   // 交给服务重放的句柄（重放后核对、补事件状态）
+// 服务层在请求外建的会话（#2476：摄像头会话由 nvn2.c CreateCameraContext 直接向服务层要，不经请求，重放里不会再建）：
+//   C# 按原 cookie 把会话补回会话表后调这里（SnapLog.Replay → Dispatcher.SnapAdoptCamera），把 A 里同 cookie 的会话句柄按原格原代放回。
+//   回 0 放好（或已是同一个）；-1 快照里没有这个 cookie 的会话句柄；-2 那一格被别的占了（不挤，留给重放后核对报红）
+int s2a_snap_adopt_session_handle(uint64_t cookie) {
+    int r = -1; uint32_t idx = 0; glock();
+    for (int i = 0; i < g_nskip; i++) if ((g_skip[i].kind & 15) == S2A_OBJ_SESSION && g_skip[i].cookie == cookie) {
+        idx = g_skip[i].idx;
+        if (!g_h[idx].kind) { g_h[idx].kind = g_skip[i].kind; g_h[idx].gen = g_skip[i].gen; g_h[idx].obj = NULL; g_h[idx].cookie = cookie; r = 0; }
+        else r = g_h[idx].kind == g_skip[i].kind && g_h[idx].gen == g_skip[i].gen && g_h[idx].cookie == cookie ? 0 : -2;
+        break;
+    }
+    pthread_mutex_unlock(&G);
+    LOG("%s即时存档恢复：请求外建的会话 cookie %#llx 的句柄%s", r ? "【红】" : "", (unsigned long long)cookie,
+        r == 0 ? "按原格原代放回" : r == -1 ? "快照里没有" : "要放的那一格已被别的占了");
+    (void)idx; return r;
+}
 // 重放之后：服务层重建的句柄必须与 A 同格同代同种；事件按 A 的已触发位补上
 int s2a_snap_kernel_post(void) {
     int bad = 0, ev = 0; glock();
@@ -2856,7 +2872,7 @@ int s2a_snap_kernel_load(FILE *f, int (*skip)(uint32_t h, uint32_t kind)) {
                 scont = mmap(NULL, (size_t)((ssize + 0x3fff) & ~0x3fffull), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0); if (scont == MAP_FAILED) { e = -1; break; } memcpy(scont, cp, cn); } }
         if (skip && skip(h, kind)) { skipped++; if (scont) munmap(scont, (size_t)((ssize + 0x3fff) & ~0x3fffull));
             if (g_nskip == g_capskip) { g_capskip = g_capskip ? g_capskip * 2 : 256; g_skip = realloc(g_skip, sizeof *g_skip * (size_t)g_capskip); }
-            g_skip[g_nskip++] = (typeof(*g_skip)){idx, kind, g, evr.signaled, obj}; continue; }
+            g_skip[g_nskip++] = (typeof(*g_skip)){idx, kind, g, evr.signaled, obj, cookie}; continue; }
         if (g_h[idx].kind && !(snap_last_create_cs(h) == 0)) {   // B 起局时已占：同种同代 = 同一个（服务层初始化建的），留 B 的
             if (g_h[idx].kind == kind && g_h[idx].gen == g) { kept++; continue; }
             LOG("【红】即时存档恢复：句柄格 %u 冲突（快照 种类 %u 代 %u，当前 种类 %u 代 %u）", idx, kind, g, g_h[idx].kind, g_h[idx].gen); conflict++; continue;
