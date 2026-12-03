@@ -1613,6 +1613,11 @@ static void vawin_reserve(void) {
     const char *e = getenv("S2A_VAWIN_NORESERVE"); g_noreserve = e && *e == '1';
     if (g_noreserve) { s2a_window_probe("构造函数（不占窗口）"); vaguard_release(); return; }
     g_need = need_from_npdm();
+    // 测试钩子（真机证 D-6ZMK 修复用，缺省不生效）：S2A_TEST_CTOR_NEED_MB=<MB> 只在本进程第一次占窗口（构造期）、多款容器时把需求压成这么多，
+    //   复现「构造期容器里只有小款、启动后导入大款」：起宿主前 reserve_late_ 按选中的款算出更大，走玩家同一段「放掉重占」
+    { static int first = 1; const char *te = first ? getenv("S2A_TEST_CTOR_NEED_MB") : NULL; first = 0;
+      if (te && atoll(te) > 0 && g_ctr && g_need > ((uint64_t)atoll(te) << 20)) { g_need = (uint64_t)atoll(te) << 20;
+          LOG("【测试钩子】S2A_TEST_CTOR_NEED_MB：构造期多款容器需求压成 %llu MB（起宿主前按选中的款重占）", (unsigned long long)(g_need >> 20)); } }
     if (g_ctr && !g_need && g_ctr_empty) {
         g_need = s2a_window_need_or_placeholder(g_need, 1); g_placeholder = 1; g_ctr_astype = 3; g_span_learned = 0;
         LOG("地址窗口：多款容器构造期还没有游戏，先按占位需求 %llu MB 把最大空洞占住（只占地址），起宿主前按导入的款核一次", (unsigned long long)(g_need >> 20)); }
