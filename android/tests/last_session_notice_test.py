@@ -35,7 +35,8 @@ def _replace(text, old, new):
 
 
 def stubs():
-    out = {k: v for k, v in _imports.STUBS.items() if not k.endswith('ImportProbe.java')}
+    # 只借替身：game_library_import_test 的 *Probe.java 是它自己的测试驱动（ImportProbe / W2ImportProbe / ReportProbe，后者引用 ImportProbe），一律不带
+    out = {k: v for k, v in _imports.STUBS.items() if not k.endswith('Probe.java')}
     out['android/view/View.java'] = _replace(out['android/view/View.java'],
         'public void setEnabled(boolean enabled){throw new AssertionError("diagnostic export unexpectedly called");}',
         'public static final java.util.List<Object[]> enabledLog=new java.util.concurrent.CopyOnWriteArrayList<>();'
