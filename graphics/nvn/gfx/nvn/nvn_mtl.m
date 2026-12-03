@@ -18859,7 +18859,10 @@ static void tex3d_prepare(NvProg *pr) {
         if (tid >= 0 && tid < g_ntreg && g_treg[tid].ok) { void *tv = NULL; tex_fast_rid(tid, &tv); t = (__bridge id<MTLTexture>)tv; treg_t *r = &g_treg[tid];
             if (t && r->alt && r->alt_copy && r->alt_of == (__bridge void *)t) { have = (__bridge id<MTLTexture>)r->alt; made = r->alt_made; } }
         rmu_unlock();
-        unsigned depth = t ? t3b_depth((int)t.textureType, T3B_TYPE_3D, (unsigned)t.sampleCount, (unsigned)t.arrayLength, t3b_pf_plain(t.pixelFormat)) : 0;
+        unsigned depth = t ? t3b_depth((int)t.textureType, T3B_TYPE_3D, (unsigned)t.sampleCount, (unsigned)t.arrayLength, t3b_pf_plain(t.pixelFormat), t.width, t.height) : 0;
+        if (t && !depth && (t.width > T3B_MAX_3D || t.height > T3B_MAX_3D || t.arrayLength > T3B_MAX_3D) && t3b_depth((int)t.textureType, T3B_TYPE_3D, (unsigned)t.sampleCount, 1, t3b_pf_plain(t.pixelFormat), 1, 1)) {
+            static int once; if (!once++) MLOG("【红】 a %lux%lu texture (%lu layers, format %lu) in a 3D slot (shader %s slot %d) is past Metal's 3D limit of %d: no 3D copy, the slot reads 0 (first case; D-9SHZ: copying it aborted the process)",
+                                               (unsigned long)t.width, (unsigned long)t.height, (unsigned long)t.arrayLength, (unsigned long)t.pixelFormat, fs->key, b->reg, T3B_MAX_3D); }
         if (!depth || (have && t3b_action(made, frame, g_enc != nil) == T3B_USE)) continue;
         if (!have) { MTLTextureDescriptor *d = [MTLTextureDescriptor new]; d.textureType = MTLTextureType3D; d.pixelFormat = t.pixelFormat; d.width = t.width; d.height = t.height; d.depth = depth;
             d.mipmapLevelCount = 1; d.storageMode = MTLStorageModePrivate; d.usage = MTLTextureUsageShaderRead;

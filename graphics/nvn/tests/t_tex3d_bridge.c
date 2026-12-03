@@ -13,15 +13,21 @@ static int bad, checks;
 
 int main(void) {
     // ---- which bindings get a copy, and how deep ----
-    CHECK(t3b_depth(T3B_TYPE_2D, T3B_TYPE_3D, 1, 1, 1) == 1, "1 a 2D texture read as 3D: one plane (the 4x4 RGBA8 placeholder)");
-    CHECK(t3b_depth(T3B_TYPE_2D_ARRAY, T3B_TYPE_3D, 1, 1, 1) == 1, "2 a one-layer 2D array read as 3D: one plane (the 4x4 R32F placeholder)");
-    CHECK(t3b_depth(T3B_TYPE_2D_ARRAY, T3B_TYPE_3D, 1, 6, 1) == 6, "3 a six-layer 2D array read as 3D: one plane per layer");
-    CHECK(t3b_depth(T3B_TYPE_2D_ARRAY, T3B_TYPE_3D, 1, 0, 1) == 1, "4 a 2D array reporting no layers still gets its one plane");
-    CHECK(t3b_depth(T3B_TYPE_2D, T3B_TYPE_2D_ARRAY, 1, 1, 1) == 0, "5 a 2D texture read as a 2D array is not this bridge's (a view does it)");
-    CHECK(t3b_depth(T3B_TYPE_3D, T3B_TYPE_3D, 1, 1, 1) == 0, "6 a 3D texture in a 3D slot needs nothing");
-    CHECK(t3b_depth(5 /* cube */, T3B_TYPE_3D, 1, 1, 1) == 0, "7 a cube read as 3D: no bridge, the zero texture and the report stay");
-    CHECK(t3b_depth(T3B_TYPE_2D, T3B_TYPE_3D, 4, 1, 1) == 0, "8 a multisample 2D texture: no bridge");
-    CHECK(t3b_depth(T3B_TYPE_2D, T3B_TYPE_3D, 1, 1, 0) == 0, "9 a compressed / depth format a 3D texture cannot take: no bridge");
+    CHECK(t3b_depth(T3B_TYPE_2D, T3B_TYPE_3D, 1, 1, 1, 64, 64) == 1, "1 a 2D texture read as 3D: one plane (the 4x4 RGBA8 placeholder)");
+    CHECK(t3b_depth(T3B_TYPE_2D_ARRAY, T3B_TYPE_3D, 1, 1, 1, 64, 64) == 1, "2 a one-layer 2D array read as 3D: one plane (the 4x4 R32F placeholder)");
+    CHECK(t3b_depth(T3B_TYPE_2D_ARRAY, T3B_TYPE_3D, 1, 6, 1, 64, 64) == 6, "3 a six-layer 2D array read as 3D: one plane per layer");
+    CHECK(t3b_depth(T3B_TYPE_2D_ARRAY, T3B_TYPE_3D, 1, 0, 1, 64, 64) == 1, "4 a 2D array reporting no layers still gets its one plane");
+    CHECK(t3b_depth(T3B_TYPE_2D, T3B_TYPE_2D_ARRAY, 1, 1, 1, 64, 64) == 0, "5 a 2D texture read as a 2D array is not this bridge's (a view does it)");
+    CHECK(t3b_depth(T3B_TYPE_3D, T3B_TYPE_3D, 1, 1, 1, 64, 64) == 0, "6 a 3D texture in a 3D slot needs nothing");
+    CHECK(t3b_depth(5 /* cube */, T3B_TYPE_3D, 1, 1, 1, 64, 64) == 0, "7 a cube read as 3D: no bridge, the zero texture and the report stay");
+    CHECK(t3b_depth(T3B_TYPE_2D, T3B_TYPE_3D, 4, 1, 1, 64, 64) == 0, "8 a multisample 2D texture: no bridge");
+    CHECK(t3b_depth(T3B_TYPE_2D, T3B_TYPE_3D, 1, 1, 0, 64, 64) == 0, "9 a compressed / depth format a 3D texture cannot take: no bridge");
+    // ---- Metal's 3D limit (D-9SHZ): 2048 per dimension; past it Metal aborts on the descriptor, so no bridge ----
+    CHECK(t3b_depth(T3B_TYPE_2D, T3B_TYPE_3D, 1, 1, 1, 2048, 2048) == 1, "17 a 2048x2048 2D texture: at the limit, bridged");
+    CHECK(t3b_depth(T3B_TYPE_2D, T3B_TYPE_3D, 1, 1, 1, 2560, 1440) == 0, "18 a 2560x1440 2D texture (D-9SHZ): wider than 2048, no bridge");
+    CHECK(t3b_depth(T3B_TYPE_2D, T3B_TYPE_3D, 1, 1, 1, 1440, 2560) == 0, "19 a 1440x2560 2D texture: taller than 2048, no bridge");
+    CHECK(t3b_depth(T3B_TYPE_2D_ARRAY, T3B_TYPE_3D, 1, 2049, 1, 64, 64) == 0, "20 a 2049-layer 2D array: 2049 planes, no bridge");
+    CHECK(t3b_depth(T3B_TYPE_2D_ARRAY, T3B_TYPE_3D, 1, 2048, 1, 64, 64) == 2048, "21 a 2048-layer 2D array: 2048 planes, bridged");
     // ---- when the copy is made ----
     CHECK(t3b_action(0, 100, 0) == T3B_COPY, "10 never copied, no pass open: copy");
     CHECK(t3b_action(0, 100, 1) == T3B_COPY, "11 never copied, a pass is open: copy all the same (the draw would read 0)");
