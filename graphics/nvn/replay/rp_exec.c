@@ -1028,7 +1028,11 @@ static rp_split_plan g_sp_plan;
 static unsigned g_sp_plan_n;   // 本提交规划出的 chunk 数；0/1 = 没规划 / 串行
 const rp_split_plan *rp_split_current_plan(void) { return g_sp_plan_n > 1 ? &g_sp_plan : NULL; }
 
+static __thread unsigned g_sp_last_bound;   // 上一个边界记到的累计通道数
+static __thread unsigned g_sp_depth;        // 当前递归深度（切点只记顶层）
+static void rp_split_bound_at(const uint8_t *next);
 static void rp_split_walk(const uint8_t *q, unsigned depth) {
+    g_sp_depth = depth;
     for (;;) {
         if (++g_sp_steps > (1u << 20)) { g_sp_stop = 2; return; }   // 跳转链环保护（exec 本身也会死循环，这里只护预扫）
         op_hdr h;
@@ -1038,17 +1042,9 @@ static void rp_split_walk(const uint8_t *q, unsigned depth) {
         rp_split_classify(h.op, &pc, &hz, &df);
         if (hz && h.op < 64 && !(g_sp_seen >> h.op & 1)) { g_sp_hz[h.op]++; g_sp_seen |= 1ull << h.op; }
         if (df) g_sp_defer = 1;
-        if (pc) {
-            g_sp_passes++;
-            if (depth == 0) {
-                if (g_sp_nb >= RP_SPLIT_MAX_BOUNDS) { g_sp_stop = 2; return; }
-                g_sp_b[g_sp_nb].ptr = (uint64_t)(uintptr_t)(q + h.size);
-                g_sp_b[g_sp_nb].pass_cum = g_sp_passes;
-                g_sp_nb++;
-            }
-        }
-        if (h.op == OP_END) return;
-        if (h.op == OP_JUMP) { uint64_t t; memcpy(&t, q + 8, 8); q = (const uint8_t *)(uintptr_t)t; continue; }
+        if (pc) g_sp_passes++;
+        if (h.op == OP_END) { rp_split_bound_at(q + h.size); return; }
+        if (h.op == OP_JUMP) { uint64_t t; memcpy(&t, q + 8, 8); q = (const uint8_t *)(uintptr_t)t; rp_split_bound_at(q); continue; }
         if (h.op == OP_CALL) {
             uint64_t t;
             memcpy(&t, q + 8, 8);
@@ -1063,7 +1059,18 @@ static void rp_split_walk(const uint8_t *q, unsigned depth) {
             }
         }
         q += h.size;
+        rp_split_bound_at(q);   // 顶层命令之间：累计通道涨过就记一个切点（通道开闭状态由前缀快照带走，允许切在开着的通道上）
     }
+}
+// 顶层切点：累计通道数自上一个切点涨过时记；嵌套层不记（切点只落顶层命令之间）。
+static void rp_split_bound_at(const uint8_t *next) {
+    if (g_sp_depth != 0) return;
+    if (g_sp_passes == g_sp_last_bound) return;
+    if (g_sp_nb >= RP_SPLIT_MAX_BOUNDS) { g_sp_stop = 2; return; }
+    g_sp_b[g_sp_nb].ptr = (uint64_t)(uintptr_t)next;
+    g_sp_b[g_sp_nb].pass_cum = g_sp_passes;
+    g_sp_nb++;
+    g_sp_last_bound = g_sp_passes;
 }
 
 static void rp_split_prescan(const uint8_t *p) {
@@ -1072,6 +1079,7 @@ static void rp_split_prescan(const uint8_t *p) {
     if (k <= 1 || !p) return;
     g_sp_nb = 0;
     g_sp_passes = 0;
+    g_sp_last_bound = 0;
     g_sp_steps = 0;
     g_sp_stop = 0;
     g_sp_defer = 0;
