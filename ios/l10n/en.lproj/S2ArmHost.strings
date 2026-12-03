@@ -46,6 +46,9 @@
 "cheats.status.versionMismatch.file" = "Doesn’t match this game version, turned off (the game plays normally)";
 "cheats.title" = "Cheats";
 "cheats.unnamed" = "Untitled";
+"cheats.mac.settings" = "Game Settings";
+"cheats.mac.empty" = "No cheats for this game";
+"cheats.mac.readError" = "Couldn’t read cheats";
 "common.cancel" = "Cancel";
 "common.delete" = "Delete";
 "common.done" = "Done";

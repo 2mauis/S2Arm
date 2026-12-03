@@ -372,6 +372,7 @@ struct SGradeSettingsRows: View {
     let cheatsTitle: String, cheatsNote: String, cheats: [SGradeToggle]
     let importTitle: String
     var busy = false
+    var cheatTogglesBusy: Bool? = nil
     var onPatch: (String, Bool) -> Void = { _, _ in }
     var onCheat: (String, Bool) -> Void = { _, _ in }
     var onImport: () -> Void = {}
@@ -411,7 +412,7 @@ struct SGradeSettingsRows: View {
                             .accessibilityIdentifier("launch.cheats.search")
                     }
                     let shown = query.isEmpty ? cheats : cheats.filter { $0.label.localizedCaseInsensitiveContains(query) || $0.detail.localizedCaseInsensitiveContains(query) }
-                    ScrollView { VStack(spacing: 0) { rows(shown, prefix: "launch.cheat.", onCheat) } }
+                    ScrollView { VStack(spacing: 0) { rows(shown, prefix: "launch.cheat.", disabled: cheatTogglesBusy ?? busy, onCheat) } }
                         .frame(maxHeight: Self.listMaxHeight)
                         .fixedSize(horizontal: false, vertical: shown.count <= 4)   // 条数少就按内容高，不留空白
                 }
@@ -425,7 +426,7 @@ struct SGradeSettingsRows: View {
                 if patchesOpen {
                     if !patchesNote.isEmpty { Text(patchesNote).font(.manrope(12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         .padding(.leading, 18 + 7 + 12).padding(.trailing, 18).padding(.bottom, 4).frame(maxWidth: .infinity, alignment: .leading) }
-                    rows(patches, prefix: "launch.patch.", onPatch)
+                    rows(patches, prefix: "launch.patch.", disabled: busy, onPatch)
                 }
             }
         }
@@ -449,12 +450,12 @@ struct SGradeSettingsRows: View {
         .padding(.top, gold ? 12 : LauncherTheme.Space.large).padding(.bottom, gold ? 12 : LauncherTheme.Space.small)
     }
 
-    @ViewBuilder private func rows(_ list: [SGradeToggle], prefix: String, _ set: @escaping (String, Bool) -> Void) -> some View {
+    @ViewBuilder private func rows(_ list: [SGradeToggle], prefix: String, disabled: Bool, _ set: @escaping (String, Bool) -> Void) -> some View {
         ForEach(list) { r in
             CardRow(r.label, detail: r.detail) {
                 Toggle("", isOn: Binding(get: { r.on }, set: { set(r.id, $0) }))
                     .toggleStyle(LauncherSwitchStyle()).labelsHidden().accessibilityLabel(r.label)
-                    .accessibilityIdentifier(prefix + r.id).disabled(!r.enabled || busy)
+                    .accessibilityIdentifier(prefix + r.id).disabled(!r.enabled || disabled)
             }
         }
     }

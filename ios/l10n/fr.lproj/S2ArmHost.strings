@@ -45,6 +45,9 @@
 "cheats.status.versionMismatch.file" = "Ne correspond pas à cette version du jeu, désactivé (le jeu fonctionne normalement)";
 "cheats.title" = "Codes de triche";
 "cheats.unnamed" = "Sans titre";
+"cheats.mac.settings" = "Réglages du jeu";
+"cheats.mac.empty" = "Ce jeu n'a aucun code de triche";
+"cheats.mac.readError" = "Impossible de lire les codes de triche";
 "common.cancel" = "Annuler";
 "common.delete" = "Supprimer";
 "common.done" = "Terminé";

@@ -45,6 +45,9 @@
 "cheats.status.versionMismatch.file" = "No coincide con esta versión del juego, desactivado (el juego funciona con normalidad)";
 "cheats.title" = "Trucos";
 "cheats.unnamed" = "Sin título";
+"cheats.mac.settings" = "Ajustes del juego";
+"cheats.mac.empty" = "Este juego no tiene trucos";
+"cheats.mac.readError" = "No se pudieron leer los trucos";
 "common.cancel" = "Cancelar";
 "common.delete" = "Borrar";
 "common.done" = "Listo";

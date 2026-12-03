@@ -5,5 +5,4 @@
 void s2a_cheats_present(UIViewController *host, void (^closed)(void));
 // 金手指页本身（推进别的导航里用，S 级优化组；pushed = YES 时不放「完成」，用导航的返回）
 UIViewController *s2a_cheats_controller(BOOL pushed);
-// 纯数据层（单测可编）：解析一份 txt，回 @[@{@"name":…, @"master":@YES/NO}]；方括号 / 花括号不闭合回 nil
-NSArray<NSDictionary *> *s2a_cheats_parse(NSString *text);
+#import "cheats_parse.h"

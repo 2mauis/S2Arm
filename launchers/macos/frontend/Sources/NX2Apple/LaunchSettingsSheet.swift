@@ -138,6 +138,17 @@ extension S2ArmLauncherModel {
     }
 }
 
+/// 观察由宿主或启动器原子替换的两份小表，继续由现有作业解读状态和版本。
+struct LaunchCheatFiles: Equatable {
+    let enabled: Data?
+    let status: Data?
+
+    init(in directory: URL?) {
+        enabled = directory.flatMap { try? Data(contentsOf: $0.appendingPathComponent("enabled.txt")) }
+        status = directory.flatMap { try? Data(contentsOf: $0.appendingPathComponent("status.txt")) }
+    }
+}
+
 struct LaunchSettingsSheet: View {
     @EnvironmentObject private var loc: Localizer
     @Environment(\.dismiss) private var dismiss
@@ -160,14 +171,17 @@ struct LaunchSettingsSheet: View {
     @State private var inflight = 0
     @State private var queue: Task<Void, Never>?
     @State private var loaded = false
+    @State private var settingsWrites = 0
     /// 待确认的玩家分享金手指 id（改走 SwiftUI .alert 挂在当前 sheet 上，避免在 Toggle 回调里同步 NSAlert.runModal() 导致 macOS 26/27 Liquid Glass 按钮文字空白）
     @State private var pendingSharedCheat: String?
 
     private var lang: String { loc.lang.sharedCode }
     private func t(_ id: String) -> String { BackendText.launcherText(id, language: lang) }
     private var gameName: String { model.games.first { $0.id == gameID }?.name ?? gameID }
+    private var cheatsDirectory: URL? { model.games.first { $0.id == gameID }?.location.file("cheats") }
     /// 这款的文件正被别的作业占着（S2ArmLauncherModel.gameFilesHeld）：设置项、金手指、mod 先不让改；别的款在出包时照常能改（#2191）
     private var held: Bool { model.gameFilesHeld(gameID) }
+    private var cheatsHeld: Bool { model.gameFilesHeld(gameID, includingPlay: false) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -212,7 +226,7 @@ struct LaunchSettingsSheet: View {
             Button(t("display.cheats.shared.warn.on")) {
                 if let id = pendingSharedCheat {
                     pendingSharedCheat = nil
-                    submit(["cheat." + id: true]) { await load(nil, cheats: [id: true]) }
+                    if !cheatsHeld { submit(["cheat." + id: true]) { await load(nil, cheats: [id: true]) } }
                 }
             }
             Button(t("action.cancel"), role: .cancel) { pendingSharedCheat = nil }
@@ -220,7 +234,7 @@ struct LaunchSettingsSheet: View {
             Text(t("display.cheats.shared.warn.message"))
         }
         .onExitCommand { dismiss() }
-        .task { if !loaded { await load(nil) } }
+        .task(id: cheatsDirectory) { await watchCheats(in: cheatsDirectory) }
     }
 
     /// 满屏 / 帧率解锁（连同帧率档位）放进 S 级金卡最上面（11-15 维护者定：三项挪到一级、金色 S、页面更简洁），定义表里仍在 display 组
@@ -241,7 +255,7 @@ struct LaunchSettingsSheet: View {
             patches: p == nil ? [] : patches.map { SGradeToggle(id: $0.id, label: $0.label, detail: $0.result.isEmpty ? "" : loc.backend($0.result), on: flag("patch." + $0.id, $0.enabled)) },
             cheatsTitle: c?.text(lang) ?? "", cheatsNote: cheats.isEmpty && !cheatsReason.isEmpty ? loc.backend(cheatsReason) : (c?.detail(lang) ?? ""),
             cheats: c == nil ? [] : cheats.map { SGradeToggle(id: $0.id, label: $0.name, detail: cheatDetail($0), on: flag("cheat." + $0.id, $0.enabled), enabled: $0.ok) },
-            importTitle: t("display.cheats.import"), busy: held,
+            importTitle: t("display.cheats.import"), busy: held, cheatTogglesBusy: cheatsHeld,
             onPatch: { id, on in submit(["patch." + id: on]) { await load(nil, patches: [id: on]) } },
             onCheat: { id, on in toggleCheat(id, on) },
             onImport: { importCheats() },
@@ -319,7 +333,7 @@ struct LaunchSettingsSheet: View {
                     Toggle("", isOn: Binding(get: { flag("cheat." + ch.id, ch.enabled) }, set: { on in toggleCheat(ch.id, on) }))
                         .toggleStyle(LauncherSwitchStyle()).labelsHidden().accessibilityLabel(ch.name)
                         .accessibilityIdentifier("launch.cheat." + ch.id)
-                        .disabled(!ch.ok || held)
+                        .disabled(!ch.ok || cheatsHeld)
                 }
             }
         case "text":
@@ -405,6 +419,7 @@ struct LaunchSettingsSheet: View {
     /// 一次改动：画面先照改（shown），作业层按点的顺序一件件存（同一份设置文件，不并发写）；别的控件照常能点。
     /// 整队存完才清掉 shown、全按作业层回的画——中途回来的结果不会把还在排队的开关弹回去；存失败也是在这时退回原值（failure 那行写原因）。
     private func submit(_ show: [String: Any] = [:], _ work: @escaping @MainActor () async -> Void) {
+        settingsWrites += 1
         shown.merge(show) { $1 }
         inflight += 1
         let previous = queue
@@ -429,6 +444,7 @@ struct LaunchSettingsSheet: View {
 
     /// 打开玩家分享、未验证的条目前提示一句（可能坏存档），不拦：玩家点「仍然打开」照开
     private func toggleCheat(_ id: String, _ on: Bool) {
+        guard !cheatsHeld else { return }
         if on, cheats.first(where: { $0.id == id })?.shared == true {
             pendingSharedCheat = id
         } else {
@@ -471,6 +487,25 @@ struct LaunchSettingsSheet: View {
         let paths = panel.urls.map(\.path), share = box.state == .on
         UserDefaults.standard.set(share, forKey: "S2ACheatsShare")
         submit { await load(nil, cheatsImport: paths, cheatsShare: share) }
+    }
+
+    private func watchCheats(in directory: URL?) async {
+        var seen = LaunchCheatFiles(in: directory)
+        if !loaded { await load(nil) }
+        guard let directory else { return }
+        while !Task.isCancelled {
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            guard loaded, inflight == 0, !cheatsHeld else { continue }
+            let current = LaunchCheatFiles(in: directory)
+            guard current != seen else { continue }
+            let writes = settingsWrites
+            // 只刷新金手指栏；较早发出的读回不能覆盖玩家已提交的较新修改。
+            guard let result = try? await model.launchSettingsAll(gameID),
+                  !Task.isCancelled, settingsWrites == writes else { continue }
+            cheats = result.2
+            cheatsReason = result.3
+            seen = current
+        }
     }
 
     private func load(_ change: [String: Any]?, patches change2: [String: Bool]? = nil, cheats change3: [String: Bool]? = nil, cheatsImport: [String]? = nil, cheatsShare: Bool? = nil,

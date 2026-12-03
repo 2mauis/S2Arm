@@ -24,6 +24,8 @@ iOS「设置」App 的 S2Arm 页 Root.plist 原文英文、zh-Hans.lproj/Root.st
      代码里 shellText("…") 的键（字符串插值按 %@ 算）与设置行标签（S2ArmGameSettings 的 title / label / note / SettingOption 标签，ShellUI 按英文原文查表）
      在 ShellUI 的 Localizable.xcstrings 里都有非空的 en 与 zh-Hans、en 就是键本身、两种语言占位符一致、zh-Hans 里有中文；
      共享 SaveSync（launchers/shared/SaveSync）源码不带中文句子；Mac 启动器 s2arm.cloud.error.* 三个键中英都有、{n} 占位一致、代码都用到
+  ⑬ Mac 宿主金手指面板（#534）：面板键（MAC_PANEL_KEYS）在每种语言的表里都有、en 值与面板调用处的英文兜底逐字一致（CLI 直跑缺宿主包时显示同一句）；
+     macos/ 里 s2a_mac_cheat_text(@"键", …) 用到的键也在每张表里；面板键的日 / 西 / 法译文不与英文逐字相同、中文表是中文译文
 """
 import json, os, pathlib, plistlib, re, shutil, subprocess, sys
 
@@ -98,6 +100,16 @@ MAC_L10N = {'zh': 'launchers/macos/frontend/l10n/zh.json', 'en': 'launchers/maco
 MAC_CLOUD_SRC = 'launchers/macos/frontend/Sources/NX2Apple/S2ArmLauncherModel+CloudSaves.swift'
 EN_CJK = {}   # 原先「<游戏名>资源包」文件夹名照写的三条已随访达拷文件夹那条路删掉（iOS 装机剃刀 #28，11-11）
 ENDONYM = {'settings.language.zhHans', 'settings.language.zhHant', 'settings.language.ja', 'settings.language.es', 'settings.language.fr', 'settings.gameLanguage.ja'}   # 界面语言 / 游戏语言选项里语言的自称（简体中文 / 繁體中文 / 日本語）：每种语言表里都照写同一个自称，玩家不认识当前界面语言也认得出自己的语言
+MAC_PANEL_KEYS = {   # Mac 宿主金手指面板（#534）的界面文案：面板代码在 macos/（AppKit），取文案走 s2a_mac_cheat_text(@"键", 英文兜底)，不经 ios/*.m 的 S2AL，所以键不在 SRCS 的取用集合里
+    'cheats.mac.settings': '面板的「游戏设置」按钮',
+    'cheats.mac.empty': '面板空态：此游戏没有金手指条目',
+    'cheats.mac.readError': '面板读金手指失败的提示（系统自己的错误描述由面板另行附在后面）',
+}
+MAC_PANEL_EN = {   # 面板调用处写着的英文兜底：CLI 直跑没有宿主包时按它显示，要与 en 表逐字一致
+    'cheats.mac.settings': 'Game Settings',
+    'cheats.mac.empty': 'No cheats for this game',
+    'cheats.mac.readError': 'Couldn’t read cheats',
+}
 CJK = re.compile('[㐀-䶿一-鿿　-〿！（），：；？]')
 PH = re.compile(r"%%|%(?:(\d+)\$)?([-+ #0']*(?:\d+|\*)?(?:\.(?:\d+|\*))?(?:hh|h|ll|l|q|L|z|j|t)?[@dDuUxXoOfeEgGcCsSpaAF])")
 
@@ -192,6 +204,18 @@ for rel in SRCS:
     for m in re.finditer(r'\bS2AL\(\s*(@"([^"\\]+)")?', t):
         if m.group(2): used.add(m.group(2))
         else: nonlit.append(f'{rel}:{t.count(chr(10), 0, m.start()) + 1}')
+# Mac 宿主的金手指面板（#534，AppKit）也在同一张表里取文案，函数名 s2a_mac_cheat_text(@"键", 英文兜底)
+mac_used = set()
+mac_fallbacks = {}
+for rel in sorted(p.relative_to(H).as_posix() for p in (H / 'macos').glob('*.m')):
+    t = (H / rel).read_text(encoding='utf-8')
+    for k, fb in re.findall(r's2a_mac_cheat_text\(\s*@"([^"\\]+)"\s*,\s*@"([^"\\]*)"', t):
+        mac_used.add(k); mac_fallbacks.setdefault(k, fb)
+    for k, fb in re.findall(r'key:@"((?:cheats|common|mods)\.[^"\\]+)"\s+fallback:@"([^"\\]*)"', t):
+        mac_used.add(k); mac_fallbacks.setdefault(k, fb)   # showError:key:fallback: 一类的写法，查找在函数里做
+    # 状态对照表等处的键字面量：形如 @[@"cheats.status.off", @"Off"] 的「键 + 英文」二元组
+    mac_used |= set(re.findall(r'@"((?:cheats|common|mods)\.[A-Za-z0-9_.]+)"\s*,\s*@"[^"\\]*"\]', t))
+used |= mac_used
 ck(f'② 每个 S2AL 的参数都是 @"键" 字面量（{len(used)} 个键）', not nonlit and bool(used), '；'.join(nonlit) or ('一个都没找到' if not used else ''))
 tables = {}
 for lang, rel in TABLES.items():
@@ -207,7 +231,7 @@ en = tables['en']
 for lang, t in tables.items():
     if lang == 'en': continue
     ck(f'② en / {lang} 两表键集合相同（缺键即红）', en.keys() == t.keys(), f'{lang} 缺：{sorted(en.keys() - t.keys())[:5]} {lang} 多：{sorted(t.keys() - en.keys())[:5]}')
-orphan = sorted(set().union(*(t.keys() for t in tables.values())) - used)
+orphan = sorted(set().union(*(t.keys() for t in tables.values())) - used - set(MAC_PANEL_KEYS))
 ck('② 表里没有代码不用的孤儿键', not orphan, ' '.join(orphan[:10]))
 empty = sorted(k for t in tables.values() for k, v in t.items() if not v.strip())
 ck('② 各表没有空值', not empty, ' '.join(empty[:10]))
@@ -431,6 +455,21 @@ mk_keys = ['s2arm.cloud.error.notDownloaded', 's2arm.cloud.error.corrupt', 's2ar
 msrc = (H / MAC_CLOUD_SRC).read_text(encoding='utf-8')
 ck('⑫ Mac s2arm.cloud.error.* 中英都有、{n} 占位一致、代码都用到', all(k in mac['zh'] and k in mac['en'] and sorted(re.findall(r'\{\d\}', mac['zh'][k])) == sorted(re.findall(r'\{\d\}', mac['en'][k]))
    and CJK.search(mac['zh'][k]) and not CJK.search(mac['en'][k]) and f'"{k}"' in msrc for k in mk_keys), ' '.join(k for k in mk_keys if k not in mac['zh'] or k not in mac['en'] or f'"{k}"' not in msrc))
+
+# ⑬ Mac 宿主金手指面板（#534）：预留键（MAC_PANEL_KEYS）在六张表里都有；en 值与面板调用处的英文兜底逐字一致（CLI 直跑没有宿主包时显示同一句）；
+#     macos/ 里 s2a_mac_cheat_text(@"键", …) 实际用到的键也在六张表里（拼错即红）；面板键的日 / 西 / 法译文不与英文逐字相同、中文表是中文译文
+miss13 = sorted(k for k in MAC_PANEL_KEYS if any(k not in tables[lang] for lang in LANGS))
+ck(f'⑬ 面板键 {len(MAC_PANEL_KEYS)} 条在 {len(LANGS)} 张表里都有', not miss13, ' '.join(miss13))
+bad13 = sorted(k for k, want in MAC_PANEL_EN.items() if tables['en'].get(k) != want)
+ck('⑬ 面板键的 en 值与调用处的英文兜底逐字一致（缺宿主包时显示同一句）', not bad13, ' '.join(bad13))
+drift13 = sorted(f'{k}：表 {tables["en"].get(k)!r} ≠ 兜底 {fb!r}' for k, fb in mac_fallbacks.items() if k in MAC_PANEL_KEYS and tables['en'].get(k) != fb)
+ck('⑬ 面板新键的 en 值与面板代码里写的兜底逐字一致（改了代码也要改表）', not drift13, ' | '.join(drift13))
+same13 = sorted(f'{lang}:{k}' for k in MAC_PANEL_KEYS for lang in LANGS if lang != 'en' and tables[lang].get(k) == tables['en'].get(k))
+ck('⑬ 面板键的日 / 西 / 法译文不与英文逐字相同', not same13, ' '.join(same13[:6]))
+zh13 = sorted(f'{lang}:{k}' for k in MAC_PANEL_KEYS for lang in ZH_LANGS if not CJK.search(tables[lang].get(k, '')))
+ck('⑬ 面板键的中文表是中文译文', not zh13, ' '.join(zh13))
+macmiss = sorted(k for k in mac_used if any(k not in tables[lang] for lang in LANGS))
+ck(f'⑬ 面板代码用到的 {len(mac_used)} 个键在 {len(LANGS)} 张表里都有', not macmiss, ' '.join(macmiss[:6]))
 
 fails = results.count(False)
 print(f'{"✓" if not fails else "✗"} ios_l10n：{len(results)} 项断言，{fails} 项不通（扫 {len(SRCS)} 个 .m、代码用 {len(used)} 个键、设置页 {len(texts)} 条文字）')

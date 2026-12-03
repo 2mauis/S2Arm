@@ -24,7 +24,7 @@ namespace S2A.Services
     public static unsafe class Cheats
     {
         private const int TickMs = 1000 / 12;   // Atmosphere 每轮间隔 83 ms（Ryujinx TamperMachine 同值）
-        private const int ReloadEveryTicks = 12;
+        private const int ReloadMs = 1000;
         private static long _keys;
         private static Thread _thread;
         private static CancellationTokenSource _stop;
@@ -111,14 +111,17 @@ namespace S2A.Services
         {
             var programs = new List<Item>();
             string seen = null;
-            for (int tick = 0; !stop.IsCancellationRequested; tick++)
+            long nextReload = Environment.TickCount64;
+            while (!stop.IsCancellationRequested)
             {
-                if (tick % ReloadEveryTicks == 0)
+                long now = Environment.TickCount64;
+                if (now >= nextReload)
                 {
-                    string now = Stamp(dir);
-                    if (now != seen)
+                    nextReload = now + ReloadMs;
+                    string stamp = Stamp(dir);
+                    if (stamp != seen)
                     {
-                        seen = now;
+                        seen = stamp;
                         try { programs = Load(dir); }
                         catch (Exception e) { Console.Error.WriteLine($"【红】金手指：重载失败 {e.GetType().Name}: {e.Message}"); programs = new List<Item>(); }
                         WriteStatus(dir, programs);
@@ -128,8 +131,9 @@ namespace S2A.Services
                 }
                 var (any, changed) = Tick(programs, (ControllerKeys)Volatile.Read(ref _keys));
                 if (changed) WriteStatus(dir, programs);
-                if (stop.WaitHandle.WaitOne(any ? TickMs : TickMs * ReloadEveryTicks / 2)) return;
-                if (!any) tick += ReloadEveryTicks / 2 - 1;
+                // 最后一条停用后仍须读 enabled.txt。文件重载按时间走，与执行条目数无关。
+                int wait = (int)Math.Clamp(nextReload - Environment.TickCount64, 0, any ? TickMs : ReloadMs);
+                if (stop.WaitHandle.WaitOne(wait)) return;
             }
         }
 
