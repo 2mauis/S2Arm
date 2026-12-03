@@ -3,6 +3,7 @@
 // Zero color masks: production rp_pass/rp_draw/rp_buf and the real Vulkan backend.
 // Only resource registration and shader lookup are fixtures; selection is never mocked.
 #include "rp_exec.h"
+#include "vk_die.h"
 #include "rp_state.h"
 #include "rp_res.h"
 #include "rp_shader.h"
@@ -21,7 +22,7 @@ extern uint64_t nvn_vk_dbg_dq_recs(void);
 static nvn_gpu_err err;
 static unsigned failures, cases;
 static int dq_mode;
-#define REQUIRE(x) do { if(!(x)){fprintf(stderr,"assertion failed line %d: %s rc=%d why=%s\n",__LINE__,#x,err.rc.code,err.why);exit(2);} } while(0)
+#define REQUIRE(x) do { if(!(x)){fprintf(stderr,"assertion failed line %d: %s rc=%d why=%s\n",__LINE__,#x,err.rc.code,err.why);s2a_vk_die(2);} } while(0)
 #define GPU(x) REQUIRE(nvn_gpu_ok(x))
 const char *const *nvn_plat_vk_instance_exts(uint32_t *n){*n=0;return NULL;}
 VkResult nvn_plat_vk_surface_create(VkInstance i,void *w,VkSurfaceKHR *s){(void)i;(void)w;*s=VK_NULL_HANDLE;return VK_ERROR_EXTENSION_NOT_PRESENT;}

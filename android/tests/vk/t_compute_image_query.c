@@ -2,6 +2,7 @@
 // Copyright 2026 S2Arm contributors
 // 原创尺寸查询经过 Vulkan 后端，验证内部物理采样器和视图尺寸读回。
 #include "nvn_backend.h"
+#include "vk_die.h"
 #include "vk_device.h"
 #include "nvn_plat_vk.h"
 #include "rp_res.h"
@@ -13,7 +14,7 @@
 
 static nvn_gpu_err err;
 static unsigned validation_errors;
-#define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL line %d: %s (%s)\n", __LINE__, #x, err.why); exit(1); } } while (0)
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL line %d: %s (%s)\n", __LINE__, #x, err.why); s2a_vk_die(1); } } while (0)
 #define GPU(x) CHECK(nvn_gpu_ok(x))
 const char *const *nvn_plat_vk_instance_exts(uint32_t *n) { static const char *ext[] = {VK_EXT_DEBUG_UTILS_EXTENSION_NAME}; *n = 1; return ext; }
 VkResult nvn_plat_vk_surface_create(VkInstance i, void *w, VkSurfaceKHR *s) { (void)i; (void)w; *s = VK_NULL_HANDLE; return VK_ERROR_EXTENSION_NOT_PRESENT; }

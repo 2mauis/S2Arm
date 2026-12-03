@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // 独立探针：只调用 Vulkan；不链接 replay / NVN 后端。验证检测器及 external dependency 的作用。
 #include <vulkan/vulkan.h>
+#include "vk_die.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#define REQUIRE(x) do{if(!(x)){fprintf(stderr,"raw assertion line %d: %s\n",__LINE__,#x);exit(2);}}while(0)
+#define REQUIRE(x) do{if(!(x)){fprintf(stderr,"raw assertion line %d: %s\n",__LINE__,#x);s2a_vk_die(2);}}while(0)
 #define VK(x) REQUIRE((x)==VK_SUCCESS)
 static unsigned hazards,other_errors;
 static VKAPI_ATTR VkBool32 VKAPI_CALL report(VkDebugUtilsMessageSeverityFlagBitsEXT severity,VkDebugUtilsMessageTypeFlagsEXT type,const VkDebugUtilsMessengerCallbackDataEXT *data,void *user){

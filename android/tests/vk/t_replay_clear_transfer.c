@@ -3,6 +3,7 @@
 #define main backend_fixture_main
 #define nvn_plat_flag backend_fixture_flag
 #include "t_backend_vk.c"
+#include "vk_die.h"
 #undef nvn_plat_flag
 #undef main
 #include "rp_exec.h"
@@ -14,7 +15,7 @@
 #include "nvn_refl.h"
 #include <stdalign.h>
 
-#define REQUIRE(expr) do { if (!(expr)) { fprintf(stderr,"failed line %d: %s\n", __LINE__, #expr); exit(1); } } while (0)
+#define REQUIRE(expr) do { if (!(expr)) { fprintf(stderr,"failed line %d: %s\n", __LINE__, #expr); s2a_vk_die(1); } } while (0)
 static struct rp_prog program;
 static alignas(4096) uint8_t memory[256 * 1024];
 static pool_t pool;

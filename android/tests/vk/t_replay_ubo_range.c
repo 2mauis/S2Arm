@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // 常量缓冲长于着色器声明（64 KiB）且长于设备 maxUniformBufferRange：真实 rp_draw + rp_buf + Vulkan 后端，读回像素。
 #include "rp_exec.h"
+#include "vk_die.h"
 #include "replay_pass_barrier_fixture.h"
 #include "rp_state.h"
 #include "rp_res.h"
@@ -19,7 +20,7 @@
 static nvn_gpu_err err;
 static atomic_int retired;
 static unsigned failures;
-#define REQUIRE(x) do { if(!(x)){fprintf(stderr,"assertion failed line %d: %s rc=%d why=%s\n",__LINE__,#x,err.rc.code,err.why);exit(2);} } while(0)
+#define REQUIRE(x) do { if(!(x)){fprintf(stderr,"assertion failed line %d: %s rc=%d why=%s\n",__LINE__,#x,err.rc.code,err.why);s2a_vk_die(2);} } while(0)
 #define GPU(x) REQUIRE(nvn_gpu_ok(x))
 const char *const *nvn_plat_vk_instance_exts(uint32_t *n){*n=0;return NULL;}
 VkResult nvn_plat_vk_surface_create(VkInstance i,void *w,VkSurfaceKHR *s){(void)i;(void)w;*s=VK_NULL_HANDLE;return VK_ERROR_EXTENSION_NOT_PRESENT;}

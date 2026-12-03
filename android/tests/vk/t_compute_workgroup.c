@@ -5,6 +5,7 @@
 // device, so the unfixed backend can fail our assertion without invalid Vulkan.
 // The raw Vulkan arm separately tests the validation layer against its real limit.
 #include "nvn_backend.h"
+#include "vk_die.h"
 #include "vk_device.h"
 #include "nvn_plat_vk.h"
 #include "../../../graphics/third_party/spirv_cross/spirv.h"
@@ -16,7 +17,7 @@ static unsigned failures, cases, modules, pipelines;
 static int shared_vvl;
 static uint64_t signal_value;
 static nvn_gpu_err error;
-#define REQUIRE(x) do { if (!(x)) { fprintf(stderr, "fixture failure line %d: %s (%s)\n", __LINE__, #x, error.why); exit(2); } } while (0)
+#define REQUIRE(x) do { if (!(x)) { fprintf(stderr, "fixture failure line %d: %s (%s)\n", __LINE__, #x, error.why); s2a_vk_die(2); } } while (0)
 #define GPU(x) REQUIRE(nvn_gpu_ok(x))
 
 const char *const *nvn_plat_vk_instance_exts(uint32_t *n) {
