@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# 门禁手动：只能 Linux（Linux 宿主描述符测试，macOS 上 mkdtemp 声明冲突编不过），本机跑不了，门禁 Linux 路径本轮没实跑验证
+# 只能 Linux（Linux 宿主描述符测试，macOS 上 mkdtemp 声明冲突编不过）；接在 android/test.sh 的 Linux 段
 """真实 os.c/runtime 启动 sink：Linux host 描述符测试，不代表 Android/NativeAOT 真机验收。"""
 import argparse
 import json
@@ -11,14 +11,17 @@ p = argparse.ArgumentParser()
 p.add_argument('--out', type=pathlib.Path, required=True)
 p.add_argument('--cc', default='cc')
 p.add_argument('--cflag', action='append', default=[])
+p.add_argument('--ndk-include', type=pathlib.Path, required=True)   # -D__ANDROID__ 分支要 android/log.h 等真头：固定 NDK 29 的 sysroot 头
 a = p.parse_args()
 root = pathlib.Path(__file__).resolve().parents[4]
 out = a.out.resolve()
 out.mkdir(parents=True, exist_ok=True)
-flags = [a.cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-pthread'] + a.cflag
+# _GNU_SOURCE：-D__ANDROID__ 分支在 glibc 上要 pthread_setname_np 等扩展声明（同 run_thread_gate.py）
+flags = [a.cc, '-D_GNU_SOURCE', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-pthread'] + a.cflag
 for d in ['runtime/include', 'runtime/src', 'android/native', 'android/native/runtime',
           'android/core-link/runtime-tests/session-log/hoststub']:
     flags += ['-I', str(root / d)]
+flags += ['-idirafter', str(a.ndk_include)]
 objects = []
 for source, extra in [
     ('runtime/src/os.c', ['-D__ANDROID__', '-Ddup2=log_test_dup2']),
