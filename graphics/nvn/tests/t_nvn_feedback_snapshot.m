@@ -225,6 +225,31 @@ static void depth_case(NvProg *reader, prog_t *reader_p, tex_t *depth, tex_t *b,
     [be endEncoding]; [cb commit]; [cb waitUntilCompleted];
     float d0=((float *)rb.contents)[0];
     CHECK(d0==0.75f,"pending depth clear then same-pass sampling: the copy holds the cleared depth (read %g, expected 0.75)",d0);
+    // 12-02 01006BB00C6F0000（D-TWYG / D-FNBJ）：采样结果只进颜色 RGB 的槽（反射 tex_color_only），在这一笔一个颜色都不写的遍里读本遍深度 → 读出的值没有去处。期望（按规则手写）：
+    //   ① 只挂深度的遍：不新拷（深度快照次数不变）、不断遍（遍数不变）、占位计 1、这一笔槽 0 绑的是 1x1 的占位（既不是挂着的深度，也不是快照）
+    //   ② 同一笔、遍里挂着颜色 2 且它写颜色 2：照旧拷 1 次  ③ 只挂深度、但槽不在表里：照旧拷 1 次
+    {   NvShader *rfs=reader->sh[1]; REQUIRE(rfs); nvn_refl fsave=rfs->rf;
+        rfs->rf.color_known=1; memset(rfs->rf.tex_color_only,0,sizeof rfs->rf.tex_color_only); rfs->rf.tex_color_only[0]=1;   // 槽 0 = 深度（贴图号 4）
+        nvn_be_sub_begin(); state_reset(); S.prog=reader_p; S.tex[1][0]=4; S.tex[1][1]=2;
+        rp_flush(); memset(&R.rt, 0, sizeof R.rt); R.rt.n=0; R.rt.depth=depth; R.has_rt=1; g_pso_dirty=1; args_dirty_all(); dsnap_stale();
+        rp_begin(); REQUIRE(g_enc);
+        uint64_t d0=g_fb_depth, u0=g_dsnap_unused, p0=g_stat_pass; draw(triangle,NULL);
+        id<MTLTexture> used=g_fb_n ? g_fb_use[0] : nil;
+        CHECK(g_fb_depth==d0 && g_dsnap_unused-u0==1 && g_stat_pass==p0 && used && used.width==1 && used.height==1 && used!=tex_mtl(depth),
+              "depth-only pass, read feeds only color RGB: placeholder bound, no copy, pass kept (copies %llu, placeholders %llu, passes opened %llu, bound %lux%lu)",
+              (unsigned long long)(g_fb_depth-d0),(unsigned long long)(g_dsnap_unused-u0),(unsigned long long)(g_stat_pass-p0),(unsigned long)used.width,(unsigned long)used.height);
+        finish(); CHECK(!mtl_last_commit_error(),"depth-only pass with a placeholder: submission completes without a Metal error");
+        nvn_be_sub_begin(); state_reset(); S.prog=reader_p; S.tex[1][0]=4; S.tex[1][1]=2;
+        rp_flush(); memset(&R.rt, 0, sizeof R.rt); R.rt.n=3; R.rt.color[2]=out; R.rt.depth=depth; R.has_rt=1; g_pso_dirty=1; args_dirty_all(); dsnap_stale();
+        uint64_t d1=g_fb_depth, u1=g_dsnap_unused; draw(triangle,NULL);
+        CHECK(g_fb_depth-d1==1 && g_dsnap_unused==u1,"the same draw writing color 2 in a pass with color 2 attached: copies as before (copies %llu, placeholders %llu)",(unsigned long long)(g_fb_depth-d1),(unsigned long long)(g_dsnap_unused-u1));
+        finish();
+        rfs->rf.tex_color_only[0]=0;
+        nvn_be_sub_begin(); state_reset(); S.prog=reader_p; S.tex[1][0]=4; S.tex[1][1]=2;
+        rp_flush(); memset(&R.rt, 0, sizeof R.rt); R.rt.n=0; R.rt.depth=depth; R.has_rt=1; g_pso_dirty=1; args_dirty_all(); dsnap_stale();
+        uint64_t d2=g_fb_depth, u2=g_dsnap_unused; draw(triangle,NULL);
+        CHECK(g_fb_depth-d2==1 && g_dsnap_unused==u2,"depth-only pass, slot not in tex_color_only: copies as before (copies %llu, placeholders %llu)",(unsigned long long)(g_fb_depth-d2),(unsigned long long)(g_dsnap_unused-u2));
+        finish(); rfs->rf=fsave; }
     // Precise dsnap invalidation: unrelated textures / buffer ranges must keep g_dsnap valid, while overlapping ones must stale it
     tex_t d_obj = *depth; d_obj.mem = (uint8_t *)(uintptr_t)0x100000000ull; d_obj.L.size = 0x10000;
     tex_t other = *out;   other.serial = depth->serial + 999; other.mem = (uint8_t *)(uintptr_t)0x200000000ull; other.L.size = 0x10000;
