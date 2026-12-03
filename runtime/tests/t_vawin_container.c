@@ -187,6 +187,25 @@ int main(int argc, char **argv) {
       ck(s2a_window_late_keep(69944ull << 20, 1, 3ull << 30, 3ull << 30) == 0, "⑩ 导入的是 36 位款：放掉重占");
       ck(s2a_window_late_keep(69944ull << 20, 3, 3ull << 30, 3ull << 30) == 1 && s2a_window_late_keep(69944ull << 20, 3, 3ull << 30, 9ull << 30) == 1, "⑩ 类型 3、宿主该留的不比现在少：留着");
       ck(s2a_window_late_keep(3285ull << 20, 3, 3ull << 30, 2ull << 30) == 0, "⑩ 按本款应用池宿主该少留（小内存 iPad 窗口本可更大）：放掉重占"); }
+    // ⑫ 非空容器构造期也占位（映射重叠 D-6ZMK 等：容器里原有小款、后导入大款）。按 iPhone 实机钩子局读数建模，空洞 [0x7000000000, 0x8000000000) 64 GB、
+    //   小款 A 32770 MB、大款 B 69944 MB，界面期 GC 一次保留 10 GB、落空洞里窗口外地址最低放得下的地方（实机落点紧贴构造期窗口末）。
+    //   占不占位由生产 s2a_window_ctr_placeholder 定，起宿主前留不留由生产 s2a_window_late_keep 定；其余按 vawin_reserve 两条路：
+    //   占位（按需）窗口 = [空洞起点 + 宿主段, 空洞顶)；不占位（放得下）= [空洞起点, + 跨度 + 尾部 2 GB)；重占成乙 = 剩下最大一段、窗口顶到那段顶。
+    //   判：起宿主前别名区伸出段 [窗口末, + B) 与那 10 GB 不交叠。负对照：占位判定改回只认空容器 → 交叠、判红
+    { int s2a_window_ctr_placeholder(int, int, uint64_t, int); int s2a_window_late_keep(uint64_t, int, uint64_t, uint64_t); uint64_t s2a_window_host_below_for_pool(uint64_t, uint64_t, uint64_t);
+      const uint64_t G = 1ull << 30, H0 = 0x7000000000ull, H1 = 0x8000000000ull, sA = 32770ull << 20, sB = 69944ull << 20, ui = 10 * G, TL = 2 * G;
+      ck(s2a_window_ctr_placeholder(1, 1, 0, -1) == 1 && s2a_window_ctr_placeholder(1, 0, sA, 1) == 0 && s2a_window_ctr_placeholder(0, 0, sA, 3) == 0 && s2a_window_ctr_placeholder(1, 0, 0, 3) == 0,
+         "⑫ 空容器照旧占位；36 位款、单款、算不出需求不占位");
+      int ph = s2a_window_ctr_placeholder(1, 0, sA, 3);
+      uint64_t fit = H1 - H0, below = s2a_window_host_below_for_pool(fit, 0, 0), w0 = ph ? H0 + below : H0, w1 = ph ? H1 : H0 + sA + TL;
+      uint64_t u0 = w0 - H0 >= ui ? H0 : H1 - w1 >= ui ? w1 : 0;   // 界面期 10 GB：窗口外地址最低放得下的一段（都放不下 = 落空洞外）
+      uint64_t e;
+      if (ph && s2a_window_late_keep(sB, 3, below, below)) e = w1;   // 起宿主前占位窗口留着
+      else { uint64_t a1 = u0 ? u0 : H1, b0 = u0 ? u0 + ui : H1; e = a1 - H0 >= H1 - b0 ? a1 : H1; }   // 放掉、在剩下最大一段里重占，窗口顶到那段顶
+      int clash = u0 && e < H1 && e < u0 + ui && u0 < e + sB;
+      char m[300]; snprintf(m, sizeof m, "⑫ 非空容器后导入大款：起宿主前伸出段与界面期 10 GB 保留不交叠（占位 %d、宿主段 %llu MB、10 GB 落在 %#llx、重占后窗口末 %#llx）",
+                             ph, (unsigned long long)(below >> 20), (unsigned long long)u0, (unsigned long long)e);
+      ck(ph == 1 && !clash, m); }
     // ⑪ 「地址空间不够」弹不弹（#1903：静态认出 63 GB，实际跨度 42–43 GB，窗口 54272 MB，每次都弹）：学到的跨度在窗口内不弹；没学到 / 超出照旧弹
     { int s2a_addr_note_needed(uint64_t, uint64_t);
       ck(s2a_addr_note_needed(43322ull << 20, 54272ull << 20) == 0, "⑪ 学到 43322 MB、窗口 54272 MB：不弹");
