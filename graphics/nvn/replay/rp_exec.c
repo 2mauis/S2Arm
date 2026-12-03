@@ -528,6 +528,7 @@ uint64_t nvn_be_sub_commit(void) {
 static uint64_t sub_commit_body(void) {
     struct sub *s = g_sub; g_sub = NULL;
     rp_pass_flush(g_cmd);   // 打开的通道与待折清除不跨提交
+    g_sub = s; rp_tex_flush_linear_writes(g_cmd); g_sub = NULL;   // 线性小渲染目标回写：拷进池镜像、登记 GPU 写（登记要 g_sub），做完由缓冲落地写回游戏内存
     g_sub = s; rp_tex_gland_flush(g_cmd); g_sub = NULL;   // 这次提交的 GPU 写都录完了：要落回游戏内存的贴图各级拷进暂存，做完的回调挂在本次提交上（rp_sub_defer）
     if (!g_cmd) {   // 没有段（开段失败，或中途交段之后开新段失败）：副作用无处挂，按失败丢弃（不写假成功）
         if (s) sub_orphan(s);

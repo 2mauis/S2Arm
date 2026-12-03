@@ -42,7 +42,7 @@ src = open(RES, encoding='utf-8').read()
 MUT = [('推断的 CPU 写照旧覆盖 GPU 写过的存储', '        if (gpu_content_kept(g, t)) { pthread_mutex_unlock(&g_rmu); return; }\n', ''),
        ('不比字节：GPU 写过一律保留', '(!g->gw_ok || !guest_hash(t, &h) || h == g->gw_hash);', '1;'),
        ('推断记下的序号也挡接回', '(uintptr_t)nvn_hm_get(&g_cpu_ser, &t->serial) != 2', '!nvn_hm_get(&g_cpu_ser, &t->serial)'),
-       ('首用猜成 CPU 时不接同址 GPU 写过的存储', '        if (retained && cpu && !gpu_content_kept(retained, t)) retained = NULL;', '        if (retained && cpu) retained = NULL;'),
+       ('首用猜成 CPU 时不接同址 GPU 写过的存储', '        if (retained && !share && !gpu_content_kept(retained, t)) retained = NULL;', '        if (retained && !share) retained = NULL;'),
        ('不查同址只差用途标志的存储', '        if (!g && t->pool) { alias_key k; alias_key_of(&k, t); g = nvn_hm_get(&g_alias, &k); }\n', '')]
 ri = srcs.index(RES)
 print('【负对照开始】', flush=True)

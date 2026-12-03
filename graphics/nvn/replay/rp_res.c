@@ -350,6 +350,122 @@ static int gpu_content_kept(const struct rp_tex *g, const tex_t *t) {
     return g && g->gpu_written && (uintptr_t)nvn_hm_get(&g_cpu_ser, &t->serial) != 2 && (!g->gw_ok || !guest_hash(t, &h) || h == g->gw_hash);
 }
 
+// ---------- 线性小渲染目标回写游戏内存（nvk_linear_wb，缺省开） ----------
+// 只带 LINEAR_RENDER_TARGET（不带 LINEAR）的小颜色目标：真机上 GPU 画进去的结果就在游戏内存里，游戏随后用 CPU 读它
+//   （01007EF00011E000 / 0100F2C0115B6000 一类引擎的地形高度、草、水格）。回放的 GPU 写只在宿主图里，游戏读到旧字节：没有草叶、小腿陷进地面。
+// 做法：GPU 写这类目标时登记一项（持存储引用）；提交末尾（这次提交的 GPU 写都录完，rp_exec.c sub_commit_body）把它拷进池镜像，
+//   并按 rp_post_gpu_write(_rows) 登记成 GPU 写，由缓冲落地机制（rp_buf 落地）在提交做完后写回游戏内存——只写每行有效字节，不写行间填充。
+// 有界：单图 ≤ LINEAR_WB_MAX、表里 ≤ LINEAR_WB_N 张 / 合计 ≤ LINEAR_WB_BUDGET。同段存储后来的 GPU 写 / 游戏 CPU 写取代之前的项。
+// 和块线性贴图的按需落回（gland_*）是两条独立的路：gland 只收块线性，这里只收线性目标。
+// 这一提交做不了（没有段 / 池镜像解析不了 / 镜像不可映射 / 写前通知失败）不悄悄丢：留到下一次提交再试，
+//   最多 LINEAR_WB_TRIES 次提交；偏移不对齐（换次提交也不会变）和试满仍不成的报红。各原因计数。
+enum { LINEAR_WB_N = 64, LINEAR_WB_MAX = 1 << 20, LINEAR_WB_BUDGET = 16 << 20, LINEAR_WB_TRIES = 8 };
+struct linear_wb { struct rp_tex *x; const void *pool; uint64_t addr, size, row, bytes; uint32_t w, h, tries; };
+static struct linear_wb g_linear_wb[LINEAR_WB_N];
+static unsigned g_nlinear_wb;
+// 提交时正在处理的项（取出了表、还没放回）：这期间别的线程的取消（游戏 CPU 写 / 更新的 GPU 写重叠）、池删、会话清照样作用到它们，
+//   标 dead，做不了的就不放回（不拿旧的 GPU 内容盖掉更新的字节）。持 g_rmu 读写 dead / 个数。
+static struct linear_wb g_lwb_fl[LINEAR_WB_N]; static uint8_t g_lwb_dead[LINEAR_WB_N]; static unsigned g_nlwb_fl;
+enum { LWB_NOCMD = 1, LWB_RESOLVE, LWB_ALIGN, LWB_NOMAP, LWB_NOTE, LWB_FULL, LWB_SUPERSEDED, LWB_GAVE_UP, LWB_WHY_N };
+static uint64_t g_lwb_cnt[LWB_WHY_N];   // 0 = 录成；其余按原因（持 g_rmu 加）
+uint64_t rp_tex_linear_wb_count(int why) { pthread_mutex_lock(&g_rmu); uint64_t v = why >= 0 && why < LWB_WHY_N ? g_lwb_cnt[why] : 0; pthread_mutex_unlock(&g_rmu); return v; }
+static void tex_unref(struct rp_tex *x);
+static void linear_wb_remove(unsigned i) {   // 持 g_rmu
+    tex_unref(g_linear_wb[i].x);
+    memmove(g_linear_wb + i, g_linear_wb + i + 1, (--g_nlinear_wb - i) * sizeof *g_linear_wb);
+}
+static void linear_wb_cancel(const tex_t *t) {   // 持 g_rmu：与 t 的存储重叠的项作废（表里的删、提交中的标 dead）
+    uint64_t addr = (uint64_t)(uintptr_t)t->mem;
+    for (unsigned i = 0; i < g_nlwb_fl; i++) {
+        const struct linear_wb *q = &g_lwb_fl[i];
+        if (q->pool == t->pool && (addr <= q->addr ? q->addr - addr < t->L.size : addr - q->addr < q->size)) g_lwb_dead[i] = 1;
+    }
+    for (unsigned i = 0; i < g_nlinear_wb;) {
+        struct linear_wb *q = &g_linear_wb[i];
+        if (q->pool == t->pool && (addr <= q->addr ? q->addr - addr < t->L.size : addr - q->addr < q->size)) linear_wb_remove(i);
+        else i++;
+    }
+}
+static int linear_wb_on(void) { return nvn_plat_flag("nvk_linear_wb", 1) != 0; }   // 缺省开（各平台同一缺省）；平台开关读取自带缓存
+static void linear_wb_note(const tex_t *t, struct rp_tex *x) {   // 持 g_rmu：GPU 写了 t
+    uint64_t addr = (uint64_t)(uintptr_t)t->mem;
+    // 同段存储后来的写取代之前的项，即使这次写的对象本身不收
+    linear_wb_cancel(t);
+    if (!x || !linear_wb_on() || !t->pool || !t->mem || t->off < 0 ||
+        !(t->d.flags & NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET) ||
+        (t->d.flags & (NVN_TEXTURE_FLAGS_SPARSE | NVN_TEXTURE_FLAGS_LINEAR)) || t->has_layout ||
+        t->d.target != NVN_TEXTURE_TARGET_2D || t->d.levels > 1 || t->L.layers > 1 || t->d.samples > 1 ||
+        !t->d.width || !t->d.height || !t->L.size || t->L.size > LINEAR_WB_MAX ||
+        (t->pool->flags & (NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS | NVN_MEMORY_POOL_FLAGS_VIRTUAL)) ||
+        (uint64_t)t->off > (uint64_t)t->pool->size || t->L.size > (uint64_t)t->pool->size - (uint64_t)t->off ||
+        addr > UINT64_MAX - t->L.size || addr != (uint64_t)(uintptr_t)t->pool->mem + (uint64_t)t->off) return;
+    nvn_fmt_info fi; int bw = 0, bh = 0, bpb = nvn_fmt_bpb(t->d.format, &bw, &bh);
+    if (!nvn_fmt_info_of((uint32_t)t->d.format, &fi) || bpb <= 0 || bw != 1 || bh != 1 || fi.depth || fi.stencil || fi.expand) return;
+    // 后端 nvn_gpu_copy_tex_buf 对「拷出来不是 NVN 逐字节内容」的格式（展开 / 替换存储）置粘滞错误、整段失败（同 ReadTexels 的
+    //   NVN_GPU_FMT_READBACK 判断）：这类格式不登记回写，免得一张小线性目标把整次提交带进失败终态。
+    if (!(nvn_gpu_format_caps((uint32_t)t->d.format) & NVN_GPU_FMT_READBACK)) return;
+    uint64_t bytes = (uint64_t)t->d.width * (uint32_t)bpb, row = t->L.size / t->d.height;
+    if (t->L.size % t->d.height || row < bytes || row % (uint32_t)bpb || g_nlinear_wb == LINEAR_WB_N) return;
+    uint64_t total = t->L.size;
+    for (unsigned i = 0; i < g_nlinear_wb; i++) total += g_linear_wb[i].size;
+    if (total > LINEAR_WB_BUDGET) return;
+    x->users++;
+    g_linear_wb[g_nlinear_wb++] = (struct linear_wb){x, t->pool, addr, t->L.size, row, bytes, t->d.width, t->d.height, 0};
+}
+static void lwb_say(const struct linear_wb *q, int why) {   // 持 g_rmu 调：计数；前 16 次和之后 2 的幂次打一行，报红的每次都打
+    static const char *const name[LWB_WHY_N] = {"录成", "没有段", "池镜像解析不了", "偏移不对齐", "镜像不可映射", "写前通知失败", "表满放不回", "期间被更新的写取代", "试满仍不成"};
+    const uint64_t k = ++g_lwb_cnt[why]; const int red = why == LWB_ALIGN || why == LWB_GAVE_UP || why == LWB_FULL;
+    if (!red && k > 16 && (k & (k - 1))) return;
+    char b[240]; snprintf(b, sizeof b, "%s线性回写%s：%s 第 %llu 次，地址 %#llx %ux%u 行距 %llu，已试 %u 次提交",
+        red ? "【红】" : "", red ? "放弃" : why == LWB_SUPERSEDED ? "不再试" : "这次没录、下次提交再试", name[why], (unsigned long long)k,
+        (unsigned long long)q->addr, q->w, q->h, (unsigned long long)q->row, q->tries + 1);
+    nvn_plat_log(red ? NVN_PLAT_LOG_RED : NVN_PLAT_LOG_INFO, "tex", b);
+}
+void rp_tex_flush_linear_writes(nvn_gpu_cmd c) {   // 提交末尾（rp_exec.c sub_commit_body，g_sub 还在）：表里的项拷进池镜像、登记 GPU 写
+    struct linear_wb *const pending = g_lwb_fl; unsigned n, nretry = 0; uint8_t retry[LINEAR_WB_N];
+    pthread_mutex_lock(&g_rmu);
+    n = g_nlinear_wb; memcpy(pending, g_linear_wb, n * sizeof *pending); memset(g_lwb_dead, 0, n); g_nlwb_fl = n; g_nlinear_wb = 0;
+    pthread_mutex_unlock(&g_rmu);
+    for (unsigned i = 0; i < n; i++) {
+        struct linear_wb *q = &pending[i]; nvn_gpu_buf b = NULL; uint64_t off = 0; int why = 0; retry[i] = 0;
+        if (!c) why = LWB_NOCMD;
+        else if (!rp_buf_resolve(c, q->addr, q->size, &b, &off)) why = LWB_RESOLVE;
+        else if ((off & 3) || off % (q->bytes / q->w)) why = LWB_ALIGN;
+        else if (!nvn_gpu_buf_cpu(b)) why = LWB_NOMAP;
+        else if (!(q->bytes == q->row ? rp_post_gpu_write(q->addr, q->size) :
+                   rp_post_gpu_write_rows(q->addr, q->bytes, q->row, q->size, q->h, 1))) why = LWB_NOTE;
+        if (!why) {   // 登记在前、拷贝在后（同 rp_copy_t2b.c）：都在这次提交里，落地在提交做完之后
+            NVNcopyRegion r = {0, 0, 0, (int32_t)q->w, (int32_t)q->h, 1};
+            nvn_gpu_copy_tex_buf(c, q->x->g, 0, 0, &r, b, off, q->row, q->size);
+        }
+        pthread_mutex_lock(&g_rmu);
+        if (!why) g_lwb_cnt[0]++;
+        else {
+            lwb_say(q, why);
+            if (why != LWB_ALIGN) {
+                if (q->tries + 1 >= LINEAR_WB_TRIES) lwb_say(q, LWB_GAVE_UP);
+                else { q->tries++; retry[i] = 1; nretry++; pthread_mutex_unlock(&g_rmu); continue; }   // 引用留给放回的项
+            }
+        }
+        tex_unref(q->x); pthread_mutex_unlock(&g_rmu);
+    }
+    // 放回（排在这期间新登记的项前面，保持先后）；期间被取消的（dead）不放回
+    pthread_mutex_lock(&g_rmu);
+    if (nretry) {
+        struct linear_wb keep[LINEAR_WB_N]; unsigned nk = 0;
+        for (unsigned i = 0; i < n; i++) if (retry[i]) {
+            struct linear_wb *q = &pending[i];
+            if (g_lwb_dead[i]) lwb_say(q, LWB_SUPERSEDED);
+            else if (nk + g_nlinear_wb == LINEAR_WB_N) lwb_say(q, LWB_FULL);
+            else { keep[nk++] = *q; continue; }
+            tex_unref(q->x);
+        }
+        memmove(g_linear_wb + nk, g_linear_wb, g_nlinear_wb * sizeof *g_linear_wb); memcpy(g_linear_wb, keep, nk * sizeof *keep); g_nlinear_wb += nk;
+    }
+    g_nlwb_fl = 0;
+    pthread_mutex_unlock(&g_rmu);
+}
+
 // ---------- GPU 写进「CPU 可见」贴图的内容按需落回游戏内存（块线性） ----------
 // 真机上贴图就是游戏内存里的字节：GPU 渲染进一张贴图，渲染结果就在那段内存里，之后任何描述（同址异起点、异描述的对象，或游戏 CPU）
 //   读这段内存都拿得到。回放的 GPU 写只在宿主存储里，游戏内存那段一直是旧字节。
@@ -654,6 +770,7 @@ static void mark_cpu(const tex_t *t, int inferred) {
         x->zero_pending = 0; tex_bytes_drop(x); x->cpu = 1; x->gpu_written = 0;
         x->uploaded = 0; x->check_epoch = 0; x->check_seg = 0; x->check_dirty = 1;
     }
+    linear_wb_cancel(t);   // 线性目标回写：游戏 CPU 写了这段，之前登记的 GPU 内容不再写回（不拿旧的 GPU 内容盖掉 CPU 写的字节）
     pthread_mutex_unlock(&g_rmu);
 }
 void nvn_be_tex_cpu_written(const tex_t *t) { mark_cpu(t, 0); }
@@ -690,6 +807,7 @@ void rp_tex_mark_gpu_written(const tex_t *t) {
         if (!x->gpu_written && g_pool_delta_on == 1) pool_image_wake_locked(x->g);
         tex_bytes_drop(x); x->gpu_written = 1; x->cpu = 0; x->wrote = rp_sub_serial() + 1;
     }
+    if (g_nlinear_wb || linear_wb_on()) linear_wb_note(t, x);   // 线性小渲染目标：提交末尾回写游戏内存（见 linear_wb_*）
     pthread_mutex_unlock(&g_rmu);
 }
 
@@ -744,11 +862,20 @@ const uint8_t *rp_tex_src(const tex_t *t, uint8_t **part) {
 // for_upload = 1：upload_all 真要传这张图。LINEAR_RENDER_TARGET 也按线性排布逐行拷——同苹果端 nvn_mtl.m 上传口径
 //   （LINEAR / LINEAR_RENDER_TARGET 一概「线性排布只有 CPU 逐行拷」）。线性渲染目标只会经「WriteTexels 写过」（cpu_content 首句）走到这里：
 //   游戏明确用 CPU 写了它。原先在这里拒掉、报红，内容一次都传不上去（11-21 一款 2D-HD 游戏带存档加载后每帧约 2 张、整屏黑）。
-//   for_upload = 0（cpu_content 判「要不要当 CPU 贴图持续跟踪」、upload_linear_dirty 判「能不能按脏行传」）照旧：只有 LINEAR_RENDER_TARGET 的内容归 GPU。
+//   for_upload = 0（cpu_content 判「要不要当 CPU 贴图持续跟踪」、upload_linear_dirty 判「能不能按脏行传」）：nvk_linear_upload 关时只有 LINEAR_RENDER_TARGET 的内容归 GPU。
+// 只有 LINEAR_RENDER_TARGET（nvk_linear_upload，缺省开）：苹果端 tex_linear 把它直接建在池内存上，游戏先用 CPU 填、再当贴图采样的用法
+//   （01007EF00011E000 的 256² R16 地形高度图块，flags=0x40）在那边天然可见；这里是私有图像，要显式上传初始内容，否则图块全零、地形成平面。
+//   初始上传与持续跟踪两种口径都收，只收行距说得清、存储就是池里这一段的颜色格式；被当目标写过之后归 GPU（rp_tex_mark_gpu_written）。=0 回到「内容归 GPU、不传」。
+static int linear_rt_upload_on(void) { return nvn_plat_flag("nvk_linear_upload", 1) != 0; }
+static int linear_rt_only(const tex_t *t) { return (t->d.flags & NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET) && !(t->d.flags & NVN_TEXTURE_FLAGS_LINEAR); }
 static int linear_class(const tex_t *t, const char **why, int initial) {
     *why = NULL;
     if (!(t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_SPARSE))) return 0;
-    if (initial) {
+    const int rt_upload = linear_rt_only(t) && linear_rt_upload_on();
+    if (rt_upload) {
+        // SPARSE 只说驻留、不改排布，照线性逐行拷（同下面 initial 分支与苹果端 lin 口径）；真在虚拟池 / CPU 不可访问池里的由下面
+        //   「linear_pool_not_cpu_accessible」拦下
+    } else if (initial) {
         // 真要传：排布只看 LINEAR / LINEAR_RENDER_TARGET（同苹果端 nvn_mtl.m 的 lin）。SPARSE 只说驻留方式、不改排布：
         //   只带 SPARSE 的是普通块线性贴图，不进线性族；带 SPARSE 的线性贴图照线性逐行拷。真在虚拟池里的由下面「池不可 CPU 访问」拦下，
         //   虚拟池里的压缩贴图走 x->sparse 那条（upload_all 不进这里）。原先这里一律当「线性加稀疏」拒：11-21 同一款带存档局一局 442 万次、整屏黑
@@ -772,6 +899,12 @@ static int linear_class(const tex_t *t, const char **why, int initial) {
     if (t->pool->flags & (NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS | NVN_MEMORY_POOL_FLAGS_VIRTUAL)) { *why = "linear_pool_not_cpu_accessible"; return -1; }
     if (!t->d.width || !t->d.height) { *why = "linear_empty_shape"; return -1; }
     { uint64_t lo, hi; if (!tex_window(t, &lo, &hi)) { *why = "linear_range_outside_pool"; return -1; } }
+    if (rt_upload) {   // 只收行距说得清的颜色格式，且存储就是池里这一段
+        nvn_fmt_info fi; int bw = 0, bh = 0, bpb = nvn_fmt_bpb(t->d.format, &bw, &bh);
+        if (!nvn_fmt_info_of((uint32_t)t->d.format, &fi) || bpb <= 0 || fi.depth || fi.stencil || fi.expand ||
+            !t->L.size || t->L.size % t->d.height || t->L.size / t->d.height < (uint64_t)t->d.width * (uint32_t)bpb ||
+            t->mem != (uint8_t *)t->pool->mem + t->off) { *why = "linear_render_target_layout_unsupported"; return -1; }
+    }
     return 1;
 }
 
@@ -861,6 +994,14 @@ static int cpu_content(const tex_t *t, int *sparse) {
     if (nvn_hm_get(&g_cpu_ser, &t->serial)) return 1;   // WriteTexels 写过（字节写在游戏看得到的地址上，照旧直接读）
     if (sparse_cpu_tex(t)) { *sparse = 1; return 1; }   // 虚拟池里的压缩贴图：内容在映射到那里的物理页里（上传时按页表读，见上）；随包布局的也走这里，所以先于下一行
     if (t->has_layout) return 1;   // 随包贴图
+    // 只有 LINEAR_RENDER_TARGET 的线性目标（nvk_linear_upload）：初始内容按 CPU 的传；同池里别的贴图被 GPU 写过不能把它的初始数据判没。
+    //   它自己被当渲染目标写了之后归 GPU（rp_tex_mark_gpu_written），不再重传。WriteTexels 写过 / 随包的照上面走。
+    if (linear_rt_only(t) && linear_rt_upload_on()) {
+        const char *why = NULL; int lc = linear_class(t, &why, 0);
+        if (lc > 0) return 1;
+        if (why) nvn_unimpl("tex", why, t);
+        return 0;
+    }
     uint64_t pk = (uint64_t)(uintptr_t)t->pool;
     int unc = !fmt_compressed(t->d.format) && t->d.target != NVN_TEXTURE_TARGET_3D;
     if (unc && (fmt_depth(t->d.format) || (t->d.flags & (NVN_TEXTURE_FLAGS_DISPLAY | NVN_TEXTURE_FLAGS_VIDEO_DECODE)) || nvn_hm_get(&g_pool_gpu, &pk))) return 0;
@@ -1392,6 +1533,9 @@ static nvn_gpu_tex tex_resolve(const tex_t *t, nvn_gpu_cmd c, int plain) {
         rp_perf_add(RP_PERF_RES_NEW, 1); new_size_note(t->d.width, t->d.height);
         int track_linear = 0;
         int sp = 0, cpu = cpu_content(t, &sp);
+        // 线性目标（nvk_linear_upload）：既被 CPU 填、又被当目标写，同存储同描述的对象照旧共用一张后端图
+        const char *lin_why = NULL;
+        const int share = !cpu || (linear_rt_only(t) && linear_rt_upload_on() && linear_class(t, &lin_why, 0) > 0);
         alias_key k; alias_key_of(&k, t);
         live_key lk;
         int live = live_key_of(&lk, t);
@@ -1401,7 +1545,7 @@ static nvn_gpu_tex tex_resolve(const tex_t *t, nvn_gpu_cmd c, int plain) {
         //   游戏内存这段自转为 GPU 写过以来字节没变、这个序号也没被显式 WriteTexels 写过：内容是 GPU 的，接过那一份（同 mark_cpu 的判据）。
         //   游戏先 Finalize 旧对象（同址同描述的活索引随之撤掉，存储留在共享表）、再在同址建新对象时就走这里：旧做法另建一份、
         //   从游戏内存上传，GPU 算出的图丢了（草的法线图整张读成 0）
-        if (retained && cpu && !gpu_content_kept(retained, t)) retained = NULL;
+        if (retained && !share && !gpu_content_kept(retained, t)) retained = NULL;
         if (!x) x = retained;   // 同存储同描述的另一个对象已经建过：共用
         if (!x) {
             track_linear = !cpu && mixed_pool_linear_source(t, &k);
@@ -1443,7 +1587,7 @@ static nvn_gpu_tex tex_resolve(const tex_t *t, nvn_gpu_cmd c, int plain) {
             x->cpu = (uint8_t)cpu; x->sparse = (uint8_t)sp; x->mem = t->mem; x->size = t->L.size; x->need_init = 1; x->uid = ++g_tex_uid; g_built++;
             if (live) memcpy(&x->live, &lk, sizeof lk);
         }
-        if (!cpu && t->pool && !retained) {
+        if (share && t->pool && !retained) {
             alias_take_over(&k, t->L.size);
             nvn_hm_put(&g_alias, &k, x);
             x->in_alias = 1;
@@ -1801,6 +1945,8 @@ void rp_res_tex_gone(uint64_t serial) {
 void nvn_be_alias_drop_pool(const void *pool) {
     uint64_t pk = (uint64_t)(uintptr_t)pool;
     pthread_mutex_lock(&g_rmu);
+    for (unsigned i = 0; i < g_nlwb_fl; i++) if (g_lwb_fl[i].pool == pool) g_lwb_dead[i] = 1;   // 线性目标回写：提交中的标 dead、表里的删
+    for (unsigned i = 0; i < g_nlinear_wb;) { if (g_linear_wb[i].pool == pool) linear_wb_remove(i); else i++; }
     gland_drop_pool(pool);   // 池 Finalize：这段内存不再属于游戏，按需落回的项一并丢（下面放存储时不再接管）
     nvn_hm_del(&g_pool_gpu, &pk);
     for (unsigned i = 0; i < g_afbc_key_count;) {
@@ -2436,6 +2582,7 @@ void rp_res_reset(void) {
     atomic_store(&g_afbc_storage, 0);
     atomic_store(&g_afbc_format, 0);
     atomic_store(&g_afbc_premarked, 0);
+    memset(g_lwb_dead, 1, g_nlwb_fl); while (g_nlinear_wb) linear_wb_remove(g_nlinear_wb - 1);   // 线性目标回写的项：会话收尾一并丢
     while (g_ngst) gland_drop(g_ngst - 1);   // 按需落回的项：会话收尾一并丢（在途的回调认不出序号，自己放缓冲）
     for (int i = 0; i < g_ntreg; i++) treg_drop_view(&g_treg[i]);
     vf_drop_serial(0);
