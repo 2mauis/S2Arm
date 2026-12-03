@@ -3,6 +3,9 @@
 import os
 from pathlib import Path
 import subprocess
+import sys as _sys
+_sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tools'))
+import cc_cache  # noqa: E402
 ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT / 'build/present-tc-mutations'
 OUT.mkdir(parents=True, exist_ok=True)
@@ -34,7 +37,7 @@ if sys.platform == 'darwin':
 def run(name, code):
     path = OUT/(name+'.c'); path.write_text(code)
     exe = OUT/name
-    subprocess.run(base + [str(ROOT/x) for x in sources] + [str(path),'-lm','-o',str(exe)], check=True, cwd=ROOT)
+    cc_cache.run(base + [str(ROOT/x) for x in sources] + [str(path),'-lm','-o',str(exe)], check=True, cwd=ROOT)   # 不变的源文件本进程内只编一次（tools/cc_cache.py）
     return subprocess.run([str(exe), str(ROOT/'docs/直连_Vulkan回放接线表.tsv')], capture_output=True, text=True, cwd=ROOT)
 pos = run('positive', source)
 if pos.returncode: raise SystemExit('positive failed: ' + pos.stdout + pos.stderr)

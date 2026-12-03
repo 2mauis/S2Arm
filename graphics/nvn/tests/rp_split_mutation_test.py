@@ -8,6 +8,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / 'tools'))
+import cc_cache  # noqa: E402
 
 REPO = pathlib.Path(__file__).resolve().parents[3]
 SRC = REPO / 'graphics/nvn/replay/rp_split.c'
@@ -27,7 +29,7 @@ def build(work: pathlib.Path, source: pathlib.Path, out: pathlib.Path) -> int:
     cmd = ['cc', '-std=c11', '-D_DEFAULT_SOURCE', '-Wall', '-Wextra', '-Werror',
            '-I', str(REPO), '-I', str(OBJ.parent), '-I', str(OBJ.parent / 'include'), '-I', str(HDR.parent),
            '-o', str(out), str(TEST), str(source)]
-    return subprocess.run(cmd, cwd=work, capture_output=True, text=True).returncode
+    return cc_cache.run(cmd, cwd=work, capture_output=True, text=True).returncode   # 不变的源文件本进程内只编一次（tools/cc_cache.py）
 
 
 def main() -> int:
