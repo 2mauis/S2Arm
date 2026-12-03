@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """rp_exec.c 前缀走 / skip_defer 契约的点变异负对照：每个变异体撤掉一处，t_rp_prefix 必须红在指定标记。
-源码树不动：变异体复制到 build/ 下重编（编译命令与 runtime/tests/mk/nvn_replay.mk 的 native-test-nvn_prefix 同款）。
+源码树不动：变异体复制到 build/ 下重编（编译命令与 runtime/tests/mk/nvn_replay.mk 的 native-test-rp_prefix 同款）。
 用法：python3 graphics/nvn/tests/rp_prefix_mutation_test.py"""
 import pathlib
 import shutil

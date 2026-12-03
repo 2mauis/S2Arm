@@ -80,22 +80,22 @@ native-test-nvn_clear_tex:
 	timeout 30 $(BUILD)/tests/t_nvn_clear_tex
 TEST_TARGETS += native-test-nvn_clear_tex
 
-# native-test-nvn_split：并行回放切 chunk 规划器（rp_split.c 纯逻辑）宿主单测；mutation 负对照见 graphics/nvn/tests/rp_split_mutation_test.py。
-.PHONY: native-test-nvn_split
-native-test-nvn_split:
+# native-test-rp_split：并行回放切 chunk 规划器（rp_split.c 纯逻辑）宿主单测；mutation 负对照见 graphics/nvn/tests/rp_split_mutation_test.py。
+.PHONY: native-test-rp_split
+native-test-rp_split:
 	@mkdir -p $(BUILD)/tests
 	$(CC) $(CFLAGS) -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -I. -Igraphics/nvn/gfx/nvn -Igraphics/nvn/gfx/nvn/include -I$(NVN_REPLAY_DIR) \
 	  -o $(BUILD)/tests/t_rp_split graphics/nvn/tests/t_rp_split.c $(NVN_REPLAY_DIR)/rp_split.c
 	timeout 30 $(BUILD)/tests/t_rp_split
 	@echo '✓ t_rp_split：切 chunk 规划器 分区 / hazard / 下限 / 上限 / 分类表'
-TEST_TARGETS += native-test-nvn_split
+TEST_TARGETS += native-test-rp_split
 
-# native-test-nvn_prefix：前缀走等价性（串行全量 vs 前缀走+skip_defer）；mutation 负对照见 graphics/nvn/tests/rp_prefix_mutation_test.py。
-.PHONY: native-test-nvn_prefix
-native-test-nvn_prefix:
+# native-test-rp_prefix：前缀走等价性（串行全量 vs 前缀走+skip_defer）；mutation 负对照见 graphics/nvn/tests/rp_prefix_mutation_test.py。
+.PHONY: native-test-rp_prefix
+native-test-rp_prefix:
 	@mkdir -p $(BUILD)/tests
 	$(CC) $(CFLAGS) -DS2A_TEST_TS_ALLOC -DS2A_GPU_LAND_TEST -DS2A_TEST_TREG_SCRUB -DS2A_RP_PREFIX_TEST -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -I. -Igraphics/nvn/gfx/nvn -Igraphics/nvn/gfx/nvn/include -Igraphics/nvn/gfx/tex -I$(NVN_REPLAY_DIR) \
 	  -o $(BUILD)/tests/t_rp_prefix graphics/nvn/tests/t_rp_prefix.c graphics/nvn/tests/nvn_clear_view_unused.c $(NVN_REPLAY_CORE) $(NVN_REPLAY_WEAK) -lm
 	timeout 30 $(BUILD)/tests/t_rp_prefix
 	@echo '✓ t_rp_prefix：前缀走+skip_defer 与串行全量等价（状态/条件渲染账/回写账/同步校验）'
-TEST_TARGETS += native-test-nvn_prefix
+TEST_TARGETS += native-test-rp_prefix
