@@ -111,6 +111,15 @@ uint64_t s2a_guest_next_budget(const char *e, uint64_t room, uint64_t margin, ui
     v = room > margin + first_host ? room - margin - first_host : 0;
     return v > cap ? cap : v;
 }
+// 匿名预算的物理上限（纯函数，t_guest_file_overflow ⑯ 测；12-03 D-FPJC）：phys = 本机物理内存，host = 本机本款上局宿主实占（心跳里「进程实占 − 已用匿名」的峰值），
+//   reserve = 留给系统与文件页缓存的量。→ phys − host − reserve，至少一块（不让物理上限把预算压成 0：预算 0 = 整段进文件的旧行为，更糟）；phys 或 host 不知道 → 0 = 不封顶。
+//   依据（8 GB iPad 三台，时之笛 0400486024DEC000）：匿名 2528 MB 的三局 物理 − 实占峰 2009 / 2118 / 2366 MB 都玩到 1.7–2.5 万帧；匿名抬到 3552 MB 后
+//   一局 物理 − 实占峰 998 MB 帧 0 就没了、一局加载中整机重启。保留量取 2048（活着的局里最小的 2009 往上取整）。现行「按上局剩余每局抬一步」看的是单进程上限，
+//   8 GB 机上限 8.2 GB 比物理 7.6 GB 还大，剩余读数不反映物理吃紧，所以另加这道
+uint64_t s2a_guest_phys_cap(uint64_t phys, uint64_t host, uint64_t reserve) {
+    if (!phys || !host) return 0;
+    return phys > host + reserve + GCHUNK ? phys - host - reserve : GCHUNK;
+}
 // 开不开（纯函数，t_guest_file_auto 测）：e = S2A_GUEST_FILE；pool = 本款应用内存池；room = 起局时离系统给本进程的内存上限还剩多少（os_proc_available_memory，
 //   0 = 不知道上限，Mac 恒传 0）；host = 宿主自身开销估计；margin = 余量。设了按设的（"0" 关、其余开）；没设 → 上限已知且「池 + 宿主开销 + 余量」装不下才开。
 //   11-06 维护者：原先只比「池 > 剩余」，漏算宿主开销——DOOM Eternal 池 3285 MB、宿主约 2258 MB（Mac 同局足迹 5543 MB），足迹按池算装得下、实际已逼近上限。
@@ -353,13 +362,16 @@ int s2a_guest_budget_rec_read(uint64_t *b, uint64_t *hmin) {   // 两项都读�
 static uint64_t g_budget_room;   // 本局定预算时的起局剩余（写进记录第三项）
 static uint64_t g_budget_ceil;   // 本款预算天花板（写进记录第五项；0 = 没有，s2a_guest_next_budget）
 static uint64_t g_bbeats;        // 本局溢出模式下的心跳次数（写进记录第四项：上局够不够长）
+static uint64_t g_host_peak;     // 本局溢出模式下心跳读到的宿主实占峰值（进程实占 − 已用匿名；写进记录第六项，下一局按它算物理上限）
 static uint64_t g_soft_host;     // 本局判开且池本身装得下（s2a_guest_soft_tier）：首局预算用的宿主估计（字节）；0 = 不是，首局宿主开销照 4096
 // 记录第四、五项（11-22）：上局溢出模式心跳次数、天花板 MB。旧记录没有 → 0（当短局：只许收紧；没有天花板）
-static void budget_rec_ext(uint64_t *beats, uint64_t *ceil) {
-    *beats = *ceil = 0; char p[1100]; if (!budget_rec_path(p, sizeof p)) return;
+// 第六项（12-03）：上局宿主实占峰值 MB；旧记录没有 → 0（不按物理封顶）
+static void budget_rec_ext(uint64_t *beats, uint64_t *ceil, uint64_t *host) {
+    *beats = *ceil = *host = 0; char p[1100]; if (!budget_rec_path(p, sizeof p)) return;
     FILE *f = fopen(p, "r"); if (!f) return;
-    unsigned long long x, y, z, b = 0, c = 0; int n = fscanf(f, "%llu %llu %llu %llu %llu", &x, &y, &z, &b, &c); fclose(f);
-    if (n == 5) { *beats = b; *ceil = (uint64_t)c << 20; }
+    unsigned long long x, y, z, b = 0, c = 0, h = 0; int n = fscanf(f, "%llu %llu %llu %llu %llu %llu", &x, &y, &z, &b, &c, &h); fclose(f);
+    if (n >= 5) { *beats = b; *ceil = (uint64_t)c << 20; }
+    if (n == 6) *host = (uint64_t)h << 20;
 }
 uint64_t s2a_guest_budget_rec_room(void) {   // 记录第三项（字节）；没有 / 旧记录回 0
     char p[1100]; if (!budget_rec_path(p, sizeof p)) return 0;
@@ -371,14 +383,15 @@ static int budget_rec_write(uint64_t b, uint64_t hmin) {
     char p[1100], t[1200]; if (!budget_rec_path(p, sizeof p)) return 0;
     { char d[1100]; snprintf(d, sizeof d, "%s", p); char *sl = strrchr(d, '/'); if (sl) { *sl = 0; mkdir(d, 0755); } }
     snprintf(t, sizeof t, "%s.tmp", p); FILE *f = fopen(t, "w"); if (!f) return 0;
-    fprintf(f, "%llu %llu %llu %llu %llu\n", (unsigned long long)(b >> 20), (unsigned long long)(hmin >> 20), (unsigned long long)(g_budget_room >> 20),
-            (unsigned long long)g_bbeats, (unsigned long long)(g_budget_ceil >> 20)); fclose(f);
+    fprintf(f, "%llu %llu %llu %llu %llu %llu\n", (unsigned long long)(b >> 20), (unsigned long long)(hmin >> 20), (unsigned long long)(g_budget_room >> 20),
+            (unsigned long long)g_bbeats, (unsigned long long)(g_budget_ceil >> 20), (unsigned long long)(g_host_peak >> 20)); fclose(f);
     return !rename(t, p);
 }
+static uint64_t env_mb(const char *k, uint64_t def);   // 定义在下面（读环境变量 MB）
 // 起局（iOS）定溢出模式预算：读记录、上一局死掉就清，交 s2a_guest_next_budget；*pb / *ph 回读到的上局记录（日志用）。单测在 Mac 上直接调
 uint64_t s2a_guest_overflow_budget_ios(const char *e, uint64_t room, uint64_t margin, int died, int *src, uint64_t *pb, uint64_t *ph) {
-    *pb = *ph = 0; uint64_t rb = 0, rh = 0, beats = 0; int rec = s2a_guest_budget_rec_read(&rb, &rh), have = rec;
-    budget_rec_ext(&beats, &g_budget_ceil);
+    *pb = *ph = 0; uint64_t rb = 0, rh = 0, beats = 0, rhost = 0; int rec = s2a_guest_budget_rec_read(&rb, &rh), have = rec;
+    budget_rec_ext(&beats, &g_budget_ceil, &rhost);
     if (have) { *pb = rb; *ph = rh; }
     uint64_t pr = have ? s2a_guest_budget_rec_room() : 0;
     if (have && pr > room) *ph = *ph > pr - room ? *ph - (pr - room) : 0;   // 这局上限比上局低：上局的剩余最小值按差额扣（*ph 回扣过的值，日志用）
@@ -388,7 +401,14 @@ uint64_t s2a_guest_overflow_budget_ios(const char *e, uint64_t room, uint64_t ma
         if (rec && rb >= BUDGET_STEP && (!g_budget_ceil || rb - BUDGET_STEP < g_budget_ceil)) g_budget_ceil = rb - BUDGET_STEP;
     }
     { const char *v = getenv("S2A_GUEST_FILE_OVERFLOW_HOST_MB"); uint64_t fh = v && *v ? strtoull(v, NULL, 10) << 20 : g_soft_host ? g_soft_host : 4096ull << 20;
-      return s2a_guest_next_budget(e, room, margin, fh, died, have, *pb, *ph, beats >= GMEM_BEATS_MIN, g_budget_ceil, src); }
+      uint64_t bv = s2a_guest_next_budget(e, room, margin, fh, died, have, *pb, *ph, beats >= GMEM_BEATS_MIN, g_budget_ceil, src);
+      // 物理上限（12-03 D-FPJC）：只对「按上局实测」那档，且上局记下了宿主实占；显式设定、首局估计不动
+      if (*src == 2) { const char *pv = getenv("S2A_GUEST_PHYS_MB"); uint64_t ph2 = pv && *pv ? strtoull(pv, NULL, 10) << 20 : phys_mem();
+          uint64_t cap = s2a_guest_phys_cap(ph2, rhost, env_mb("S2A_GUEST_PHYS_RESERVE_MB", 2048));
+          if (cap && bv > cap) { LOG("客体内存：匿名预算按物理封顶 %llu → %llu MB（物理 %llu − 上局宿主实占 %llu − 系统与页缓存保留 %llu）", (unsigned long long)(bv >> 20),
+                                    (unsigned long long)(cap >> 20), (unsigned long long)(ph2 >> 20), (unsigned long long)(rhost >> 20),
+                                    (unsigned long long)(env_mb("S2A_GUEST_PHYS_RESERVE_MB", 2048) >> 20)); bv = cap; } }
+      return bv; }
 }
 static uint64_t g_hmin = UINT64_MAX;   // 本局开着文件后备时心跳读到的离上限剩余最小值
 static int g_rec_off;   // 1 = 显式设 S2A_GUEST_FILE_ANON_BUDGET_MB=0 的对照局：不写记录
@@ -398,7 +418,13 @@ static int g_rec_off;   // 1 = 显式设 S2A_GUEST_FILE_ANON_BUDGET_MB=0 的对�
 void s2a_guest_budget_note(uint64_t avail) {
     if (g_gfd < 0 || !g_gchunk || g_rec_off) return;
     g_bbeats++;
+    int hostup = 0;   // 宿主实占峰值（进程实占 − 已用匿名）涨过一块才写记录，不每次心跳写
+    { task_vm_info_data_t vi; mach_msg_type_number_t c = TASK_VM_INFO_COUNT;
+      if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vi, &c) == KERN_SUCCESS) {
+          uint64_t fp = (uint64_t)vi.phys_footprint, h = fp > g_anon_used ? fp - g_anon_used : 0;
+          if (h > g_host_peak) { hostup = h >= g_host_peak + GCHUNK; g_host_peak = h; } } }
     if (avail < g_hmin) { if (budget_rec_write(g_anon_budget, avail)) g_hmin = avail; }
+    else if (hostup) budget_rec_write(g_anon_budget, g_hmin == UINT64_MAX ? avail : g_hmin);
     else if (g_bbeats == GMEM_BEATS_MIN) budget_rec_write(g_anon_budget, g_hmin);   // 够长了：记一笔次数（往上抬要它）
 }
 // 记录文件名（11-22 span_peak → span_peak2）：起改按贴顶规则记（s2a_span_learn_ok），旧 span_peak 里混着贴顶的假跨度（分不出真假、没记越界 / 远端），一律不读、重学；

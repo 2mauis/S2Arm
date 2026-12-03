@@ -14,6 +14,7 @@
 //   ⑧ 换文件不抹已有内容：块 D 定之前先在里面直接映射一段有内容的匿名可写页（同装载器映射模块数据），预算已用完 → D 进文件；那段内容还在、仍不在文件里，D 别处写入在文件里
 //   ⑭ 余量逼近上限时挖区里新放开的块改走文件（回差门；已定的不动），详见 ⑭ 处
 //   ⑮ 挖区块放开当下按实时余量判（不等心跳），详见 ⑮ 处
+//   ⑯ 匿名预算按物理封顶（12-03 D-FPJC）：物理 − 上局宿主实占 − 2048，只对按上局实测那档、有第六项的记录，详见 ⑯ 处
 //   ⑨ 挖区（S2A_GUEST_FILE_CARVE=1）：整块落在挖区里的块预算已用完也是匿名（写入文件里读不到）；in_file 0
 //   ⑩ 窗口重置（s2a_window_session_reset）后块状态清回未定、累计清零：原是文件的块 C 再放开 → 匿名（累计 0 < 64）
 //   ⑪ iOS 下一局预算（s2a_guest_next_budget，只用实测量）：显式最优先；上局死掉不另算；有记录 → B + (Hmin − 余量) − 32 MB，限 [0, 剩余 − 余量]；首局 → 剩余 − 余量 − 4096。
@@ -47,6 +48,7 @@ int s2a_heat_log_due(uint64_t last[10], const uint64_t r[10], int *logged);
 static uint64_t g_alias_lo, g_alias_hi;
 uint64_t nvn_be_pool_host_overlap(uint64_t lo, uint64_t hi) { uint64_t a = lo > g_alias_lo ? lo : g_alias_lo, c = hi < g_alias_hi ? hi : g_alias_hi; return c > a ? c - a : 0; }
 uint64_t s2a_guest_overflow_budget_ios(const char *e, uint64_t room, uint64_t margin, int died, int *src, uint64_t *pb, uint64_t *ph);
+uint64_t s2a_guest_phys_cap(uint64_t phys, uint64_t host, uint64_t reserve);
 int s2a_guest_budget_rec_read(uint64_t *b, uint64_t *hmin); void s2a_guest_budget_note(uint64_t avail);
 void s2a_guest_commit(uint64_t a, uint64_t n); void s2a_guest_file_carve(uint64_t a, uint64_t n); int s2a_window_session_reset(void); void s2a_guest_backing_log(void); void s2a_guest_backing_sum(uint64_t sum[4]); void s2a_window_trim(uint64_t size);
 static long long fp(void) { task_vm_info_data_t i; mach_msg_type_number_t c = TASK_VM_INFO_COUNT; task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&i, &c); return (long long)i.phys_footprint; }
@@ -267,6 +269,37 @@ int main(void) {
                 for (int i = 0; i < 30; i++) s2a_guest_budget_note(9000 * MB);
                 f = fopen(rp, "r"); n5 = f ? fscanf(f, "%llu %llu %llu %llu %llu", &r[0], &r[1], &r[2], &r[3], &r[4]) : 0; if (f) fclose(f);
                 CHECK(n5 == 5 && r[3] == 30 && r[4] == 6652, "⑫c 第 30 次心跳记一笔：第四项 %llu（期望 30）、天花板 %llu（期望 6652）", r[3], r[4]);
+            }
+            {   // ⑯ 匿名预算按物理封顶（12-03 D-FPJC）。期望手算，输入取 8 GB iPad 真机读数：
+                //   纯函数：7643 − 3109 − 2048 = 2486；host / phys 不知道 → 0（不封顶）；装不下时至少一块 32 MB（不压成 0 = 整段进文件）。
+                //   D-F4AZ 首局后的记录「2528 2534 7131 30 0 3109」、物理 7646：旧规则 2528 + (2534 − 512 − 32) = 4518 超一步 → 3552（= 真机出事那局的 3550 档），
+                //   封顶 7646 − 3109 − 2048 = 2489。D-VN8C「2523 2927 7131 30 0 2749」、物理 7643：旧规则 3547，封顶 2846。
+                //   旧五项记录（没有宿主实占）不封顶：照旧 3552。物理大的机器（16384）封顶 11227 不起作用：照旧 3552
+                CHECK(s2a_guest_phys_cap(7643 * MB, 3109 * MB, 2048 * MB) == 2486 * MB, "⑯ 纯函数 7643 − 3109 − 2048 = 2486（得 %llu）", (unsigned long long)(s2a_guest_phys_cap(7643 * MB, 3109 * MB, 2048 * MB) / MB));
+                CHECK(s2a_guest_phys_cap(7643 * MB, 0, 2048 * MB) == 0 && s2a_guest_phys_cap(0, 3109 * MB, 2048 * MB) == 0, "⑯ 宿主实占或物理不知道 → 0（不封顶）");
+                CHECK(s2a_guest_phys_cap(4096 * MB, 3000 * MB, 2048 * MB) == 32 * MB, "⑯ 物理装不下宿主 + 保留：至少一块 32 MB（得 %llu）", (unsigned long long)(s2a_guest_phys_cap(4096 * MB, 3000 * MB, 2048 * MB) / MB));
+                FILE *f; uint64_t v1;
+                setenv("S2A_GUEST_PHYS_MB", "7646", 1);
+                f = fopen(rp, "w"); fprintf(f, "2528 2534 7131 30 0 3109\n"); fclose(f);
+                v1 = s2a_guest_overflow_budget_ios(NULL, 7131 * MB, 512 * MB, 0, &src, &pb, &ph);
+                CHECK(v1 == 2489 * MB && src == 2, "⑯ D-F4AZ 记录：封顶到 2489（不封顶会抬到 3552；得 %llu）", (unsigned long long)(v1 / MB));
+                f = fopen(rp, "w"); fprintf(f, "2528 2534 7131 30 0\n"); fclose(f);
+                v1 = s2a_guest_overflow_budget_ios(NULL, 7131 * MB, 512 * MB, 0, &src, &pb, &ph);
+                CHECK(v1 == 3552 * MB, "⑯ 旧五项记录（没有宿主实占）不封顶：照旧 3552（得 %llu）", (unsigned long long)(v1 / MB));
+                setenv("S2A_GUEST_PHYS_MB", "7643", 1);
+                f = fopen(rp, "w"); fprintf(f, "2523 2927 7131 30 0 2749\n"); fclose(f);
+                v1 = s2a_guest_overflow_budget_ios(NULL, 7131 * MB, 512 * MB, 0, &src, &pb, &ph);
+                CHECK(v1 == 2846 * MB, "⑯ D-VN8C 记录：旧规则 3547 封顶到 2846（得 %llu）", (unsigned long long)(v1 / MB));
+                setenv("S2A_GUEST_PHYS_MB", "16384", 1);
+                f = fopen(rp, "w"); fprintf(f, "2528 2534 7131 30 0 3109\n"); fclose(f);
+                v1 = s2a_guest_overflow_budget_ios(NULL, 7131 * MB, 512 * MB, 0, &src, &pb, &ph);
+                CHECK(v1 == 3552 * MB, "⑯ 物理 16384 封顶 11227 不起作用：照旧 3552（得 %llu）", (unsigned long long)(v1 / MB));
+                unlink(rp); v1 = s2a_guest_overflow_budget_ios(NULL, 7131 * MB, 512 * MB, 0, &src, &pb, &ph);
+                CHECK(v1 == 2523 * MB && src == 3, "⑯ 首局（没记录）不动：7131 − 512 − 4096 = 2523（得 %llu）", (unsigned long long)(v1 / MB));
+                unsetenv("S2A_GUEST_PHYS_MB");
+                s2a_guest_budget_note(1 * MB); unsigned long long r6[6] = {0}; f = fopen(rp, "r");
+                int n6 = f ? fscanf(f, "%llu %llu %llu %llu %llu %llu", &r6[0], &r6[1], &r6[2], &r6[3], &r6[4], &r6[5]) : 0; if (f) fclose(f);
+                CHECK(n6 == 6, "⑯ 心跳写的记录有第六项（宿主实占峰值）：读到 %d 项", n6);
             }
             unlink(rp); rmdir(d); unsetenv("S2A_GUEST_MEM_PEAK");
         }
