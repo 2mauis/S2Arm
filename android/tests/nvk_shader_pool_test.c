@@ -2286,6 +2286,15 @@ static int gs_libpack_test(int diagnose_refusals, int numeric) {
         } else {
             CHECK(compiler_calls == 1, "libpack GS %s: library misses, live compile runs (calls=%d)", what[c], compiler_calls);
         }
+        if (c == 0) {   // 变换反馈开着：同一组阶段键不取出包预编库（库里程序不声明 Xfb，开始捕获非法、Adreno 830 崩），改走现场编；复原后回到库
+            rp_shader_reset(); compiler_calls = 0; rp_S.tf_on = 1;
+            const struct rp_prog *pt = NULL; int rt = rp_shader_resolve(&q, &pt);
+            CHECK(rt == 0 && pt && !pt->lib_sourced && compiler_calls == 1,
+                  "libpack GS tf: transform feedback on bypasses the library, live compile runs (calls=%d rc=%d lib=%d)", compiler_calls, rt, pt ? (int)pt->lib_sourced : -1);
+            rp_S.tf_on = 0; rp_shader_reset(); compiler_calls = 0; pt = NULL;
+            rt = rp_shader_resolve(&q, &pt);
+            CHECK(rt == 0 && pt && pt->lib_sourced && compiler_calls == 0, "libpack GS tf: back to the library once transform feedback is off (calls=%d)", compiler_calls);
+        }
     }
     {   // 只有 vs（0x1：只写深度的绘制）：库里 vs 那一条，不造 fs / gs；库里 vs 的两条记录都在，编译器替身此时会成功，
         //   所以「命中」的证据仍是编译器调用数不变（撤掉取库入口的 0x1u 闸，这里就多一次现编）

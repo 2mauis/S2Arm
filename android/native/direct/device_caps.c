@@ -193,7 +193,7 @@ int s2a_vk_device_caps_json(const struct s2a_vk_device *d, char *out, size_t cap
         "\"vertexPipelineStoresAndAtomics\":%s,\"textureCompressionASTC_LDR\":%s,"
         "\"textureCompressionBC\":%s,\"textureCompressionETC2\":%s,\"shaderStorageImageExtendedFormats\":%s,"
         "\"independentBlend\":%s,\"depthClamp\":%s,\"multiViewport\":%s,\"samplerAnisotropy\":%s,"
-        "\"shaderImageGatherExtended\":%s,\"shaderStorageImageReadWithoutFormat\":%s},",
+        "\"shaderImageGatherExtended\":%s,\"shaderStorageImageReadWithoutFormat\":%s,\"transformFeedback\":%s},",
         js_bool(f->geometryShader),
         js_bool(f->geometryShader),
         js_bool(f->tessellationShader), js_bool(f->imageCubeArray),
@@ -203,7 +203,7 @@ int s2a_vk_device_caps_json(const struct s2a_vk_device *d, char *out, size_t cap
         js_bool(f->textureCompressionETC2), js_bool(f->shaderStorageImageExtendedFormats),
         js_bool(f->independentBlend), js_bool(f->depthClamp), js_bool(f->multiViewport),
         js_bool(f->samplerAnisotropy), js_bool(f->shaderImageGatherExtended),
-        js_bool(f->shaderStorageImageReadWithoutFormat));
+        js_bool(f->shaderStorageImageReadWithoutFormat), js_bool(d->transform_feedback_enabled));   // 变换反馈：建设备时真启用了才 true（vk_device.c）
 
     // A 片（#1348）记录的描述符索引事实。enabled = 按 1.1 条件真的启用了；其余六位是设备支持位。
     // 编译器 profile 只在 enabled 且四位都为真时打开非一致索引（生成器会同时声明采样 + 存储两种能力）。
@@ -250,6 +250,11 @@ int s2a_vk_device_caps_json(const struct s2a_vk_device *d, char *out, size_t cap
     if (d->descriptor_indexing_enabled) {
         if (!first) PUT(",");
         if (put_text(out, cap, &used, VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME)) return -1;
+        first = 0;
+    }
+    if (d->transform_feedback_enabled) {
+        if (!first) PUT(",");
+        if (put_text(out, cap, &used, VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME)) return -1;
     }
     PUT("],\"subgroupSize\":%u}", sg.subgroupSize);
     if (len) *len = used;

@@ -567,7 +567,7 @@ internal static unsafe class Program
     private static readonly string[] FragmentTypes = { "Float", "Uint", "Sint" };
 
     private static byte[] ProfileJson(string profileHash = null, uint maxTextures = 64,
-        string closure = null)
+        string closure = null, bool transformFeedback = false)
     {
         SupportLayout support = SupportLayout.Compile();
         using var stream = new MemoryStream();
@@ -595,7 +595,7 @@ internal static unsafe class Program
                 false, false, false, false, // frontfacing, vector index, frag output spec, reduce precision
                 true, true, true, true, true, true, true, false, false, // astc bc123 bc45 bc67 etc2 3d bgra r4g4 r4g4b4a4
                 true, true, true, false, true, false, true, false, false, false, // scaled, snorm, 5bit, sparse, blend adv, interlock, ordering, gs, gs passthrough, gs occ query
-                false, true, false, true, true, true, true, true, true, // tf, image load, layer tess, mismatching view, cubemap, nonconst offset, quads, separate sampler, ballot
+                transformFeedback, true, false, true, true, true, true, true, true, // tf, image load, layer tess, mismatching view, cubemap, nonconst offset, quads, separate sampler, ballot
                 false, false, false, true, true, true, false, false, true, true, false, // barrier, f64, nonuniform, gather offsets, shadow lod, vertex stores, viewport index tess, viewport mask, swizzle, indirect, depth clip
                 false, // s2aVertexPull
             };
@@ -767,7 +767,7 @@ internal static unsafe class Program
         string textureFacts = null, bool transformFeedback = false, uint localSize = 1,
         byte[] overrideCode = null, int controlX = -1, uint fsCbUse = 0, string closure = null,
         string textureBufferLengths = null, uint csCbUse = 0, uint sharedBytes = 0, string[] attributeTypes = null,
-        bool linked = false)
+        bool linked = false, byte[] vsControl = null)
     {
         using var stream = new MemoryStream();
         using (var w = new Utf8JsonWriter(stream))
@@ -788,7 +788,7 @@ internal static unsafe class Program
             w.WriteStartArray("stages");
             if (kind == "graphics")
             {
-                WriteStage(w, "vs", overrideCode ?? vs, 0);
+                WriteStage(w, "vs", overrideCode ?? vs, 0, vsControl);
                 if (fs != null || overrideCode != null) WriteStage(w, "fs", overrideCode ?? fs, fsCbUse);   // fs 不给 = 只有顶点阶段的程序
             }
             else
@@ -2477,6 +2477,46 @@ internal static unsafe class Program
             Throws("INVALID_JSON", () => DirectShaderCompiler.Compile(Encoding.UTF8.GetBytes(json)), "unknown field");
         }
         Throws(null, () => DirectShaderCompiler.Compile(RequestJson(profile, "graphics", 1, 1, "x", vs, fs, transformFeedback: true)), "transform feedback");
+        // 变换反馈（安卓直连）：设备启用了 VK_EXT_transform_feedback 时按顶点阶段控制段的布局出 Xfb。期望手写：
+        //   控制段 +0x6dc 缓冲 0 步长 4、+0x6e8 项数 1、+0xdc 输出位置 0x20（通用输出 0）、+0x4dc 分量 1、+0x2dc 起始分量 0；
+        //   顶点写通用输出 0 的 x → SPIR-V 有 OpExecutionMode Xfb(11)、该输出变量 XfbBuffer 0 / XfbStride 4 / Offset 0
+        {
+            byte[] tfProfile = ProfileJson(transformFeedback: true);
+            byte[] ctl = new byte[0x800];
+            BinaryPrimitives.WriteUInt16LittleEndian(ctl.AsSpan(0x6dc), 4); ctl[0x6e8] = 1; ctl[0xdc] = 0x20; ctl[0x4dc] = 1; ctl[0x2dc] = 0;
+            byte[] vsTf = Guest(false, new[] { Ald4(0), Ast4Pos(0), Fadd32i(1, 2.0f), Ast(0, 0, 1) });
+            try
+            {
+                using JsonDocument doc = ParseResult(DirectShaderCompiler.Compile(RequestJson(tfProfile, "graphics", 1, 1, "tf-vs", vsTf, fs,
+                    transformFeedback: true, vsControl: ctl)));
+                uint[] w = MemoryMarshal.Cast<byte, uint>(doc.RootElement.GetProperty("content").GetProperty("stages")[0].GetProperty("spirv").GetBytesFromBase64()).ToArray();
+                bool xfbMode = false; var deco = new Dictionary<uint, Dictionary<uint, uint>>();
+                for (int i = 5; i < w.Length;)
+                {
+                    int count = (int)(w[i] >> 16), op = (int)(w[i] & 0xFFFF);
+                    if (count == 0) break;
+                    if (op == 16 && count >= 3 && w[i + 2] == 11) xfbMode = true;   // OpExecutionMode Xfb
+                    if (op == 71 && count >= 4 && (w[i + 2] == 35 || w[i + 2] == 36 || w[i + 2] == 37))   // OpDecorate Offset / XfbBuffer / XfbStride
+                    {
+                        if (!deco.TryGetValue(w[i + 1], out var d)) deco[w[i + 1]] = d = new Dictionary<uint, uint>();
+                        d[w[i + 2]] = w[i + 3];
+                    }
+                    i += count;
+                }
+                Check(xfbMode, "transform feedback vertex stage declares OpExecutionMode Xfb");
+                Check(deco.Values.Any(d => d.TryGetValue(36, out uint b) && b == 0 && d.TryGetValue(37, out uint st) && st == 4 && d.TryGetValue(35, out uint o) && o == 0),
+                    "transform feedback output decorated XfbBuffer 0 / XfbStride 4 / Offset 0");
+            }
+            catch (DirectCompileException ex)
+            {
+                Console.Error.WriteLine("transform feedback vertex rejected: " + ex.Code + " " + ex.Message);
+                Check(false, "transform feedback vertex compiles when the device supports it");
+            }
+            // 布局不认识（步长对不上分量总数）：具名拒绝，不猜
+            byte[] badCtl = (byte[])ctl.Clone(); BinaryPrimitives.WriteUInt16LittleEndian(badCtl.AsSpan(0x6dc), 8);
+            Throws("TRANSLATION_DIAGNOSTIC", () => DirectShaderCompiler.Compile(RequestJson(tfProfile, "graphics", 1, 1, "tf-bad", vsTf, fs,
+                transformFeedback: true, vsControl: badCtl)), "transform feedback layout of unknown form is rejected by name");
+        }
         Throws(null, () => DirectShaderCompiler.Compile(Encoding.UTF8.GetBytes(
             Encoding.UTF8.GetString(graphicsRequest).Replace("\"vs\"", "\"gs\""))), "unsupported stage");
         Throws(null, () => DirectShaderCompiler.Compile(RequestJson(profile, "graphics", 1, 1, "x", new byte[0x20], fs)), "short header");

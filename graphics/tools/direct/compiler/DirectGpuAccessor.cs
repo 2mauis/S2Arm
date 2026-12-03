@@ -458,14 +458,52 @@ namespace S2A.DirectCompiler
         // ---------- transform feedback ----------
         public bool QueryTransformFeedbackEnabled() =>
             Record("QueryTransformFeedbackEnabled", "stage=" + _stage.Stage, _program.TransformFeedbackEnabled, "transformFeedbackEnabled");
+        // 变换反馈布局：本阶段控制段里 NVN 编译器写的四个缓冲（同 iOS 离线链 Dsh.TfLayout 的偏移与校验）：
+        //   +0x6dc 四个 u16 步长（字节）、+0x6e8 四个 u8 项数；第 b 个缓冲第 i 项：+0xdc+0x80b+i 输出位置（0x20 + 通用输出号）、
+        //   +0x4dc+0x80b+i 分量数（从 x 起连续）、+0x2dc+0x80b+i 起始分量（只认 0）。步长必须等于 4 × 分量总数。
+        //   换成翻译器要的逐 4 字节一项「属性字号」：通用输出 o 的第 c 分量 = (0x80 + 16o + 4c) / 4 = 0x20 + 4o + c，按缓冲内顺序排。
+        //   只有最后一个顶点处理阶段的布局会生效（翻译器按 LastInVertexPipeline 只给它加装饰）；布局不认识的照实记诊断，整条程序具名拒绝。
+        private byte[][] _tfLocations; private int[] _tfStrides;
+        private void TfLayout()
+        {
+            if (_tfLocations != null) return;
+            _tfLocations = new byte[4][]; _tfStrides = new int[4];
+            byte[] ctl = _stage.Control;
+            if (!_program.TransformFeedbackEnabled || ctl == null || ctl.Length < 0x6ec) return;
+            for (int b = 0; b < 4; b++)
+            {
+                int stride = BitConverter.ToUInt16(ctl, 0x6dc + 2 * b), n = ctl[0x6e8 + b];
+                if (stride == 0) continue;
+                var words = new List<byte>(); int comps = 0; bool ok = n >= 1 && n <= 32;
+                for (int i = 0; ok && i < n; i++)
+                {
+                    int loc = ctl[0xdc + 0x80 * b + i], c = ctl[0x4dc + 0x80 * b + i], first = ctl[0x2dc + 0x80 * b + i];
+                    if (loc < 0x20 || loc >= 0x40 || c < 1 || c > 4 || first != 0) { ok = false; break; }
+                    for (int k = 0; k < c; k++) words.Add((byte)(0x20 + 4 * (loc - 0x20) + k));
+                    comps += c;
+                }
+                if (!ok || stride != 4 * comps)
+                {
+                    Log($"Transform feedback buffer {b} has a layout of unknown form (stride {stride}, entries {n}).");
+                    continue;
+                }
+                _tfLocations[b] = words.ToArray(); _tfStrides[b] = stride;
+            }
+        }
         public ReadOnlySpan<byte> QueryTransformFeedbackVaryingLocations(int bufferIndex)
         {
-            Record("QueryTransformFeedbackVaryingLocations", "bufferIndex=" + bufferIndex, "empty",
-                "first-version-no-transform-feedback");
-            return ReadOnlySpan<byte>.Empty;
+            TfLayout();
+            byte[] l = bufferIndex >= 0 && bufferIndex < 4 ? _tfLocations[bufferIndex] : null;
+            Record("QueryTransformFeedbackVaryingLocations", "bufferIndex=" + bufferIndex,
+                l == null ? "empty" : Convert.ToHexString(l), "stage control transform feedback layout");
+            return l ?? ReadOnlySpan<byte>.Empty;
         }
-        public int QueryTransformFeedbackStride(int bufferIndex) =>
-            Record("QueryTransformFeedbackStride", "bufferIndex=" + bufferIndex, 0, "first-version-no-transform-feedback");
+        public int QueryTransformFeedbackStride(int bufferIndex)
+        {
+            TfLayout();
+            return Record("QueryTransformFeedbackStride", "bufferIndex=" + bufferIndex,
+                bufferIndex >= 0 && bufferIndex < 4 ? _tfStrides[bufferIndex] : 0, "stage control transform feedback layout");
+        }
 
         // ---------- Switch 2（Ampere / NVN2）----------
         // 只在 TranslationFlags.Ampere 的程序里调（DecoderAmpere / InstEmitAmpere）；本编译器只收 Switch 1 NVN 程序、从不开 Ampere，

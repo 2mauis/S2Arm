@@ -253,6 +253,7 @@ static void clr_draw(struct nvn_gpu_cmd_s *c, int slot, uint32_t cmask, const vo
     VkPipelineLayout layout = g_clr.layout;
     pthread_mutex_unlock(&g_clr_mu);
     if (!pipe) { set_sticky(c, NVN_GPU_E_UNSUPPORTED, "通道内清除：建不出清除管线（槽 %d 颜色掩码 %#x 深度 %d 模板掩码 %#x）", slot, cmask, do_depth, smask); return; }
+    xfb_pause(c);   // 捕获进行中不能换管线（下一笔游戏绘制前续上）
     vkCmdBindPipeline(c->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
     VkViewport vp = {0, 0, (float)c->pass_w, (float)c->pass_h, 0.0f, 1.0f};
     float depth = do_depth ? d->depth_value : 0.0f;

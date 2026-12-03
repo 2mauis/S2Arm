@@ -121,7 +121,8 @@ namespace S2A.DirectCompiler
                 // #1456：capprobe 能力位随 caps 透传——首版执行层 GS 仍关，位只记录
                 // 设备事实；启用 GS 时由它决定是否安全。
                 supportsGeometryShaderOcclusionQuery: c.GeometryShaderOcclusionQuery,
-                supportsTransformFeedback: false,
+                // 变换反馈：设备真启用了 VK_EXT_transform_feedback 与 transformFeedback 特性才报支持（安卓后端按它录 Begin / End、绑捕获缓冲）
+                supportsTransformFeedback: c.TransformFeedback && c.HasExtension("VK_EXT_transform_feedback"),
                 supportsImageLoadFormatted: c.ShaderStorageImageReadWithoutFormat,
                 supportsLayerVertexTessellation: false,
                 supportsMismatchingViewFormat: true,

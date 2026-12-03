@@ -13,8 +13,10 @@
 #include "rp_res.h"
 // 弱链接[replay]：rp_tex_ensure_storage
 // 弱链接[replay]：rp_tex_afbc_generation
+// 弱链接[replay]：nvn_gpu_xfb_set
 #pragma weak rp_tex_ensure_storage
 #pragma weak rp_tex_afbc_generation
+#pragma weak nvn_gpu_xfb_set
 
 static uint64_t afbc_generation(void) { return rp_tex_afbc_generation ? rp_tex_afbc_generation() : 0; }
 
@@ -948,6 +950,46 @@ static int skip(const char *why, const void *rec) {
     nvn_unimpl("draw", why, rec); g_skips++;
     if (g_log_left) { g_log_left--; char b[96]; snprintf(b, sizeof b, "跳过一笔：%s", why); nvn_plat_log(NVN_PLAT_LOG_INFO, "draw", b); }
     return 0;
+}
+// ---- 变换反馈（后端 v30 nvn_gpu_xfb_set）----
+// 捕获目标是游戏池里的缓冲：和存储缓冲一样在开通道之前解析（同步池页可能要结束通道），并登记写回，段完成后结果落回游戏内存。
+// 捕获状态（四个槽的绑定、Begin / Pause / Resume）每变一次 rp_S.tf_gen 就换一个号；号、命令段或解析到的缓冲变了才重新交给后端。
+// 槽写到的位置（字节）由后端暂停时存进游戏 Begin 给的 32 字节控制缓冲（槽 i 在 +8i，同 NVN 硬件），续写与按捕获量画
+// （DrawTransformFeedback 给的计数地址就落在控制缓冲里）都读它；控制缓冲和捕获缓冲一样登记写回。
+// 游戏 Begin 或重绑某槽时，那个槽从绑定起点重新写（rp_S.tf_reset）。
+static nvn_gpu_cmd g_xfb_c; static uint64_t g_xfb_seg;   // 命令对象地址可被新段复用：同时比段序号（同 g_pipe_seg）
+static uint64_t g_xfb_gen;
+static nvn_gpu_xfb_desc g_xfb_d;
+static int g_xfb_on;
+static int xfb_prepare(nvn_gpu_cmd c, const void *rec) {
+    if (!rp_S.tf_on) {
+        if (g_xfb_on && g_xfb_c == c && g_xfb_seg == rp_seg_serial()) nvn_gpu_xfb_set(c, NULL);   // 换了段的话新段本来就没开捕获
+        g_xfb_on = 0;
+        return 1;
+    }
+    nvn_gpu_xfb_desc d; memset(&d, 0, sizeof d);
+    if (!rp_S.tf_ctl) { skip("transform_feedback_no_control_buffer", rec); return 0; }
+    if (!rp_buf_resolve(c, rp_S.tf_ctl, 32, &d.ctr, &d.ctr_off)) { skip("transform_feedback_control_unresolved", rec); return 0; }
+    if (d.ctr_off & 3) { skip("transform_feedback_control_unaligned", rec); return 0; }
+    int n = 0;
+    for (int i = 0; i < 4; i++) {
+        const p_tf_bind *b = &rp_S.tf[i];
+        if (!b->addr || !b->size) continue;
+        if (!rp_buf_resolve(c, b->addr, b->size, &d.buf[i], &d.off[i])) { skip("transform_feedback_buffer_unresolved", rec); return 0; }
+        if (d.off[i] & 3) { skip("transform_feedback_buffer_unaligned", rec); return 0; }
+        d.size[i] = b->size; n++;
+    }
+    if (!n) { skip("transform_feedback_unbound", rec); return 0; }
+    d.fresh = rp_S.tf_reset;
+    if (g_xfb_on && g_xfb_c == c && g_xfb_seg == rp_seg_serial() && g_xfb_gen == rp_S.tf_gen &&
+        d.ctr == g_xfb_d.ctr && d.ctr_off == g_xfb_d.ctr_off &&
+        !memcmp(d.buf, g_xfb_d.buf, sizeof d.buf) && !memcmp(d.off, g_xfb_d.off, sizeof d.off)) return 1;
+    for (int i = 0; i < 4; i++)
+        if (d.buf[i] && !rp_post_gpu_write(rp_S.tf[i].addr, rp_S.tf[i].size)) nvn_unimpl("buf", "transform_feedback_write_registration", rec);
+    if (!rp_post_gpu_write(rp_S.tf_ctl, 32)) nvn_unimpl("buf", "transform_feedback_write_registration", rec);
+    nvn_gpu_xfb_set(c, &d);
+    g_xfb_on = 1; g_xfb_c = c; g_xfb_seg = rp_seg_serial(); g_xfb_gen = rp_S.tf_gen; g_xfb_d = d;
+    return 1;
 }
 void rp_draw_log_arm(int lines) { g_log_left = lines; }
 static const char *image_resolve(nvn_gpu_cmd c, const struct rp_prog *pg, int pi, uint32_t i, int stage, nvn_gpu_view *out, tex_t *snapout);
@@ -1980,8 +2022,16 @@ void rp_draw(nvn_gpu_cmd c, const p_draw *dr, const p_draw_idx *di, const void *
     if (ind && (prim == 2 || prim == 7 || prim == 8 || prim == 9 || (di && di->itype == 0))) {
         skip("indirect_topology_or_index_conversion", rec); return;
     }
-    if (dr && dr->tfc) { skip("transform_feedback_count", rec); return; }
-    if (rp_S.tf_on) { skip("transform_feedback_active", rec); return; }
+    // DrawTransformFeedback：顶点数是 GPU 上的捕获计数（xfb_prepare 那套暂停时写进控制缓冲）÷ 顶点流 0 的步长（硬件 DrawAuto 的步长，同 iOS tfd_args）
+    uint64_t tfc_addr = 0;
+    if (dr && dr->tfc) {
+        if (!nvn_gpu_xfb_set || !(caps_cached()->caps & NVN_GPU_CAP_XFB_DRAW)) { skip("transform_feedback_count", rec); return; }
+        if (rp_S.tf_on) { skip("transform_feedback_count_while_capturing", rec); return; }
+        tfc_addr = dr->tfc == 1 ? rp_S.tf_ctl : dr->tfc;   // 录制端没给地址记 1：最近一次 Begin 的控制缓冲、槽 0
+        if (!tfc_addr) { skip("transform_feedback_count_no_counter", rec); return; }
+        if (!rp_S.stream[0].stride) { skip("transform_feedback_count_no_stride", rec); return; }
+    }
+    if (rp_S.tf_on && (!nvn_gpu_xfb_set || !(caps_cached()->caps & NVN_GPU_CAP_XFB))) { skip("transform_feedback_active", rec); return; }   // 设备没开变换反馈（见 xfb_prepare）
     // 0..9 是普通图元，10..13 是四种邻接图元（直接映射 Vulkan 的 *_WITH_ADJACENCY，不展开）；14 是曲面细分补丁（PATCHES）
     if (!(prim <= 14)) { char nm[24]; snprintf(nm, sizeof nm, "prim_%u", prim); skip(nm, rec); return; }
     const uint32_t gstages = rp_shader_graphics_stages();
@@ -2004,6 +2054,9 @@ void rp_draw(nvn_gpu_cmd c, const p_draw *dr, const p_draw_idx *di, const void *
     // 三角带与扇的 guest GS 输入有固定顺序。直接绘制规范化为列表。
     // 间接参数由 GPU 决定，沿用 #696 的 Vulkan 原生三角带 / 扇。
     const int gs = (gstages & 4u) != 0;
+    if (tfc_addr && (prim == 2 || prim == 7 || prim == 8 || (gs && (prim == 5 || prim == 6 || prim == 9)))) {
+        skip("transform_feedback_count_topology", rec); return;   // 要按顶点数展开 / 改写的图元：顶点数在 GPU 上，CPU 展不了
+    }
     uint32_t count = (uint32_t)(di ? di->count : dr->count);
     if (!count && !ind) return;
     if (ind) count = 0;   // GPU parameters, not stale direct fields, own the draw count.
@@ -2497,6 +2550,12 @@ afbc_draw_rebind:;
             g_compute_access.n = 0;   // 同一发布覆盖此前全部计算写；重复读不会再加屏障
         }
     }
+    if (!xfb_prepare(c, rec)) return;
+    nvn_gpu_buf tfc_buf = NULL; uint64_t tfc_off = 0;
+    if (tfc_addr) {
+        rp_pass_flush(c);   // 计数可能就是本通道里刚暂停写进的：结束通道让后端补「捕获写 → 之后读」的屏障
+        if (!rp_buf_resolve(c, tfc_addr, 4, &tfc_buf, &tfc_off)) { skip("transform_feedback_count_unresolved", rec); return; }
+    }
     uint32_t color_write_mask = rp_S.chmask.mask & g_prog->color_out_mask;
     { static int fm = -1; if (fm < 0) fm = nvn_plat_flag("nvk_fullmask", 0); if (fm) color_write_mask = 0xffffffffu; }   // 既有诊断：管线与附件选择必须用同一掩码
     rp_pass_want_layered(c, g_prog->layer_out);   // 写层号的程序按分层通道画（八方旅人 32x32x32 调色 LUT：每个实例写一层）
@@ -2504,7 +2563,7 @@ afbc_draw_rebind:;
     pass_store_order(c, streams);   // 前光栅阶段写与本通道已有访问同址：先结束通道（rp_pass.c rp_pass_sb_hit）
     rp_pass_prepare_draw(c, color_write_mask);   // 有效写掩码与像素区域共同决定这一笔的通道
     int cold_active = 0;
-    if (g_prog->cold && dr && !di && !ind && !quads && !a.ibuf && count &&
+    if (g_prog->cold && dr && !di && !ind && !tfc_addr && !quads && !a.ibuf && count &&
         !dr->base_instance && (dr->instances == 0 || dr->instances == 1) &&
         nvn_gpu_pipe_lookup && nvn_vk_pipe_demand_cold_kick && nvn_vk_cold_guard_auto &&
         nvn_vk_cold_guard_draw && rp_cold_submit_scope && rp_pass_slot_planned &&
@@ -2604,8 +2663,10 @@ afbc_draw_rebind:;
     for (int st = 0; st < RP_PROG_STAGES; st++) if (!bind_stage(c, g_prog, st, base_instance, tv[st], ts[st], rec)) goto draw_done;
     DT(RP_PERF_D_BIND);   // 首版每笔都整组重发（support / c0 每笔在暂存区里新建）；按脏位省重发是后面的事
     a.prim = prim; a.count = count; a.instances = (uint32_t)(di ? di->instances : dr->instances); if (!a.instances) a.instances = 1; a.base_instance = base_instance;
+    if (tfc_addr) { a.xfb_cnt = tfc_buf; a.xfb_cnt_off = tfc_off; a.xfb_stride = rp_S.stream[0].stride; }
     rp_occl_draw(c);
     if (!cold_active || !nvn_vk_cold_guard_draw(c, &a)) nvn_gpu_draw(c, &a);
+    if (g_xfb_on) rp_S.tf_reset = 0;   // 从绑定起点写的槽已由这一笔开始写了（后端在第一笔绘制前开始捕获）
     for (int st = 0; st < RP_PROG_STAGES; st++) for (uint32_t i = 0; i < g_prog->nent[st]; i++)   // 图形阶段写了的存储图像：内容归 GPU（CPU 读前要回读）
         if (g_gimg[st][i] && (rp_prog_ent(g_prog, st)[i].access & NVN_GPU_ACC_W)) rp_tex_mark_gpu_written(g_gimg[st][i]);
     // 首用跳过判据的 seen 标记：本笔真画成了，每个颜色/深度目标记「近两帧画过」（跳过的笔不走到这里，故不记）。

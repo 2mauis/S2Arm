@@ -156,9 +156,11 @@ static void depth_blit(struct nvn_gpu_cmd_s *c, struct nvn_gpu_view_s *sv, const
     struct { float origin_scale[4], destination[4]; uint32_t bit; } push = {{(float)sr->xoffset, (float)sr->yoffset, (float)sr->width / dr->width, (float)sr->height / dr->height}, {(float)dr->xoffset, (float)dr->yoffset, 0, 0}, 0};
     vkCmdSetViewport(c->cb, 0, 1, &vp); vkCmdSetScissor(c->cb, 0, 1, &sc);
     vkCmdBindDescriptorSets(c->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_dsb.layout, 0, 1, &set, 0, NULL);
+    xfb_pause(c);   // 捕获进行中不能换管线（下一笔游戏绘制前续上）
     vkCmdBindPipeline(c->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_dsb.p[slot].depth);
     vkCmdSetStencilWriteMask(c->cb, VK_STENCIL_FACE_FRONT_AND_BACK, 255); vkCmdSetStencilReference(c->cb, VK_STENCIL_FACE_FRONT_AND_BACK, 0);
     vkCmdPushConstants(c->cb, g_dsb.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 36, &push); vkCmdDraw(c->cb, 3, 1, 0, 0);
+    xfb_pause(c);   // 捕获进行中不能换管线（下一笔游戏绘制前续上）
     vkCmdBindPipeline(c->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_dsb.p[slot].stencil);
     vkCmdSetStencilReference(c->cb, VK_STENCIL_FACE_FRONT_AND_BACK, 255);
     for (unsigned bit = 0; bit < 8; bit++) {
@@ -275,6 +277,7 @@ static void depth_resolve_msaa(struct nvn_gpu_cmd_s *c, struct nvn_gpu_view_s *s
         {(float)dr->xoffset, (float)dr->yoffset, 0, 0}, 0};
     vkCmdSetViewport(c->cb, 0, 1, &vp); vkCmdSetScissor(c->cb, 0, 1, &sc);
     vkCmdBindDescriptorSets(c->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_dsb.ms_layout, 0, 1, &set, 0, NULL);
+    xfb_pause(c);   // 捕获进行中不能换管线（下一笔游戏绘制前续上）
     vkCmdBindPipeline(c->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_dsb.ms[slot].pipe);
     vkCmdPushConstants(c->cb, g_dsb.ms_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 36, &push);
     vkCmdDraw(c->cb, 3, 1, 0, 0);
