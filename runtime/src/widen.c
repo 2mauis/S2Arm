@@ -148,8 +148,18 @@ static int ws_yield(void) {
     if (g_ws_yield) LOG("宽屏：开着社区宽屏补丁，S2Arm 满屏让位（补丁优先），整局按补丁画幅铺满");
     return g_ws_yield;
 }
+// 我方通用满屏会画坏的款（按 main 构建号前 16 位登记）：设置里明确开 / S2A_WIDEN_VERIFIED=1 也不放，整局 16:9。
+//   #2475 程序号 0100A00019DE0000（1.0.137848 / 1.0.131497）：iPhone 与 Mac（19.5:9 强开）同帧比 16:9，中间人物区涂黑、左右场景拆开错位，玩家局自检不退回。
+//   通用满屏对 2D 分层游戏的画法与玩家局自检（内容错误自动退回 16:9）根修后撤掉对应行，用这款证自检能自己退回
+static const char *const k_widen_broken[] = {"8ce1ac48e9fa7447", "431e4428f830ea18"};
+int s2a_widen_broken_build(const char *mb) {   // 纯函数，t_widen 测
+    if (!mb) return 0;
+    for (unsigned i = 0; i < sizeof k_widen_broken / sizeof *k_widen_broken; i++) if (!strncasecmp(mb, k_widen_broken[i], 16)) return 1;
+    return 0;
+}
 static int widen_verified(void) {
     if (ws_yield()) return 0;
+    if (s2a_widen_broken_build(s2a_main_build_id())) return 0;
     const char *e = getenv("S2A_WIDEN_VERIFIED"); if (e) return !strcmp(e, "1");
     if (!widen_setting_on()) return 0;
     // 满屏来源顺序（维护者 11-15「两者合成一套」）：社区宽屏补丁（上面 ws_yield，补丁铺满）→ 我方验过的通用满屏 → 16:9。出包侧 tools/caps_policy.py 只给
@@ -173,6 +183,7 @@ static int widen_verified(void) {
 // 放 / 不放的来源，按 widen_verified 的判定顺序（10-30 #996：原先能力清单开也写「本款在宽屏已验证名单」，读日志的人当成验证过，丝之歌没验证就被宽屏放开）
 static const char *widen_src(void) {
     if (ws_yield()) return "开着社区宽屏补丁（补丁优先）";
+    if (s2a_widen_broken_build(s2a_main_build_id())) return "这一版通用满屏会画坏（按构建号登记），强制 16:9";
     const char *e = getenv("S2A_WIDEN_VERIFIED"); if (e) return !strcmp(e, "1") ? "S2A_WIDEN_VERIFIED=1 覆盖" : "S2A_WIDEN_VERIFIED=0 覆盖";
     if (!widen_setting_on()) return "设置里宽屏关";
 #if defined(__APPLE__) && TARGET_OS_IPHONE
