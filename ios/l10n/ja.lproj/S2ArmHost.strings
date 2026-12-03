@@ -343,6 +343,8 @@
 "img.scanFailed.title" = "ゲームファイルをインポートできませんでした";
 "img.noShaders.title" = "このゲームファイルは不完全です";
 "img.noShaders.body" = "「%@」は不完全です。PC の「S2Arm Game Packs」フォルダにあるこのゲームの .s2arm も一緒に入れてください（ゲームのシェーダーが入っています）。または iPhone を接続し、PC の S2Arm でこのゲームの「書き出す…」をクリックして、この iPhone にチェックを入れて開始してください。";
+"img.pairMismatch.title" = ".s2arm と .img が別々の書き出しです";
+"img.pairMismatch.body" = "「%@」はこのゲームのもう一方のファイルと同じ書き出しではありません（.s2arm と .img は同じ書き出しのペアが必要です）。ゲームが起動しない、または途中でクラッシュする可能性があります。そのまま取り込みました。問題が起きた場合は、コンピュータの「S2Arm Game Packs」フォルダにあるこのゲームの .s2arm と .img を一緒に入れ直してください。";
 "img.updateSkipped.title" = "シェーダー更新をスキップしました";
 "img.updateSkipped.body" = "「%@」は現在のゲームのバージョンと対応していないため、スキップして適用していません。ゲームはそのまま遊べます。この更新を使うには、PC の同じエクスポートの完全な .img と一緒に入れてください。";
 "gameExport.preparing" = "書き出すファイルを作成中…";

@@ -343,6 +343,8 @@
 "img.scanFailed.title" = "No se pudo importar el archivo del juego";
 "img.noShaders.title" = "Este archivo del juego está incompleto";
 "img.noShaders.body" = "«%@» está incompleto. Pon también aquí el .s2arm de este juego de la carpeta «S2Arm Game Packs» de tu ordenador (lleva los sombreadores del juego), o conecta tu teléfono, haz clic en «Exportar…» en este juego en S2Arm en tu ordenador, marca este teléfono y empieza.";
+"img.pairMismatch.title" = "El .s2arm y el .img son de exportaciones distintas";
+"img.pairMismatch.body" = "«%@» no se exportó junto con el otro archivo de este juego (el .s2arm y el .img deben ser una pareja de la misma exportación), así que el juego puede no iniciarse o cerrarse inesperadamente. Se importó de todos modos; si hay problemas, vuelve a poner juntos el .s2arm y el .img de este juego de la carpeta «S2Arm Game Packs» de tu ordenador.";
 "img.updateSkipped.title" = "Actualización de shaders omitida";
 "img.updateSkipped.body" = "«%@» no corresponde a la versión actual de este juego, así que se omitió y no se aplicó. El juego funciona con normalidad. Para usar esta actualización, añade junto con ella el .img completo de la misma exportación de tu ordenador.";
 "gameExport.preparing" = "Creando los archivos de exportación…";

@@ -278,10 +278,73 @@ static void race_case(const char *T) {
     snprintf(c, sizeof c, "cd %s/race/资源包 && test \"$(cat a.txt b.txt c.txt)\" = abbccc && grep -qx race01 .applied && test -z \"$(ls .incoming)\"", T);
     CHECK(sh(c) == 0, "两路并发：三个文件都在、.applied = race01、待解包已空");
 }
+const char *s2a_img_scan_pairmiss(void);
+// game.img 与 .s2arm 程序包配对（D-87BR，pack_apply.c S2A_PAIR_MARK）：只比现成的号，不拒绝。期望手写：
+//   ① 电脑端导出（pack/index.tsv game.img 行第 3 列 = 资源包号）对得上 → 不提示、照常认领   ② 同上对不上 → 提示（= 那个 .img 的文件名）、照常认领
+//   ③ 手机端导出（第 3 列「-」，manifest index_sha256 = 资源包号）对得上 → 不提示；③b 对不上 → 提示
+//   ④ 程序已换成别的版本（catalogue.json dir 不是 .s2arm 那一版）→ 不比、不提示   ⑤ game.img 先认领、.s2arm 后导入且对不上 → 导入时提示（= .s2arm 文件名）
+//   ⑥ .s2arm 没带 index.tsv / manifest.json（没有配对号）→ 不比、不提示；每例都照常认领。日志两边的号都打（①② 核日志）
+//   反证：去掉 pair_note 里记 g_img_pairmiss 那句 → ② ③b ⑤ 红
+static void s2arm_pair_pack(const char *T, const char *out, const char *gid, const char *sha, const char *idx, const char *mf) {
+    char tp[1024]; snprintf(tp, sizeof tp, "%s/pair.tar", T); FILE *f = fopen(tp, "wb"); CHECK(f != NULL, "配对：造 tar"); if (!f) return;
+    char j[512]; snprintf(j, sizeof j, "{\n \"format\": \"s2arm\",\n \"schema\": 1,\n \"title_id\": \"%s\",\n \"image_sha256\": \"%s\"\n}", gid, sha);
+    tar_entry(f, "s2arm.json", '0', j, strlen(j));
+    char cat[256]; snprintf(cat, sizeof cat, "{\"schema\": 1, \"title_id\": \"%s\", \"team\": null}", gid); tar_entry(f, "program/catalogue.json", '0', cat, strlen(cat));
+    char dy[128]; snprintf(dy, sizeof dy, "program/S2AImages-%s.dylib", gid); tar_entry(f, dy, '0', "DYLIB", 5);
+    if (idx) tar_entry(f, "pack/index.tsv", '0', idx, strlen(idx));
+    if (mf) tar_entry(f, "pack/manifest.json", '0', mf, strlen(mf));
+    uint8_t zero[1024] = {0}; fwrite(zero, 1, sizeof zero, f); fclose(f);
+    CHECK(zcomp(tp, out) == 0, "配对：压 .s2arm");
+}
+static void pair_cases(const char *T) {
+    if (!zstd_pick()) { printf("（跳过配对：本机没有 zstd）\n"); return; }
+    char R[1024]; snprintf(R, sizeof R, "%s", __FILE__); char *cut = strstr(R, "runtime/tests/"); if (cut) *cut = 0; if (!R[0]) strcpy(R, "./");
+    char P[1100], docs[1200], in[1300], c[4096], base[1400]; snprintf(P, sizeof P, "%s/pair", T); snprintf(docs, sizeof docs, "%s/Documents", P);
+    snprintf(in, sizeof in, "%s/放这里导入", docs); snprintf(base, sizeof base, "%s/Library/Application Support/S2Arm/games", P);
+    snprintf(c, sizeof c, "mkdir -p '%s' '%s/src' && head -c 3000 /dev/urandom > '%s/src/npdm' && printf x > '%s/src/sh' && printf 'exefs/main.npdm\t%s/src/npdm\nshaders/a.metallib\t%s/src/sh\n' > '%s/src/others.tsv'", in, P, P, P, P, P, P);
+    CHECK(sh(c) == 0, "配对：布置夹具");
+    #define IMG(g, pk, name) (snprintf(c, sizeof c, "python3 '%spack/img.py' build - '%s/src/others.tsv' '%s/%s' --gid %s --pack-id %s > /dev/null", R, P, in, name, g, pk), sh(c) == 0)
+    #define S2(g, sha, idx, mf, name) do { char o_[1400]; snprintf(o_, sizeof o_, "%s/%s", in, name); s2arm_pair_pack(P, o_, g, sha, idx, mf); } while (0)
+    #define PLACED(g) (snprintf(c, sizeof c, "test -s '%s/%s/资源包/game.img'", base, g), sh(c) == 0)
+    char lp[1400]; snprintf(lp, sizeof lp, "%s/pair.log", P); int save = dup(g_s2a_logfd), lf = open(lp, O_CREAT | O_TRUNC | O_WRONLY, 0644); dup2(lf, g_s2a_logfd);
+    // ①
+    S2("0100ABCD000000A1", "a1a1a1a1a1a1a1a1ff", "game.img\t9\tpkA1\nshaders/a\t1\t-\n", NULL, "a1.s2arm"); CHECK(IMG("0100abcd000000a1", "pkA1", "a1.img"), "① 造 IMG");
+    s2a_img_scan(docs); CHECK(!s2a_img_scan_pairmiss()[0] && PLACED("0100ABCD000000A1"), "① 电脑端导出对得上：不提示（实「%s」）、照常认领", s2a_img_scan_pairmiss());
+    // ②
+    S2("0100ABCD000000A2", "a2a2a2a2a2a2a2a2ff", "game.img\t9\tpkOLD\nshaders/a\t1\t-\n", NULL, "a2.s2arm"); CHECK(IMG("0100abcd000000a2", "pkA2", "a2.img"), "② 造 IMG");
+    s2a_img_scan(docs); CHECK(!strcmp(s2a_img_scan_pairmiss(), "a2.img") && PLACED("0100ABCD000000A2"), "② 对不上：提示「%s」（期望 a2.img）、照常认领", s2a_img_scan_pairmiss());
+    // ③ / ③b
+    const char *mf3 = "{\"version\": 3, \"format\": \"img\", \"imgFile\": \"game.img\", \"index_sha256\": \"pkA3\"}\n";
+    S2("0100ABCD000000A3", "a3a3a3a3a3a3a3a3ff", "game.img\t9\t-\n", mf3, "a3.s2arm"); CHECK(IMG("0100abcd000000a3", "pkA3", "a3.img"), "③ 造 IMG");
+    s2a_img_scan(docs); CHECK(!s2a_img_scan_pairmiss()[0] && PLACED("0100ABCD000000A3"), "③ 手机端导出对得上：不提示（实「%s」）", s2a_img_scan_pairmiss());
+    S2("0100ABCD000000B3", "b3b3b3b3b3b3b3b3ff", "game.img\t9\t-\n", mf3, "b3.s2arm"); CHECK(IMG("0100abcd000000b3", "pkB3", "b3.img"), "③b 造 IMG");
+    s2a_img_scan(docs); CHECK(!strcmp(s2a_img_scan_pairmiss(), "b3.img") && PLACED("0100ABCD000000B3"), "③b 手机端导出对不上：提示「%s」（期望 b3.img）", s2a_img_scan_pairmiss());
+    // ④
+    S2("0100ABCD000000A4", "a4a4a4a4a4a4a4a4ff", "game.img\t9\tpkOLD\n", NULL, "a4.s2arm"); s2a_img_scan(docs);
+    snprintf(c, sizeof c, "printf '{\"dir\": \"v-other\", \"schema\": 1}' > '%s/0100ABCD000000A4/program/catalogue.json'", base); CHECK(sh(c) == 0, "④ 换程序版本");
+    CHECK(IMG("0100abcd000000a4", "pkA4", "a4.img"), "④ 造 IMG");
+    s2a_img_scan(docs); CHECK(!s2a_img_scan_pairmiss()[0] && PLACED("0100ABCD000000A4"), "④ 程序已换：不比、不提示（实「%s」）", s2a_img_scan_pairmiss());
+    // ⑤
+    CHECK(IMG("0100abcd000000a5", "pkA5", "a5.img"), "⑤ 造 IMG"); s2a_img_scan(docs); CHECK(PLACED("0100ABCD000000A5"), "⑤ 先认领 IMG");
+    S2("0100ABCD000000A5", "a5a5a5a5a5a5a5a5ff", "game.img\t9\tpkOLD\n", NULL, "a5.s2arm");
+    s2a_img_scan(docs); CHECK(!strcmp(s2a_img_scan_pairmiss(), "a5.s2arm"), "⑤ .s2arm 后到且对不上：导入时提示「%s」（期望 a5.s2arm）", s2a_img_scan_pairmiss());
+    // ⑥
+    S2("0100ABCD000000A6", "a6a6a6a6a6a6a6a6ff", NULL, NULL, "a6.s2arm"); CHECK(IMG("0100abcd000000a6", "pkA6", "a6.img"), "⑥ 造 IMG");
+    s2a_img_scan(docs); CHECK(!s2a_img_scan_pairmiss()[0] && PLACED("0100ABCD000000A6"), "⑥ 没带配对号：不比、不提示（实「%s」）", s2a_img_scan_pairmiss());
+    dup2(save, g_s2a_logfd); close(save); close(lf);
+    snprintf(c, sizeof c, "grep -q '0100ABCD000000A1 的 game.img 资源包号 pkA1；程序包 v-a1a1a1a1a1a1a1a1-s2arm（a1.s2arm）配对资源包号 pkA1——一致' '%s'", lp);
+    CHECK(sh(c) == 0, "① 日志打出两边的号与「一致」");
+    snprintf(c, sizeof c, "grep -q '【黄】资源导入：0100ABCD000000A2 的 game.img 资源包号 pkA2；程序包 v-a2a2a2a2a2a2a2a2-s2arm（a2.s2arm）配对资源包号 pkOLD——不一致' '%s'", lp);
+    CHECK(sh(c) == 0, "② 日志黄行打出两边的号与「不一致」");
+    #undef IMG
+    #undef S2
+    #undef PLACED
+}
 int main(void) {
     char T[] = "/tmp/s2a_t_pack_XXXXXX"; if (!mkdtemp(T)) return 1;
     boundary_cases(T);
     s2arm_cases(T);
+    pair_cases(T);
     // 失败给码（11-11 维护者「补上说人话的原因」）：返回码 / errno / 截短 / 是否出在 game.img 那步 → 规格码。期望按码表含义手写：
     //   目录写不进优先（重开 App 会迁）；其次空间满（不管哪步）；截短或包头坏 = 没传完；格式号 / IMG 坏；核对缺文件；清单读不出；其余写失败；认不出的 unknown
     { struct { int rc, err, trunc, img; const char *want; } m[] = {

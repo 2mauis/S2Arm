@@ -1408,6 +1408,7 @@ void s2a_cert_scan_import_dirs(void);   // cert_import.m：「放这里导入」
 BOOL s2a_cert_handle_url(NSURL *url);   // cert_import.m：SideStore 交回签名证书的回调 s2arm://sidestore-cert
 const char *s2a_img_scan_failure(void); const char *s2a_img_scan_code(void);   // pack_apply.c：最近一次认领失败的原因 / 码（空串 = 没失败）
 const char *s2a_img_scan_noshaders(void);   // pack_apply.c：这次认领里不带着色器库的文件名（空串 = 没有）
+const char *s2a_img_scan_pairmiss(void);   // pack_apply.c：这次扫描里和 .s2arm 程序包配不上的 game.img / .s2arm 文件名（空串 = 没有）
 const char *s2a_img_scan_skipped(void);   // pack_apply.c：这次扫描跳过的着色器更新包（和当前游戏版本不配套）文件名（空串 = 没有）
 static int img_scan_now(void) {   // 后台线程。几个入口（挂库 / 回前台 / 文件夹有写入 / 库里「重新检查」）可能同时进来：一次只扫一个，免得两边去挪同一个文件
     static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
@@ -1429,6 +1430,16 @@ static void img_scan_report(void) {   // 主线程
           [a addAction:[UIAlertAction actionWithTitle:S2AL(@"common.gotIt") style:UIAlertActionStyleCancel handler:nil]];
           [lib_top() presentViewController:a animated:YES completion:nil];
           return;   // 一次只弹一个；认领失败的那句下次回前台再说
+      } }
+    // game.img 和 .s2arm 程序包不是同一次导出（D-87BR）：照常导入，提示一次（同一个文件名只说一次）
+    { static char told[256]; const char *f = s2a_img_scan_pairmiss();
+      if (f && *f && strcmp(f, told) && g_lib_window) {
+          strlcpy(told, f, sizeof told);
+          UIAlertController *a = [UIAlertController alertControllerWithTitle:S2AL(@"img.pairMismatch.title")
+              message:[NSString stringWithFormat:S2AL(@"img.pairMismatch.body"), @(f)] preferredStyle:UIAlertControllerStyleAlert];
+          [a addAction:[UIAlertAction actionWithTitle:S2AL(@"common.gotIt") style:UIAlertActionStyleCancel handler:nil]];
+          [lib_top() presentViewController:a animated:YES completion:nil];
+          return;
       } }
     // 着色器更新包和当前游戏版本不配套（维护者 11-17：替玩家判，不套用、不报错）：说一句已跳过，游戏照常玩（同一个文件只说一次）
     { static char told[256]; const char *f = s2a_img_scan_skipped();

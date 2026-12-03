@@ -317,6 +317,8 @@
 "img.scanFailed.title" = "無法匯入遊戲檔案";
 "img.noShaders.title" = "這個遊戲檔案不完整";
 "img.noShaders.body" = "「%@」不完整。請把電腦上「S2Arm 游戏包」資料夾裡這款的 .s2arm 也一起放進來（它帶著這款要用的著色器），或者連上手機，在電腦的 S2Arm 裡對這款點「匯出…」，勾上這台手機後開始。";
+"img.pairMismatch.title" = ".s2arm 和 .img 不是同一次匯出的";
+"img.pairMismatch.body" = "「%@」和這款遊戲的另一個檔案不是同一次匯出的（.s2arm 和 .img 要用同一次匯出的一對），遊戲可能進不去或中途當機。已照常匯入；出問題的話，請把電腦上「S2Arm 游戏包」資料夾裡這款的 .s2arm 和 .img 兩個檔案一起重新放進來。";
 "img.updateSkipped.title" = "這份著色器更新已略過";
 "img.updateSkipped.body" = "「%@」和目前遊戲版本不配套，已略過、沒有套用。遊戲照常能玩；要用這份更新，請把電腦上同一次匯出的完整 .img 和它一起放進來。";
 "gameExport.preparing" = "正在產生匯出檔案…";
