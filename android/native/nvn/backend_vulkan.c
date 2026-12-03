@@ -7827,7 +7827,11 @@ void nvn_gpu_draw(nvn_gpu_cmd ch, const nvn_gpu_draw_args *a) {
             nvn_gpu_slice sl;
             nvn_gpu_err ae;
             if (!rc_is(nvn_gpu_arena_alloc(ch, need, 4, &sl, &ae), NVN_GPU_OK)) { set_sticky(c, ae.rc.code, "u8 索引展开暂存：%s", ae.why); return; }
-            for (uint32_t i = 0; i < a->count; i++) ((uint16_t *)sl.cpu)[i] = src[i];
+            // 重启哨兵随索引位宽扩展。管线未启用重启时，0xff 仍是顶点 255。
+            const int restart = eff_restart(&p->key);
+            uint16_t *dst = (uint16_t *)sl.cpu;
+            for (uint32_t i = 0; i < a->count; i++)
+                dst[i] = restart && src[i] == UINT8_MAX ? UINT16_MAX : src[i];
             ib = sl.buf->buffer;
             ioff = sl.off;
             it = VK_INDEX_TYPE_UINT16;
