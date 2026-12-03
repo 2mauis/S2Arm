@@ -219,6 +219,13 @@ android {
         testInstrumentationRunner project.findProperty('s2arm.testRunner') ?: 'org.s2arm.android.GamepadMappingInstrumentation'
         // Same switch as the native S2A_ANDROID_EXPERIMENTAL_TOUCH below: the touch menu offers passthrough only when built in.
         buildConfigField 'boolean', 'EXPERIMENTAL_TOUCH', project.findProperty('s2arm.experimentalTouch') == 'true' ? 'true' : 'false'
+        // 运行版本（12-03，起局日志「运行版本」一行，同 iOS S2ADisplayVersion / S2ACommit）：出包导出源码树时
+        //   pack/targets/android/package.py write_run_version 写 build/s2a-version.properties；开发机直接编（没有这份）→ 空串，日志写 ?
+        def runVersion = new Properties()
+        def runVersionFile = rootProject.file('../build/s2a-version.properties')
+        if (runVersionFile.isFile()) runVersionFile.withInputStream { runVersion.load(it) }
+        buildConfigField 'String', 'S2A_DISPLAY_VERSION', '"' + (runVersion.getProperty('displayVersion') ?: '').replaceAll('[^0-9A-Za-z.+-]', '') + '"'
+        buildConfigField 'String', 'S2A_COMMIT', '"' + (runVersion.getProperty('commit') ?: '').replaceAll('[^0-9a-f]', '') + '"'
         minSdk 34
         targetSdk 36
         versionCode gameDir ? Integer.parseInt(game.versionCode ?: '1') : 1   // game_apk.py --version-code

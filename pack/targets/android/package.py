@@ -357,6 +357,26 @@ def verify_manifest(root, apk, resources, ledger):
     return computed
 
 
+def packed_by():
+    """出包版本（12-03，与 iOS 程序包清单同口径、同字段名 program_pack.PACKED_BY）：本次出包所用引擎的界面版本字与提交号前 9 位
+    （pack/jobs/core.packed_by）→ {packed_by_version, packed_by_build}，取不到的项不写。记进资源包 game-build-artifact.json（make_pack），
+    手机起局日志据此打「出包版本」一行（RunVersion.java）"""
+    jobs = str(ROOT / 'pack/jobs')
+    if jobs not in sys.path:
+        sys.path.append(jobs)   # 追加而不前插：不让 pack/jobs 的模块名盖住本进程已在用的同名模块
+    import core
+    return core.packed_by(ROOT)
+
+
+def write_run_version(destination):
+    """运行版本（12-03）：导出的源码树里写 build/s2a-version.properties，Gradle 编进 BuildConfig（S2A_DISPLAY_VERSION / S2A_COMMIT），
+    起局日志「运行版本」一行读它。导出树没有 .git，只能在这里按引擎根（开发树 git 现算 / 发版快照读 engine.json）算好写进去"""
+    v = packed_by()
+    out = destination / 'build' / 's2a-version.properties'
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(f"displayVersion={v.get('packed_by_version', '')}\ncommit={v.get('packed_by_build', '')}\n", encoding='ascii')
+
+
 def export_sources(destination, env):
     """Build from a committed source export outside the repository checkout."""
     # 发版快照（根有 engine.json）：工作区和 HEAD 的差异只来自打包时重签名的 Mac 二进制，不是安卓构建输入；
@@ -372,6 +392,7 @@ def export_sources(destination, env):
         subprocess.run(['tar', '-xf', str(archive), '-C', str(destination)], env=env, check=True)
     finally:
         archive.unlink(missing_ok=True)
+    write_run_version(destination)
 
 
 def direct_vulkan_candidate(root, tools):
@@ -520,11 +541,14 @@ def package(root, out, engine=None):
             # 两次 make_pack 必须一致：describe 记下的 gameContentRoot 覆盖 direct-vulkan.txt 这一行，只在第二次带会对不上
             vulkan, why_not = direct_vulkan_candidate(root, tool)
             vulkan_flag = ['--direct-vulkan'] if vulkan else []
+            stamp = packed_by()   # 出包版本：两次 make_pack 同带（同上，第二次的 artifact 才进包）
+            packed_flags = [arg for key, flag in (('packed_by_version', '--packed-by-version'), ('packed_by_build', '--packed-by-build'))
+                            if stamp.get(key) for arg in (flag, stamp[key])]
             if vulkan:
                 print('Vulkan 类游戏：包里带 direct-vulkan.txt（AUTO 据此判直连）。')
             elif why_not and not why_not.startswith('ValueError: direct Vulkan requires Vulkan main imports'):
                 print('🟡 不带 direct-vulkan.txt（' + why_not + '）：本包照旧走通用路径。')
-            subprocess.run([py, str(tool / 'make_pack.py'), str(original_pack), '--root', str(root), *vulkan_flag],
+            subprocess.run([py, str(tool / 'make_pack.py'), str(original_pack), '--root', str(root), *vulkan_flag, *packed_flags],
                            env=env, check=True)
             if engine:
                 identity = engine / 'identity.json'   # 与引擎 APK 里的编译器同源（engine_template.py 同一次构建写出）
@@ -539,7 +563,7 @@ def package(root, out, engine=None):
                             '--identity', str(identity), '--descriptor', str(descriptor)], env=env, check=True)
             direct_pack = stage / 'direct-pack'
             subprocess.run([py, str(tool / 'make_pack.py'), str(direct_pack), '--root', str(root),
-                            '--direct-graphics', str(descriptor), *vulkan_flag], env=env, check=True)
+                            '--direct-graphics', str(descriptor), *vulkan_flag, *packed_flags], env=env, check=True)
             shutil.rmtree(original_pack)
             original_pack = direct_pack
             # 离线 Vulkan 着色器包（target.json「shaders」，#1574）：包 manifest 绑定安装 revision 的

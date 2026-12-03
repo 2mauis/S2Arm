@@ -599,7 +599,7 @@ def flatten_entries(entries):
     return [f for f in files if f is not None]
 
 
-def write_pack(out, entries, force=False, graphics=None, static_cache=None):
+def write_pack(out, entries, force=False, graphics=None, static_cache=None, packed=None):
     # main 的替换前准入：旧包只有在所有模块都通过硬件/ABI 校验后才删除。
     for name, source in entries:
         if name == 'modules':
@@ -660,7 +660,7 @@ def write_pack(out, entries, force=False, graphics=None, static_cache=None):
     with open(os.path.join(out, 'index.tsv'), 'w', newline='\n') as f:
         f.write(index)
     index_sha = hashlib.sha256(index.encode()).hexdigest()
-    write_artifact(out, index_sha, len(files), total, graphics)
+    write_artifact(out, index_sha, len(files), total, graphics, packed)
     if graphics is not None:
         # 描述里列出的每个文件都必须真的进了 index 且字节/摘要相符，也不能有未列出的文件：
         # 之前 files[] 只验“是数组”，于是手写描述可以和包内容完全脱节。
@@ -706,7 +706,7 @@ def identity_mismatch_red(out, nacp_id):
               '换一份同区域、没拼装过的原件重新出包；本包照常出完。', file=sys.stderr, flush=True)
 
 
-def write_artifact(out, index_sha, files, total, graphics=None):
+def write_artifact(out, index_sha, files, total, graphics=None, packed=None):
     """game-build-artifact.json (A0 v1, android/contracts) beside manifest.json: what the
     device installer checks before activating the package, and what BootContract reads at launch.
     It names index.tsv's hash, so it is not listed in index.tsv itself. contentRoot is that hash."""
@@ -744,6 +744,8 @@ def write_artifact(out, index_sha, files, total, graphics=None):
         'createdAt': stamp.isoformat(timespec='seconds').replace('+00:00', 'Z'),
         'toolchain': {'rewriter': f'runtime/rewriter@{REWRITE_ABI}', 'packer': 'android/tools/make_pack.py@1'},
     }
+    # 出包版本（12-03，同 iOS 程序包清单 packed_by_version / packed_by_build）：记在出包这一刻，起局日志「出包版本」一行读它；没给的项不写
+    artifact.update({k: v for k, v in (packed or {}).items() if v})
     for key, rel in (('systemData', 'systemdata'), ('shaders', 'shaders')):
         if os.path.isdir(os.path.join(out, rel)):
             artifact[key] = rel
@@ -784,6 +786,8 @@ def main():
     parser.add_argument('--direct-graphics', metavar='DESCRIPTOR',
                         help='graphics.v1.json from the direct pipeline: packs it at ' + GRAPHICS_MANIFEST +
                              ' and declares requiredFeatures [' + GRAPHICS_FEATURE + ']')
+    parser.add_argument('--packed-by-version', default='', help='出包版本：启动器界面版本字（pack/jobs/core.display_version）')
+    parser.add_argument('--packed-by-build', default='', help='出包版本：引擎提交号前 9 位（pack/jobs/core.engine_commit）')
     args = parser.parse_args()
     if args.sysdata:
         parser.error('--sysdata must be supplied to refresh; make_pack reads the prepared product root')
@@ -832,7 +836,8 @@ def main():
                                     args.direct_vulkan, game_entries=game_entries)
         if graphics is not None:
             entries.append((GRAPHICS_MANIFEST, args.direct_graphics))
-        n, total = write_pack(out, entries, args.force, graphics, static_cache=cache)
+        n, total = write_pack(out, entries, args.force, graphics, static_cache=cache,
+                              packed=dict(packed_by_version=args.packed_by_version, packed_by_build=args.packed_by_build))
     print(f'{n} files, {total} bytes: {out}')
 
 

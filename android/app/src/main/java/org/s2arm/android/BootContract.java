@@ -87,6 +87,8 @@ final class BootContract {
         final List<Module> modules;
         final Apk apk;
         final Graphics graphics;   // null = 没有 org.s2arm.graphics.v1，本局只能 generic
+        /** 出包版本（12-03）：artifact 的 packed_by_version / packed_by_build（出包时 make_pack 记的）；null = 这份包出的时候还不记 */
+        String packedByVersion, packedByBuild;
         boolean mapped;
 
         Game(String titleId, String contentRoot, String revisionDir, String artifact, String artifactSha256,
@@ -439,9 +441,12 @@ final class BootContract {
             graphics = new Graphics(manifest, hash, bytes, read(descriptor, MAX_GRAPHICS_DESCRIPTOR));
         }
 
-        return new Game(titleId, contentRoot, revisionDir, artifactRel, artifactSha,
+        Game game = new Game(titleId, contentRoot, revisionDir, artifactRel, artifactSha,
             rewriteAbi, runtimeVersion, backend, npdm, control, romfs,
             new File(content, "modules").getPath(), inPlaceRoot, packageFiles, packageBytes, out, apk, graphics);
+        game.packedByVersion = optionalString(art, "packed_by_version");   // 只进起局日志，不参与校验：不是字符串当没记
+        game.packedByBuild = optionalString(art, "packed_by_build");
+        return game;
     }
 
     /**
@@ -698,6 +703,11 @@ final class BootContract {
         String value = string(map, key, what);
         checkRelative(value, what + "." + key);
         return value;
+    }
+
+    private static String optionalString(Map<String, Object> map, String key) {
+        Object value = map.get(key);
+        return value instanceof String && !((String) value).isEmpty() ? (String) value : null;
     }
 
     private static String string(Map<String, Object> map, String key, String what) throws BadGame {
