@@ -3930,6 +3930,7 @@
   "没写构建号：文件名改成「<16 位构建号>.txt」或首行加 BID=<构建号> 才能编进 iPhone 包。": "Sin ID de compilación: cambia el nombre del archivo a «<ID de compilación de 16 dígitos>.txt» o añade BID=<ID de compilación> en la primera línea para incluirlo en el paquete de iPhone.",
   "金手指开关格式不对。": "Los interruptores de trucos tienen un formato incorrecto.",
   "没有这条金手指：{0}。": "No existe ese truco: {0}.",
+  "金手指开关没有保存，请重试。": "No se pudo guardar el ajuste del truco. Vuelve a intentarlo.",
   "回答不对。": "Respuesta incorrecta.",
   "更新 iPhone 上的 S2Arm": "Actualizar S2Arm en el iPhone",
   "准备更新 iPhone 上的 S2Arm": "Preparando la actualización de S2Arm para el iPhone",

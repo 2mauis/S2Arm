@@ -12,7 +12,6 @@
 """
 import os
 import pathlib
-import plistlib
 import re
 import shutil
 import subprocess
@@ -110,48 +109,43 @@ try:
 except Exception as error:   # noqa: BLE001 - 导入失败也要报出来
     ck('③ 引擎快照收 ios/（表随包发出去）', False, str(error))
 
-# ④ 运行时取表的路走通（按面板同样的取法）
-clang = shutil.which("clang")
-if not clang:
-    print('跳过 ④（没有 clang）')
-else:
-    probe = tmp / "probe.m"
-    probe.write_text(
-        '#import <Foundation/Foundation.h>\n'
-        'int main(void) { @autoreleasepool {\n'
-        '  const char *lang = getenv("PROBE_LANG") ?: "en";\n'
-        '  NSURL *url = [NSBundle.mainBundle URLForResource:@(lang) withExtension:@"lproj"];\n'
-        '  NSBundle *table = url ? [NSBundle bundleWithURL:url] : nil;\n'
-        '  NSString *v = [table localizedStringForKey:@"cheats.mac.empty" value:@"FALLBACK" table:@"S2ArmHost"];\n'
-        '  printf("%s\\n", v ? v.UTF8String : "(nil)");\n'
-        '} return 0; }\n', encoding='utf-8')
-    binary = tmp / "probe"
-    compiled = subprocess.run([clang, "-fobjc-arc", "-framework", "Foundation", "-o", str(binary), str(probe)],
-                               capture_output=True)
-    ck('④ 取表用的探针编得出', compiled.returncode == 0, compiled.stderr.decode(errors="replace")[:200])
-    if compiled.returncode == 0:
-        bundle_app = tmp / "S2ArmGame.app"
-        (bundle_app / "Contents/MacOS").mkdir(parents=True, exist_ok=True)
-        (bundle_app / "Contents/Resources").mkdir(parents=True, exist_ok=True)
-        shutil.copy2(binary, bundle_app / "Contents/MacOS/s2arm-host")
-        (bundle_app / "Contents/Info.plist").write_bytes(plistlib.dumps(
-            dict(CFBundleExecutable="s2arm-host", CFBundleIdentifier="org.s2arm.l10n.probe", CFBundlePackageType="APPL")))
-        for lang in LANGS:
-            dest = bundle_app / "Contents/Resources" / f"{lang}.lproj" / TABLE
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(H / f"ios/l10n/{lang}.lproj/{TABLE}", dest)
-        wrong = []
-        for lang in LANGS:
-            out = subprocess.run([str(bundle_app / "Contents/MacOS/s2arm-host")], capture_output=True,
-                                 env=dict(os.environ, PROBE_LANG=lang))
-            got = out.stdout.decode("utf-8", errors="replace").strip()
-            if got != tables[lang]["cheats.mac.empty"]:
-                wrong.append(f'{lang}：{got!r}')
-        ck('④ 宿主包里六种语言各出自己的文案（面板同样的取法）', not wrong, ' | '.join(wrong))
-        out = subprocess.run([str(binary)], capture_output=True, env=dict(os.environ, PROBE_LANG="zh-Hans"))
-        ck('④ 没有宿主包时取不到表（面板退回英文兜底）', out.stdout.decode("utf-8", errors="replace").strip() == "(nil)",
-           out.stdout.decode("utf-8", errors="replace").strip())
-
+# ④ 运行时取表的路走通：用生产的取法（macos/cheat_panel.m 的 s2a_mac_cheat_text，不复制一份同样的函数），
+#    编一个普通可执行文件（不是 .app：不注册到系统、不会弹意外退出），六张表放在它旁边当资源目录，
+#    核六种语言各出自己的文案；没有表时（CLI 直跑、缺宿主包）退回调用处写的英文兜底。
+main = tmp / "probe_main.m"
+main.write_text(
+    '#import <Foundation/Foundation.h>\n'
+    '#import "cheat_panel.h"\n'
+    'int main(void) { @autoreleasepool {\n'
+    '  NSString *v = s2a_mac_cheat_text(@"cheats.mac.empty", @"' + fallbacks.get("cheats.mac.empty", "") + '");\n'
+    '  printf("%s\\n", v ? v.UTF8String : "(nil)");\n'
+    '} return 0; }\n', encoding='utf-8')
+binary = tmp / "probe"
+compiled = subprocess.run(
+    ["bash", "-c", 'source "$1/tools/toolchain.sh" > /dev/null && xcrun clang -fobjc-arc -O1 '
+     '-Iruntime/include -Iios -Imacos "$2" macos/cheat_panel.m ios/cheats_parse.m -o "$3" '
+     '-framework AppKit -framework Foundation', "_", str(H), str(main), str(binary)],
+    cwd=str(H), capture_output=True)
+ck('④ 取表用的探针编得出（链生产的 macos/cheat_panel.m + ios/cheats_parse.m）', compiled.returncode == 0,
+   compiled.stderr.decode(errors="replace")[:300])
+if compiled.returncode == 0:
+    for lang in LANGS:
+        dest = tmp / f"{lang}.lproj" / TABLE
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(H / f"ios/l10n/{lang}.lproj/{TABLE}", dest)
+    wrong = []
+    for lang in LANGS:
+        out = subprocess.run([str(binary)], capture_output=True, env=dict(os.environ, S2A_UI_LANGUAGE=lang))
+        got = out.stdout.decode("utf-8", errors="replace").strip()
+        if got != tables[lang]["cheats.mac.empty"]:
+            wrong.append(f'{lang}：{got!r}')
+    ck('④ 六种语言各出自己的文案（生产函数，资源目录在可执行文件旁边）', not wrong, ' | '.join(wrong))
+    bare = tmp / "bare"
+    bare.mkdir()
+    shutil.copy2(binary, bare / "probe")
+    out = subprocess.run([str(bare / "probe")], capture_output=True, env=dict(os.environ, S2A_UI_LANGUAGE="zh-Hans"))
+    got = out.stdout.decode("utf-8", errors="replace").strip()
+    ck('④ 没有宿主包时退回英文兜底（CLI 直跑）', got == fallbacks.get("cheats.mac.empty"), repr(got))
 shutil.rmtree(tmp, ignore_errors=True)
 fails = results.count(False)
 print(f'{"✓" if not fails else "✗"} macos_host_l10n：{len(results)} 项断言，{fails} 项不通')

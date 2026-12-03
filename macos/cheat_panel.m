@@ -278,7 +278,7 @@ static NSString *fileBuild(NSString *name, NSString *text) {
         NSString *state = key ? _statuses[key] : row[@"notice"];
         if (mismatch) state = @"版本不符";
         else if (key && ((on && (!state || [state isEqual:@"关"])) || (!on && [state hasPrefix:@"生效中"])))
-            return [NSTextField labelWithString:s2a_mac_cheat_text(@"cheats.status.pending", @"Waiting for reload…")];
+            return [NSTextField labelWithString:s2a_mac_cheat_text(@"cheats.status.pending", @"Waiting to take effect…")];
         else if (key && !state) state = @"关";
         return [NSTextField labelWithString:state ? statusText(state) : @""];
     }

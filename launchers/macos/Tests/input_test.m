@@ -129,7 +129,7 @@ static void test_cheat_files(void) {
     NSTextField *(^statusAt)(NSInteger) = ^NSTextField *(NSInteger row) {
         return (NSTextField *)[table viewAtColumn:1 row:row makeIfNecessary:YES];
     };
-    expect([statusAt(1).stringValue isEqual:@"Waiting for reload…"], "checked without engine acknowledgement stays pending");
+    expect([statusAt(1).stringValue isEqual:@"Waiting to take effect…"], "checked without engine acknowledgement stays pending");
     expect(write(@"status.txt", [activeKey stringByAppendingString:@"\t生效中\n"]), "simulate engine acknowledgement");
     expect(wait_cheat_ui(^BOOL{ return [statusAt(1).stringValue isEqual:@"Active"]; }), "UI shows real status after the engine file changes");
     // 启动器保留本条并另开一条；窗口一直开着，界面必须读到新的第二个开关。
