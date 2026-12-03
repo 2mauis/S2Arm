@@ -7,4 +7,17 @@
 set -u; H=$(cd "$(dirname "$0")/.." && pwd); T=$(mktemp -d "${TMPDIR:-/tmp}/ampere_isa.XXXXXX"); trap 'rm -rf "$T"' EXIT
 make -s -C "$H/graphics/dsx" -j"${S2A_CPU_GATE:-6}" "$H/build/dsx/libdsx.dylib" > "$T/make.log" 2>&1 || { echo "✗ libdsx.dylib 编不过：$(grep -m1 error "$T/make.log" | cut -c1-200)"; exit 1; }
 xcrun clang -O1 -fobjc-arc -I"$H/graphics/nvn/gfx/nvn" -o "$T/frag_run" "$H/tests/ampere_isa/frag_run.m" "$H/graphics/nvn/gfx/nvn/nvn_tex.c" -framework Metal -framework Foundation > "$T/cc.log" 2>&1 || { echo "✗ frag_run 编不过：$(head -3 "$T/cc.log")"; exit 1; }
-python3 "$H/tests/ampere_isa/cases.py" "$T/frag_run"
+python3 "$H/tests/ampere_isa/cases.py" "$T/frag_run"; crc=$?
+# fp32 非规格化数冲不冲零（tests/ampere_isa/denorm_probe.m 文件头）：按出包编译约定（relaxed）与另三种编法各编一份同一支核；每种都必须是「保留」或「冲零」之一（混了判红）。
+#   S2A_EXPECT_DENORM=keep|flush 时还核成这台的已知行为（Apple M6 = keep）；不给只报读数
+xcrun clang -O1 -fobjc-arc -o "$T/denorm_probe" "$H/tests/ampere_isa/denorm_probe.m" -framework Metal -framework Foundation > "$T/dp.log" 2>&1 || { echo "✗ denorm_probe 编不过：$(head -c 200 "$T/dp.log")"; exit 1; }
+printf '#include <metal_stdlib>\nusing namespace metal;\nkernel void k(device const float *in [[buffer(0)]], device uint *out [[buffer(1)]]) { float x = in[0]; out[0] = x == 0.0f ? 1u : 0u; out[1] = as_type<uint>(x * 1.0f); }\n' > "$T/dn.metal"
+dbad=0
+for f in "-fmetal-math-mode=relaxed" "-fmetal-math-mode=fast" "-fmetal-math-mode=relaxed -cl-denorms-are-zero" "-fdenormal-fp-math=preserve-sign"; do
+  # shellcheck disable=SC2086
+  xcrun -sdk macosx metal -c -w $f "$T/dn.metal" -o "$T/dn.air" && xcrun -sdk macosx metallib "$T/dn.air" -o "$T/dn.metallib" || { echo "✗ 非规格化探针编不过（${f}）"; dbad=1; continue; }
+  r=$("$T/denorm_probe" "$T/dn.metallib"); rc=$?
+  if [ $rc != 0 ] || { [ -n "${S2A_EXPECT_DENORM:-}" ] && [[ "$r" != *" ${S2A_EXPECT_DENORM}（"* ]]; }; then echo "✗ 非规格化（${f}）：${r}（期望 keep / flush 之一${S2A_EXPECT_DENORM:+，且为 $S2A_EXPECT_DENORM}）"; dbad=1; else echo "✓ 非规格化（${f}）：${r}"; fi
+done
+[ $dbad = 0 ] && exit $crc; exit 1
+
