@@ -388,6 +388,10 @@ s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/read_texels_gpu_mutation_test.
 s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/shader_write_barrier_mutation_test.py"
 # 图形阶段常量缓冲「GPU 待写回」必须在开通道前解析（rp_draw.c 准备阶段前置，#2100）：撤预解析 / 去掉「只许计算阶段」的限定，各必红
 s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/cbuf_prep_mutation_test.py"
+# 中途交段切 chunk 规划器（rp_split.c 边界环/贪心分区）：分区形状 / 下限 / 上限 / 覆盖 / 分类表 / K 计算 / 无边界 / 尾部下限，8 处撤改各必红（纯宿主 C）
+s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/rp_split_mutation_test.py"
+# 前缀走 + skip_defer 与串行全量等价契约：漏条件渲染注记 / 漏跳事件登记 / 漏段栅栏发布，各撤一处必红（纯宿主 C）
+s2a_gate_step "$PY" "$repo_dir/graphics/nvn/tests/rp_prefix_mutation_test.py"
 # 原创 Maxwell 经生产请求、真实编译器与生产结果解析；GPU 像素由 Vulkan 门禁另验。
 s2a_gate_step "$PY" "$android_dir/tests/gs_compiler_chain_test.py"
 # 细分请求保留 GS 空槽，用真实统一编译器生成并装载 TCS/TES。
