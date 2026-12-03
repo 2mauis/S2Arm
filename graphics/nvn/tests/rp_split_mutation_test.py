@@ -16,10 +16,10 @@ TEST = REPO / 'graphics/nvn/tests/t_rp_split.c'
 OBJ = REPO / 'graphics/nvn/gfx/nvn/nvn_obj.h'
 
 MUTANTS = [
-    ('hazard 不累计（整条不拆判据失效）', 'H |= cmds[i].hazard ? 1u : 0u;', 'H |= 0u;', 'RED T2-hazard'),
-    ('K 不按 pass 下限算（小块可小于下限）', 'unsigned K = P / min_passes;', 'unsigned K = max_chunks;', 'RED T9-kcalc'),
-    ('max_chunks 钳制失效', 'if (K > max_chunks) K = max_chunks;', 'if (0) K = max_chunks;', 'RED T4-max'),
-    ('切点落到嵌套列表内部', 'if (!cmds[i].toplevel) continue;', 'if (0) continue;', 'RED T10-nested'),
+    ('切线不留后面每块下限', 'b[bi].pass_cum > cap', 'b[bi].pass_cum > cap + total_passes', 'RED T12-min-tail'),
+    ('K 不按通道下限算', 'unsigned K = total_passes / min_passes;', 'unsigned K = max_chunks;', 'RED T9-kcalc'),
+    ('max_chunks 钳到绝对上限而非请求值', 'if (K > max_chunks) K = max_chunks;', 'if (K > max_chunks) K = RP_SPLIT_MAX_CHUNKS;', 'RED T4-max'),
+    ('均分目标偏移（切线不齐）', 'const unsigned want = j * target;', 'const unsigned want = j * (target + 1);', 'RED T1-shape'),
 ]
 
 

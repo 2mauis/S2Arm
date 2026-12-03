@@ -9,27 +9,25 @@ void rp_split_classify(unsigned op, unsigned char *pass_close, unsigned char *ha
     switch (op) {
     // 通道关闭候选点（与 rp_pass.c 的通道结束原因对照：换目标 / 中途整屏清除 / 屏障 / 收尾）。
     // 中途清除若并没真关通道，这里只是多给一个切点：通道开闭状态随 chunk 起点快照带走，语义不变。
+    // 计数器报告在 walk 时会 rp_pass_flush 关通道，同记。
     case OP_SET_RT: case OP_CLEAR_COLOR: case OP_CLEAR_DS: case OP_BARRIER: case OP_END:
         pc = 1;
         break;
-    // CPU 侧顺序语义才是不拆的理由：回读（CPU 读 GPU 结果）、同步对象发布时间、嵌套命令列表（扁平化序）、
-    // 条件渲染状态——任一出现整条提交不拆。计算派发 / 清贴图的 GPU 写登记按 chunk 序在提交末合并（后续轮），
-    // 提交内 GPU 顺序由同队列顺序提交保证，不构成 hazard。
+    // CPU 侧顺序语义无法推迟/分份：回读（CPU 读 GPU 结果）、遮挡复位（查询状态机与段声明纠缠）。
     case OP_COPY_T2B: case OP_RESET_COUNTER:
-    case OP_WAIT_SYNC: case OP_SIGNAL_EVENT:
-    case OP_RENDER_COND:
         hz = 1;
         break;
-    // OP_CALL 不是 hazard：预扫递归扁平化数通道，切点只落顶层；执行器在 chunk 区间内照旧递归执行被调列表。
-    // OP_JUMP 不是 hazard：命令流是跳转链块（游戏环不连续），预扫与执行器同样沿链走，块内顺序即流顺序。
-    // 段栅栏发布：串行回放在走到处发布，平行录制时推迟到提交末（vkQueueSubmit 前）由主线程按序补发；
-    // 消费方（游戏线程等栅栏）只会在提交返回后才看到新值，比串行时机更晚，方向安全。
-    // 计数器报告：CPU 可见效果本就在提交末回写段按序做（post_report 的回写表），walk 时只发时间戳查询命令
-    // 与关通道——两者都是 chunk 局部 / 通道边界语义，故同为延迟位而非 hazard。
-    case OP_FENCE_SYNC: case OP_REPORT_COUNTER:
+    // 前缀走在主线程按流序完成 CPU 侧；并行录制者 skip_defer 跳过。
+    // 段栅栏发布推迟到前缀走（值 = g_fence+SUB_STEP，提交内常量）；事件回写登记 / 同步校验 / 条件渲染判定同理。
+    case OP_FENCE_SYNC: case OP_SIGNAL_EVENT: case OP_WAIT_SYNC: case OP_RENDER_COND:
         df = 1;
-        pc = (op == OP_REPORT_COUNTER);
         break;
+    // 计数器报告：条件渲染注记归前缀走（defer），时间戳查询命令与回写表项归录制者按流序做；walk 时关通道。
+    case OP_REPORT_COUNTER:
+        pc = 1;
+        df = 1;
+        break;
+    // OP_CALL 递归扁平化、OP_JUMP 沿链走：都不是 hazard（见头文件）。
     default:
         break;
     }
@@ -38,44 +36,32 @@ void rp_split_classify(unsigned op, unsigned char *pass_close, unsigned char *ha
     *defer = df;
 }
 
-unsigned rp_split_plan_make(const rp_split_cmd *cmds, unsigned n, unsigned min_passes, unsigned max_chunks, rp_split_plan *out) {
+unsigned rp_split_plan_bounds(const rp_split_bound *b, unsigned nb, unsigned total_passes, unsigned min_passes, unsigned max_chunks, rp_split_plan *out) {
     out->n = 1;
-    out->start[0] = 0;
-    out->passes[0] = 0;
-    out->total_passes = 0;
-    out->hazard_seen = 0;
-    out->capped = 0;
-    if (!cmds || !out || n == 0) return 1;
-    if (n > RP_SPLIT_MAX_CMDS) { out->capped = 1; return 1; }
-    unsigned P = 0, H = 0;
-    for (unsigned i = 0; i < n; i++) {
-        P += cmds[i].pass_close ? 1u : 0u;
-        H |= cmds[i].hazard ? 1u : 0u;
-    }
-    out->total_passes = P;
-    out->hazard_seen = H;
-    out->passes[0] = P;
+    out->passes[0] = total_passes;
+    out->total_passes = total_passes;
+    if (!b || !out) return 1;
     if (max_chunks > RP_SPLIT_MAX_CHUNKS) max_chunks = RP_SPLIT_MAX_CHUNKS;
-    if (H || min_passes == 0 || max_chunks < 2 || P < 2 * min_passes) return 1;
-    unsigned K = P / min_passes;
+    if (min_passes == 0 || max_chunks < 2 || total_passes < 2 * min_passes) return 1;
+    unsigned K = total_passes / min_passes;
     if (K > max_chunks) K = max_chunks;
-    const unsigned target = P / K;
-    unsigned c = 0, cum = 0, cur = 0;
-    out->passes[0] = 0;
-    for (unsigned i = 0; i < n; i++) {
-        if (!cmds[i].pass_close) continue;
-        cum++;
-        cur++;
-        out->passes[c]++;
-        // 切点：只许落在顶层命令的通道关闭后（嵌套列表内部不切），本块已攒够均分目标、且剩下的通道还够后面每 chunk 的下限。
-        if (!cmds[i].toplevel) continue;
-        if (c + 1 < K && cur >= target && (P - cum) >= (K - c - 1) * min_passes) {
-            c++;
-            out->start[c] = i + 1;
-            out->passes[c] = 0;
-            cur = 0;
-        }
+    const unsigned target = total_passes / K;
+    unsigned cutcum[RP_SPLIT_MAX_CHUNKS];
+    unsigned c = 0, bi = 0;
+    for (unsigned j = 1; j < K; j++) {
+        const unsigned want = j * target;                           // 第 j 条切线的目标累计通道
+        const unsigned cap = total_passes - (K - j) * min_passes;   // 给后面每块留足下限的上限
+        while (bi < nb && (b[bi].pass_cum < want || b[bi].pass_cum > cap)) bi++;
+        if (bi >= nb) break;                                        // 留不出合规切点：少拆一块
+        if (c && out->start_ptr[c] == b[bi].ptr) { bi++; continue; }   // 同址去重
+        cutcum[c] = b[bi].pass_cum;
+        out->start_ptr[c + 1] = b[bi].ptr;
+        c++;
+        bi++;
     }
+    unsigned prev = 0;
+    for (unsigned j = 0; j < c; j++) { out->passes[j] = cutcum[j] - prev; prev = cutcum[j]; }
+    out->passes[c] = total_passes - prev;
     out->n = c + 1;
     return out->n;
 }

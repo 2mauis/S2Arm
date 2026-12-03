@@ -276,6 +276,12 @@ void rp_pass_noatt_size(uint32_t *w, uint32_t *h);   // 当前是无附件通道
 void rp_debug_dump_request(uint64_t present_serial, uint64_t frame);
 void rp_debug_dump_poll(uint64_t *fence);
 
+// 并行回放（rp_split / nvk_split）：前缀走做 defer 类命令的 CPU 侧；skip_defer = 并行录制者模式（跳过 defer 类 CPU 侧）。
+void rp_prefix_walk(const uint8_t *q);
+void rp_exec_set_skip_defer(int on);
+struct rp_split_plan;
+const struct rp_split_plan *rp_split_current_plan(void);
+
 // #653：无能力 / 段超 64 槽时沿用 guest_tick 的报告数（OOM 不伪造读数），取走清零。
 uint64_t rp_timestamp_fallback_take(void);
 double rp_gpu_frame_ms(uint64_t f);   // 第 f 帧的 GPU 时间（毫秒）；没有读数 -1（rp_gpu_time.h；nvn_be_gpu_ms 用）

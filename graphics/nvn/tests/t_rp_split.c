@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 S2Arm contributors
 // 并行回放切 chunk 规划器宿主单测（rp_split.c 纯逻辑直链，无替身）。
-// 红行带名字标记（mutation 负对照按标记判红在哪一项）：RED T2-hazard / T3-minpass / T4-max / T5-boundary / T6-cover / T7-classify / T8-cap。
+// 红行带名字标记（mutation 负对照按标记判红在哪一项）：
+//   RED T1-shape / T3-minpass / T4-max / T6-cover / T7-classify / T9-kcalc / T10-nobounds / T12-min-tail。
 #include <stdio.h>
 #include <string.h>
 #include "rp_split.h"
@@ -16,104 +17,85 @@ static void check(int ok, const char *red, const char *what) {
     fflush(stdout);
 }
 
-static void put(rp_split_cmd *c, unsigned *n, unsigned op, int top) {
-    c[*n].op = (unsigned char)op;
-    rp_split_classify(op, &c[*n].pass_close, &c[*n].hazard, &c[*n].defer);
-    c[*n].toplevel = (unsigned char)top;
-    c[*n].ptr = (uint64_t)(*n * 8u);
-    (*n)++;
+// 构造边界表：cum[i] = 第 i 个顶层关通道的累计通道数，ptr = (i+1)*8。
+static unsigned mk_bounds(rp_split_bound *b, const unsigned *cum, unsigned nb) {
+    for (unsigned i = 0; i < nb; i++) { b[i].ptr = (uint64_t)(i + 1) * 8u; b[i].pass_cum = cum[i]; }
+    return nb;
 }
-// 每 pass = 4 笔绘制 + 一个关通道命令（SET_RT）；npass 个 pass。
-static unsigned mk_stream(rp_split_cmd *c, unsigned npass, int hazard_at_pass) {
-    unsigned n = 0;
-    for (unsigned p = 0; p < npass; p++) {
-        for (int d = 0; d < 4; d++) put(c, &n, OP_DRAW, 1);
-        if (hazard_at_pass >= 0 && (unsigned)hazard_at_pass == p) put(c, &n, OP_COPY_T2B, 1);
-        put(c, &n, OP_SET_RT, 1);
-    }
-    put(c, &n, OP_END, 1);
-    return n;
+static unsigned seq_bounds(rp_split_bound *b, unsigned total) {   // cum = 1..total
+    for (unsigned i = 0; i < total; i++) { b[i].ptr = (uint64_t)(i + 1) * 8u; b[i].pass_cum = i + 1; }
+    return total;
 }
 
 int main(void) {
-    static rp_split_cmd cmds[RP_SPLIT_MAX_CMDS + 2];
+    static rp_split_bound b[RP_SPLIT_MAX_BOUNDS];
     rp_split_plan pl;
 
-    // T1：40 pass、无 hazard、min 8、上限 4 → 拆 4 块、每块 >=8 pass、合计 40（+END 那一个关通道记在第 41 个 pass_close 里：流里 pass_close 总数 = 41）
-    unsigned n = mk_stream(cmds, 40, -1);
-    unsigned k = rp_split_plan_make(cmds, n, 8, 4, &pl);
-    check(k == 4 && pl.n == 4, "T1-chunks", "40 pass 应拆 4 块");
+    // T1：41 通道、min 8、上限 4 → 4 块 [10,10,10,11]，切线 ptr 80/160/240
     {
-        unsigned sum = 0, okmin = 1;
-        for (unsigned i = 0; i < pl.n; i++) { sum += pl.passes[i]; if (pl.passes[i] < 8) okmin = 0; }
-        check(okmin, "T1-minpass", "每块 pass 数 >= 下限");
-        check(sum == pl.total_passes, "T1-passsum", "各块 pass 合计 = 总数");
+        unsigned nb = seq_bounds(b, 41);
+        unsigned k = rp_split_plan_bounds(b, nb, 41, 8, 4, &pl);
+        check(k == 4 && pl.n == 4 && pl.passes[0] == 10 && pl.passes[1] == 10 && pl.passes[2] == 10 && pl.passes[3] == 11
+                  && pl.start_ptr[1] == 80 && pl.start_ptr[2] == 160 && pl.start_ptr[3] == 240,
+              "T1-shape", "41 通道应均分成 [10,10,10,11]、切线 ptr 80/160/240");
     }
-    // T2：中途一条回读 → 整条不拆
-    n = mk_stream(cmds, 40, 20);
-    k = rp_split_plan_make(cmds, n, 8, 4, &pl);
-    check(k == 1 && pl.hazard_seen == 1, "T2-hazard", "含回读命令的提交必须不拆");
-    // T3：pass 数不够两块下限 → 不拆
-    n = mk_stream(cmds, 14, -1);
-    k = rp_split_plan_make(cmds, n, 8, 4, &pl);
-    check(k == 1, "T3-minpass", "pass 数 < 2*下限 必须不拆");
+    // T3：通道数不够两块下限 → 不拆
+    {
+        unsigned nb = seq_bounds(b, 15);
+        check(rp_split_plan_bounds(b, nb, 15, 8, 4, &pl) == 1, "T3-minpass", "通道数 < 2*下限必须不拆");
+    }
     // T4：上限 2 → 最多 2 块
-    n = mk_stream(cmds, 40, -1);
-    k = rp_split_plan_make(cmds, n, 4, 2, &pl);
-    check(k == 2, "T4-max", "max_chunks=2 时只拆 2 块");
-    // T5：切点必须落在关通道命令之后
     {
-        int ok = 1;
-        for (unsigned i = 1; i < pl.n; i++) if (!cmds[pl.start[i] - 1].pass_close) ok = 0;
-        check(ok, "T5-boundary", "chunk 起点前一条必须是关通道命令");
+        unsigned nb = seq_bounds(b, 41);
+        check(rp_split_plan_bounds(b, nb, 41, 4, 2, &pl) == 2, "T4-max", "max_chunks=2 时只拆 2 块");
     }
-    // T6：覆盖分区：start 严格递增、首块从 0、末块起点 < n
+    // T6：覆盖分区：ptr 严格递增、各块通道合计 = 总数
     {
-        int ok = pl.start[0] == 0 && pl.start[pl.n - 1] < n;
-        for (unsigned i = 1; i < pl.n; i++) if (pl.start[i] <= pl.start[i - 1]) ok = 0;
-        check(ok, "T6-cover", "chunk 起点构成 [0,n) 的有序分区");
+        unsigned nb = seq_bounds(b, 41);
+        unsigned k = rp_split_plan_bounds(b, nb, 41, 8, 4, &pl);
+        unsigned sum = 0;
+        int mono = 1;
+        for (unsigned i = 0; i < k; i++) { sum += pl.passes[i]; if (i && pl.start_ptr[i] <= pl.start_ptr[i - 1]) mono = 0; }
+        check(sum == 41 && mono && pl.start_ptr[0] == 0, "T6-cover", "chunk 起点递增、通道合计 = 总数、首块起点 0");
     }
-    // T7：分类表抽查
+    // T7：分类表
     {
         unsigned char pc, hz, df;
-        rp_split_classify(OP_SET_RT, &pc, &hz, &df);   check(pc == 1 && hz == 0, "T7-classify", "SET_RT=关通道");
-        rp_split_classify(OP_COPY_T2B, &pc, &hz, &df); check(pc == 0 && hz == 1, "T7-classify", "COPY_T2B=hazard");
-        rp_split_classify(OP_DRAW, &pc, &hz, &df);     check(pc == 0 && hz == 0, "T7-classify", "DRAW=普通");
-        rp_split_classify(OP_END, &pc, &hz, &df);      check(pc == 1 && hz == 0, "T7-classify", "END=关通道");
-        rp_split_classify(OP_BARRIER, &pc, &hz, &df);  check(pc == 1 && hz == 0, "T7-classify", "BARRIER=关通道");
-        rp_split_classify(OP_WAIT_SYNC, &pc, &hz, &df); check(pc == 0 && hz == 1, "T7-classify", "WAIT_SYNC=hazard");
-        rp_split_classify(OP_DISPATCH, &pc, &hz, &df); check(pc == 0 && hz == 0, "T7-classify", "DISPATCH=GPU 写、非 hazard（登记提交末按 chunk 序合并）");
-        rp_split_classify(OP_CLEAR_TEX, &pc, &hz, &df); check(pc == 0 && hz == 0, "T7-classify", "CLEAR_TEX=传输类、非 hazard");
-        rp_split_classify(OP_CLEAR_COLOR, &pc, &hz, &df); check(pc == 1 && hz == 0, "T7-classify", "CLEAR_COLOR=关通道候选");
-        rp_split_classify(OP_FENCE_SYNC, &pc, &hz, &df); check(pc == 0 && hz == 0 && df == 1, "T7-classify", "FENCE_SYNC=延迟位、可拆");
-        rp_split_classify(OP_REPORT_COUNTER, &pc, &hz, &df); check(pc == 1 && hz == 0 && df == 1, "T7-classify", "REPORT_COUNTER=延迟位+关通道");
-        rp_split_classify(OP_CALL, &pc, &hz, &df); check(pc == 0 && hz == 0 && df == 0, "T7-classify", "CALL=递归扁平化、非 hazard");
-        rp_split_classify(OP_JUMP, &pc, &hz, &df); check(pc == 0 && hz == 0 && df == 0, "T7-classify", "JUMP=跳转链、非 hazard");
+#define CL(op) rp_split_classify(op, &pc, &hz, &df)
+        CL(OP_SET_RT);        check(pc == 1 && hz == 0 && df == 0, "T7-classify", "SET_RT=关通道");
+        CL(OP_END);           check(pc == 1 && hz == 0 && df == 0, "T7-classify", "END=关通道");
+        CL(OP_BARRIER);       check(pc == 1 && hz == 0 && df == 0, "T7-classify", "BARRIER=关通道");
+        CL(OP_CLEAR_COLOR);   check(pc == 1 && hz == 0 && df == 0, "T7-classify", "CLEAR_COLOR=关通道候选");
+        CL(OP_REPORT_COUNTER); check(pc == 1 && hz == 0 && df == 1, "T7-classify", "REPORT_COUNTER=关通道+延迟（录制侧仍做）");
+        CL(OP_FENCE_SYNC);    check(pc == 0 && hz == 0 && df == 1, "T7-classify", "FENCE_SYNC=延迟");
+        CL(OP_SIGNAL_EVENT);  check(pc == 0 && hz == 0 && df == 1, "T7-classify", "SIGNAL_EVENT=延迟");
+        CL(OP_WAIT_SYNC);     check(pc == 0 && hz == 0 && df == 1, "T7-classify", "WAIT_SYNC=延迟（只校验）");
+        CL(OP_RENDER_COND);   check(pc == 0 && hz == 0 && df == 1, "T7-classify", "RENDER_COND=延迟");
+        CL(OP_COPY_T2B);      check(pc == 0 && hz == 1 && df == 0, "T7-classify", "COPY_T2B=hazard");
+        CL(OP_RESET_COUNTER); check(pc == 0 && hz == 1 && df == 0, "T7-classify", "RESET_COUNTER=hazard");
+        CL(OP_CALL);          check(pc == 0 && hz == 0 && df == 0, "T7-classify", "CALL=递归扁平化");
+        CL(OP_JUMP);          check(pc == 0 && hz == 0 && df == 0, "T7-classify", "JUMP=沿链走");
+        CL(OP_DISPATCH);      check(pc == 0 && hz == 0 && df == 0, "T7-classify", "DISPATCH=GPU 写");
+        CL(OP_CLEAR_TEX);     check(pc == 0 && hz == 0 && df == 0, "T7-classify", "CLEAR_TEX=传输类");
+        CL(OP_DRAW);          check(pc == 0 && hz == 0 && df == 0, "T7-classify", "DRAW=普通");
+#undef CL
     }
-    // T9：K 由 pass 下限算（P=20、min 8 → K=2），不是 max_chunks
-    n = mk_stream(cmds, 19, -1);
-    k = rp_split_plan_make(cmds, n, 8, 4, &pl);
-    check(k == 2 && pl.passes[0] >= 8 && pl.passes[1] >= 8, "T9-kcalc", "K 应按 pass 下限算成 2 块");
-    // T10：切点不落在嵌套列表内部（嵌套的关通道只计数不作切点）
+    // T9：K 由下限算（20 通道 min 8 → 2 块 [10,10]）
     {
-        rp_split_cmd nc[16];
-        unsigned m = 0;
-        put(nc, &m, OP_DRAW, 1); put(nc, &m, OP_SET_RT, 1);          // 顶层 pass1
-        put(nc, &m, OP_CALL, 1);                                      // 顶层调用（自身不关通道）
-        put(nc, &m, OP_DRAW, 0); put(nc, &m, OP_SET_RT, 0);           // 嵌套 pass2（不可切）
-        put(nc, &m, OP_DRAW, 0); put(nc, &m, OP_SET_RT, 0);           // 嵌套 pass3（不可切）
-        put(nc, &m, OP_DRAW, 1); put(nc, &m, OP_SET_RT, 1);           // 顶层 pass4
-        put(nc, &m, OP_END, 1);
-        rp_split_plan q;
-        unsigned kk = rp_split_plan_make(nc, m, 1, 2, &q);
-        check(kk == 2 && q.start[1] == 9 && q.passes[0] == 4 && q.passes[1] == 1, "T10-nested", "切点必须跳过嵌套关通道、落在顶层 pass 边界（下标 9）");
+        unsigned nb = seq_bounds(b, 20);
+        unsigned k = rp_split_plan_bounds(b, nb, 20, 8, 4, &pl);
+        check(k == 2 && pl.passes[0] == 10 && pl.passes[1] == 10, "T9-kcalc", "K 应按下限算成 2 块");
     }
-    // T8：命令数超上限 → 不拆且记 capped
+    // T10：没有边界 → 不拆
     {
-        static rp_split_cmd big[RP_SPLIT_MAX_CMDS + 2];
-        for (unsigned i = 0; i < RP_SPLIT_MAX_CMDS + 2; i++) { big[i].op = OP_DRAW; rp_split_classify(big[i].op, &big[i].pass_close, &big[i].hazard, &big[i].defer); }
-        k = rp_split_plan_make(big, RP_SPLIT_MAX_CMDS + 2, 8, 4, &pl);
-        check(k == 1 && pl.capped == 1, "T8-cap", "超命令上限必须不拆并记 capped");
+        check(rp_split_plan_bounds(b, 0, 41, 8, 4, &pl) == 1 && pl.capped == 0, "T10-nobounds", "空边界表必须不拆");
+    }
+    // T12：切线要给后面每块留足下限（cum {8,18,19,20}、total 25、min 8、K3 → 第二切线无合规点 → 2 块）
+    {
+        const unsigned cum[4] = {8, 18, 19, 20};
+        unsigned nb = mk_bounds(b, cum, 4);
+        unsigned k = rp_split_plan_bounds(b, nb, 25, 8, 3, &pl);
+        check(k == 2 && pl.passes[0] == 8 && pl.passes[1] == 17, "T12-min-tail", "留不足下限的切线必须弃");
     }
     printf("t_rp_split：%d 项检查，%d 项红\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
