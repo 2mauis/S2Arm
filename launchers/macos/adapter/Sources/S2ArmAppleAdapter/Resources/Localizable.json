@@ -8520,6 +8520,10 @@
   "en": "Deleting the unpack folder"
  },
  {
+  "source": "删除旧版本的出包缓存",
+  "en": "Deleting build caches from older versions"
+ },
+ {
   "source": "刷新游戏占用大小",
   "en": "Refreshing the game's disk usage"
  },

@@ -82,6 +82,35 @@ class BuildTests(JobCase):
                          "pkg/ 与 build/ 必须留在产物根，不能进运行版本；运行依赖 unpack.tsv 与 romfs/、exefs/ 不能动")
         self.assertEqual((root / "romfs" / "arc" / "data.trpfs").read_bytes(), b"game data")
 
+    def test_mac_build_success_removes_other_key_roots(self):
+        # #2466：键（引擎源码 / 工具 / 所选包 / 字体）一变，prepare 就在 build/<新键>/ 起新产物根；tail_gc 只修剪本键 roots/，
+        #   旧键目录原先没人删，每升一次级多留一整套（12-02 换键再出包实测：旧键 build/9c3d…/roots 两版原样留着）。
+        #   出包成功后只留本键；解包 extract/、iPhone 工作目录 ios/、不是 24 位十六进制名的东西、指向别处的链接都不碰
+        import build
+        game = self.root / "games" / "g"
+        b = game / "build"
+        cur, old1, old2 = "a" * 24, "0123456789abcdef01234567", "fedcba9876543210fedcba98"
+        for k in (cur, old1, old2):
+            (b / k / "roots" / ("G@v-" + k[:4])).mkdir(parents=True)
+            (b / k / "roots" / ("G@v-" + k[:4]) / "romfs.std").write_bytes(b"romfs")
+        (b / "extract").mkdir(); (b / "extract" / "romfs.std").write_bytes(b"romfs")
+        (b / "ios" / "logs").mkdir(parents=True)
+        (b / "extract-checkpoint.json").write_text("{}")
+        (b / "ABCDEF0123456789ABCDEF01").mkdir()   # 大写：不是 prepare 出的键（hexdigest 是小写），不认
+        outside = self.root / "elsewhere"; outside.mkdir(); (outside / "keep.bin").write_bytes(b"x")
+        link = "1111111111111111" + "11111111"
+        os.symlink(outside, b / link)
+        with patch.object(build.layout, "build_dir", lambda c, gid, create=True: b), \
+                patch.object(build.layout, "root_of", lambda c, gid: game):
+            gone = build.prune_other_keys(None, "G", cur)
+        self.assertEqual(gone, [old1, old2])
+        self.assertEqual(sorted(p.name for p in b.iterdir()),
+                         sorted([cur, "extract", "ios", "extract-checkpoint.json", "ABCDEF0123456789ABCDEF01", link]))
+        self.assertEqual((b / cur / "roots" / ("G@v-" + cur[:4]) / "romfs.std").read_bytes(), b"romfs", "本键产物根不能动")
+        self.assertEqual((outside / "keep.bin").read_bytes(), b"x", "链接指向的目录不能被删")
+        with patch.object(build.layout, "build_dir", lambda c, gid, create=True: self.root / "absent"):
+            self.assertEqual(build.prune_other_keys(None, "G", cur), [], "没有 build/（非克隆整删过）就什么都不做")
+
     def test_runtime_extras_never_follow_a_link_out_of_the_image(self):
         # pkg/ 与 build/ 同名项若是软链（他人或旧版本留下的），只能删链接本身，不跟进去删目标（同 test_cleanup_links.py 的口径）。
         import build

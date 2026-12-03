@@ -885,6 +885,25 @@ def oneclick_kuan(c, gid):
     return "t" + gid.lower()
 
 
+def prune_other_keys(c, gid, key):
+    """删掉这款 build/ 下别的键的 Mac 产物根目录（build/<24 位十六进制键>/），返回删了哪些键。只在 Mac 出包成功、现行镜像已出自 key 之后调。
+    键 = 引擎源码、工具版本、所选包、字体、引擎号（prepare 里 identity 的摘要）：升级 S2Arm、换包、换字体都换新目录，旧键此后再不会被这款选中。
+    pack/refresh.sh 的 tail_gc（#1479）只修剪本键 roots/ 里的版本，够不到别的键目录，原先它们没人删，每升一次级多留一整套产物根
+    （#2466：玩家 roots/ 下 7 份 / 4 份 romfs.std；12-02 实测换键再出包，旧键目录原样留着）。解包 extract/、iPhone 工作目录 ios/ 不是键目录，不动"""
+    from library import _rm
+    build = layout.build_dir(c, gid, create=False)
+    try:
+        entries = sorted(build.iterdir())
+    except FileNotFoundError:
+        return []
+    gone = []
+    for d in entries:
+        if d.name != key and len(d.name) == 24 and all(ch in "0123456789abcdef" for ch in d.name) and d.is_dir() and not d.is_symlink():
+            _rm(c, layout.root_of(c, gid), d)
+            gone.append(d.name)
+    return gone
+
+
 def sibling_roots(c, game):
     """同一款在别的平台已有的现行产物根（新的在前）：iPhone games/<英文名>/build/ios/roots/*@现行、Mac games/<英文名>/build/<键>/roots/<程序号>@现行（指针文件，layout.current_root）"""
     found = []
@@ -1120,6 +1139,7 @@ def prepare(c):
         unpacked = layout.build_dir(c, game["id"], create=False)
         if unpacked.exists() and not all_cloned:
             host_update.tidy(c, "删除解包目录", _rm, c, layout.root_of(c, game["id"]), unpacked)
+        host_update.tidy(c, "删除旧版本的出包缓存", prune_other_keys, c, game["id"], key)   # 别的键的产物根（#2466）：tail_gc 只管本键
         import sizes
         host_update.tidy(c, "刷新游戏占用大小", sizes.refresh, c, game["id"])   # 每款各部分大小写回 game.json（游戏库只读不量）
         return dict(gameId=game["id"], outputPath=str(image), outputBytes=_part_bytes([image]), target="macos-arm64", compatibility="unverified",
