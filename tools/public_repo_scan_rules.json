@@ -635,6 +635,7 @@
       "shell/Sources/ShellUI/Resources/*.xcstrings",
       "shell/Tests/S2ArmShellHostTests/Fixtures/*.json",
       "tools/diag_default.env",
+      "tools/perfetto/s2a_full.pbtx",
       "tools/toolchain.env",
       "graphics/widen/tables/*/来源.txt",
       "graphics/widen/tables/*/source.txt"
