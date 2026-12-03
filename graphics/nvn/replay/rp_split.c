@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 S2Arm contributors
+// 并行回放切 chunk 规划器：见 rp_split.h。纯逻辑、无平台依赖，宿主单测 t_rp_split.c 直链。
+#include "rp_split.h"
+#include "nvn_obj.h"
+
+void rp_split_classify(unsigned op, unsigned char *pass_close, unsigned char *hazard) {
+    unsigned char pc = 0, hz = 0;
+    switch (op) {
+    // 通道关闭候选点（与 rp_pass.c 的通道结束原因对照：换目标 / 中途整屏清除 / 屏障 / 收尾）。
+    // 中途清除若并没真关通道，这里只是多给一个切点：通道开闭状态随 chunk 起点快照带走，语义不变。
+    case OP_SET_RT: case OP_CLEAR_COLOR: case OP_CLEAR_DS: case OP_BARRIER: case OP_END:
+        pc = 1;
+        break;
+    // CPU 侧顺序语义：回读（CPU 读 GPU 结果）、同步对象发布时间、嵌套命令列表（扁平化序）、
+    // 计算写回的登记序、条件渲染状态——任一出现整条提交不拆。
+    case OP_COPY_T2B: case OP_REPORT_COUNTER: case OP_RESET_COUNTER:
+    case OP_WAIT_SYNC: case OP_SIGNAL_EVENT: case OP_FENCE_SYNC:
+    case OP_DISPATCH: case OP_CLEAR_TEX: case OP_CALL: case OP_JUMP: case OP_RENDER_COND:
+        hz = 1;
+        break;
+    default:
+        break;
+    }
+    *pass_close = pc;
+    *hazard = hz;
+}
+
+unsigned rp_split_plan_make(const rp_split_cmd *cmds, unsigned n, unsigned min_passes, unsigned max_chunks, rp_split_plan *out) {
+    out->n = 1;
+    out->start[0] = 0;
+    out->passes[0] = 0;
+    out->total_passes = 0;
+    out->hazard_seen = 0;
+    out->capped = 0;
+    if (!cmds || !out || n == 0) return 1;
+    if (n > RP_SPLIT_MAX_CMDS) { out->capped = 1; return 1; }
+    unsigned P = 0, H = 0;
+    for (unsigned i = 0; i < n; i++) {
+        P += cmds[i].pass_close ? 1u : 0u;
+        H |= cmds[i].hazard ? 1u : 0u;
+    }
+    out->total_passes = P;
+    out->hazard_seen = H;
+    out->passes[0] = P;
+    if (max_chunks > RP_SPLIT_MAX_CHUNKS) max_chunks = RP_SPLIT_MAX_CHUNKS;
+    if (H || min_passes == 0 || max_chunks < 2 || P < 2 * min_passes) return 1;
+    unsigned K = P / min_passes;
+    if (K > max_chunks) K = max_chunks;
+    const unsigned target = P / K;
+    unsigned c = 0, cum = 0, cur = 0;
+    out->passes[0] = 0;
+    for (unsigned i = 0; i < n; i++) {
+        if (!cmds[i].pass_close) continue;
+        cum++;
+        cur++;
+        out->passes[c]++;
+        // 切点：本块已攒够均分目标、且剩下的通道还够后面每 chunk 的下限。
+        if (c + 1 < K && cur >= target && (P - cum) >= (K - c - 1) * min_passes) {
+            c++;
+            out->start[c] = i + 1;
+            out->passes[c] = 0;
+            cur = 0;
+        }
+    }
+    out->n = c + 1;
+    return out->n;
+}
