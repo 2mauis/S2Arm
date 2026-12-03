@@ -4589,6 +4589,10 @@
   "这次没能更新着色器库，沿用手机上已有的（{0}）": "Esta vez no se pudo actualizar la biblioteca de sombreadores, así que se conserva la que ya tienes en el dispositivo ({0})",
   "不用做什么，照常玩；手机上原来那份着色器库没动。想知道这次为什么没更新成，可以导出诊断反馈给我们。": "No hace falta hacer nada; juega como siempre. La biblioteca de sombreadores que ya tenías en el dispositivo no se ha tocado. Si quieres saber por qué no se pudo actualizar esta vez, exporta el diagnóstico y envíanoslo.",
   "着色器库这次没更新": "La biblioteca de sombreadores no se actualizó esta vez",
-  "这次没能更新着色器库，沿用手机上已有的那份，游戏照常流畅。": "Esta vez no se pudo actualizar la biblioteca de sombreadores, así que se conserva la que ya tienes en el dispositivo y el juego funciona igual de fluido que antes."
+  "这次没能更新着色器库，沿用手机上已有的那份，游戏照常流畅。": "Esta vez no se pudo actualizar la biblioteca de sombreadores, así que se conserva la que ya tienes en el dispositivo y el juego funciona igual de fluido que antes.",
+  "这款有 {0} 处用了兼容写法，个别场景可能不稳定，遇到请反馈": "Este juego usa una solución de compatibilidad en {0} lugares; algunas escenas pueden ser inestables. Si te encuentras con algún problema, avísanos.",
+  "这款有 {0} 处程序代码暂时没法改写、保持原样，玩到用到它们的地方可能出错，遇到请反馈": "Todavía no se pueden convertir {0} partes del código de este juego, así que se dejaron como estaban; el juego puede fallar donde las use. Si te encuentras con algún problema, avísanos.",
+  "这款的着色器没能提前编好，第一次进新场景会卡一下，遇到请反馈": "Los sombreadores de este juego no se precompilaron, así que habrá un pequeño tirón la primera vez que entres en una escena nueva. Si lo notas, avísanos.",
+  "这款有部分着色器没能提前编好，第一次进新场景可能会卡一下，遇到请反馈": "Algunos sombreadores de este juego no se precompilaron, así que puede haber un pequeño tirón la primera vez que entres en una escena nueva. Si lo notas, avísanos."
  }
 }
