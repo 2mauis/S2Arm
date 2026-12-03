@@ -36,10 +36,12 @@
 static char s2a_maps_buf[S2A_MAPS_CAP];
 static size_t s2a_maps_len;           // 0 = 拿不到快照：fatal 行退化为 addr / pc / sp
 static int s2a_maps_frozen;           // 单测注入快照后置 1，refresh 不再覆盖（生产恒 0）
+static int s2a_maps_trunc;            // 快照读满上限（后面还有行没进来）：段查找改走 s2a_maps_stream 逐地址流式补查（12-03：大款游戏起局 60 秒 maps 近 900 KB）
+static const char *s2a_maps_path = "/proc/self/maps";   // 单测改指合成文件
 
 static size_t s2a_maps_refresh(void) {
     if (s2a_maps_frozen) return s2a_maps_len;
-    int fd = open("/proc/self/maps", O_RDONLY);
+    int fd = open(s2a_maps_path, O_RDONLY);
     if (fd < 0) return s2a_maps_len;
     size_t n = 0;
     while (n < sizeof s2a_maps_buf) {
@@ -48,7 +50,7 @@ static size_t s2a_maps_refresh(void) {
         n += (size_t)r;
     }
     close(fd);
-    if (n) s2a_maps_len = n;
+    if (n) { s2a_maps_len = n; s2a_maps_trunc = n == sizeof s2a_maps_buf; }
     return s2a_maps_len;
 }
 
@@ -150,6 +152,53 @@ static uint64_t s2a_fatal_ctx_fp(const void *context) {
 #else
     (void)u; return 0;
 #endif
+}
+
+// ===== 快照截断时的逐地址流式补查（12-03） =====
+// 重新顺序读一遍 maps（4 KB 滚动缓冲，跨块的半行接上），逐行解析；按 s2a_maps_image 同一合并规则跟踪映像首段。
+//   命中 a 所在段即停：记该行原文、段属性与映像首段（路径 / fid 拷进结构体，不指回缓冲）。只用 open / read / close。
+typedef struct { int hit; uint64_t lo, hi; int rd; char line[224]; size_t ln;
+                 uint64_t img_lo, img_off; char img_path[192]; size_t img_pl; } s2a_mstream_t;
+static void s2a_cpy(char *d, size_t cap, size_t *dn, const char *s, size_t n) { if (n >= cap) n = cap - 1; memcpy(d, s, n); d[n] = 0; *dn = n; }
+static int s2a_maps_stream(uint64_t a, s2a_mstream_t *r) {
+    r->hit = 0;
+    int fd = open(s2a_maps_path, O_RDONLY);
+    if (fd < 0) return 0;
+    static char buf[4096], line[512];   // 静态：信号栈上不占 4.5 KB（两线程同时致命只损模块名）
+    size_t ln = 0; int have = 0, over = 0;
+    uint64_t p_hi = 0, p_off = 0, p_lo = 0; char p_fid[256]; size_t p_fn = 0;
+    uint64_t run_lo = 0, run_off = 0; char run_path[192]; size_t run_pl = 0;
+    for (;;) {
+        ssize_t k = read(fd, buf, sizeof buf);
+        if (k <= 0) break;
+        for (ssize_t i = 0; i < k && !r->hit; ++i) {
+            if (buf[i] != '\n') { if (ln < sizeof line) line[ln++] = buf[i]; else over = 1; continue; }
+            s2a_seg_t t;
+            if (!over && s2a_maps_line(line, line + ln, &t)) {
+                if (!have || t.lo != p_hi || t.off != p_off + p_hi - p_lo || t.fidlen != p_fn || memcmp(t.fid, p_fid, t.fidlen)) {
+                    run_lo = t.lo; run_off = t.off; s2a_cpy(run_path, sizeof run_path, &run_pl, t.path, t.plen);
+                }
+                if (a >= t.lo && a < t.hi) {
+                    r->hit = 1; r->lo = t.lo; r->hi = t.hi; r->rd = t.rd;
+                    s2a_cpy(r->line, sizeof r->line, &r->ln, line, ln);
+                    r->img_lo = run_lo; r->img_off = run_off; memcpy(r->img_path, run_path, run_pl + 1); r->img_pl = run_pl;
+                }
+                p_lo = t.lo; p_hi = t.hi; p_off = t.off; s2a_cpy(p_fid, sizeof p_fid, &p_fn, t.fid, t.fidlen); have = 1;
+            } else have = 0;
+            ln = 0; over = 0;
+        }
+        if (r->hit) break;
+    }
+    close(fd);
+    return r->hit;
+}
+// 段查找统一口：快照完整走快照；快照截断走流式补查，结果拷进 st，g 的指针指向 st
+static int s2a_find_image(const char *maps, size_t mlen, uint64_t a, s2a_seg_t *g, s2a_mstream_t *st) {
+    if (!s2a_maps_trunc) return s2a_maps_image(maps, mlen, a, g);
+    if (!s2a_maps_stream(a, st)) return 0;
+    memset(g, 0, sizeof *g);
+    g->lo = st->img_lo; g->off = st->img_off; g->path = st->img_path; g->plen = st->img_pl; g->rd = st->rd;
+    return 1;
 }
 
 // 行缓冲有界拼接：超长只截断不越界（snprintf 不在 async-signal-safe 清单，照手写）。
@@ -377,6 +426,12 @@ static void s2a_fatal_emit(const char *message, size_t n) {
 // regs = 全部通用寄存器 + fp / lr / sp / pc / pstate；code = pc 前 32 字节起 64 字节指令（经内核读，读不到写 ??）；
 // seg pc / seg addr = 两个地址所在 maps 原行（不在任何段写「未映射」）。
 static void s2a_w_maps_raw(s2a_w_t *w, const char *m, size_t len, uint64_t a) {
+    if (s2a_maps_trunc) {   // 快照截断：流式补查，行尾标出处
+        static s2a_mstream_t st;
+        if (s2a_maps_stream(a, &st)) { s2a_w_mem(w, st.line, st.ln); s2a_w_raw(w, "（流式补查）"); }
+        else s2a_w_raw(w, "未映射（流式补查）");
+        return;
+    }
     const char *p = m, *e = m + len, *hs = NULL; size_t hn = 0;
     while (p < e) {
         const char *nl = memchr(p, '\n', (size_t)(e - p)), *le = nl ? nl : e;
@@ -443,14 +498,17 @@ static void s2a_android_fatal_line(int sig, uintptr_t addr, uintptr_t pc, uintpt
     for (unsigned i = 0; i < 3; ++i) { s2a_w_raw(&w, labels[i]); s2a_w_hex(&w, values[i]); }
     if (mlen) {
         s2a_seg_t g;
-        if (s2a_maps_image(maps, mlen, (uint64_t)pc, &g) && g.plen) { s2a_w_raw(&w, " mod="); s2a_w_mod(&w, &g, (uint64_t)pc); }
+        static s2a_mstream_t st;   // 处理器里不分配；同时两线程致命只损模块名
+        if (s2a_maps_trunc) s2a_w_raw(&w, " maps=截断");
+        if (s2a_find_image(maps, mlen, (uint64_t)pc, &g, &st) && g.plen) { s2a_w_raw(&w, " mod="); s2a_w_mod(&w, &g, (uint64_t)pc); }
         uint64_t prev = 0, rec[2];
         unsigned k = 0; int broke = 0;
         while (fp && k < S2A_FATAL_CHAIN_MAX) {
-            if ((fp & 15) || fp <= prev || !s2a_maps_readok(maps, mlen, fp) || !s2a_fatal_pread(fp, rec)) { broke = 1; break; }
+            // 快照截断时栈段多半不在快照里：只靠内核读（读不到回 0、不二次缺页）判可读
+            if ((fp & 15) || fp <= prev || (!s2a_maps_trunc && !s2a_maps_readok(maps, mlen, fp)) || !s2a_fatal_pread(fp, rec)) { broke = 1; break; }
             if (!rec[1]) break;
             s2a_w_raw(&w, " f"); s2a_w_dec(&w, k); s2a_w_ch(&w, '='); s2a_w_hex(&w, rec[1]);
-            if (s2a_maps_image(maps, mlen, rec[1], &g) && g.plen) { s2a_w_ch(&w, '/'); s2a_w_mod(&w, &g, rec[1]); }
+            if (s2a_find_image(maps, mlen, rec[1], &g, &st) && g.plen) { s2a_w_ch(&w, '/'); s2a_w_mod(&w, &g, rec[1]); }
             prev = fp; fp = rec[0]; ++k;
         }
         if (broke) { s2a_w_raw(&w, " chain=broken@"); s2a_w_dec(&w, k); }

@@ -589,6 +589,34 @@ int main(void) {
         eq("㉖ 写入口不在：调用返回", 1, 1);
         s2a_logdw_path = "/dev/socket/logdw";
     }
+    // ㉗ maps 快照截断（12-03：大款游戏起局 60 秒 maps 近 900 KB，超过 512 KB 上限，libc / 栈 / 游戏代码段都在截断线之后）：
+    //    合成 maps = 约 560 KB 填充行 + 末尾 libgame.so 两段（r--p 0x7000000000、r-xp 0x7000001000，文件偏移连续 = 同一映像）。
+    //    手算期望：快照满到上限且标截断；fatal 行带 maps=截断 与 mod=libgame.so+0x1040（pc 0x7000001040 − 映像首段 0x7000000000）；
+    //    现场行 pc 段打 libgame 那行原文（流式补查），故障地址 0x10 未映射（流式补查）
+    {
+        char mp[] = "/tmp/t_caf_maps_XXXXXX"; int mfd = mkstemp(mp);
+        FILE *mf = fdopen(mfd, "w");
+        for (unsigned i = 0; i < 8000; ++i)
+            fprintf(mf, "%010llx-%010llx rw-p 00000000 00:00 0                                  [anon:filler]\n",
+                    0x1000000000ull + i * 0x2000ull, 0x1000000000ull + i * 0x2000ull + 0x1000ull);
+        fprintf(mf, "7000000000-7000001000 r--p 00000000 fd:01 4242                             /data/app/x/lib/arm64/libgame.so\n");
+        fprintf(mf, "7000001000-7000003000 r-xp 00001000 fd:01 4242                             /data/app/x/lib/arm64/libgame.so\n");
+        fclose(mf);
+        s2a_maps_path = mp; s2a_maps_frozen = 0;
+        size_t ml2 = s2a_maps_refresh();
+        eq("㉗ 快照读满上限", (long long)sizeof s2a_maps_buf, (long long)ml2);
+        eq("㉗ 标截断", 1, s2a_maps_trunc);
+        emit_line(out, sizeof out, 0x7000001040, 0, 0, s2a_maps_buf, ml2);
+        eq("㉗ fatal 行标 maps=截断", 1, count_str(out, " maps=截断"));
+        eq("㉗ 截断线之后的模块经流式补查换算回库内偏移", 1, strstr(out, " mod=libgame.so+0000000000001040") != NULL);
+        static char sc[4096];
+        size_t sn = s2a_android_fatal_scene(sc, sizeof sc, NULL, 0x10, 0x7000001040, s2a_maps_buf, ml2); sc[sn] = 0;
+        eq("㉗ 现场行 pc 段 = libgame r-xp 原文（流式补查）", 1,
+           strstr(sc, "[s2a] fatal seg pc: 7000001000-7000003000 r-xp 00001000 fd:01 4242") && strstr(sc, "libgame.so（流式补查）\n"));
+        eq("㉗ 现场行故障地址未映射（流式补查）", 1, strstr(sc, "[s2a] fatal seg addr: 未映射（流式补查）\n") != NULL);
+        unlink(mp);
+        s2a_maps_path = "/proc/self/maps"; s2a_maps_trunc = 0; s2a_maps_len = 0;
+    }
     if (bad) { printf("✗ t_crash_android_fatal：%d/%d 项不符\n", bad, n); return 1; }
     printf("✓ t_crash_android_fatal：%d 项全符（fatal 行写出；abort / 空指针写 / 异步 raise / kill 按原信号终止；原处理器链回；链回后本库处置仍在位；同址重复行压制；pc 改写 / SIG_DFL 返回 / 单参 / 掩码替身全覆盖；先装本库 handler 不自环；帧链已知深度 / 坏 x29 / 未映射页 / 16 上限 / maps 读不到降级；裂映像合并回库内偏移 / offset 断与 inode 异不合并全覆盖）\n", n);
     return 0;
