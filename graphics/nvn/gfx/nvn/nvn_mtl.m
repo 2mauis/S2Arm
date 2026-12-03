@@ -2037,6 +2037,7 @@ static void up_pool_trim(void);   // upload staging pool (with up_flush)
 static void pool_age(void);   // below (with gmem_scan)
 static int g_dsp_game_bar;
 static uint32_t g_game_barrier;   // pending NVN barrier bits issued since the last draw pass began (draw_barriers=game)
+static void gpu_land_eager(void);   // below (with gpu_land)
 void nvn_be_sub_begin(void) {
     adhoc_drop();   // 上一次提交里地址兜底登记的池（addr_adhoc）
     dsnap_stale();   // #387: depth may change between submissions (CPU writes, other queues)
@@ -2053,6 +2054,7 @@ void nvn_be_sub_begin(void) {
     atomic_store(&g_last_commit_error, 0); g_handle_read_failed = 0;
     g_sub_pool = objc_autoreleasePoolPush();
     main_barrier_reset(); g_game_barrier = 0; g_cb = rec_cb_new();
+    gpu_land_eager();   // GPU writes completed since: their content lands in guest memory (see gpu_land_eager)
     gstex_sync_all();   // GPU 写的稀疏贴图跟上上次提交以来本池的映射（nvn_stex.inc 胶水）
     // Do not wait for the GPU mid-frame (hot real device: with a fixed rotation of 3, when the GPU cannot keep up every frame blocks here, and the submit thread runs at low frequency after waking, instruction count −18% but CPU time +49%):
     // pick an allocator the GPU has finished with; if all are in use create a new one; only at the cap wait for the oldest one. How far ahead it runs is bounded by the wait where the game acquires the swapchain texture, same as the old interface.
@@ -6424,6 +6426,7 @@ static uint64_t g_land_calls, g_land_tex, g_land_b, g_land_ns, g_land_left_b;
 static int g_land_off = -1;   // DM_NVN_GPU_LAND=0 (read once); a test may set it around a negative control
 typedef struct { alias_key k; void *o; uint64_t wf; size_t sz; } land_e;
 static int land_cmp(const void *a, const void *b) { uint64_t x = ((const land_e *)a)->wf, y = ((const land_e *)b)->wf; return x < y ? 1 : x > y ? -1 : 0; }   // latest write first
+static const char *g_land_why = "before an upload";   // the log line's reason: before an upload (gpu_land's callers) / after its writes completed (gpu_land_eager)
 static void gpu_land(const tex_t *t) {
     if (g_land_off < 0) { const char *e = getenv("DM_NVN_GPU_LAND"); g_land_off = e && atoi(e) == 0; }
     int off = g_land_off;
@@ -6505,10 +6508,60 @@ static void gpu_land(const tex_t *t) {
     uint64_t t3 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); g_land_ns += t3 - t0;
     uint64_t *r1 = NULL, left = 0; gpw_stale(t->mem, t->L.size, &r1, &left); free(r1); g_land_left_b += left;   // stale bytes no known GPU texture covered (or a write still being recorded)
     // the first 256 calls and every call over 2 ms get their line (frame number and the stall it adds to that frame, to set against frames.tsv): wait for the writers' last write / read back / lay out and write the guest bytes
-    uint64_t c = g_land_calls; if (c <= 256 || !(c & (c - 1)) || t3 - t0 > 2000000) MLOG("GPU content landed in guest memory before an upload: ser=%llu %ux%u format %#x, %u GPU texture(s) over its window, %llu bytes landed, %llu stale bytes left, frame %llu, "
+    uint64_t c = g_land_calls; if (c <= 256 || !(c & (c - 1)) || t3 - t0 > 2000000) MLOG("GPU content landed in guest memory %s: ser=%llu %ux%u format %#x, %u GPU texture(s) over its window, %llu bytes landed, %llu stale bytes left, frame %llu, "
         "%.2f ms (wait %.2f, read back %.2f, write %.2f) (%llu calls, %llu MB, %.1f ms on the submit thread so far)",
-        (unsigned long long)t->serial, t->d.width, t->d.height, t->d.format, n, (unsigned long long)landed, (unsigned long long)left, (unsigned long long)atomic_load(&g_cur_frame),
+        g_land_why, (unsigned long long)t->serial, t->d.width, t->d.height, t->d.format, n, (unsigned long long)landed, (unsigned long long)left, (unsigned long long)atomic_load(&g_cur_frame),
         (t3 - t0) / 1e6, (t1 - t0) / 1e6, (t2 - t1) / 1e6, (t3 - t2) / 1e6, (unsigned long long)c, (unsigned long long)(g_land_b >> 20), g_land_ns / 1e6);
+}
+// GPU-written content the game reads with the CPU, no texture uploading from that memory (12-02 0100F2C0115B6000 grass, D-8D8D, after gpu_land): on the Switch the GPU's
+//   rendering is in the memory as soon as the work is done, and the game reads it with the CPU (the grass streaming copies tiles out of rendered storage); gpu_land only
+//   lands it when a texture is about to upload from that memory, so a CPU read before that (or with no such texture at all) got the bytes from before the rendering, and the
+//   09:30 batch of grass tiles stayed zero (Mac and iPhone: grass ratio 0.52–0.74 with gpu_land only; landed each frame, 1.0). Ryujinx's GPU emulation had this as
+//   8a1e542566 (a read flush registered on every GPU-modified buffer / texture group); the direct path never went through it. Harmony has the same cause and fix (5a4b1e113d).
+// So at the start of each frame's first submission every shared texture whose last GPU write has completed (g_alias_wrote, fence ≤ g_done) is landed through gpu_land over its own
+//   storage: only the GOBs still stale since that write go to guest memory (the CPU's later writes stay), the same criterion and the same CPU-accessible pools as gpu_land.
+//   A texture is landed again at most once per 30 frames (a render target the GPU rewrites every frame would otherwise be read back every frame); its first completed write
+//   lands at once. DM_NVN_LAND_EAGER=0 turns this off (A/B only); DM_NVN_GPU_LAND=0 turns off both.
+static nvn_hmap g_eager_at = {.klen = sizeof(alias_key)};   // key → 1 + the frame it was last landed eagerly (under g_smu)
+static uint64_t g_eager_frames, g_eager_tex, g_eager_b0;
+static int g_eager_off = -1;   // DM_NVN_LAND_EAGER=0 (read once); a test may set it around a negative control
+enum { EAGER_EVERY = 30, EAGER_PRUNE = 600 };
+static void gpu_land_eager(void) {
+    if (g_eager_off < 0) { const char *e = getenv("DM_NVN_LAND_EAGER"); g_eager_off = e && atoi(e) == 0; }
+    if (g_eager_off || !on_sub_thread()) return;
+    static uint64_t last = UINT64_MAX; uint64_t f = atomic_load(&g_cur_frame); if (f == last) return; last = f; g_eager_frames++;
+    pthread_mutex_lock(&g_mu); uint64_t done = g_done; pthread_mutex_unlock(&g_mu);
+    alias_key *ks = NULL; uint32_t n = 0, cap = 0;
+    pthread_mutex_lock(&g_smu);
+    for (uint32_t i = 0; i < g_alias_wrote.cap; i++) {
+        void *v = g_alias_wrote.vals[i]; if (!v || (uint64_t)(uintptr_t)v > done) continue;   // never written / last write not completed yet
+        const alias_key *k = (const alias_key *)(g_alias_wrote.keys + (size_t)i * g_alias_wrote.klen);
+        uint64_t at = (uint64_t)(uintptr_t)nvn_hm_get(&g_eager_at, k);
+        if (at && f + 1 - at < EAGER_EVERY) continue;
+        if (n == cap) { uint32_t nc = cap ? 2 * cap : 64; alias_key *q = realloc(ks, nc * sizeof *q); if (!q) break; ks = q; cap = nc; }
+        ks[n++] = *k; nvn_hm_put(&g_eager_at, k, (void *)(uintptr_t)(f + 1));
+    }
+    if (!(g_eager_frames % EAGER_PRUNE)) {   // keys whose texture is gone (no longer in g_alias_wrote)
+        alias_key *dk = NULL; uint32_t dn = 0, dc = 0;
+        for (uint32_t i = 0; i < g_eager_at.cap; i++) { if (!g_eager_at.vals[i]) continue; const alias_key *k = (const alias_key *)(g_eager_at.keys + (size_t)i * g_eager_at.klen);
+            if (nvn_hm_get(&g_alias_wrote, k)) continue;
+            if (dn == dc) { uint32_t nc = dc ? 2 * dc : 64; alias_key *q = realloc(dk, nc * sizeof *q); if (!q) break; dk = q; dc = nc; }
+            dk[dn++] = *k; }
+        for (uint32_t i = 0; i < dn; i++) nvn_hm_del(&g_eager_at, &dk[i]);
+        free(dk);
+    }
+    pthread_mutex_unlock(&g_smu);
+    uint64_t b0 = g_land_b; g_land_why = "after its writes completed";
+    for (uint32_t i = 0; i < n; i++) {
+        pool_t *p = (pool_t *)(uintptr_t)ks[i].pool; if (!p || !p->mem) continue;
+        tex_t t; memset(&t, 0, sizeof t); t.d = ks[i].d; t.pool = p; t.off = ks[i].off; nvn_tex_layout(&t.d, &t.L); t.mem = p->mem + ks[i].off;
+        if (!t.L.size || t.off < 0 || (uint64_t)t.off + t.L.size > p->size) continue;
+        gpu_land(&t); g_eager_tex++;
+    }
+    g_land_why = "before an upload"; free(ks);
+    g_eager_b0 += g_land_b - b0;
+    if (g_eager_frames <= 4 || !(g_eager_frames & (g_eager_frames - 1))) MLOG("GPU content landed after its writes completed: frame %llu, %u texture(s) checked, %llu bytes landed (%llu frames, %llu checks, %llu MB so far)",
+        (unsigned long long)f, n, (unsigned long long)(g_land_b - b0), (unsigned long long)g_eager_frames, (unsigned long long)g_eager_tex, (unsigned long long)(g_eager_b0 >> 20));
 }
 static int tex_init_fill(const tex_t *t, id<MTLTexture> mt) {
     if (!t->mem || !t->pool || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) || t->has_layout) return 0;
