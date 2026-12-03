@@ -250,7 +250,7 @@ int s2a_host_rebuild(void) {
           int rc = s2a_snap_restore(sr); s2a_snap_result_note(!rc); unsetenv("S2A_SNAP_RESTORE"); s2a_session_guest_end(0);
           if (rc) {   // 游戏内存已动过，这一局接不下去：不起游戏线程，本次重建照常收尾，随即不带快照再重启一次（重新开局），不退回主屏
               void s2a_snap_result_midway(int); void s2a_session_fresh_restart(void);
-              LOG("【红】即时存档恢复（进程内）失败：游戏内存已动过，这局不起；重新开始游戏（游戏存档未被改动）");
+              LOG("【红】即时存档恢复（进程内）失败（原因见上面的红行）：游戏内存已动过，这局不起；重新开始游戏（游戏存档未被改动）");
               s2a_snap_result_midway(1); unsetenv("S2A_SNAP_SAVE_ROLLBACK"); s2a_session_fresh_restart(); return 0; }
           return 0; } }
     return start_guest_thread();

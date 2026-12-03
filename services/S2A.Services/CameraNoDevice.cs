@@ -19,7 +19,8 @@ namespace S2A.Services
         private KEvent _event;
         private static int s_said;
 
-        public override string Name => "camera(gsv)";
+        internal const string SessionName = "camera(gsv)";   // 即时存档恢复按它认出发给摄像头会话的请求（SnapLog.Replay → Dispatcher.SnapAdoptCamera）
+        public override string Name => SessionName;
 
         public override unsafe uint Process(Dispatcher d, byte* msg, int size)
         {
