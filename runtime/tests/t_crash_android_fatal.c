@@ -23,6 +23,8 @@
 #include <sys/resource.h>
 #include <sys/ucontext.h>
 #include <sys/wait.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 static int bad, n;
@@ -379,6 +381,25 @@ int main(void) {
     ws = run_case(SIGSEGV, TRIG_NULL, MODE_DEFAULT, out, sizeof out);
     check_fatal_line(out, SIGSEGV);
     check_signal(SIGSEGV, ws, "② 空指针写：按 SIGSEGV 终止");
+    // ㉓ 现场行（12-03）：同一次真实空指针写，fatal 行后还要有寄存器 / pc 附近指令 / 两个地址所在段
+#if defined(__aarch64__)
+    eq("㉓ 寄存器行：x0..x28 + fp / lr / sp / pc / pst 都在", 1,
+       strstr(out, "[s2a] fatal regs x0=") && strstr(out, " x28=") && strstr(out, " fp=") && strstr(out, " lr=") && strstr(out, " pst="));
+#endif
+    {
+        const char *c = strstr(out, "[s2a] fatal code@"), *ce = c ? strchr(c, '\n') : NULL;
+        int marked = 0, unread = 0;
+        for (const char *q = c; q && q < ce; ++q) { marked += *q == '>'; unread += *q == '?'; }
+        eq("㉓ 指令行：pc 处标 > 恰 1 次", 1, marked);
+        eq("㉓ 指令行：pc 在可读代码段，64 字节都读到（无 ??）", 0, unread);
+    }
+#if defined(__linux__)
+    eq("㉓ pc 所在段是测试程序自身", 1, strstr(out, "[s2a] fatal seg pc: ") && strstr(strstr(out, "[s2a] fatal seg pc: "), "t_crash_android_fatal"));
+    eq("㉓ 故障地址 0 不在任何段", 1, strstr(out, "[s2a] fatal seg addr: 未映射\n") != NULL);
+#else
+    eq("㉓ 没有 /proc/self/maps 的平台：段行如实写 maps 不可得", 1,
+       strstr(out, "[s2a] fatal seg pc: maps 不可得\n") && strstr(out, "[s2a] fatal seg addr: maps 不可得\n"));
+#endif
     // ③ 异步 raise(SIGFPE)：si_code <= 0，返回不会重放，必须原样重投
     ws = run_case(SIGFPE, TRIG_RAISE, MODE_DEFAULT, out, sizeof out);
     check_fatal_line(out, SIGFPE);
@@ -532,6 +553,70 @@ int main(void) {
     emit_line(out, sizeof out, 0x7000023040, 0, (uint64_t)&g_chain[0], mapsbuf, ml);
     eq("㉒ inode 不同不合并：pc 按本段起算", 1, strstr(out, " mod=libgame.so+000000000000c040") != NULL);
     eq("㉒ inode 不同不合并：无映像口径偏移", 0, count_str(out, "+0000000000023040"));
+    // ㉔ logd 崩溃缓冲报文：s2a_logdw_path 指临时 dgram socket，逐字节核头与正文（手算期望：
+    //    头 11 字节 [0]=4（LOG_ID_CRASH）；正文 [11]=7（FATAL）、"S2Arm\0"、行内容、"\0"；每行一条、空行不发）
+    {
+        char sp[] = "/tmp/t_caf_logdw_XXXXXX"; int tfd = mkstemp(sp); if (tfd >= 0) { close(tfd); unlink(sp); }
+        int rx = socket(AF_UNIX, SOCK_DGRAM, 0);
+        struct sockaddr_un a; memset(&a, 0, sizeof a); a.sun_family = AF_UNIX; memcpy(a.sun_path, sp, strlen(sp));
+        eq("㉔ 收端 socket 绑定", 0, bind(rx, (struct sockaddr *)&a, sizeof a));
+        int rcv = 1 << 16; (void)setsockopt(rx, SOL_SOCKET, SO_RCVBUF, &rcv, sizeof rcv);   // 收端缓冲放大（macOS 缺省 4 KB 放不下三条）
+        s2a_logdw_path = sp;
+        s2a_crashlog("ab\n\ncd\n", 7);
+        unsigned char pk[8192]; ssize_t k;
+        k = recv(rx, pk, sizeof pk, MSG_DONTWAIT);
+        eq("㉔ 第 1 条长度 = 11 + 1 + 6 + 2 + 1", 21, k);
+        eq("㉔ 日志号 4（崩溃缓冲）", 4, k > 0 ? pk[0] : -1);
+        eq("㉔ 优先级 7（FATAL）", 7, k > 11 ? pk[11] : -1);
+        eq("㉔ 标签 S2Arm 与正文 ab", 0, k == 21 ? memcmp(pk + 12, "S2Arm\0ab\0", 9) : -1);
+        k = recv(rx, pk, sizeof pk, MSG_DONTWAIT);
+        eq("㉔ 空行不发：第 2 条就是 cd", 0, k == 21 ? memcmp(pk + 12, "S2Arm\0cd\0", 9) : -1);
+        eq("㉔ 没有第 3 条", -1, (long long)recv(rx, pk, sizeof pk, MSG_DONTWAIT));
+        // ㉕ 长行切段：段长调成 1500（macOS 本地 dgram 单条只收 2 KB），4000 字节一行 → 1500 / 1500 / 1000 三条
+        static char big[4000]; memset(big, 'x', sizeof big);
+        s2a_logd_chunk = 1500;
+        s2a_crashlog(big, sizeof big);
+        s2a_logd_chunk = 4000;
+        long long lens[4]; for (int i = 0; i < 4; ++i) lens[i] = recv(rx, pk, sizeof pk, MSG_DONTWAIT);
+        eq("㉕ 第 1 段 1500", 11 + 1 + 6 + 1500 + 1, lens[0]);
+        eq("㉕ 第 2 段 1500", 11 + 1 + 6 + 1500 + 1, lens[1]);
+        eq("㉕ 第 3 段 1000", 11 + 1 + 6 + 1000 + 1, lens[2]);
+        eq("㉕ 没有第 4 段", -1, lens[3]);
+        close(rx); unlink(sp);
+        // ㉖ 负对照：写入口不存在（系统没有 logd / 被拒）只静默跳过，不阻塞不崩
+        s2a_logdw_path = "/tmp/t_caf_no_such_socket";
+        s2a_crashlog("zz\n", 3);
+        eq("㉖ 写入口不在：调用返回", 1, 1);
+        s2a_logdw_path = "/dev/socket/logdw";
+    }
+    // ㉗ maps 快照截断（12-03：大款游戏起局 60 秒 maps 近 900 KB，超过 512 KB 上限，libc / 栈 / 游戏代码段都在截断线之后）：
+    //    合成 maps = 约 560 KB 填充行 + 末尾 libgame.so 两段（r--p 0x7000000000、r-xp 0x7000001000，文件偏移连续 = 同一映像）。
+    //    手算期望：快照满到上限且标截断；fatal 行带 maps=截断 与 mod=libgame.so+0x1040（pc 0x7000001040 − 映像首段 0x7000000000）；
+    //    现场行 pc 段打 libgame 那行原文（流式补查），故障地址 0x10 未映射（流式补查）
+    {
+        char mp[] = "/tmp/t_caf_maps_XXXXXX"; int mfd = mkstemp(mp);
+        FILE *mf = fdopen(mfd, "w");
+        for (unsigned i = 0; i < 8000; ++i)
+            fprintf(mf, "%010llx-%010llx rw-p 00000000 00:00 0                                  [anon:filler]\n",
+                    0x1000000000ull + i * 0x2000ull, 0x1000000000ull + i * 0x2000ull + 0x1000ull);
+        fprintf(mf, "7000000000-7000001000 r--p 00000000 fd:01 4242                             /data/app/x/lib/arm64/libgame.so\n");
+        fprintf(mf, "7000001000-7000003000 r-xp 00001000 fd:01 4242                             /data/app/x/lib/arm64/libgame.so\n");
+        fclose(mf);
+        s2a_maps_path = mp; s2a_maps_frozen = 0;
+        size_t ml2 = s2a_maps_refresh();
+        eq("㉗ 快照读满上限", (long long)sizeof s2a_maps_buf, (long long)ml2);
+        eq("㉗ 标截断", 1, s2a_maps_trunc);
+        emit_line(out, sizeof out, 0x7000001040, 0, 0, s2a_maps_buf, ml2);
+        eq("㉗ fatal 行标 maps=截断", 1, count_str(out, " maps=截断"));
+        eq("㉗ 截断线之后的模块经流式补查换算回库内偏移", 1, strstr(out, " mod=libgame.so+0000000000001040") != NULL);
+        static char sc[4096];
+        size_t sn = s2a_android_fatal_scene(sc, sizeof sc, NULL, 0x10, 0x7000001040, s2a_maps_buf, ml2); sc[sn] = 0;
+        eq("㉗ 现场行 pc 段 = libgame r-xp 原文（流式补查）", 1,
+           strstr(sc, "[s2a] fatal seg pc: 7000001000-7000003000 r-xp 00001000 fd:01 4242") && strstr(sc, "libgame.so（流式补查）\n"));
+        eq("㉗ 现场行故障地址未映射（流式补查）", 1, strstr(sc, "[s2a] fatal seg addr: 未映射（流式补查）\n") != NULL);
+        unlink(mp);
+        s2a_maps_path = "/proc/self/maps"; s2a_maps_trunc = 0; s2a_maps_len = 0;
+    }
     if (bad) { printf("✗ t_crash_android_fatal：%d/%d 项不符\n", bad, n); return 1; }
     printf("✓ t_crash_android_fatal：%d 项全符（fatal 行写出；abort / 空指针写 / 异步 raise / kill 按原信号终止；原处理器链回；链回后本库处置仍在位；同址重复行压制；pc 改写 / SIG_DFL 返回 / 单参 / 掩码替身全覆盖；先装本库 handler 不自环；帧链已知深度 / 坏 x29 / 未映射页 / 16 上限 / maps 读不到降级；裂映像合并回库内偏移 / offset 断与 inode 异不合并全覆盖）\n", n);
     return 0;
