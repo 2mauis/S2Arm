@@ -18,8 +18,8 @@ int main(void) { @autoreleasepool {
     mtl_init();
     char s[1400]; nvn_be_res_stats(s, sizeof s);   // 清掉初始化时的窗口
     id<MTLBuffer> a[3], b;
-    for (int i = 0; i < 3; i++) { a[i] = [g_dev newBufferWithLength:65536 options:MTLResourceStorageModeShared]; res_add_at(a[i], 9001); }
-    b = [g_dev newBufferWithLength:65536 options:MTLResourceStorageModeShared]; res_add_at(b, 9002);
+    for (int i = 0; i < 3; i++) { a[i] = [g_dev newBufferWithLength:65536 options:MTLResourceStorageModeShared]; res_add_at(a[i], 9001, "pkg_upload_"); }
+    b = [g_dev newBufferWithLength:65536 options:MTLResourceStorageModeShared]; res_add_at(b, 9002, "t_other");
     res_remove(a[0]); res_remove(a[1]); res_remove(b);
     nvn_be_res_stats(s, sizeof s); printf("%s\n", s);
     CHECK(strstr(s, "removed 3 (line 9001: 2, line 9002: 1)") != NULL, "本窗口按来源移出：9001 两个、9002 一个");
@@ -28,13 +28,22 @@ int main(void) { @autoreleasepool {
     nvn_be_res_stats(s, sizeof s); printf("%s\n", s);
     CHECK(strstr(s, "removed 0 ()") && strstr(s, want), "下一窗口：没有移出；当前驻留不随窗口清零（仍是 %s）", want);
     { id<MTLBuffer> c[6], d = [g_dev newBufferWithLength:8u << 20 options:MTLResourceStorageModeShared];
-      for (int i = 0; i < 6; i++) { c[i] = [g_dev newBufferWithLength:4096 options:MTLResourceStorageModeShared]; res_add_at(c[i], 9003); }
-      res_add_at(d, 9004);
+      for (int i = 0; i < 6; i++) { c[i] = [g_dev newBufferWithLength:4096 options:MTLResourceStorageModeShared]; res_add_at(c[i], 9003, "t_other"); }
+      res_add_at(d, 9004, "t_other");
       nvn_be_res_stats(s, sizeof s); printf("%s\n", s);
       const char *by_b = strstr(s, "resident by adding line ("), *by_n = strstr(s, "most objects by adding line (");
       CHECK(by_b && strncmp(by_b + strlen("resident by adding line ("), "line 9004: 1", 12) == 0, "按字节：8 MB 的来源 9004 排第一");
       CHECK(by_n && strncmp(by_n + strlen("most objects by adding line ("), "line 9003: 6", 12) == 0,
             "按个数：6 个小缓冲的来源 9003 排第一（按字节它排不到前面；旧实现没有这一段）"); }
+    {   // 显存拆账（12-03 D-FPJC ①）：按建它的函数归类。期望按 ms_cat 的约定手写；每个来源记下第一次加它的函数名，移出（传 NULL）不清名字
+        CHECK(ms_cat("pool_res") == MS_NOCOPY && ms_cat("gmem_scan") == MS_NOCOPY && ms_cat("gmem_map") == MS_NOCOPY && ms_cat("up_tex_src") == MS_NOCOPY,
+              "归类：池缓冲三处（建池 / 原始池表按需 / 兜底常驻）与上传源 → 零拷贝（原始池表那两处漏归时宿主多算约 170 MB）");
+        CHECK(ms_cat("pkg_upload_") == MS_PKG && ms_cat("tex_mtl_") == MS_TEX && ms_cat("tex_upgrade") == MS_UPG, "归类：随包贴图 / 游戏贴图 / 升级根");
+        CHECK(ms_cat("fb_snap_shape") == MS_OTHER && ms_cat(NULL) == MS_OTHER, "归类：其余与没记名字的 → 其他");
+        int k1 = -1; for (int k = 0; k < RS_SITES; k++) if (g_rs_live[k].line == 9001) k1 = k;
+        CHECK(k1 >= 0 && g_rs_live[k1].fn && !strcmp(g_rs_live[k1].fn, "pkg_upload_") && g_rs_live[k1].n == 1,
+              "来源 9001 记下函数名 pkg_upload_，移出 2 个后剩 1 个、名字还在（得 %s，%lld 个）", k1 >= 0 && g_rs_live[k1].fn ? g_rs_live[k1].fn : "无", k1 >= 0 ? (long long)g_rs_live[k1].n : -1LL);
+    }
     printf("%s t_res_site：%u 项，失败 %u\n", failures ? "✗" : "✓", checks, failures);
     return failures ? 1 : 0;
 } }

@@ -420,15 +420,17 @@ static int m3_buf_at(uint64_t gpu, id<MTLBuffer> __strong *buf, NSUInteger *off)
 int mtl_m3_buf(uint64_t gpu, void **buf, uint64_t *off) { NSUInteger o = 0; id<MTLBuffer> b; int ok = m3_buf_at(gpu, &b, &o); *buf = (__bridge void *)b; *off = o; return ok; }   // for tests/t_nvn_m3.m
 static NSHashTable *g_res_objects;
 // Residency churn by call site (the power line every 300 frames, nvn_be_res_stats): each commit with changes is a kernel call whose cost grows with what was added or removed
-enum { RS_SITES = 16 }; static struct { int line; uint64_t n, bytes; } g_rs_site[RS_SITES]; static uint64_t g_rs_rm, g_rs_commits, g_rs_commit_ns;
+// RS_SITES 128：每个 res_add 调用点各占一格（现约 76 处；原 16 格时多出的调用点挤进最后一格，按行拆账会串）
+enum { RS_SITES = 128 }; static struct { int line; uint64_t n, bytes; } g_rs_site[RS_SITES]; static uint64_t g_rs_rm, g_rs_commits, g_rs_commit_ns;
 // S2Arm 11-15 (#1117: textures held only by the residency set grew by about 2 GB over 10,000 frames): each resource remembers the line that added it, so removals in the
 //   window (g_rs_rmsite) and what is resident now (g_rs_live, kept across windows) are counted by that line too: a line whose resident count only grows adds without a removal
-static struct { int line; uint64_t n; } g_rs_rmsite[RS_SITES]; static struct { int line; int64_t n, bytes; } g_rs_live[RS_SITES]; static char g_rs_line_key;
-static void rs_live_bump(int line, int64_t n, int64_t bytes) {   // under g_res_mu
+static struct { int line; uint64_t n; } g_rs_rmsite[RS_SITES]; static struct { int line; int64_t n, bytes; const char *fn; } g_rs_live[RS_SITES]; static char g_rs_line_key;
+// fn：建它的函数名（__func__，常量串；显存拆账按它归类，行号每版都变、函数名不变）。放掉时传 NULL，不动已记的名字
+static void rs_live_bump(int line, const char *fn, int64_t n, int64_t bytes) {   // under g_res_mu
     int k = 0; while (k < RS_SITES - 1 && g_rs_live[k].line && g_rs_live[k].line != line) k++;
-    g_rs_live[k].line = line; g_rs_live[k].n += n; g_rs_live[k].bytes += bytes;
+    g_rs_live[k].line = line; g_rs_live[k].n += n; g_rs_live[k].bytes += bytes; if (fn && !g_rs_live[k].fn) g_rs_live[k].fn = fn;
 }
-#define res_add(r) res_add_at((r), __LINE__)
+#define res_add(r) res_add_at((r), __LINE__, __func__)
 // 大贴图建立账（S2A_MEM_SPLIT=1，缺省关；11-05 时之笛第二十三版读档进场景：约 0.1 秒私有贴图 417 → 1708 MB，同期随包首传只有约 325 MB，要知道多出来的是哪些）：
 //   进驻留集的私有贴图 ≥ 4 MB 各打一行（建它的源码行号定是哪条路：GPU 贴图 / 随包上传 / 升级 / 放宽 / 内部分辨率 / 临时图），带 Metal 侧尺寸、格式、级数、层数、用途与累计；
 //   GPU 贴图另有 tex_big_note 一行补 NVN 侧描述（flags、池 flags、存储碰没碰过）。只按 ≥ 4 MB 打，前 400 行后按 2 的幂
@@ -457,9 +459,9 @@ static _Atomic uint64_t g_stl_cpu_tex, g_stl_gpu_tex, g_stl_flush_tex;
 static uint64_t g_stl_radd_b[3], g_stl_rc_b[3], g_stl_radd_n[3], g_stl_rm_n;   // residency bytes added (under g_res_mu) by kind: 0 texture, 1 private buffer (staging), 2 shared buffer (zero-copy sources, CPU staging); rc: of them, made resident by commits this frame   // pkg_upload_ textures that took the CPU path / the GPU path; up_flush calls that committed a batch
 static char g_sp_heap_key;   // Metal 稀疏贴图 → 它的稀疏堆（nvn_sparse_tex.inc）
 static char g_rh_owner_key;   // 回收堆里的贴图 → 它的堆主（NvRecycledHeap，rh_place）：驻留集收的是堆，贴图本身不进不出
-static void res_add_at_body(id<MTLResource> r, int line);
-static void res_add_at(id<MTLResource> r, int line) { uint64_t t0 = stl_now(); @autoreleasepool { res_add_at_body(r, line); } stl_add(STL_RADD, t0); }
-static void res_add_at_body(id<MTLResource> r, int line) {
+static void res_add_at_body(id<MTLResource> r, int line, const char *fn);
+static void res_add_at(id<MTLResource> r, int line, const char *fn) { uint64_t t0 = stl_now(); @autoreleasepool { res_add_at_body(r, line, fn); } stl_add(STL_RADD, t0); }
+static void res_add_at_body(id<MTLResource> r, int line, const char *fn) {
     if (!r) return;
     if (objc_getAssociatedObject(r, &g_rh_owner_key)) return;   // 回收堆里的贴图：堆从建起就常驻（rh_heap），到 rh_trim 才出
     pthread_mutex_lock(&g_res_mu);
@@ -467,7 +469,7 @@ static void res_add_at_body(id<MTLResource> r, int line) {
     if ([g_res_objects containsObject:r]) { pthread_mutex_unlock(&g_res_mu); return; }   // already resident (a shared texture resolved again): marking the set dirty would cost a commit that changes nothing
     if (big_tex_on()) big_tex_res(r, line);   // first time into the residency set only
     { int k = 0; while (k < RS_SITES - 1 && g_rs_site[k].line && g_rs_site[k].line != line) k++; g_rs_site[k].line = line; g_rs_site[k].n++; g_rs_site[k].bytes += r.allocatedSize; }
-    rs_live_bump(line, 1, (int64_t)r.allocatedSize); objc_setAssociatedObject(r, &g_rs_line_key, @(line), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    rs_live_bump(line, fn, 1, (int64_t)r.allocatedSize); objc_setAssociatedObject(r, &g_rs_line_key, @(line), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     { id<MTLHeap> sh = objc_getAssociatedObject(r, &g_sp_heap_key);   // Metal 稀疏贴图（nvn_sparse_tex.inc）：堆要驻留；老式稀疏堆的贴图驻留集不收（验证层断言），
       //   放置式（Metal 4）贴图本身另有元数据，也要驻留（只收堆时 Metal 4 队列上 GPU 缺页，本机实测）
       //   老式稀疏堆（Metal 3）连堆也不进驻留集：本机 NXGAL_BE=mtl3 实测，加进去后 [g_res commit] 在 AGX 驱动 enumResources 里 SIGSEGV
@@ -493,7 +495,7 @@ static void res_remove_body(id<MTLResource> r) {
     if (g_m3 && [r conformsToProtocol:@protocol(MTLBuffer)]) m3_buf_del((id<MTLBuffer>)r);
     g_res_dirty = 1; g_rs_rm++; g_stl_rm_n++;
     { NSNumber *ln = objc_getAssociatedObject(r, &g_rs_line_key); int line = ln ? ln.intValue : 0;
-      rs_live_bump(line, -1, -(int64_t)r.allocatedSize);
+      rs_live_bump(line, NULL, -1, -(int64_t)r.allocatedSize);
       int k = 0; while (k < RS_SITES - 1 && g_rs_rmsite[k].line && g_rs_rmsite[k].line != line) k++; g_rs_rmsite[k].line = line; g_rs_rmsite[k].n++; }
     pthread_mutex_unlock(&g_res_mu);
 }
@@ -509,10 +511,11 @@ enum { RH_CAP = 256u << 20 }; static const uint64_t RH_IDLE_NS = 3000000000ull;
 typedef struct { void *heap; uint64_t size, t; } rh_ent;   // heap：持有（CFBridgingRetain）；t：开始等待的时刻
 static os_unfair_lock g_rh_lk = OS_UNFAIR_LOCK_INIT; static rh_ent *g_rh; static unsigned g_rh_n, g_rh_cap; static uint64_t g_rh_bytes;
 static _Atomic uint64_t g_rh_made, g_rh_reused, g_rh_trimmed;   // 内存读数行
+static _Atomic uint64_t g_rh_heap_bytes;   // 活着的回收堆合计（在用 + 等待；建堆进驻留集时加、出驻留集放掉时减；显存拆账，堆里的贴图不进按行账）
 static int rh_on(void) { static int m = -1; if (m < 0) { const char *e = getenv("DM_NVN_RT_RECYCLE"); m = !(e && *e == '0'); } return m && !g_m3; }
 static void rh_res(id<MTLHeap> h, int add) {   // 堆进 / 出驻留集（排队，下一次 res_commit 生效；出集的堆由队列持有到那次 commit）
     pthread_mutex_lock(&g_res_mu); res_q_put((id<MTLAllocation>)h, add); g_res_dirty = 1;
-    if (add) { g_stl_radd_b[0] += h.size; g_stl_radd_n[0]++; } else g_stl_rm_n++;
+    if (add) { g_stl_radd_b[0] += h.size; g_stl_radd_n[0]++; atomic_fetch_add(&g_rh_heap_bytes, h.size); } else { g_stl_rm_n++; atomic_fetch_sub(&g_rh_heap_bytes, h.size); }
     pthread_mutex_unlock(&g_res_mu);
 }
 // 贴图放掉了，它的堆等下一张装得下的贴图。在贴图最后一个引用消失处跑（defer_drain：提交线程或完成回调）
@@ -697,6 +700,27 @@ static void res_drop_all(void) { @autoreleasepool {
     MLOG("【红】 GPU 内存用满安全停：驻留集清空，放掉 %lu 个对象、%llu MB", (unsigned long)n, (unsigned long long)(b >> 20));
 } }
 // Since the last call: residency commits (count, time), additions by source line (count, MB; the four largest by bytes) and removals
+// 显存拆账（12-03 D-FPJC ①，常驻诊断、每 300 帧随驻留统计一行）：Metal 资源按建它的函数归类——8 GB iPad 上宿主自身约 3 GB、Mac 同款 footprint 显卡私有 2649 MB，
+//   要知道是哪类。零拷贝缓冲（套在游戏内存上，存储已算在游戏那份里）单列不计入宿主；回收堆里的贴图不进按行账，按活着的堆合计记（g_rh_heap_bytes，在用 + 等待）
+enum { MS_NOCOPY, MS_PKG, MS_TEX, MS_UPG, MS_OTHER, MS_N };
+static int ms_cat(const char *fn) {
+    if (!fn) return MS_OTHER;
+    if (!strcmp(fn, "pool_res") || !strcmp(fn, "gmem_scan") || !strcmp(fn, "gmem_map") || !strcmp(fn, "up_tex_src")) return MS_NOCOPY;   // nocopy_buf 建的缓冲进驻留集的四处：池缓冲（建池时 / 原始池表按需 / 原始池表兜底常驻）与上传源
+    if (!strncmp(fn, "pkg_upload", 10)) return MS_PKG;   // 随包贴图上传后的私有副本
+    if (!strncmp(fn, "tex_mtl", 7)) return MS_TEX;       // 游戏贴图私有副本（直建；进回收堆的另记）
+    if (!strcmp(fn, "tex_upgrade")) return MS_UPG;       // 为写入 / 格式视图 / 原子升级出的新根
+    return MS_OTHER;
+}
+static void ms_log(const int64_t *ms, const int64_t *mn, const char *const *tf, const int64_t *tb) {
+    uint64_t rh = atomic_load(&g_rh_heap_bytes), rhw; os_unfair_lock_lock(&g_rh_lk); rhw = g_rh_bytes; os_unfair_lock_unlock(&g_rh_lk);
+    int64_t host = ms[MS_PKG] + ms[MS_TEX] + ms[MS_UPG] + ms[MS_OTHER] + (int64_t)rh;
+    MLOG("[显存拆账] 帧 %llu：宿主 Metal 资源约 %lld MB = 随包贴图 %lld MB（%lld 张）+ 游戏贴图直建 %lld MB（%lld 张）+ 回收堆 %llu MB（其中等待 %llu MB）+ 升级根 %lld MB（%lld 张）"
+         "+ 其他 %lld MB（最大：%s %lld MB、%s %lld MB）；另零拷贝游戏内存 %llu MB（存储算在游戏那份，不另占）；Metal 合计 %llu MB",
+         (unsigned long long)atomic_load(&g_cur_frame), (long long)(host >> 20), (long long)(ms[MS_PKG] >> 20), (long long)mn[MS_PKG], (long long)(ms[MS_TEX] >> 20), (long long)mn[MS_TEX],
+         (unsigned long long)(rh >> 20), (unsigned long long)(rhw >> 20), (long long)(ms[MS_UPG] >> 20), (long long)mn[MS_UPG], (long long)(ms[MS_OTHER] >> 20),
+         tf[0] ? tf[0] : "-", (long long)(tb[0] >> 20), tf[1] ? tf[1] : "-", (long long)(tb[1] >> 20),
+         (unsigned long long)(atomic_load(&g_nocopy_bytes) >> 20), (unsigned long long)(g_dev ? [g_dev currentAllocatedSize] >> 20 : 0));
+}
 void nvn_be_res_stats(char *out, size_t n) {
     pthread_mutex_lock(&g_res_mu);
     uint64_t tn = 0, tb = 0; for (int k = 0; k < RS_SITES; k++) { tn += g_rs_site[k].n; tb += g_rs_site[k].bytes; }
@@ -717,7 +741,13 @@ void nvn_be_res_stats(char *out, size_t n) {
           if (best < 0) break; used[best] = 1; o += snprintf(out + o, n - o, "%sline %d: %lld, %.1f MB", i ? ", " : "", g_rs_live[best].line, (long long)g_rs_live[best].n, g_rs_live[best].bytes / 1048576.0); } }
     if (o < n) snprintf(out + o, n - o, ")");
     memset(g_rs_site, 0, sizeof g_rs_site); memset(g_rs_rmsite, 0, sizeof g_rs_rmsite); g_rs_rm = g_rs_commits = g_rs_commit_ns = 0;
+    int64_t ms[MS_N] = {0}, mn[MS_N] = {0}; int top[2] = {-1, -1};   // 显存拆账（下面 ms_log）：按建它的函数归类，锁里取数
+    for (int k = 0; k < RS_SITES; k++) { if (!g_rs_live[k].line || g_rs_live[k].n <= 0) continue; int c = ms_cat(g_rs_live[k].fn); ms[c] += g_rs_live[k].bytes; mn[c] += g_rs_live[k].n;
+        if (c == MS_OTHER) { if (top[0] < 0 || g_rs_live[k].bytes > g_rs_live[top[0]].bytes) { top[1] = top[0]; top[0] = k; } else if (top[1] < 0 || g_rs_live[k].bytes > g_rs_live[top[1]].bytes) top[1] = k; } }
+    const char *tf[2] = {NULL, NULL}; int64_t tb2[2] = {0, 0};
+    for (int i = 0; i < 2; i++) if (top[i] >= 0) { tf[i] = g_rs_live[top[i]].fn ? g_rs_live[top[i]].fn : "?"; tb2[i] = g_rs_live[top[i]].bytes; }
     pthread_mutex_unlock(&g_res_mu);
+    ms_log(ms, mn, tf, tb2);
 }
 
 static char g_atomic_root_key;   // associated object on an RGBA8 view: the R32 integer storage it was made over for image atomics (tex_upgrade)
