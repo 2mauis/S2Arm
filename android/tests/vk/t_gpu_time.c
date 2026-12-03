@@ -23,10 +23,11 @@
 #include "nvn_plat.h"
 #include "vk_device.h"
 #include "rp_gpu_time.h"
+#include "nvn_diag.h"
 
 extern void __real_vkGetPhysicalDeviceQueueFamilyProperties(VkPhysicalDevice, uint32_t *, VkQueueFamilyProperties *);
 enum { W = 256, H = 256, FRAMES = 4, SEGS = 2, FIRST_FRAME = 100 };
-static int g_no_ts, g_flag_off, g_dq_on, g_debug_ts, g_legacy_mode;
+static int g_no_ts, g_flag_off, g_dq_on, g_debug_ts, g_legacy_mode, g_sync_diag;
 static int legacy_segments, legacy_frames;
 static uint64_t adpf_epoch, present_completed_ns;
 static _Atomic uint64_t adpf_seq;
@@ -75,13 +76,34 @@ void __wrap_vkGetPhysicalDeviceQueueFamilyProperties(VkPhysicalDevice phys, uint
 int nvn_plat_flag(const char *name, int dflt) {
     if (!name) return dflt;
     if (!strcmp(name, "nvk_gpu_time")) return g_flag_off ? 0 : dflt;
-    if (!strcmp(name, "nvk_gputime")) return g_debug_ts;
+    if (!strcmp(name, "nvk_diag")) {
+        if (g_debug_ts) return 1 << 2; // GPUTIME
+        if (g_sync_diag) return NVN_DIAG_SYNC | NVN_DIAG_LAND;
+        return g_legacy_mode ? 1 << 1 : 0; // LAND alone must leave GPUTIME off.
+    }
     if (!strcmp(name, "nvk_dq")) return g_dq_on;
     return dflt;
 }
+static unsigned long long diag_id;
+static unsigned diag_oversize, diag_mismatch, diag_sync_n, diag_land_n;
+static int diag_joined;
+extern void nvn_vk_diag_report_window(void) __attribute__((weak));
 void nvn_plat_log(int level, const char *cls, const char *text) {
     (void)level;
     if (cls && text && strstr(text, "GPU 时间")) printf("[%s] %s\n", cls, text);
+    if (cls && text && !strncmp(cls, "diag_v1_", 8)) {
+        unsigned long long id = 0;
+        diag_oversize += strlen(text) + strlen(cls) + 64 > 800;
+        const int decoded = sscanf(text, "{\"v\":1,\"win_id\":%llu,", &id);
+        if (!strcmp(cls, "diag_v1_core")) diag_id = id;
+        diag_mismatch += decoded != 1 || !id || id != diag_id || level == NVN_PLAT_LOG_RED;
+        if (!strcmp(cls, "diag_v1_land")) diag_land_n++;
+        if (!strcmp(cls, "diag_v1_sync")) {
+            diag_sync_n++;
+            if (strstr(text, "\"fence\":2,\"commit_n\":1,\"guest_n\":1,")) diag_joined = 1;
+        }
+        printf("gpu-time %s %s\n", cls, text);
+    }
 }
 
 #define REQUIRE(cond) do { \
@@ -114,7 +136,7 @@ static void on_done(void *user, const nvn_gpu_done *d) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 4) { fprintf(stderr, "usage: %s <shader_dir> <on|no-ts|off|debug-ts|no-session|legacy-debug|withdraw> <dq>\n", argv[0]); return 2; }
+    if (argc != 4) { fprintf(stderr, "usage: %s <shader_dir> <on|no-ts|off|debug-ts|no-session|legacy-debug|legacy-land|sync-diag|withdraw> <dq>\n", argv[0]); return 2; }
     const char *sdir = argv[1], *mode = argv[2];
     g_dq_on = atoi(argv[3]) != 0;
     const int withdraw = !strcmp(mode, "withdraw");
@@ -122,6 +144,8 @@ int main(int argc, char **argv) {
     else if (!strcmp(mode, "off") || withdraw) g_flag_off = 1;
     else if (!strcmp(mode, "debug-ts")) g_debug_ts = 1;
     else if (!strcmp(mode, "legacy-debug")) g_debug_ts = g_legacy_mode = 1;
+    else if (!strcmp(mode, "legacy-land")) g_legacy_mode = 1;
+    else if (!strcmp(mode, "sync-diag")) g_sync_diag = 1;
     else if (strcmp(mode, "on") && strcmp(mode, "no-session")) return 2;
     adpf_epoch = !g_legacy_mode && strcmp(mode, "no-session") ? 19 : 0;
     const int expect_time = (!g_no_ts && !g_flag_off) || withdraw;
@@ -205,6 +229,13 @@ int main(int argc, char **argv) {
     nvn_gpu_tex_release(tex);
     nvn_gpu_shader_release(vs);
     nvn_gpu_shader_release(fs);
+    if (nvn_vk_diag_report_window) nvn_vk_diag_report_window();
+    if (g_sync_diag) {
+        REQUIRE(diag_oversize == 0 && "diagnostic payload fits 800 bytes");
+        REQUIRE(!diag_mismatch && diag_id && diag_sync_n == 8 && diag_land_n == 1 && diag_joined);
+    } else if (!g_debug_ts && !g_legacy_mode) {
+        REQUIRE(!diag_id);
+    }
     GPU(nvn_gpu_close(5000000000ull, &err));
     s2a_vk_device_destroy(&dev, 1);
     free(vspv); free(fspv);
@@ -240,7 +271,10 @@ int main(int argc, char **argv) {
         REQUIRE(!adpf_epoch || (present_completed_ns >= present_begin && present_completed_ns <= mono_ns()));
     }
     if (g_legacy_mode) {
-        REQUIRE(legacy_segments == FRAMES * SEGS && legacy_frames == 1);
+        const int legacy_expected = g_debug_ts ? FRAMES * SEGS : 0;
+        printf("gpu-time diagnostic mask legacy_segments=%d/%d present_complete=%d/1\n",
+               legacy_segments, legacy_expected, legacy_frames);
+        REQUIRE(legacy_segments == legacy_expected && legacy_frames == 1);
         printf("gpu-time legacy dq=%d segments=%d/%d present_complete=%d\n",
                g_dq_on, legacy_segments, FRAMES * SEGS, legacy_frames);
     }

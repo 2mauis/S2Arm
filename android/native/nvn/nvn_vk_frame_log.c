@@ -38,10 +38,10 @@ void s2a_fl_fence(struct s2a_frame_log *fl, uint64_t wait_ns) {
     atomic_store_explicit(&fl->snapshot_lock, 0, memory_order_release);
 }
 
-// 新回放层（nvk）的 GPU 读数源（#1501 D①）：后端每段完成时报这一段的 GPU 时间戳跨度（nvk_gputime 开着才有），
+// 新回放层（nvk）的 GPU 读数源（#1501 D①）：后端每段完成时报这一段的 GPU 时间戳跨度（nvk_diag 的 GPUTIME 位 开着才有），
 // 上屏段完成时把「上一次上屏段完成以来」累计的跨度结成一帧，带帧号发布。段在后端工作线程上按提交顺序完成，
 // 上屏段排在本帧各段之后，所以一帧 = 两个上屏段之间完成的那些段。读数比 present 记录晚到（GPU 延迟），
-// gpu_seq 标明它属于第几次上屏，宿主按 seq 对号；没开 nvk_gputime 时从不发布，记录里照旧是 UINT32_MAX。
+// gpu_seq 标明它属于第几次上屏，宿主按 seq 对号；没开 nvk_diag 的 GPUTIME 位 时从不发布，记录里照旧是 UINT32_MAX。
 static pthread_mutex_t g_fgpu_mu = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t g_fgpu_acc, g_fgpu_ns, g_fgpu_seq, g_fgpu_frames;   // 全在 g_fgpu_mu 里动：写者是后端工作线程，读者是 present 线程，每帧各一两次
 static int g_fgpu_have;

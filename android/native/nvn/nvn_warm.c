@@ -1,5 +1,6 @@
 // 预热调度：见 nvn_warm.h 的合同。一个后台线程按「先程序、后管线」的顺序把清单喂完。
 #include "nvn_warm.h"
+#include "nvn_diag.h"
 #include "nvn_vk_prog_warm.h"
 #include "nvn_vk_pipe_warm.h"
 #include "nvn_plat.h"
@@ -164,6 +165,22 @@ static void warm_progress(const char *tag) {
              (long long)(g_t0 ? warm_now_ms() - g_t0 : 0), mode, line);
 }
 
+static void warm_lane_log(const char *phase, int complete) {
+    if (!diag_on(NVN_DIAG_LONGFRAME)) return;
+    struct nvk_pipe_warm_stats recipe;
+    struct nvk_lane_counts lane = {0};
+    nvk_pipe_warm_stats(&recipe);
+    nvn_vk_lane_counts(&lane);
+    warm_log("nvk cache_lane phase=%s complete=%d save_ok=%" PRIu64 " saved_bytes=%" PRIu64
+             " saved_entries=%" PRIu64 " save_fail=%" PRIu64 " loaded_disk=%" PRIu64
+             " warm_draw_hit=%" PRIu64 " warm_draw_miss=%" PRIu64 " live_shader_translate=%" PRIu64
+             " pso_first_use=%" PRIu64 " pso_first_use_ns=%" PRIu64 " pso_feedback_unknown=%" PRIu64,
+             phase, complete,
+             recipe.save_ok, recipe.saved_bytes, recipe.saved_entries, recipe.save_fail, recipe.loaded_disk,
+             lane.warm_draw_hit, lane.warm_draw_miss, nvk_shader_live_translations(),
+             lane.pso_first_use, lane.pso_first_use_ns, lane.pso_feedback_unknown);
+}
+
 // 唯一的落盘入口：周期落盘与停局落盘都走这里、同一把锁（同一 owner 的两次 save 不交错写同一个临时文件）。
 // 线程：[预热线程] 或 [一次性 saver]，**绝不在 Stop 调用线程上**——写文件 / fsync / rename / 目录 fsync
 // 都没有截止参数，放在交互线程上就是复核里 900 毫秒的 Stop（会话 700 毫秒硬界限会因此被顶穿）。
@@ -178,6 +195,7 @@ static void warm_persist(int force_log, const char *tag) {
     memset(&qs, 0, sizeof qs);
     nvk_prog_warm_stats(&ps);
     nvk_pipe_warm_stats(&qs);
+    if (!force_log) warm_lane_log("periodic", 0);
     // 周期落盘内容没变就不打（真机上不刷屏）；停局落盘一律打一行（验收读数）。
     if (force_log || ps.recorded != g_last_saved_rec || qs.recorded != g_last_saved_pipe) {
         g_last_saved_rec = ps.recorded;
@@ -474,6 +492,7 @@ int nvk_warm_stop(void) {
                      "【红】nvk warm 停局：没在 500 毫秒统一截止内完成（清单没落盘、旧文件保留、后台线程继续收尾；"
                      "这一段占用会话 700 毫秒硬界限）");
     warm_progress("收尾");
+    warm_lane_log("final", ok);
     return ok ? 0 : 1;
 }
 

@@ -23,6 +23,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "nvn_diag.h"
 #include "../../android/native/nvn/nvn_warm.h"
 #include "../../android/native/nvn/nvn_vk_prog_warm.h"
 #include "../../android/native/nvn/nvn_vk_pipe_warm.h"
@@ -46,7 +47,9 @@ static atomic_int g_save_delay_us;
 // Stop 的读数行与红行：落盘归属改到后台之后，「Stop 有没有超时」只能从这一行看出来，所以断言它。
 static char g_stop_line[512];
 static atomic_int g_red_seen;
-static atomic_int g_creation_feedback_reported;
+uint32_t g_nvn_diag;
+static atomic_int g_periodic_lane_logs;
+static atomic_int g_creation_feedback_reported, g_cache_lane_reported;
 
 enum nvk_pipe_feedback_mode nvn_vk_pipe_creation_stats(struct nvk_pipe_creation_stats out[NVK_PIPE_CREATION_BUCKETS]) {
     memset(out, 0, sizeof(*out) * NVK_PIPE_CREATION_BUCKETS);
@@ -54,6 +57,11 @@ enum nvk_pipe_feedback_mode nvn_vk_pipe_creation_stats(struct nvk_pipe_creation_
                                                           .app_hit = 1, .driver_ns = 100, .driver_p95_le_ns = 103,
                                                           .wall_ns = 200};
     return NVK_PIPE_FEEDBACK_ON;
+}
+
+uint64_t nvk_shader_live_translations(void) { return 3; }
+void nvn_vk_lane_counts(struct nvk_lane_counts *out) {
+    *out = (struct nvk_lane_counts){.warm_draw_hit=9, .warm_draw_miss=4};
 }
 
 int nvn_plat_flag(const char *name, int dflt) { (void)dflt; return strcmp(name, "nvk_warm") == 0 ? g_flag : dflt; }
@@ -64,6 +72,12 @@ void nvn_plat_log(int level, const char *cls, const char *text) {
         strstr(text, "PSO feedback=on") && strstr(text, "gfx_warm=2/1/1/1/100/103/200") &&
         strstr(text, "compute_draw=0/0/0/0/0/0/0"))
         atomic_store(&g_creation_feedback_reported, 1);
+    if (text && strstr(text, "nvk cache_lane phase=periodic"))
+        atomic_fetch_add(&g_periodic_lane_logs, 1);
+    if (text && strstr(text, "nvk cache_lane phase=final complete=1") &&
+        strstr(text, "save_ok=2 saved_bytes=808 saved_entries=2") &&
+        strstr(text, "warm_draw_hit=9 warm_draw_miss=4") && strstr(text, "live_shader_translate=3"))
+        atomic_store(&g_cache_lane_reported, 1);
     if (text && strstr(text, "停局：耗时")) snprintf(g_stop_line, sizeof g_stop_line, "%s", text);
 }
 static int64_t now_ms(void) {
@@ -125,6 +139,7 @@ void nvk_pipe_warm_save(void) { atomic_fetch_add(&g_saved, 1); }
 void nvk_pipe_warm_stats(struct nvk_pipe_warm_stats *o) {
     if (!o) return;
     memset(o, 0, sizeof *o);
+    o->save_ok = 2; o->saved_bytes = 808; o->saved_entries = 2;
     o->loaded = (uint64_t)g_pipe_total;
     o->built = (uint64_t)atomic_load(&g_pipe_built);
     o->pending = (uint64_t)(g_pipe_total - g_pipe_taken);
@@ -150,6 +165,7 @@ static void t_disable(int delay_us) {
     assert(atomic_load(&g_saved) >= 1);
     assert(strstr(g_stop_line, "清单落盘 完成") != NULL);
     assert(atomic_load(&g_creation_feedback_reported));
+    assert(atomic_load(&g_cache_lane_reported) == diag_on(NVN_DIAG_LONGFRAME));
     printf("t_disable ok（debug.s2a.nvk_warm=0 时不起线程，落盘归一次性 saver）\n");
 }
 
@@ -236,6 +252,11 @@ static void t_order_and_counts(void) {
         if (!nvk_warm_active()) { while (waited < 3000) { usleep(1000); waited++; } }
         assert(nvk_warm_active() == 1);   // 清单完成后线程仍在（等 Stop + 定期落盘）
     }
+    if (getenv("NVK_TEST_PERIODIC")) {
+        const int64_t deadline = now_ms() + 15000;
+        while (!atomic_load(&g_saved) && now_ms() < deadline) usleep(10000);
+        assert(atomic_load(&g_saved));   // 等真实定期落盘，再检查该轮日志
+    }
     // Stop 有界：清单早已跑完，stop 只等线程退出 + 静默 + 等落盘完成（落盘在预热线程上做），必须很快返回。
     int64_t t0 = now_ms();
     int rc = nvk_warm_stop();
@@ -244,10 +265,13 @@ static void t_order_and_counts(void) {
     assert(dt <= 500);                           // 统一截止内（快落盘：正常个位数毫秒）
     assert(!nvk_warm_active());
     assert(atomic_load(&g_saved) >= 1);          // 两个 owner 的清单都落盘
+    if (getenv("NVK_TEST_PERIODIC"))
+        assert((atomic_load(&g_periodic_lane_logs) > 0) == diag_on(NVN_DIAG_LONGFRAME));
     assert(atomic_load(&g_quiesced) >= 1);
     assert(atomic_load(&g_red_seen) == 0);       // 快路径不打红
     assert(strstr(g_stop_line, "清单落盘 完成") != NULL);
     assert(atomic_load(&g_creation_feedback_reported));
+    assert(atomic_load(&g_cache_lane_reported) == diag_on(NVN_DIAG_LONGFRAME));
     assert(strstr(g_stop_line, "detach 累计") != NULL);   // 读数行里有 detach 计数
     // 幂等：收干净之后再调一次必须立刻返回 0（会话 request_stop 与 destroy 会各调一次）。
     t0 = now_ms();
@@ -261,6 +285,7 @@ static void t_order_and_counts(void) {
 
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);   // 断言跳 abort 时不丢读数行（负对照要看到真实的 Stop 耗时）
+    g_nvn_diag = getenv("NVK_TEST_LONGFRAME") ? NVN_DIAG_LONGFRAME : 0;
     const char *off = getenv("NVK_WARM_OFF");
     const char *slow = getenv("NVK_WARM_SLOW_SAVE_US");
     const int delay_us = slow && slow[0] ? atoi(slow) : 0;

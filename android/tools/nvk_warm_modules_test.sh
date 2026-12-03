@@ -53,10 +53,12 @@ for name, edits, expect in cases:
     print(f'prog_warm 负对照 {name}：红在「{expect}」')
 print(f'PASS: 程序清单负对照 {len(cases)} 项全部变红')
 PY
-"$cc" -std=gnu11 -O1 -Wall -Wextra -Werror -pthread -D_GNU_SOURCE \
-  -I "$android/native" -I "$android/native/nvn" -I "$android/native/direct" \
-  -I "$repo/graphics/nvn/replay" -I "$repo/graphics/nvn/gfx/nvn" -I "$repo/graphics/nvn/gfx/nvn/include" -I "$repo/graphics/nvn/gfx/tex" \
-  -o "$tmp/t_pipe" "$android/tests/nvn_vk_pipe_warm_test.c" "$android/native/nvn/nvn_vk_pipe_warm.c"
+pipe_flags=(-std=gnu11 -O1 -Wall -Wextra -Werror -pthread -D_GNU_SOURCE
+  -I "$android/native" -I "$android/native/nvn" -I "$android/native/direct"
+  -I "$repo/graphics/nvn/replay" -I "$repo/graphics/nvn/gfx/nvn" -I "$repo/graphics/nvn/gfx/nvn/include" -I "$repo/graphics/nvn/gfx/tex")
+# 对目录的 fsync 注入 I/O 失败，普通文件仍调用宿主 fsync。
+"$cc" "${pipe_flags[@]}" -Dfsync=nvk_test_fsync -c "$android/native/nvn/nvn_vk_pipe_warm.c" -o "$tmp/pipe.o"
+"$cc" "${pipe_flags[@]}" -DNVK_TEST_DIR_FSYNC -o "$tmp/t_pipe" "$android/tests/nvn_vk_pipe_warm_test.c" "$tmp/pipe.o"
 "$tmp/t_pipe"
 # 负对照（管线清单满表淘汰规则：先挑本轮没碰过的旧条目）：各改被测实现一处，整套用例必须红在对应的断言上（编译失败不算红）
 python3 - "$repo" "$tmp" <<'PY'

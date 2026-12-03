@@ -10,6 +10,8 @@ void main() {
 #ifdef DRIVER_BASE
     uint base = driver.table[49].x;
     uint index = (lane * 80u + 60u + base - (base & ~63u)) >> 2u;
+#elif defined(SIGNED_SHIFT)
+    uint index = uint(int(40u * lane + 30u) >> 1);
 #else
     uint index = 20u * lane + 15u;
 #endif
