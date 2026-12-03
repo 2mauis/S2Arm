@@ -264,20 +264,8 @@ if [ "$mode" = --copy-t2b-core ]; then
 elif [ "$mode" = --clear-tex-core ]; then
     exec bash "$repo/android/tests/vk/run_replay_clear_tex.sh"
 fi
-# 独立夹具互不依赖（各写各的 build/vk-<名>，共用的 build/c883-ndk 只读）：同时跑、日志各记各的，跑完按文件名顺序原样打出；
-#   按顺序第一个红的那个，用它的退出码退出（与原先串行「第一个红就停」判据相同）。12-02：串行约 82 秒。并发数缺省 CPU 数的一半。
 if [ -z "$mode" ]; then
-    sa_logs=$(mktemp -d "${TMPDIR:-/tmp}/s2a-vk-sa.XXXXXX")
-    sa_jobs=$(( $(nproc 2> /dev/null || sysctl -n hw.ncpu 2> /dev/null || echo 4) / 2 )); [ "$sa_jobs" -ge 1 ] || sa_jobs=1
-    printf '%s\0' "$repo"/android/tests/vk/standalone/*.sh |
-        xargs -0 -P "${S2A_VK_STANDALONE_JOBS:-$sa_jobs}" -I{} bash -c 'n=${1##*/}; bash "$1" > "$2/$n.log" 2>&1; echo $? > "$2/$n.rc"' _ {} "$sa_logs"
-    sa_rc=0
-    for f in "$repo"/android/tests/vk/standalone/*.sh; do
-        n=${f##*/}; cat "$sa_logs/$n.log"; r=$(cat "$sa_logs/$n.rc" 2> /dev/null || echo 1)
-        if [ "$r" != 0 ]; then sa_rc=$r; echo "【红】独立夹具 $n 退出码 $r" >&2; break; fi
-    done
-    rm -rf "$sa_logs"
-    [ "$sa_rc" = 0 ] || exit "$sa_rc"
+    for f in "$repo"/android/tests/vk/standalone/*.sh; do bash "$f"; done
 fi
 if [[ "$mode" == --pool-table* ]]; then
     exec bash "$repo/android/tests/vk/pool_table.sh" "${mode#--pool-table}"
