@@ -1718,8 +1718,8 @@ static void gland_gpu_write(tex_t *t, int cpu) {   // cpu：先显式写过、�
     rp_tex_mark_gpu_written(t);
     nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
 }
-static int gland_read(tex_t *r) {   // 另一个对象从游戏内存上传这段（游戏显式写过 = 内容按游戏内存）。1 = 一次取到；2 = 推迟一次后取到；0 = 取不到
-    nvn_be_sub_begin(); nvn_be_tex_cpu_written(r);
+static int gland_read(tex_t *r) {   // 另一个对象从游戏内存上传这段（推断的 CPU 写 = 内容按游戏内存，同真机草图块：全是推断写）。1 = 一次取到；2 = 推迟一次后取到；0 = 取不到
+    nvn_be_sub_begin(); nvn_be_tex_cpu_inferred(r);
     int ok = rp_tex_resolve(r, &g_fake_cmd) != NULL;
     nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
     if (ok) return 1;
@@ -1798,7 +1798,7 @@ static void t_tex_gpu_land(void) {
         nvn_be_tex_cpu_written(&c);
         CHECK(rp_tex_resolve(&c, &g_fake_cmd) != NULL);
         rp_tex_mark_gpu_written(&c);
-        nvn_be_tex_cpu_written(&rc);
+        nvn_be_tex_cpu_inferred(&rc);
         CHECK(rp_tex_resolve(&rc, &g_fake_cmd) == NULL && all_zero(c.mem, c.L.size));
         nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
         nvn_be_sub_begin();
@@ -1813,7 +1813,7 @@ static void t_tex_gpu_land(void) {
         tex_t m = mk_tex(9105, 0x100000, NVN_FORMAT_RG8, 260, 260, 9, 0);
         const int mis0 = g_tb_misaligned; const uint64_t cm = rp_tex_gland_count();
         gland_gpu_write(&m, 1);
-        tex_t rm = mk_tex(9206, 0x100000, NVN_FORMAT_RG8, 260, 260, 9, 0);
+        tex_t rm = mk_tex(9206, 0x100000, NVN_FORMAT_R16, 260, 260, 9, 0);   // 同址同尺寸、格式不同（同为 2 字节）的新描述：另一份存储，从游戏内存上传（同真机草：新描述读同一段内存）
         CHECK(gland_read(&rm) == 2);
         CHECK(g_tb_misaligned == mis0 && rp_tex_gland_count() == cm + 1);
         CHECK(m.L.size <= sizeof mw);
@@ -1844,7 +1844,7 @@ static void t_tex_gpu_land(void) {
         for (; frames < 4 && !got; frames++) {
             nvn_be_sub_begin();
             rp_tex_mark_gpu_written(&w);   // 这一帧写入者又被写
-            if (!frames) nvn_be_tex_cpu_written(&rw);
+            if (!frames) nvn_be_tex_cpu_inferred(&rw);
             got = rp_tex_resolve(&rw, &g_fake_cmd) != NULL;
             nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
         }
@@ -1859,7 +1859,7 @@ static void t_tex_gpu_land(void) {
         int got = 0, frames = 0;
         for (; frames < 3 && !got; frames++) {
             nvn_be_sub_begin();
-            if (!frames) nvn_be_tex_cpu_written(&rr);
+            if (!frames) nvn_be_tex_cpu_inferred(&rr);
             got = rp_tex_resolve(&rr, &g_fake_cmd) != NULL;
             nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
         }
@@ -1869,22 +1869,36 @@ static void t_tex_gpu_land(void) {
     {
         tex_t w4 = mk_tex(9110, 0x300000, NVN_FORMAT_RG8, 64, 64, 1, 0), r4 = mk_tex(9212, 0x300000 + 4096, NVN_FORMAT_RG8, 64, 64, 1, 0);
         gland_gpu_write(&w4, 1);
-        nvn_be_sub_begin(); nvn_be_tex_cpu_written(&r4);
+        nvn_be_sub_begin(); nvn_be_tex_cpu_inferred(&r4);
         int nul = 0; for (int k = 0; k < 9; k++) nul += rp_tex_resolve(&r4, &g_fake_cmd) == NULL;
         CHECK(nul == 8 && all_zero(w4.mem, w4.L.size));
         nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
         CHECK(!memcmp(w4.mem, want, w4.L.size));
     }
-    // ⑬ 读的就是写入者自己那份存储（同址同描述重新登记）：推迟满上限也照等——先传会用游戏内存的 0 盖掉存储里的 GPU 内容，之后暂存拷到的也是 0
+    // ⑬ 读的就是写入者自己那份存储（同址同描述重新登记）：推迟满上限也照等——先传会用游戏内存的旧字节盖掉存储里的 GPU 内容，之后暂存拷到的也是旧的。
+    //   CPU 在 GPU 写之后改了第 0 块的一个字节：推断写不再算「GPU 内容保留」，这份存储要从游戏内存重传，所以必须先等落回（第 0 块留 CPU 的字节、第 1 块落 GPU 内容）
     {
         tex_t w5 = mk_tex(9111, 0x340000, NVN_FORMAT_RG8, 64, 64, 1, 0), r5 = mk_tex(9213, 0x340000, NVN_FORMAT_RG8, 64, 64, 1, 0);
         gland_gpu_write(&w5, 1);
-        nvn_be_sub_begin(); nvn_be_tex_cpu_written(&r5);
+        w5.mem[5] = 0x77;
+        nvn_be_sub_begin(); nvn_be_tex_cpu_inferred(&r5);
         int nul = 0; for (int k = 0; k < 10; k++) nul += rp_tex_resolve(&r5, &g_fake_cmd) == NULL;
         nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
         CHECK(nul == 10);
         nvn_be_sub_begin(); CHECK(rp_tex_resolve(&r5, &g_fake_cmd) != NULL); nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
-        CHECK(!memcmp(w5.mem, want, w5.L.size));
+        CHECK(w5.mem[5] == 0x77 && all_zero(w5.mem, 5) && all_zero(w5.mem + 6, 4096 - 6) && !memcmp(w5.mem + 4096, want + 4096, (size_t)(w5.L.size - 4096)));
+    }
+    // ⑭ GPU 写之后游戏显式写（WriteTexels / 打包初始化：真写了字节）同一段，写进去的字节恰好和 GPU 写之前一样（全 0）：显式写是最新内容，
+    //   待落回项作废——读的一次取到、不推迟；之后几轮提交（含主动落回）游戏内存都保持全 0，不被 GPU 的旧内容盖回（宿主 vk 夹具 replay-storage-alias 同场景）
+    {
+        tex_t w6 = mk_tex(9114, 0x360000, NVN_FORMAT_RG8, 64, 64, 1, 0), r6 = mk_tex(9215, 0x360000, NVN_FORMAT_RG8, 64, 64, 1, 0);
+        gland_gpu_write(&w6, 1);
+        memset(w6.mem, 0, (size_t)w6.L.size);
+        nvn_be_sub_begin(); nvn_be_tex_cpu_written(&r6);
+        CHECK(rp_tex_resolve(&r6, &g_fake_cmd) != NULL);
+        nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK);
+        for (int k = 0; k < 3; k++) { nvn_be_sub_begin(); nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK); }
+        CHECK(all_zero(w6.mem, w6.L.size));
     }
     // ⑧ 对照：开关关着不记、读的一次取到、不落
     g_flag_gland = 0;

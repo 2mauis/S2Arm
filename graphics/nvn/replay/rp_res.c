@@ -425,6 +425,18 @@ static void gland_forget(struct rp_tex *x) {   // 持 g_rmu：存储要放了。
 static void gland_drop_pool(const void *pool) {   // 持 g_rmu：池 Finalize，那段内存不再属于游戏，项一并丢
     for (unsigned i = 0; i < g_ngst;) { if ((const void *)g_gst[i].t.pool == pool) gland_drop(i); else i++; }
 }
+// 持 g_rmu：游戏显式写了 t 这段内存（WriteTexels / 打包数据初始化 / 视频解码导出：都真写了字节），这是确定的最新内容。
+//   和它重叠的「GPU 写过、待落回」项一律作废（在途暂存由回调按序号认出已丢、不落），不能靠页哈希判「CPU 改没改」：
+//   显式写进去的字节可能和 GPU 写之前一样（清零），哈希相等就会让读者去等落回、再拿 GPU 的旧内容盖掉游戏刚写的。
+//   草 / 地形图块全是推断写（鸿蒙真机 4 局 8157 次 CPU 写标记，显式 0），不受影响。宿主夹具 replay-storage-alias「newer CPU write」
+static void gland_cpu_explicit(const tex_t *t) {
+    if (!t->mem || !t->L.size) return;
+    const uintptr_t a = (uintptr_t)t->mem, e = a + t->L.size;
+    for (unsigned i = 0; i < g_ngst;) {
+        const struct gland_st *s = &g_gst[i]; const uintptr_t sa = (uintptr_t)s->t.mem, se = sa + s->t.L.size;
+        if (s->t.mem && sa < e && se > a) gland_drop(i); else i++;
+    }
+}
 static void gland_note(const tex_t *t, struct rp_tex *x, int fresh) {   // 持 g_rmu 调；x 被 GPU 写了。fresh = 刚转为 GPU 写过
     if (x->gl == GL_CAND && !fresh) return;   // 平时：已记着「GPU 写过、未落回」，什么都不做
     struct gland_st *s = x->gl ? gland_of(x) : NULL;
@@ -633,6 +645,7 @@ static void mark_cpu(const tex_t *t, int inferred) {
         if (gpu_content_kept(g, t)) { pthread_mutex_unlock(&g_rmu); return; }
     }
     if (!inferred || !nvn_hm_get(&g_cpu_ser, &t->serial)) nvn_hm_put(&g_cpu_ser, &t->serial, (void *)(uintptr_t)(inferred ? 1 : 2));   // 显式的不被之后的推断降级
+    if (!inferred) gland_cpu_explicit(t);   // 显式写：重叠的待落回项作废（见 gland_cpu_explicit）
     g_sample_content++;
     if (!x) x = live_storage(t);
     if (x) {
