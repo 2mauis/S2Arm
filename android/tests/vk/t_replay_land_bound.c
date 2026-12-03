@@ -6,11 +6,15 @@
 #undef nvn_plat_flag
 #undef main
 
-static int force_off;
+#include "nvn_diag.h"
+
+static int force_off, diag_mask;
 static size_t copied_bytes;
 int nvn_plat_flag(const char* name, int fallback) {
   if (force_off && !strcmp(name, "nvk_land_bound"))
     return 0;
+  if (!strcmp(name, "nvk_diag"))
+    return diag_mask;
   return barrier_fixture_flag(name, fallback);
 }
 int rp_post_gpu_write_prefix(uint64_t addr, uint64_t len, uint64_t copy_len) {
@@ -32,6 +36,8 @@ static void run_arm(const char* shaders, const char* arm) {
   copied_bytes = 0;
   force_off = !strcmp(arm, "off");
   const int dynamic = !strcmp(arm, "dynamic"), atomic_write = !strcmp(arm, "atomic");
+  const int shift = !strcmp(arm, "shift");
+  diag_mask = dynamic || atomic_write || shift ? NVN_DIAG_WRITEBOUND : 0;
   const int over_bound = !strcmp(arm, "over-bound");
   const int translated = over_bound || !strcmp(arm, "translated");
   const int indirect = !strcmp(arm, "indirect");
@@ -58,7 +64,8 @@ static void run_arm(const char* shaders, const char* arm) {
     prog.nent[0]++;
   }
   layout.nent = prog.nent[0];
-  prog.sh[0] = shader(shaders, translated ? "translated" : dynamic || atomic_write ? arm : "linear", &layout);
+  prog.sh[0] = shader(shaders, translated ? "translated" :
+                      dynamic || atomic_write || shift ? arm : "linear", &layout);
 
   uint32_t expected[sizeof guest / sizeof(uint32_t)];
   for (unsigned i = 0; i < sizeof expected / sizeof *expected; ++i)
@@ -91,7 +98,7 @@ static void run_arm(const char* shaders, const char* arm) {
   rp_dispatch(active, &dp, NULL);
   REQUIRE(nw == 1 && nvn_unimpl_kinds() == 0);
   GPU(nvn_gpu_cmd_commit(active, 1, done, NULL, &err));
-  GPU(nvn_gpu_fence_wait(1, 5000000000ull, &err));
+  GPU(nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &err));
   rp_buf_gpu_write_land(wkey[0], wid[0], 1);
   REQUIRE(!memcmp(guest, expected, sizeof guest));
   size_t want = bound_bytes;

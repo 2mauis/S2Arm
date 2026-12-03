@@ -85,6 +85,32 @@ static void run_reload_processes(const char *executable, const char *plist) {
     }
 }
 
+// 游戏库里还没进游戏的那款的随行目录（#2457）：通用壳的程序包装在 <资源根>/games/<号>/program/<版本目录>/Games/<号>。期望手写：
+//   ① 造一份程序包（catalogue.json dir = v-t2457、image 在、随行目录在）→ s2a_ios_game_dir 回这个随行目录
+//   ② 没有程序包的另一款 → 回落老布局 <App 包>/Games/<号>
+//   反证：换回只认老布局的旧实现，① 回的是 <App 包>/Games/<号>
+int s2a_program_games_root(char *out, size_t n, const char *home);   // runtime/src/launchctx.c
+static int game_dir_cases(void) {
+    int bad = 0; char tmpl[] = "/tmp/t_ios_gamedir_XXXXXX"; if (!mkdtemp(tmpl)) return 1;
+    const char *old = getenv("HOME"); NSString *oldHome = old ? @(old) : nil; setenv("HOME", tmpl, 1);
+    char root[1024]; if (s2a_program_games_root(root, sizeof root, tmpl)) { printf("✗ 程序包根算不出\n"); return 1; }
+    NSString *gid = @"0100F43008C44000", *prog = [[@(root) stringByAppendingPathComponent:gid] stringByAppendingPathComponent:@"program"];
+    NSString *mod = [prog stringByAppendingPathComponent:@"v-t2457/Games/0100F43008C44000"];
+    [NSFileManager.defaultManager createDirectoryAtPath:mod withIntermediateDirectories:YES attributes:nil error:nil];
+    [@"gfx:x\tmain\t0\tgfx\tDisable DOF\t\t-\t\t0\n" writeToFile:[mod stringByAppendingPathComponent:@"cpatch.tsv"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [@"X" writeToFile:[prog stringByAppendingPathComponent:@"v-t2457/S2AImages-0100F43008C44000.dylib"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [@"{\"dir\": \"v-t2457\", \"title_id\": \"0100F43008C44000\", \"image\": \"S2AImages-0100F43008C44000.dylib\"}" writeToFile:[prog stringByAppendingPathComponent:@"catalogue.json"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    NSString *got = s2a_ios_game_dir(gid);
+    if (![got isEqualToString:mod]) { bad++; printf("✗ ① 程序包装的款：期望 %s → 真结果 %s\n", mod.UTF8String, got.UTF8String); }
+    else printf("✓ ① 程序包装的款：随行目录 = program/v-t2457/Games/<号>（补丁表在：%s）\n", [NSFileManager.defaultManager fileExistsAtPath:[got stringByAppendingPathComponent:@"cpatch.tsv"]] ? "是" : "否");
+    NSString *want2 = [[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Games"] stringByAppendingPathComponent:@"0100ABCD00000001"];
+    NSString *got2 = s2a_ios_game_dir(@"0100ABCD00000001");
+    if (![got2 isEqualToString:want2]) { bad++; printf("✗ ② 没有程序包：期望 %s → 真结果 %s\n", want2.UTF8String, got2.UTF8String); }
+    else printf("✓ ② 没有程序包：回落 <App 包>/Games/<号>\n");
+    if (oldHome) setenv("HOME", oldHome.UTF8String, 1); else unsetenv("HOME");
+    [NSFileManager.defaultManager removeItemAtPath:@(tmpl) error:nil];
+    return bad;
+}
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc == 3 && (!strcmp(argv[2], "--reload-owned") || !strcmp(argv[2], "--reload-explicit")))
@@ -826,6 +852,7 @@ int main(int argc, char **argv) {
             check([got isEqual:want], [NSString stringWithFormat:@"真 nacp 的支持语言：期望 %@ → 真结果 %@", want, got]);
             unsetenv("S2A_GAME_DATA"); [NSFileManager.defaultManager removeItemAtPath:gd error:nil];
         }
+        { int gb = game_dir_cases(); checks += 2; failures += gb; }
         clear_environment();
         [a removePersistentDomainForName:suiteA];
         [b removePersistentDomainForName:suiteB];

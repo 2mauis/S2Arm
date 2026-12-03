@@ -222,7 +222,7 @@ static int export_body(gexp_t *x, const char *proc_docs, const char *gid_in, con
       id mo = md ? [NSJSONSerialization JSONObjectWithData:md options:0 error:nil] : nil;
       if ([mo isKindOfClass:NSDictionary.class] && [mo[@"index_sha256"] isKindOfClass:NSString.class]) pack_sha = mo[@"index_sha256"]; }
     NSMutableString *head = [NSMutableString stringWithFormat:@"{\n \"format\": \"s2arm\",\n \"schema\": 1,\n \"title_id\": \"%s\"", gid];
-    for (NSString *k in @[@"name", @"display_version", @"host_abi", @"chain", @"rewriter_id", @"image", @"image_sha256", @"source_sha256"])
+    for (NSString *k in @[@"name", @"display_version", @"host_abi", @"chain", @"rewriter_id", @"image", @"image_sha256", @"source_sha256", @"packed_by_version", @"packed_by_build"])
         if (cat[k] && cat[k] != NSNull.null) [head appendFormat:@",\n \"%@\": %@", k, json_value(cat[k])];
     [head appendFormat:@",\n \"pack\": %@,\n \"bytes\": %llu", json_value(pack_sha), (unsigned long long)total];
     if (cat[@"signer"]) [head appendFormat:@",\n \"signer\": %@", json_value(cat[@"signer"])];

@@ -86,7 +86,7 @@ static unsigned sample(nvn_gpu_pipe pipe, const float first[4], const float othe
 
     nvn_gpu_dispatch(active, pipe, PIXELS, 1, 1, NULL, 0);
     CHECK(OK(nvn_gpu_cmd_commit(active, segment, on_done, NULL, &err)), "%s commit %s", label, err.why);
-    CHECK(OK(nvn_gpu_fence_wait(segment++, 5000000000ull, &err)), "%s retire %s", label, err.why);
+    CHECK(OK(nvn_gpu_fence_wait(segment++, S2A_TEST_FENCE_NS, &err)), "%s retire %s", label, err.why);
     active = NULL;
 
     const uint8_t *pixels = buf_cpu(readback);

@@ -173,6 +173,14 @@ static void par_ga_remove_new(NSSet<NSString *> *before) {
     }
 }
 // Once: the folder of this OS version, GPU and chain, and the keys it has files for
+// 随包管线的目录（12-02）：出包按「GPU 架构 × 系统大版本」各出一份，放 pipelines.<ios|macos><大版本>/——Metal 归档一个文件里同一架构只能装一个系统大版本，
+//   而 iOS 27 设备不认 26 目标的归档（测试 iPhone（iPhone18,2）实测：deployment target for architecture applegpu_g18p），同一玩家手上 26、27 两台都得各有一份。
+//   有本机系统大版本那一份就用它；没有（老包只有单个 pipelines/、或这个版本没出）用 pipelines/
+static NSString *par_bundle_dir(NSString *base, NSString *os, long major) {
+    NSString *v = [base stringByAppendingPathComponent:[NSString stringWithFormat:@"pipelines.%@%ld", os, major]];
+    BOOL dir = NO;
+    return [NSFileManager.defaultManager fileExistsAtPath:v isDirectory:&dir] && dir ? v : [base stringByAppendingPathComponent:@"pipelines"];
+}
 static void par_open_dir(void) {
     static dispatch_once_t once;
     // 身份（par_identity）要 GPU 名：设备没建好就开，身份里 GPU 写成「?」，和存着的不符 → 整个归档删掉、再写一份「?」，
@@ -188,7 +196,8 @@ static void par_open_dir(void) {
         // The package's archives (pack time, shader line 10-26: one file per pipeline under the same key, made for the target GPU): looked up first, never removed or rewritten
         g_par_bhave = [NSMutableSet set];
         if (g_shmap_path && !g_par_harvest) {
-            g_par_bdir = [g_shmap_path.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"pipelines"];
+            g_par_bdir = par_bundle_dir(g_shmap_path.stringByDeletingLastPathComponent, TARGET_OS_IPHONE ? @"ios" : @"macos",
+                                        (long)NSProcessInfo.processInfo.operatingSystemVersion.majorVersion);
             for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:g_par_bdir error:nil] ?: @[]) if ([name hasSuffix:@".metalarchive"]) [g_par_bhave addObject:name.stringByDeletingPathExtension];
             if (g_par_bhave.count) MLOG("pipeline archive in the package %s: %lu pipelines", g_par_bdir.UTF8String, (unsigned long)g_par_bhave.count);
         }

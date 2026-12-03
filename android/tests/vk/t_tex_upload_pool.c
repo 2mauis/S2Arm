@@ -10,6 +10,7 @@
 //      verifies reusable staging pool hits (>=6 hits, 0 extra misses) and exact pixel readback
 //   4) Flush boundaries (pass_begin LOAD, blit, cmd_abort with pending batch) + 32 MiB LRU eviction cap
 #include "nvn_backend.h"
+#include "vk_die.h"
 #include "nvn_plat_vk.h"
 #include "vk_device.h"
 #include <stdint.h>
@@ -27,7 +28,7 @@ static int g_tp_flag = 1;
 static unsigned g_failures = 0;
 static uint64_t g_sig = 0;
 
-#define REQUIRE(x) do { if (!(x)) { fprintf(stderr, "tex-upload-pool fixture failed line %d: %s rc=%d why=%s\n", __LINE__, #x, err.rc.code, err.why); exit(2); } } while (0)
+#define REQUIRE(x) do { if (!(x)) { fprintf(stderr, "tex-upload-pool fixture failed line %d: %s rc=%d why=%s\n", __LINE__, #x, err.rc.code, err.why); s2a_vk_die(2); } } while (0)
 #define GPU(x) REQUIRE(nvn_gpu_ok(x))
 #define CHECK(cond, ...) do { if (!(cond)) { fprintf(stderr, "FAIL " __VA_ARGS__); fprintf(stderr, "\n"); g_failures++; } } while (0)
 
@@ -60,7 +61,7 @@ static void on_done_ok(void *u, const nvn_gpu_done *d) {
 static void submit_and_wait(nvn_gpu_cmd cmd) {
     uint64_t s = ++g_sig;
     GPU(nvn_gpu_cmd_commit(cmd, s, on_done_ok, NULL, &err));
-    GPU(nvn_gpu_fence_wait(s, 10000000000ull, &err));
+    GPU(nvn_gpu_fence_wait(s, S2A_TEST_FENCE_NS, &err));
 }
 
 static void fill_u32(uint32_t *p, size_t n, uint32_t v) {

@@ -188,6 +188,10 @@ DIAG_RUN_TOTAL_LIMIT = 40 << 20  # 诊断局 PNG：总量上限（#438 定）
 #   日志与任务记录先写、优先；后面的可选成员（手机诊断、本机崩溃报告、诊断局截图、管线记录、着色器补料）放之前估压缩后大小，放不下就跳过，
 #   日志本身快到预算时余下的日志也跳过；跳过的都记进 manifest budget.skipped，不悄悄丢
 DIAGNOSTIC_ZIP_BUDGET = (30 << 20) - (1 << 20)
+# 整包成员数预算（12-03 #2390 Windows 玩家「故障报修」传不上去、重装也一样：收件端 tools/diagnostic_report.py MAX_FILES = 1000，
+#   日志目录里不归哪个任务的文件、被选中任务的子目录都是整目录收、不限个数，用久了超 1000 个，整包被拒）：同字节预算，按写入顺序收到上限为止，
+#   余下的跳过、记进 manifest budget.skipped（日志与任务记录先写、优先）。留 10 个给 manifest.json 与余量
+DIAGNOSTIC_ZIP_MEMBERS = 990
 # 本机（Mac）崩溃报告（11-14 诊断#43f7d3：宿主起局 1 秒内 SIGTRAP，没走到写日志，诊断包里一份现场都没有）：系统写在 ~/Library/Logs/DiagnosticReports，
 #   只收我们自己的进程（宿主 s2arm-host、启动器 S2Arm*）近 7 天的 .ips，最新的至多 10 份、单份至多 4 MB，按文本脱敏
 MAC_CRASH_DIR = Path.home() / "Library" / "Logs" / "DiagnosticReports"
@@ -3470,7 +3474,7 @@ def diagnostics(c):
             with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
                 def fits(member, estimate):
                     # 整包预算：已写进 zip 的字节（顺序写，output.tell() 即压缩后已用）+ 这份的压缩后估算放得下才放；放不下记一笔
-                    if output.tell() + estimate + 512 > DIAGNOSTIC_ZIP_BUDGET:
+                    if output.tell() + estimate + 512 > DIAGNOSTIC_ZIP_BUDGET or len(archive.filelist) >= DIAGNOSTIC_ZIP_MEMBERS:
                         budget_skipped.append(member)
                         return False
                     return True
@@ -3868,7 +3872,7 @@ def diagnostics(c):
                 # would hide task UUIDs and break the archive index.
                 manifest["files"] = sorted(archive.namelist() + ["manifest.json"])
                 if budget_skipped:   # 整包预算放不下跳过的成员（有才写，免得改动现有 manifest 形状）
-                    manifest["budget"] = dict(limit=DIAGNOSTIC_ZIP_BUDGET, skipped=budget_skipped)
+                    manifest["budget"] = dict(limit=DIAGNOSTIC_ZIP_BUDGET, members=DIAGNOSTIC_ZIP_MEMBERS, skipped=budget_skipped)
                 manifest["truncated"] = truncated   # 超过单份上限被截的日志 / 任务记录：原长、留下、截掉的字节（空 = 全部整份）
                 manifest["changed"] = changed   # 导出期间一直在被替换、没收进来的（#917；空 = 全收到）
                 # 每局属于哪款、哪一局（新的在前）：log = 包里这局的日志（没有 = 这局没留下日志）；选了游戏时只有这款的局，一局没有就写明，不拿别款顶

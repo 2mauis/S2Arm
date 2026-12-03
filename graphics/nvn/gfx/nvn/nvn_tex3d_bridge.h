@@ -13,14 +13,20 @@
 
 enum { T3B_TYPE_2D = 2, T3B_TYPE_2D_ARRAY = 3, T3B_TYPE_3D = 7 };   // MTLTextureType raw values
 
+// Metal's 3D texture limit: 2048 in each of width, height and depth on every Apple GPU (2D goes to 16384). A 3D
+//   descriptor beyond it is not refused with nil: Metal aborts the process on a validation assertion (D-9SHZ, 12-03:
+//   a 2560x1440 2D texture in a 3D slot, "MTLTextureDescriptor has width (2560) greater than the maximum allowed size
+//   of 2048", at its first copy).
+enum { T3B_MAX_3D = 2048 };
 // -> the depth of the 3D copy, 0 = no bridge (the caller keeps today's behaviour: the zero texture and a report).
 //   Only a single-sample 2D / 2D array texture read as 3D, of a format a 3D texture can take (pf_plain: not
-//   compressed, not depth / stencil). A 2D texture is one plane, a 2D array one plane per layer.
-static inline unsigned t3b_depth(int have, int want, unsigned samples, unsigned layers, int pf_plain) {
+//   compressed, not depth / stencil), whose copy fits Metal's 3D limit (w x h x planes, T3B_MAX_3D each).
+//   A 2D texture is one plane, a 2D array one plane per layer.
+static inline unsigned t3b_depth(int have, int want, unsigned samples, unsigned layers, int pf_plain, uint64_t w, uint64_t h) {
     if (want != T3B_TYPE_3D || samples != 1 || !pf_plain) return 0;
-    if (have == T3B_TYPE_2D) return 1;
-    if (have == T3B_TYPE_2D_ARRAY) return layers ? layers : 1;
-    return 0;
+    unsigned d = have == T3B_TYPE_2D ? 1 : have == T3B_TYPE_2D_ARRAY ? (layers ? layers : 1) : 0;
+    if (!d || w > T3B_MAX_3D || h > T3B_MAX_3D || d > T3B_MAX_3D) return 0;
+    return d;
 }
 
 enum { T3B_USE = 0, T3B_COPY = 1 };

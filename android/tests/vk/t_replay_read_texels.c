@@ -48,7 +48,7 @@ uint64_t nvn_unimpl(const char *cls, const char *name, const void *site) { (void
 static uint64_t commit_wait(nvn_gpu_cmd c, const char *what) {   // 夹具自己准备内容的段（上传 / 通道清色）：与旁路段共用一条递增的提交值
     nvn_gpu_err e = {0}; const uint64_t f = ++g_sig;
     nvn_gpu_rc rc = nvn_gpu_cmd_commit(c, f, side_done, NULL, &e); CHECK(OK(rc), "%s commit: %d %s", what, rc.code, e.why);
-    rc = nvn_gpu_fence_wait(f, 5000000000ull, &e); CHECK(OK(rc), "%s wait: %d %s", what, rc.code, e.why);
+    rc = nvn_gpu_fence_wait(f, S2A_TEST_FENCE_NS, &e); CHECK(OK(rc), "%s wait: %d %s", what, rc.code, e.why);
     g_last = f; return f;
 }
 static tex_t fake_tex(const nvn_gpu_tex_desc *td) { tex_t t; memset(&t, 0, sizeof t); t.serial = 90; t.d = td->d; nvn_tex_layout(&t.d, &t.L); return t; }

@@ -111,6 +111,15 @@ uint64_t s2a_guest_next_budget(const char *e, uint64_t room, uint64_t margin, ui
     v = room > margin + first_host ? room - margin - first_host : 0;
     return v > cap ? cap : v;
 }
+// 匿名预算的物理上限（纯函数，t_guest_file_overflow ⑯ 测；12-03 D-FPJC）：phys = 本机物理内存，host = 本机本款上局宿主实占（心跳里「进程实占 − 已用匿名」的峰值），
+//   reserve = 留给系统与文件页缓存的量。→ phys − host − reserve，至少一块（不让物理上限把预算压成 0：预算 0 = 整段进文件的旧行为，更糟）；phys 或 host 不知道 → 0 = 不封顶。
+//   依据（8 GB iPad 三台，时之笛 0400486024DEC000）：匿名 2528 MB 的三局 物理 − 实占峰 2009 / 2118 / 2366 MB 都玩到 1.7–2.5 万帧；匿名抬到 3552 MB 后
+//   一局 物理 − 实占峰 998 MB 帧 0 就没了、一局加载中整机重启。保留量取 2048（活着的局里最小的 2009 往上取整）。现行「按上局剩余每局抬一步」看的是单进程上限，
+//   8 GB 机上限 8.2 GB 比物理 7.6 GB 还大，剩余读数不反映物理吃紧，所以另加这道
+uint64_t s2a_guest_phys_cap(uint64_t phys, uint64_t host, uint64_t reserve) {
+    if (!phys || !host) return 0;
+    return phys > host + reserve + GCHUNK ? phys - host - reserve : GCHUNK;
+}
 // 开不开（纯函数，t_guest_file_auto 测）：e = S2A_GUEST_FILE；pool = 本款应用内存池；room = 起局时离系统给本进程的内存上限还剩多少（os_proc_available_memory，
 //   0 = 不知道上限，Mac 恒传 0）；host = 宿主自身开销估计；margin = 余量。设了按设的（"0" 关、其余开）；没设 → 上限已知且「池 + 宿主开销 + 余量」装不下才开。
 //   11-06 维护者：原先只比「池 > 剩余」，漏算宿主开销——DOOM Eternal 池 3285 MB、宿主约 2258 MB（Mac 同局足迹 5543 MB），足迹按池算装得下、实际已逼近上限。
@@ -353,13 +362,16 @@ int s2a_guest_budget_rec_read(uint64_t *b, uint64_t *hmin) {   // 两项都读�
 static uint64_t g_budget_room;   // 本局定预算时的起局剩余（写进记录第三项）
 static uint64_t g_budget_ceil;   // 本款预算天花板（写进记录第五项；0 = 没有，s2a_guest_next_budget）
 static uint64_t g_bbeats;        // 本局溢出模式下的心跳次数（写进记录第四项：上局够不够长）
+static uint64_t g_host_peak;     // 本局溢出模式下心跳读到的宿主实占峰值（进程实占 − 已用匿名；写进记录第六项，下一局按它算物理上限）
 static uint64_t g_soft_host;     // 本局判开且池本身装得下（s2a_guest_soft_tier）：首局预算用的宿主估计（字节）；0 = 不是，首局宿主开销照 4096
 // 记录第四、五项（11-22）：上局溢出模式心跳次数、天花板 MB。旧记录没有 → 0（当短局：只许收紧；没有天花板）
-static void budget_rec_ext(uint64_t *beats, uint64_t *ceil) {
-    *beats = *ceil = 0; char p[1100]; if (!budget_rec_path(p, sizeof p)) return;
+// 第六项（12-03）：上局宿主实占峰值 MB；旧记录没有 → 0（不按物理封顶）
+static void budget_rec_ext(uint64_t *beats, uint64_t *ceil, uint64_t *host) {
+    *beats = *ceil = *host = 0; char p[1100]; if (!budget_rec_path(p, sizeof p)) return;
     FILE *f = fopen(p, "r"); if (!f) return;
-    unsigned long long x, y, z, b = 0, c = 0; int n = fscanf(f, "%llu %llu %llu %llu %llu", &x, &y, &z, &b, &c); fclose(f);
-    if (n == 5) { *beats = b; *ceil = (uint64_t)c << 20; }
+    unsigned long long x, y, z, b = 0, c = 0, h = 0; int n = fscanf(f, "%llu %llu %llu %llu %llu %llu", &x, &y, &z, &b, &c, &h); fclose(f);
+    if (n >= 5) { *beats = b; *ceil = (uint64_t)c << 20; }
+    if (n == 6) *host = (uint64_t)h << 20;
 }
 uint64_t s2a_guest_budget_rec_room(void) {   // 记录第三项（字节）；没有 / 旧记录回 0
     char p[1100]; if (!budget_rec_path(p, sizeof p)) return 0;
@@ -371,14 +383,15 @@ static int budget_rec_write(uint64_t b, uint64_t hmin) {
     char p[1100], t[1200]; if (!budget_rec_path(p, sizeof p)) return 0;
     { char d[1100]; snprintf(d, sizeof d, "%s", p); char *sl = strrchr(d, '/'); if (sl) { *sl = 0; mkdir(d, 0755); } }
     snprintf(t, sizeof t, "%s.tmp", p); FILE *f = fopen(t, "w"); if (!f) return 0;
-    fprintf(f, "%llu %llu %llu %llu %llu\n", (unsigned long long)(b >> 20), (unsigned long long)(hmin >> 20), (unsigned long long)(g_budget_room >> 20),
-            (unsigned long long)g_bbeats, (unsigned long long)(g_budget_ceil >> 20)); fclose(f);
+    fprintf(f, "%llu %llu %llu %llu %llu %llu\n", (unsigned long long)(b >> 20), (unsigned long long)(hmin >> 20), (unsigned long long)(g_budget_room >> 20),
+            (unsigned long long)g_bbeats, (unsigned long long)(g_budget_ceil >> 20), (unsigned long long)(g_host_peak >> 20)); fclose(f);
     return !rename(t, p);
 }
+static uint64_t env_mb(const char *k, uint64_t def);   // 定义在下面（读环境变量 MB）
 // 起局（iOS）定溢出模式预算：读记录、上一局死掉就清，交 s2a_guest_next_budget；*pb / *ph 回读到的上局记录（日志用）。单测在 Mac 上直接调
 uint64_t s2a_guest_overflow_budget_ios(const char *e, uint64_t room, uint64_t margin, int died, int *src, uint64_t *pb, uint64_t *ph) {
-    *pb = *ph = 0; uint64_t rb = 0, rh = 0, beats = 0; int rec = s2a_guest_budget_rec_read(&rb, &rh), have = rec;
-    budget_rec_ext(&beats, &g_budget_ceil);
+    *pb = *ph = 0; uint64_t rb = 0, rh = 0, beats = 0, rhost = 0; int rec = s2a_guest_budget_rec_read(&rb, &rh), have = rec;
+    budget_rec_ext(&beats, &g_budget_ceil, &rhost);
     if (have) { *pb = rb; *ph = rh; }
     uint64_t pr = have ? s2a_guest_budget_rec_room() : 0;
     if (have && pr > room) *ph = *ph > pr - room ? *ph - (pr - room) : 0;   // 这局上限比上局低：上局的剩余最小值按差额扣（*ph 回扣过的值，日志用）
@@ -388,7 +401,14 @@ uint64_t s2a_guest_overflow_budget_ios(const char *e, uint64_t room, uint64_t ma
         if (rec && rb >= BUDGET_STEP && (!g_budget_ceil || rb - BUDGET_STEP < g_budget_ceil)) g_budget_ceil = rb - BUDGET_STEP;
     }
     { const char *v = getenv("S2A_GUEST_FILE_OVERFLOW_HOST_MB"); uint64_t fh = v && *v ? strtoull(v, NULL, 10) << 20 : g_soft_host ? g_soft_host : 4096ull << 20;
-      return s2a_guest_next_budget(e, room, margin, fh, died, have, *pb, *ph, beats >= GMEM_BEATS_MIN, g_budget_ceil, src); }
+      uint64_t bv = s2a_guest_next_budget(e, room, margin, fh, died, have, *pb, *ph, beats >= GMEM_BEATS_MIN, g_budget_ceil, src);
+      // 物理上限（12-03 D-FPJC）：只对「按上局实测」那档，且上局记下了宿主实占；显式设定、首局估计不动
+      if (*src == 2) { const char *pv = getenv("S2A_GUEST_PHYS_MB"); uint64_t ph2 = pv && *pv ? strtoull(pv, NULL, 10) << 20 : phys_mem();
+          uint64_t cap = s2a_guest_phys_cap(ph2, rhost, env_mb("S2A_GUEST_PHYS_RESERVE_MB", 2048));
+          if (cap && bv > cap) { LOG("客体内存：匿名预算按物理封顶 %llu → %llu MB（物理 %llu − 上局宿主实占 %llu − 系统与页缓存保留 %llu）", (unsigned long long)(bv >> 20),
+                                    (unsigned long long)(cap >> 20), (unsigned long long)(ph2 >> 20), (unsigned long long)(rhost >> 20),
+                                    (unsigned long long)(env_mb("S2A_GUEST_PHYS_RESERVE_MB", 2048) >> 20)); bv = cap; } }
+      return bv; }
 }
 static uint64_t g_hmin = UINT64_MAX;   // 本局开着文件后备时心跳读到的离上限剩余最小值
 static int g_rec_off;   // 1 = 显式设 S2A_GUEST_FILE_ANON_BUDGET_MB=0 的对照局：不写记录
@@ -398,7 +418,13 @@ static int g_rec_off;   // 1 = 显式设 S2A_GUEST_FILE_ANON_BUDGET_MB=0 的对�
 void s2a_guest_budget_note(uint64_t avail) {
     if (g_gfd < 0 || !g_gchunk || g_rec_off) return;
     g_bbeats++;
+    int hostup = 0;   // 宿主实占峰值（进程实占 − 已用匿名）涨过一块才写记录，不每次心跳写
+    { task_vm_info_data_t vi; mach_msg_type_number_t c = TASK_VM_INFO_COUNT;
+      if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vi, &c) == KERN_SUCCESS) {
+          uint64_t fp = (uint64_t)vi.phys_footprint, h = fp > g_anon_used ? fp - g_anon_used : 0;
+          if (h > g_host_peak) { hostup = h >= g_host_peak + GCHUNK; g_host_peak = h; } } }
     if (avail < g_hmin) { if (budget_rec_write(g_anon_budget, avail)) g_hmin = avail; }
+    else if (hostup) budget_rec_write(g_anon_budget, g_hmin == UINT64_MAX ? avail : g_hmin);
     else if (g_bbeats == GMEM_BEATS_MIN) budget_rec_write(g_anon_budget, g_hmin);   // 够长了：记一笔次数（往上抬要它）
 }
 // 记录文件名（11-22 span_peak → span_peak2）：起改按贴顶规则记（s2a_span_learn_ok），旧 span_peak 里混着贴顶的假跨度（分不出真假、没记越界 / 远端），一律不读、重学；
@@ -1395,6 +1421,13 @@ void s2a_window_need(uint64_t *need, uint64_t *fit) { *need = g_need; *fit = g_f
 static uint64_t g_hole_top;   // 2^39 / 2^36 以下那次找空洞的上界（本款地址空间上界与系统地址上限取小；没算到 0）
 static int g_hi36;            // 36 位款 2^36 以下放不下、又在 2^36 以上按 2^36 对齐的各块里找过（#1419）：g_fit 是两处合起来最大的一段
 uint64_t s2a_window_hole_top(void) { return g_hole_top; }
+// 乙布局起宿主前要围的段 [lo, hi)（纯函数，t_vawin_prefence 测）：窗口放不下本款标准布局（res < need）时，窗口末到找空洞的上界是别名区伸出段（远端），
+//   不给宿主（s2a_host_hi_range 注释）。放得下（甲：窗口之上是宿主高位区）、36 位款在 2^36 以上找的块（hi36）、上界不在窗口之上：回 0
+int s2a_window_prefence_range(uint64_t base, uint64_t res, uint64_t need, uint64_t hole_top, int hi36, uint64_t *lo, uint64_t *hi) {
+    *lo = *hi = 0;
+    if (!res || res >= need || hi36 || hole_top <= base + res) return 0;
+    *lo = base + res; *hi = hole_top; return 1;
+}
 int s2a_window_hi36_tried(void) { return g_hi36; }
 // 窗口没占到时的 FATAL 文字（纯函数，t_vawin_fatal 测）：按本款跨度 need、最大能放的一块 fit、找空洞的上界 hole_top、是否找过 2^36 以上 hi36 说。
 //   原先写死「首选位置整块 64 GB 与退路（2^39 以下 ≥ 32 GB）」，与实际判据对不上（#1419：36 位款 01007EF00011E000，macOS 27.3 beta 26C5047e 上 2^36 以下最大能放 0 MB）
@@ -1415,6 +1448,12 @@ static int g_ctr, g_ctr_astype = -1;   // 多款容器构造期（launchctx.c �
 static int g_ctr_empty, g_placeholder;   // 本次 s2a_window_container_need：容器里一款都没有（且没别的错）；构造期占的是占位窗口
 #define EMPTY_CTR_NEED (76ull << 30)   // 占位需求：比任何标准布局都大（最大的 Switch 2 VAMM 款 75876 MB，t_vawin_container ③）→ 走「按需：占最大一块」
 uint64_t s2a_window_need_or_placeholder(uint64_t need, int empty) { return !need && empty ? EMPTY_CTR_NEED : need; }   // 纯函数，t_vawin_container 测
+// 多款容器构造期按占位占窗口（纯函数，t_vawin_container ⑫ 测）：空容器（#1903）之外，非空、各款都是 39 位（类型 3）的容器也占位——
+//   容器里原有小款、启动后导入大款时，构造期窗口按小款占在空洞底，游戏库界面阶段（上一份存档提示调 C#）拉起 .NET 运行时，GC 按构造期档位一次保留 10 GB、
+//   紧贴窗口上方；起宿主前按大款重占成乙，窗口只能缩到 GC 下方，别名区伸出段压上 GC，远端开不了、开局崩（D-6ZMK 等 15 局 11 台，iPhone 实机钩子局定因）。
+//   占位：最大空洞整块占住、只在底部留宿主段，界面期的 GC 与别的分配落宿主段 / 低区；窗口顶到空洞顶，之后不论重占与否伸出段都在其外。
+//   36 位款（类型 1，要 2^36 一带）、算不出需求（容器里有坏款，已报红）照旧
+int s2a_window_ctr_placeholder(int ctr, int empty, uint64_t need, int astype) { return ctr && (empty ? !need : need && astype == 3); }
 // 起宿主前核占位窗口（纯函数，t_vawin_container 测）：真实的款装进占位窗口行不行 → 1 = 留着（只换回真实需求），0 = 放掉按真实的款重占。
 //   36 位款要 2^36 一带的空洞（占位按 39 位占的）；真实应用池要窗口下方少留宿主（小内存 iPad：本可以多给窗口）——这两种按真实的款重占，同改动前；
 //   真实需求 0（还是没有可算的款）也留着，等下一次
@@ -1606,9 +1645,16 @@ static void vawin_reserve(void) {
     const char *e = getenv("S2A_VAWIN_NORESERVE"); g_noreserve = e && *e == '1';
     if (g_noreserve) { s2a_window_probe("构造函数（不占窗口）"); vaguard_release(); return; }
     g_need = need_from_npdm();
-    if (g_ctr && !g_need && g_ctr_empty) {
-        g_need = s2a_window_need_or_placeholder(g_need, 1); g_placeholder = 1; g_ctr_astype = 3; g_span_learned = 0;
-        LOG("地址窗口：多款容器构造期还没有游戏，先按占位需求 %llu MB 把最大空洞占住（只占地址），起宿主前按导入的款核一次", (unsigned long long)(g_need >> 20)); }
+    // 测试钩子（真机证 D-6ZMK 修复用，缺省不生效）：S2A_TEST_CTOR_NEED_MB=<MB> 只在本进程第一次占窗口（构造期）、多款容器时把需求压成这么多，
+    //   复现「构造期容器里只有小款、启动后导入大款」：起宿主前 reserve_late_ 按选中的款算出更大，走玩家同一段「放掉重占」
+    { static int first = 1; const char *te = first ? getenv("S2A_TEST_CTOR_NEED_MB") : NULL; first = 0;
+      if (te && atoll(te) > 0 && g_ctr && g_need > ((uint64_t)atoll(te) << 20)) { g_need = (uint64_t)atoll(te) << 20;
+          LOG("【测试钩子】S2A_TEST_CTOR_NEED_MB：构造期多款容器需求压成 %llu MB（起宿主前按选中的款重占）", (unsigned long long)(g_need >> 20)); } }
+    if (s2a_window_ctr_placeholder(g_ctr, g_ctr_empty, g_need, g_ctr_astype)) {
+        uint64_t had = g_need; g_need = EMPTY_CTR_NEED; g_placeholder = 1; g_ctr_astype = 3;
+        if (!had) g_span_learned = 0;   // 空容器没有学到的跨度；非空容器留着各款学到的最大跨度：宿主段按它定（同 main 按需那条路），GC 档位不因占位变小（真机：清零时宿主段 9 GB、GC 总上限 2048 → 704 MB）
+        if (!had) LOG("地址窗口：多款容器构造期还没有游戏，先按占位需求 %llu MB 把最大空洞占住（只占地址），起宿主前按导入的款核一次", (unsigned long long)(g_need >> 20));
+        else LOG("地址窗口：多款容器构造期各款最大要 %llu MB，也按占位需求 %llu MB 把最大空洞占住（只占地址、底部留宿主段），起宿主前按选中的款核一次", (unsigned long long)(had >> 20), (unsigned long long)(g_need >> 20)); }
     {   // 只读日志（11-03 大乱斗首局定因 / 宿主预留按实测补足的依据）：构造函数时低区 [4 GB, 6 GB) 空余，与主可执行文件映射大小（各段 vmsize，不含 __PAGEZERO）
         uint64_t lt = 0, ll = 0, ex = 0; holes_in(0x100000000ull, 0x180000000ull, &lt, &ll);
         const struct mach_header_64 *mh = (const struct mach_header_64 *)_NSGetMachExecuteHeader();   // 主可执行文件（crt_externs.h；构造函数时刻 dyld 映像表的序号 0 不一定是它）
@@ -1760,10 +1806,22 @@ int s2a_window_reserve_late(void) {
     snap_retake();
     int held = g_sg_n;
     snap_guard_drop();   // 普通局 / 恢复局都在起宿主前放（之后布局会按需 MAP_FIXED 铺别名区，不能留着自己的占位）
+    int fenced = 0;
+#if !TARGET_OS_OSX
+    // 乙布局：窗口之上的别名区伸出段原先到布局开远端时（far.c s2a_far_set）才围，中间 C# 运行时、GC、Metal 起来会落进去——GC 按窗口之上那块空洞选
+    //   「开局一次保留 10 GB」档，区段放在 [窗口末, 2^39)，开远端时判重叠、不开远端，伸出窗口的映射回内存不足，开局崩（D-6ZMK 等近两天 15 局 11 台 11 款，
+    //   0.6.11–0.6.13；全是同进程后导入大款、起宿主前重占成乙。构造期按需的窗口顶到地址上限、之上没有空洞，不中招）。护栏放掉之后、起宿主之前就围成不可访问。
+    //   Mac 不围：伸出段由布局并进窗口（s2a_window_extend_up），要它空着
+    { uint64_t lo, hi;
+      if (g_ok && s2a_window_prefence_range(g_base, g_res, g_need, g_hole_top, g_hi36, &lo, &hi)) {
+          uint64_t t = 0; int n = 0, b = 0; fence_holes(lo, hi, &t, &n, &b); fenced = n;
+          LOG("%s地址窗口：乙布局窗口之上 %#llx 到 %#llx 是别名区伸出段，起宿主前围成不可访问 %d 段 %llu MB%s", b ? "【红】" : "", (unsigned long long)lo, (unsigned long long)hi,
+              n, (unsigned long long)(t >> 20), b ? "，有段没围上（宿主可能落进远端）" : ""); } }
+#endif
     // GC 上限（gclimit.c）是 main 开头按当时的低区选的，那时护栏还占着快照那局的落点（宿主段里最大的一块）：只量到 [4 GB, 6 GB) 的约 1.4 GB，
     //   落「不设」档（0.6.10 iPhone18,1 D-6QWZ：护栏占 0x70c0000000 +6144 MB 时量到 1447 MB，放掉后 6144 MB；不设上限的 6 局里 4 局播视频时托管 OOM）。
     //   放掉了就按现在的低区重选；C# 运行时在这之后（自检、S2A_Init）才起，GC 初始化读到的是重选后的值
-    if (held) { void (*gc)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "s2a_gc_limit_reapply"); if (gc) gc(); }
+    if (held || fenced) { void (*gc)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "s2a_gc_limit_reapply"); if (gc) gc(); }   // 围掉的窗口之上那块也不再算低区
     return g_ok;
 }
 static int reserve_late_(void) {

@@ -163,7 +163,7 @@ class _GameProgress:
         import threading
         import overall
         self.c, self.steps, self.on_progress = c, steps, on_progress
-        self.meter, self.step, self.value = overall.Overall(), 1, 0.0
+        self.meter, self.step, self.value, self.slot = overall.Overall(), 1, 0.0, None   # slot：段内当前格（relay）
         self.written, self.at, self.mutex = None, 0.0, threading.Lock()
         self.own = "emit" in vars(c)   # 测试替身等把 emit 放在实例上：收尾还原它，不是删掉
         self.emit = c.emit
@@ -187,9 +187,19 @@ class _GameProgress:
         self.on_progress(v)
 
     def relay(self, kind="progress", message="", done=None, total=None, **extra):
-        """段内模块发的事件：progress 的 done / total 喂进段内完成度；每条事件都带上整款进度"""
+        """段内模块发的事件：progress 的 done / total 喂进段内完成度；每条事件都带上整款进度。
+        阶段工具的子计数（带 counters 的，core.emit_stage_counter；同 overall 的 sub）不直接当段内完成度：只在当前那一格里插值——
+        格 = 最近一条普通 progress 的 done / total（例：重出着色器库按阶段报 k / 5，第 k 阶段里的工具计数 d / t → 段内 (k + d/t) / 5）。
+        为什么（#2484 / D-6VZP，Mac 实机）：原先子计数也直接喂，某个工具计数一度接近满格（9/10）就把整款顶到 (1 + 0.9) / 2、最后一段封顶 99%，
+        后面换成「直连库·编批库（MB）」从 24% 重数也拉不回来，界面停在 99% 一个多小时；没有格（还没有普通 progress）时子计数不喂"""
         if kind == "progress":
-            self.feed(kind, done, total)
+            if "counters" in extra:
+                if self.slot is not None and isinstance(done, (int, float)) and isinstance(total, (int, float)) and total > 0:
+                    k, n = self.slot
+                    self.feed(kind, k + min(1.0, max(0.0, done / total)), n)
+            else:
+                self.slot = (done, total) if isinstance(done, (int, float)) and isinstance(total, (int, float)) and 0 <= done < total else None
+                self.feed(kind, done, total)
         self.emit(kind, message, done=done, total=total, sgradeProgress=self.value, **extra)
         if kind == "progress":
             self.save()
@@ -197,6 +207,7 @@ class _GameProgress:
     def boundary(self, n):
         """开始（n = 0）/ 第 n 段做完：照发按段的 done / total，整款进度落到 n ÷ 段数（全做完 = 1），队列文件必写"""
         self.feed("progress", 1 if n else 0, 1)
+        self.slot = None   # 段换了：上一段的格不带进下一段
         if n and n >= self.steps:
             self.feed("result", state="succeeded")
         self.emit("progress", done=n, total=self.steps, sgradeProgress=self.value)

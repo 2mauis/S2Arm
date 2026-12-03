@@ -9,6 +9,7 @@
 #include "nvn_backend.h"
 #include "nvn_mtl.h"   // 上沿声明（nvn_be_* 与 NVN_EV_WAIT；文件名是历史名，内容与 Metal 无关）
 #include "rp_gpu_time.h"   // 逐帧 GPU 时间：各交段处经 rp_gt_commit 记帧号，完成回调的时长累计到那一帧（nvn_be_gpu_ms）
+#include "rp_split.h"   // 并行回放切 chunk 规划（nvk_par_chunks 开关，缺省关）
 #include <limits.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -153,6 +154,9 @@ enum { SUB_STEP = 64 };       // 一次提交在时间线上占 64 个值：最�
 static uint32_t g_mid;         // 这次提交已经用掉几个中间值
 static uint64_t g_split_base;  // 上次中途交段时的累计绘制笔数
 static int g_ret_n;            // OP_CALL 嵌套深度
+static __thread int g_exec_skip_defer;   // 并行录制者模式：defer 类命令的 CPU 侧已由前缀走做过
+void rp_exec_set_skip_defer(int on) { g_exec_skip_defer = on; }
+int rp_exec_skip_defer(void) { return g_exec_skip_defer; }
 int nvn_cmd_call_resolve(uint64_t h, uint64_t *to);   // hle_nvn.c：CALL 目标解析（0 照执行，2 跳到同设备地址的新录制，1 隔离中，-1 块已复用）
 
 // 缓冲 512：最长的中文前缀约 150 字节 + 原因串最多 191 字节；256 时 gcc -O2 -Werror=format-truncation 在 Linux 容器编译红
@@ -198,6 +202,11 @@ int nvn_gpu_readback_enabled(void) __attribute__((weak));
 int nvn_gpu_readback_cmd_enabled(nvn_gpu_cmd c) __attribute__((weak));
 // 弱链接[replay]：nvn_gpu_readback_record
 uint64_t nvn_gpu_readback_record(nvn_gpu_cmd c, nvn_gpu_readback_span *spans, uint32_t count) __attribute__((weak));
+// 弱链接[replay]：nvn_vk_diag_hooks
+// 弱链接[replay]：rp_buf_gpu_write_snapshot_diag
+void rp_buf_gpu_write_snapshot_diag(const struct rp_gpu_write_ref *, uint32_t, nvn_gpu_readback_span *, uint8_t *) __attribute__((weak));
+// 弱链接[replay]：rp_buf_gpu_write_note_source
+uint64_t rp_buf_gpu_write_note_source(uint64_t, uint64_t, uint64_t, uint64_t *, int *, unsigned) __attribute__((weak));
 
 static int compare_write_ref(const void *a, const void *b) {
     const struct rp_gpu_write_ref *x = a, *y = b;
@@ -215,15 +224,24 @@ static void sub_record_readback(struct sub *s, nvn_gpu_cmd c) {
     nvn_gpu_readback_span *spans = count <= 16 ? local_spans : calloc(count, sizeof *spans);
     if (!refs || !spans) red("%s", "回写暂存：复制表分配失败，使用镜像回写");
     else {
+        uint8_t local_sources[16], *sources = NULL;
+        if (&nvn_vk_diag_hooks && nvn_vk_diag_hooks.land_span && rp_buf_gpu_write_snapshot_diag) {
+            sources = count <= 16 ? local_sources : malloc(count * sizeof *sources);
+            if (sources) memset(sources, 0, count * sizeof *sources);
+        }
         for (uint32_t i = 0; i < count; i++)
             refs[i] = (struct rp_gpu_write_ref){s->gw[i].pool_key, s->gw[i].id, i};
         qsort(refs, count, sizeof *refs, compare_write_ref);
-        rp_buf_gpu_write_snapshot(refs, count, spans);
+        if (sources) rp_buf_gpu_write_snapshot_diag(refs, count, spans, sources);
+        else rp_buf_gpu_write_snapshot(refs, count, spans);
         s->readback_bytes = nvn_gpu_readback_record(c, spans, count);
         if (s->readback_bytes)
             for (uint32_t i = 0; i < count; i++)
-                if (spans[i].src && spans[i].readback_offset != UINT64_MAX)
+                if (spans[i].src && spans[i].readback_offset != UINT64_MAX) {
                     s->gw[i].readback_plus_one = spans[i].readback_offset + 1;
+                    if (sources) nvn_vk_diag_hooks.land_span(c, sources[i], spans[i].bytes);
+                }
+        if (sources && sources != local_sources) free(sources);
     }
     if (spans != local_spans) free(spans);
     if (refs != local_refs) free(refs);
@@ -632,7 +650,11 @@ static int g_wrote_since_wait;   // 本轮等待之后有没有「显卡写游�
 int nvn_be_wait(uint64_t fence, uint64_t timeout_ns) {
     if (!fence) return 1;
     uint64_t t0 = now_ns();
-    if (rp_fence_done(fence)) { uint64_t w = now_ns() - t0; pf_add(RP_PERF_WAIT_NS, w); pf_add(RP_PERF_WAIT_N, 1); pf_add(RP_PERF_WAIT_ALREADY_N, 1); fl_fence(w); return 1; }
+    if (rp_fence_done(fence)) {
+        uint64_t w = now_ns() - t0; pf_add(RP_PERF_WAIT_NS, w); pf_add(RP_PERF_WAIT_N, 1); pf_add(RP_PERF_WAIT_ALREADY_N, 1); fl_fence(w);
+        if (&nvn_vk_diag_hooks && nvn_vk_diag_hooks.guest_fast) nvn_vk_diag_hooks.guest_fast(fence, t0, w, 0);
+        return 1;
+    }
     {   // 开关 debug.s2a.nvk_sync_lag（缺省 0 = 旧行为：真等）：
         //   1 = 允许「最多一次提交还在显卡上飞」：等的时候若这一栅栏只领先已完成值一格就不真等（返回已满足），
         //       下一次提交前换一份池镜像（照 nvk_finish_lag 的做法，见 rp_buf_frame_flip），让 CPU 回放与显卡执行重叠。
@@ -666,7 +688,12 @@ int nvn_be_wait(uint64_t fence, uint64_t timeout_ns) {
                 }
                 allow = 0;
             }
-            if (allow) { rp_buf_frame_flip(); uint64_t w = now_ns() - t0; pf_add(RP_PERF_WAIT_NS, w); pf_add(RP_PERF_WAIT_N, 1); pf_add(RP_PERF_WAIT_FAKED_N, 1); fl_fence(w); return 1; }
+            if (allow) {
+                rp_buf_frame_flip();
+                uint64_t w = now_ns() - t0; pf_add(RP_PERF_WAIT_NS, w); pf_add(RP_PERF_WAIT_N, 1); pf_add(RP_PERF_WAIT_FAKED_N, 1); fl_fence(w);
+                if (&nvn_vk_diag_hooks && nvn_vk_diag_hooks.guest_fast) nvn_vk_diag_hooks.guest_fast(fence, t0, w, 1);
+                return 1;
+            }
         } }
     const uint64_t c0 = thr_cpu_ns();
     nvn_gpu_rc r = nvn_gpu_fence_wait(fence, timeout_ns, NULL);
@@ -688,7 +715,8 @@ static void post_event(volatile uint32_t *val, uint32_t mode, uint32_t v) {
 // 仅登记真正写到的行，不把行间 / 片间填充覆盖回游戏内存。
 // 数据相关重叠（nvk_sync_lag=4）：这一栅栏之后是否有「显卡会写游戏缓冲」的活。有 → 真等（游戏接下来要读它）；
 // 没有（只画不写）→ 放行，让 CPU 回放与显卡执行重叠。计算派发写存储缓冲 / 存储图像时走 rp_post_gpu_write* 登记，这里就是信号源。
-static int post_gpu_write_rows(uint64_t addr, uint64_t bytes, uint64_t copy_bytes, uint64_t row, uint64_t image, uint32_t rows, uint32_t images) {
+static int post_gpu_write_rows(uint64_t addr, uint64_t bytes, uint64_t copy_bytes, uint64_t row, uint64_t image,
+                               uint32_t rows, uint32_t images, unsigned source) {
     __atomic_store_n(&g_wrote_since_wait, 1, __ATOMIC_RELEASE);
     struct sub *s = g_sub; uint64_t count = (uint64_t)rows * images;
     if (!s || !bytes || !count || count > (uint64_t)(INT_MAX - s->ngw)) return 0;
@@ -704,8 +732,13 @@ static int post_gpu_write_rows(uint64_t addr, uint64_t bytes, uint64_t copy_byte
     }
     // 只有单笔（存储缓冲写）才允许并进本次提交里已有的登记：多行的失败回滚只能撤掉「这一次新记的」，已有那条被扩大后缩不回去
     // （扩出去的字节从没被显卡写过，落地会拿镜像里可能偏旧的内容盖掉游戏内存）。
+    const int tag_source = &nvn_vk_diag_hooks && nvn_vk_diag_hooks.land_span && rp_buf_gpu_write_note_source;
     for (uint32_t z = 0; z < images; z++) for (uint32_t y = 0; y < rows; y++) {
-        int merged = 0; uint64_t key = 0, id = rp_buf_gpu_write_note_prefix(addr + (uint64_t)z * image + (uint64_t)y * row, bytes, copy_bytes, &key, count == 1 ? &merged : NULL);
+        int merged = 0;
+        uint64_t key = 0, at = addr + (uint64_t)z * image + (uint64_t)y * row;
+        int *merge = count == 1 ? &merged : NULL;
+        uint64_t id = tag_source ? rp_buf_gpu_write_note_source(at, bytes, copy_bytes, &key, merge, source)
+                                 : rp_buf_gpu_write_note_prefix(at, bytes, copy_bytes, &key, merge);
         if (!id) {
             while (s->ngw > start) { struct gw_ev v = s->gw[--s->ngw]; rp_buf_gpu_write_land(v.pool_key, v.id, 0); }
             return 0;
@@ -716,12 +749,15 @@ static int post_gpu_write_rows(uint64_t addr, uint64_t bytes, uint64_t copy_byte
     return 1;
 }
 int rp_post_gpu_write_rows(uint64_t addr, uint64_t bytes, uint64_t row, uint64_t image, uint32_t rows, uint32_t images) {
-    return post_gpu_write_rows(addr, bytes, bytes, row, image, rows, images);
+    return post_gpu_write_rows(addr, bytes, bytes, row, image, rows, images, NVN_GPU_LAND_IMAGE);
 }
 int rp_post_gpu_write_prefix(uint64_t addr, uint64_t len, uint64_t copy_len) {
-    return post_gpu_write_rows(addr, len, copy_len, len, len, 1, 1);
+    return post_gpu_write_rows(addr, len, copy_len, len, len, 1, 1, NVN_GPU_LAND_CS_PREFIX);
 }
-int rp_post_gpu_write(uint64_t addr, uint64_t len) { return rp_post_gpu_write_rows(addr, len, len, len, 1, 1); }
+int rp_post_gpu_write_source(uint64_t addr, uint64_t len, unsigned source) {
+    return post_gpu_write_rows(addr, len, len, len, len, 1, 1, source);
+}
+int rp_post_gpu_write(uint64_t addr, uint64_t len) { return rp_post_gpu_write_source(addr, len, NVN_GPU_LAND_COPY); }
 
 static void post_report(uint64_t addr, uint32_t type) {
     struct sub *s = g_sub; if (!s || !addr) return;
@@ -920,11 +956,12 @@ static uint64_t exec_list(const uint8_t *p) {
                     pf_add(RP_PERF_EXEC_OTHER_NS, dns); if (h.op < 64) __atomic_fetch_add(&g_op_ns[h.op], dns, __ATOMIC_RELAXED); }
                 break; }
             case OP_SIGNAL_EVENT: { volatile uint32_t *val; uint32_t m, v; memcpy(&val, a, 8); memcpy(&m, (const uint8_t *)a + 8, 4); memcpy(&v, (const uint8_t *)a + 12, 4);
+                if (g_exec_skip_defer) break;   // 并行录制者：事件回写登记已由前缀走按流序做过
                 if (m & NVN_EV_WAIT) nvn_unimpl("op", "OP_SIGNAL_EVENT+WAIT", p);   // GPU 侧等事件：跨队列顺序接上时做
                 else post_event(val, m, v);
                 break; }
             case OP_REPORT_COUNTER: { uint64_t t, ad; memcpy(&t, a, 8); memcpy(&ad, (const uint8_t *)a + 8, 8);
-                if (s2a_nvn_render_cond()) rc_note(ad, t == NVN_COUNTER_TYPE_TIMESTAMP || t == NVN_COUNTER_TYPE_TIMESTAMP_TOP);
+                if (!g_exec_skip_defer && s2a_nvn_render_cond()) rc_note(ad, t == NVN_COUNTER_TYPE_TIMESTAMP || t == NVN_COUNTER_TYPE_TIMESTAMP_TOP);   // 条件渲染注记归前缀走
                 if (t == NVN_COUNTER_TYPE_SAMPLES_PASSED) occ_report(g_cmd, ad);
                 else post_report(ad, (uint32_t)t);
                 break; }
@@ -963,12 +1000,13 @@ static uint64_t exec_list(const uint8_t *p) {
             case OP_WAIT_SYNC: {
                 const sync_t *s; void *ev; uint64_t v;
                 memcpy(&s, a, sizeof s);
+                if (g_exec_skip_defer) break;   // 并行录制者：同步校验已由前缀走做过
                 if (!s || !sync_published(s, NULL)) nvn_unimpl("sync", "wait_sync_unpublished", p);
                 else if (sync_ext(s, &ev, &v)) nvn_unimpl("sync", "wait_sync_external", p);
                 // 已发布的 NVN 栅栏在同一后端队列上，之前的工作按提交顺序执行；无需 CPU 等待。
                 break;
             }
-            case OP_FENCE_SYNC: { sync_t *s; memcpy(&s, a, 8); if (s) sync_publish(s, g_fence + SUB_STEP); break; }   // 本次提交主段的栅栏值
+            case OP_FENCE_SYNC: { sync_t *s; memcpy(&s, a, 8); if (s && !g_exec_skip_defer) sync_publish(s, g_fence + SUB_STEP); break; }   // 本次提交主段的栅栏值；并行录制者由前缀走发布
             case OP_DISPATCH: {
                 const p_dispatch *dp = a; static int said;   // 调试开关 nvk_drawlog：头几次把它的输入列出来
                 if (said < 6 && nvn_plat_flag("nvk_drawlog", 0)) { said++; char b[700]; int o = snprintf(b, sizeof b, "计算派发 %dx%dx%d 间接 %#llx 着色器键 %02x%02x%02x%02x 有效 %d；", dp->x, dp->y, dp->z, (unsigned long long)dp->ind,
@@ -1006,7 +1044,158 @@ out:
 }
 
 // 前端（hle_nvn.c → nvn_be_submit）的唯一入口：每次提交的每条命令列表调一次，g_ret_n 为 0，也就是「最外层」。
-void nvn_be_exec(const uint8_t *p) { (void)exec_list(p); }
+// ---------- 并行回放切 chunk 规划（开关 debug.s2a.nvk_par_chunks，缺省 0 = 关；>1 = chunk 数上限）----------
+// 预扫本提交（沿 JUMP 链、递归 CALL，与 exec_list 同套解析）：数通道、记顶层关通道边界（指针 + 累计通道数）、
+// 记 hazard / defer 归因；再按 rp_split_plan_bounds 规划 chunk。本轮只落规划与覆盖率统计，执行仍串行。
+// 前缀走 rp_prefix_walk：把 defer 类命令的 CPU 侧效果（段栅栏发布、事件回写登记、同步校验、条件渲染判定、
+//   计数器报告的条件渲染注记）与状态类命令（rp_state_op）在主线程按流序做掉，供后续轮并行录制者以
+//   skip_defer 模式从快照起跑；录制侧命令（绘制 / 通道 / 时间戳查询 / 回写表项）一律不碰。
+static struct rp_split_stat { uint64_t subs, split, hazard, capped, passes, chunks, defer, calls; } g_spst;
+static __thread rp_split_bound g_sp_b[RP_SPLIT_MAX_BOUNDS];
+static __thread unsigned g_sp_nb, g_sp_passes, g_sp_steps;
+static __thread int g_sp_stop, g_sp_defer;
+static __thread uint64_t g_sp_seen;
+static __thread uint32_t g_sp_hz[64];   // 含该 hazard 命令的提交数（归因用）
+static rp_split_plan g_sp_plan;
+static unsigned g_sp_plan_n;   // 本提交规划出的 chunk 数；0/1 = 没规划 / 串行
+const rp_split_plan *rp_split_current_plan(void) { return g_sp_plan_n > 1 ? &g_sp_plan : NULL; }
+
+static __thread unsigned g_sp_last_bound;   // 上一个边界记到的累计通道数
+static __thread unsigned g_sp_depth;        // 当前递归深度（切点只记顶层）
+static void rp_split_bound_at(const uint8_t *next);
+static void rp_split_walk(const uint8_t *q, unsigned depth) {
+    g_sp_depth = depth;
+    for (;;) {
+        if (++g_sp_steps > (1u << 20)) { g_sp_stop = 2; return; }   // 跳转链环保护（exec 本身也会死循环，这里只护预扫）
+        op_hdr h;
+        memcpy(&h, q, sizeof h);
+        if (rec_bad(h)) { g_sp_stop = 1; return; }
+        unsigned char pc, hz, df;
+        rp_split_classify(h.op, &pc, &hz, &df);
+        if (hz && h.op < 64 && !(g_sp_seen >> h.op & 1)) { g_sp_hz[h.op]++; g_sp_seen |= 1ull << h.op; }
+        if (df) g_sp_defer = 1;
+        if (pc) g_sp_passes++;
+        if (h.op == OP_END) { rp_split_bound_at(q + h.size); return; }
+        if (h.op == OP_JUMP) { uint64_t t; memcpy(&t, q + 8, 8); q = (const uint8_t *)(uintptr_t)t; rp_split_bound_at(q); continue; }
+        if (h.op == OP_CALL) {
+            uint64_t t;
+            memcpy(&t, q + 8, 8);
+            uint64_t to;
+            int ck = nvn_cmd_call_resolve(t, &to);
+            if (ck == 2) t = to;
+            if (ck >= 0) {
+                g_spst.calls++;
+                if (depth + 1 >= 64) { g_sp_stop = 1; return; }
+                rp_split_walk((const uint8_t *)(uintptr_t)t, depth + 1);
+                g_sp_depth = depth;   // 递归返回恢复深度（嵌套层不改切点记录）
+                if (g_sp_stop) return;
+            }
+        }
+        q += h.size;
+        rp_split_bound_at(q);   // 顶层命令之间：累计通道涨过就记一个切点（通道开闭状态由前缀快照带走，允许切在开着的通道上）
+    }
+}
+// 顶层切点：累计通道数自上一个切点涨过时记；嵌套层不记（切点只落顶层命令之间）。
+static void rp_split_bound_at(const uint8_t *next) {
+    if (g_sp_depth != 0) return;
+    if (g_sp_passes == g_sp_last_bound) return;
+    if (g_sp_nb >= RP_SPLIT_MAX_BOUNDS) { g_sp_stop = 2; return; }
+    g_sp_b[g_sp_nb].ptr = (uint64_t)(uintptr_t)next;
+    g_sp_b[g_sp_nb].pass_cum = g_sp_passes;
+    g_sp_nb++;
+    g_sp_last_bound = g_sp_passes;
+}
+
+static void rp_split_prescan(const uint8_t *p) {
+    g_sp_plan_n = 0;
+    const int k = nvn_plat_flag("nvk_par_chunks", 0);   // 注意：nvk_split 已被「中途交段每段笔数」占用（sub_split），并行 chunk 数另用本开关
+    if (k <= 1 || !p) return;
+    g_sp_nb = 0;
+    g_sp_passes = 0;
+    g_sp_last_bound = 0;
+    g_sp_steps = 0;
+    g_sp_stop = 0;
+    g_sp_defer = 0;
+    g_sp_seen = 0;
+    rp_split_walk(p, 0);
+    g_spst.subs++;
+    if (g_sp_defer) g_spst.defer++;
+    if (g_sp_stop == 2) g_spst.capped++;
+    else if (g_sp_stop == 1 || g_sp_seen) g_spst.hazard++;
+    rp_split_plan pl;
+    unsigned kc = 1;
+    if (!g_sp_stop && !g_sp_seen) {
+        kc = rp_split_plan_bounds(g_sp_b, g_sp_nb, g_sp_passes, RP_SPLIT_MIN_PASSES, (unsigned)k, &pl);
+        if (kc > 1) pl.start_ptr[0] = (uint64_t)(uintptr_t)p;
+    } else {
+        memset(&pl, 0, sizeof pl);
+        pl.n = 1;
+        pl.total_passes = g_sp_passes;
+        pl.passes[0] = g_sp_passes;
+        pl.hazard_seen = g_sp_seen != 0;
+        pl.capped = g_sp_stop == 2;
+    }
+    g_spst.passes += pl.total_passes;
+    if (kc > 1) { g_spst.split++; g_spst.chunks += kc; g_sp_plan = pl; g_sp_plan_n = kc; }
+    if (!(g_spst.subs & 511)) {
+        unsigned t1 = 0, t2 = 0;
+        for (unsigned i = 0; i < 64; i++) if (g_sp_hz[i] > (t1 ? g_sp_hz[t1] : 0)) { t2 = t1; t1 = i; } else if (t1 && g_sp_hz[i] > g_sp_hz[t2]) t2 = i;
+        char b[280];
+        snprintf(b, sizeof b, "split: 提交 %llu 可拆 %llu（hazard %llu、超长/坏 %llu、含延迟项 %llu、嵌套调用 %llu、边界 %llu）、通道合计 %llu、可拆提交平均 chunk %.2f；hazard 归因 top2 %s %u / %s %u",
+                 (unsigned long long)g_spst.subs, (unsigned long long)g_spst.split, (unsigned long long)g_spst.hazard, (unsigned long long)g_spst.capped, (unsigned long long)g_spst.defer, (unsigned long long)g_spst.calls, (unsigned long long)g_sp_nb,
+                 (unsigned long long)g_spst.passes, g_spst.split ? (double)g_spst.chunks / (double)g_spst.split : 0.0,
+                 t1 ? rp_op_name(t1) : "-", t1 ? g_sp_hz[t1] : 0, t2 ? rp_op_name(t2) : "-", t2 ? g_sp_hz[t2] : 0);
+        nvn_plat_log(NVN_PLAT_LOG_INFO, "split", b);
+    }
+}
+
+// 前缀走：只做 defer 类与状态类命令的 CPU 侧（见文件头注释）。与 exec_list 的 JUMP/CALL 解析同套。
+void rp_prefix_walk(const uint8_t *q) {
+    for (;;) {
+        op_hdr h;
+        memcpy(&h, q, sizeof h);
+        if (rec_bad(h)) return;
+        const void *a = q + 8;
+        switch (h.op) {
+            case OP_END: return;
+            case OP_JUMP: { uint64_t t; memcpy(&t, a, 8); q = (const uint8_t *)(uintptr_t)t; continue; }
+            case OP_CALL: {
+                uint64_t t;
+                memcpy(&t, a, 8);
+                uint64_t to;
+                int ck = nvn_cmd_call_resolve(t, &to);
+                if (ck == 2) t = to;
+                if (ck >= 0) rp_prefix_walk((const uint8_t *)(uintptr_t)t);
+                break;
+            }
+            case OP_REPORT_COUNTER: { uint64_t t, ad; memcpy(&t, a, 8); memcpy(&ad, (const uint8_t *)a + 8, 8);
+                if (s2a_nvn_render_cond()) rc_note(ad, t == NVN_COUNTER_TYPE_TIMESTAMP || t == NVN_COUNTER_TYPE_TIMESTAMP_TOP);
+                break; }
+            case OP_RENDER_COND: rc_cond(a); break;
+            case OP_SIGNAL_EVENT: { volatile uint32_t *val; uint32_t m, v; memcpy(&val, a, 8); memcpy(&m, (const uint8_t *)a + 8, 4); memcpy(&v, (const uint8_t *)a + 12, 4);
+                if (m & NVN_EV_WAIT) nvn_unimpl("op", "OP_SIGNAL_EVENT+WAIT", q);
+                else post_event(val, m, v);
+                break; }
+            case OP_FENCE_SYNC: { sync_t *s; memcpy(&s, a, 8); if (s) sync_publish(s, g_fence + SUB_STEP); break; }
+            case OP_WAIT_SYNC: { const sync_t *s; void *ev; uint64_t v; memcpy(&s, a, sizeof s);
+                if (!s || !sync_published(s, NULL)) nvn_unimpl("sync", "wait_sync_unpublished", q);
+                else if (sync_ext(s, &ev, &v)) nvn_unimpl("sync", "wait_sync_external", q);
+                break; }
+            default: rp_state_op(h.op, a, h.size); break;   // 状态类处理；非状态类（绘制 / 通道 / 传输）返回 0 跳过
+        }
+        q += h.size;
+    }
+}
+
+#ifdef S2A_RP_PREFIX_TEST
+void rp_prefix_test_rc(int *skip, int *active, uint32_t *npend, uint32_t *occ_n) { *skip = g_rc_skip; *active = g_rc_active; *npend = g_rc_npend; *occ_n = g_rc_on; }
+void rp_prefix_test_sub(int *n, int *noe, int *ngw) { *n = g_sub ? (int)g_sub->n : -1; *noe = g_sub ? (int)g_sub->noe : -1; *ngw = g_sub ? (int)g_sub->ngw : -1; }
+static const sync_t *g_test_sync_ref;   // 测试经 rp_prefix_test_bind_sync 登记要观察的同步对象（按指针：栅栏值存在对象里）
+void rp_prefix_test_bind_sync(void *s) { g_test_sync_ref = (const sync_t *)s; }
+void rp_prefix_test_sync(uint64_t *published) { *published = 0; if (g_test_sync_ref) sync_published(g_test_sync_ref, published); }
+#endif
+
+void nvn_be_exec(const uint8_t *p) { rp_split_prescan(p); (void)exec_list(p); }
 
 // 一次 NVN 队列提交（hle_nvn.c nvnQueueSubmitCommands）。跨队列停靠（等别的队列还没回放的信号）未接：见 OP_SIGNAL_EVENT+WAIT。
 void nvn_be_submit(void *q, const uint64_t *h, int n) {

@@ -132,7 +132,7 @@ int main(int argc, char **argv) {
         rp_pass_flush(active_cmd); nvn_gpu_copy_tex_buf(active_cmd, output, 0, 0, NULL, rb, 0, 16, 64);
         nvn_gpu_err e = {0}; nvn_gpu_rc rc = nvn_gpu_cmd_commit(active_cmd, 1, on_done, NULL, &e);
         CHECK(OK(rc), "TBUF commit: %d %s", rc.code, e.why);
-        if (OK(rc)) { rc = nvn_gpu_fence_wait(1, 5000000000ull, &e); CHECK(OK(rc), "TBUF wait: %d %s", rc.code, e.why); }
+        if (OK(rc)) { rc = nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &e); CHECK(OK(rc), "TBUF wait: %d %s", rc.code, e.why); }
         const uint8_t expected[4] = {9, 13, 4, 255};
         for (int i = 0; i < 16; i++) { const uint8_t *p = buf_cpu(rb) + i * 4;
             CHECK(!memcmp(p, expected, 4), "TBUF pixel %d: %u,%u,%u,%u expected 9,13,4,255", i, p[0], p[1], p[2], p[3]); }
@@ -150,7 +150,7 @@ int main(int argc, char **argv) {
         CHECK(OK(rc), "window: commit after the pool was destroyed by another thread: %d %s", rc.code, e.why);
         rp_buf_hold_end();
         if (OK(rc)) {
-            rc = nvn_gpu_fence_wait(2, 5000000000ull, &e); CHECK(OK(rc), "window wait: %d %s", rc.code, e.why);
+            rc = nvn_gpu_fence_wait(2, S2A_TEST_FENCE_NS, &e); CHECK(OK(rc), "window wait: %d %s", rc.code, e.why);
             for (int i = 0; i < 16; i++) CHECK(buf_cpu(rb)[i] == 0xa5, "window copy byte %d: %02x expected a5", i, buf_cpu(rb)[i]);
         }
     }

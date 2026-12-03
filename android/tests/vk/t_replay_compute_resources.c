@@ -111,7 +111,7 @@ int main(int argc,char **argv){
  p_dispatch dp={0};dp.x=dp.y=dp.z=1;rp_dispatch(active,&dp,NULL);
  if (stage_landed) {
   GPU(nvn_gpu_cmd_commit(active, serial, done, NULL, &err));
-  GPU(nvn_gpu_fence_wait(serial, 5000000000ull, &err));
+  GPU(nvn_gpu_fence_wait(serial, S2A_TEST_FENCE_NS, &err));
   serial++;
   GPU(nvn_gpu_cmd_begin(NULL, &active, &err));
   land_after_resolve = 1;
@@ -129,7 +129,7 @@ int main(int argc,char **argv){
  rp_draw(active,index?NULL:&dr,index?&di:NULL,index?(const void*)&di:(const void*)&dr);
  uint64_t draws=0,skips=0;rp_draw_stats(&draws,&skips);REQUIRE(draws==1u+(unsigned)disjoint&&skips==0);REQUIRE(!nvn_unimpl_kinds());
  rp_pass_flush(active);nvn_gpu_copy_tex_buf(active,tex,0,0,NULL,rb,0,256,16384);
- GPU(nvn_gpu_cmd_commit(active,serial,done,NULL,&err));GPU(nvn_gpu_fence_wait(serial,5000000000ull,&err));
+ GPU(nvn_gpu_cmd_commit(active,serial,done,NULL,&err));GPU(nvn_gpu_fence_wait(serial,S2A_TEST_FENCE_NS,&err));
  REQUIRE(ndispatch==1);REQUIRE(ndraw==1u+(unsigned)disjoint);
  unsigned before=dispatch_compute_bar[0],after=draw_compute_bar[ndraw-1];
  unsigned expected = !disable_compute_access && !stage_landed;

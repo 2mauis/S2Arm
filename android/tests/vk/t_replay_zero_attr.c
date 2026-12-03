@@ -2,6 +2,7 @@
 // #977 零属性：真 rp_draw + 真 Vulkan 后端。顶点着色器读 location 3，游戏没给它设格式；
 // 期望核心补一条步长 0、内容全 0 的 RGBA32F 属性，着色器读到 (0,0,0,0) 画红，校验层 0 条。
 #include "rp_exec.h"
+#include "vk_die.h"
 #include "replay_pass_barrier_fixture.h"
 #include "rp_state.h"
 #include "rp_res.h"
@@ -24,7 +25,7 @@ static nvn_gpu_err err;
 static atomic_int retired;
 static unsigned failures;
 static int dq;
-#define REQUIRE(x) do { if(!(x)){fprintf(stderr,"assertion failed line %d: %s rc=%d why=%s\n",__LINE__,#x,err.rc.code,err.why);exit(2);} } while(0)
+#define REQUIRE(x) do { if(!(x)){fprintf(stderr,"assertion failed line %d: %s rc=%d why=%s\n",__LINE__,#x,err.rc.code,err.why);s2a_vk_die(2);} } while(0)
 #define GPU(x) REQUIRE(nvn_gpu_ok(x))
 const char *const *nvn_plat_vk_instance_exts(uint32_t *n){*n=0;return NULL;}
 VkResult nvn_plat_vk_surface_create(VkInstance i,void *w,VkSurfaceKHR *s){(void)i;(void)w;*s=VK_NULL_HANDLE;return VK_ERROR_EXTENSION_NOT_PRESENT;}
@@ -113,7 +114,7 @@ static void run_case(struct s2a_vk_device *d,const char *dir,int mode){
  GPU(nvn_gpu_cmd_begin(NULL,&active,&err));serial++;
  pass(active,1);unsigned before=emitted;
  p_draw a={0};a.prim=4;a.count=6;a.instances=1;rp_draw(active,&a,NULL,&a);
- rp_pass_flush(active);nvn_gpu_copy_tex_buf(active,tex,0,0,NULL,rb,0,256,16384);GPU(nvn_gpu_cmd_commit(active,1,done,NULL,&err));GPU(nvn_gpu_fence_wait(1,5000000000ull,&err));
+ rp_pass_flush(active);nvn_gpu_copy_tex_buf(active,tex,0,0,NULL,rb,0,256,16384);GPU(nvn_gpu_cmd_commit(active,1,done,NULL,&err));GPU(nvn_gpu_fence_wait(1,S2A_TEST_FENCE_NS,&err));
  const uint8_t *q=nvn_gpu_buf_cpu(rb);unsigned bad=0;for(unsigned i=0;i<4096;i++)if(q[i*4]!=255||q[i*4+1]||q[i*4+2]||q[i*4+3]!=255)bad++;
  failures+=bad;
  printf("zero-attr mode=%d：画了 %u 笔，未接 %u 种，首像素 %u,%u,%u,%u，不符像素 %u（期望 location 3 读到 0 → 全红）\n",mode,emitted-before,nvn_unimpl_kinds(),q[0],q[1],q[2],q[3],bad);
@@ -259,7 +260,7 @@ static void run_ui2f_case(struct s2a_vk_device *dev, const char *dir, const stru
     rp_pass_flush(active);
     nvn_gpu_copy_tex_buf(active, tex, 0, 0, NULL, rb, 0, 64 * 4, 64 * 64 * 4);
     GPU(nvn_gpu_cmd_commit(active, 1, done, NULL, &err));
-    GPU(nvn_gpu_fence_wait(1, 5000000000ull, &err));
+    GPU(nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &err));
 
     const uint8_t *pixels = nvn_gpu_buf_cpu(rb);
     unsigned bad = 0;

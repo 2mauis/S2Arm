@@ -18,6 +18,7 @@
 #   ⑤ metal-tt 失败（S2A_METAL_TT 换成退 1 的假工具、空缓存）：退出 3、0 个文件、读数「失败 4 对」「首查预热对 没编成」
 #   ⑥ 阶段 pack/stage_direct_cpso.sh（假产物根、S2A_PACK_PLAT=macos、S2A_PSO_ARCHS=本机架构）：现行根 pipelines/ 里恰是这 4 个 .mtl4archive + 预热对两份（夹具没有计算键）、记键，
 #      出的 A×P 按设备描述命中；缓存 5 条（4 对 + 预热对）落在直连缓存 store/cpso/
+#   ⑥c iPhone 包 S2A_PSO_PAIRS 给 27、26 两个大版本：现行根 pipelines.ios27/、pipelines.ios26/ 各一份（4 对 + 预热对），没有单个 pipelines/
 #   ⑥b 种子表只多网格行 / S / C 行 / 注释：阶段跳过、键不变；多一条 R 行：重做、键变
 #   ⑦ --plat ios 26、架构 applegpu_g16p（出包目标表 pack/pso_targets.tsv 里的 iPhone 行；iOS 的 metal-tt 不收本机 Mac 架构）（metal-tt 换成转调真 metal-tt、把它写出的原样另存一份的包装）：出 4 个对文件 + 预热对，全是 .mtl4archive.lzfse、没有原样 .mtl4archive；
 #      每份 compression_tool -decode 解开后与 metal-tt 写出的原样逐字节相同，且比原样小；读数「逐对 lzfse 压缩」；再跑缓存命中 4、文件逐字节相同。
@@ -142,6 +143,14 @@ k1=$(cat "$(cur)/.stage_direct_cpso"); printf 'M\t00\nS\t%s_b\t1\nC\t%s_b\n# 又
 ck "⑥b 种子表只多网格 / 库 / 计算行与注释：跳过、键不变（$(tail -1 <<< "$o" | cut -c1-80)）" '[ $r = 0 ] && [[ "$(tail -1 <<< "$o")" == *跳过* ]] && [ "$(cat "$(cur)/.stage_direct_cpso")" = "$k1" ]'
 rrow $N $Q >> "$(cur)/shaders/direct/pso_manifest.tsv"; o=$(stage); r=$?
 ck "⑥b 种子表多一条 R 行：重做、键变（$(tail -1 <<< "$o" | cut -c1-80)）" '[ $r = 0 ] && [[ "$(tail -1 <<< "$o")" != *跳过* ]] && [ "$(cat "$(cur)/.stage_direct_cpso")" != "$k1" ]'
+# ⑥c iPhone 包按系统大版本分目录（12-02：iOS 27 设备不认 26 目标的归档）：S2A_PSO_PAIRS 给 g16p:27 与 g16p:26 → 现行根里
+#   pipelines.ios27/ 与 pipelines.ios26/ 各是这 4 对 + 预热对的 .lzfse 与预热库，没有单个 pipelines/（期望按规则手写）
+RI=$T/roots_i; mkdir -p "$RI/fx@v1/shaders"; cp -R "$F" "$RI/fx@v1/shaders/"; echo k1 > "$RI/fx@v1/.stage_direct"; printf 'title_id\t0100aaaa00000000\n' > "$RI/fx@v1/unpack.tsv"; printf '%s\n' fx@v1 > "$RI/fx@现行"
+curi() { cd -P "$RI/$(cat "$RI/fx@现行")" && pwd; }
+o=$(S2A_ROOTS=$RI S2A_ROOTS_SHARED=$T/shared_i S2A_RUN_ROOT=$T/run_i S2A_PACK_PLAT=ios S2A_PSO_PAIRS="applegpu_g16p:27 applegpu_g16p:26" J=2 bash "$H/pack/stage_direct_cpso.sh" fx 2>&1); r=$?; [ $r = 0 ] || echo "$o" | tail -5
+wantz() { printf '%s.lzfse\n' "$FAP" "$FAQ" "$FBP" "$FBQ" s2a_warm.mtl4archive; echo s2a_warm.metallib; }
+ck "⑥c iPhone 包 27、26 两个大版本：退出 ${r}、pipelines.ios27/ 与 pipelines.ios26/ 各恰是 4 对 + 预热对、没有单个 pipelines/（实：$(ls "$(curi)/shaders/direct" 2> /dev/null | grep pipelines | tr '\n' ' ')）" \
+   '[ $r = 0 ] && [ "$(ls "$(curi)/shaders/direct/pipelines.ios27" | sort)" = "$(wantz | sort)" ] && [ "$(ls "$(curi)/shaders/direct/pipelines.ios26" | sort)" = "$(wantz | sort)" ] && [ ! -e "$(curi)/shaders/direct/pipelines" ]'
 # ⑦ iPhone 包：逐对 lzfse。metal-tt 换成包装：转调真 metal-tt，把它写出的原样（-o 那份）另存到 $T/raw/ 作对照
 mkdir -p "$T/raw"
 printf '#!/bin/bash\nxcrun -sdk iphoneos metal-tt "$@"; rc=$?\nwhile [ $# -gt 1 ]; do [ "$1" = -o ] && { [ -f "$2" ] && cp "$2" "%s/raw/$(basename "$2")"; break; }; shift; done\nexit $rc\n' "$T" > "$T/teett"; chmod +x "$T/teett"

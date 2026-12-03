@@ -53,7 +53,7 @@ fi
 # TBUF 真编译器链（build/tbuf-real-red）在宿主出料：默认档与 --tbuf-compiler-core 都要出。默认档进容器后在容器里递归进
 #   --tbuf-compiler-core，容器里设了 S2A_VULKAN_IMAGE_ID 不出料、只用宿主出好的产物——宿主默认档不先出，容器里就没有产物、
 #   回放 rc=2（11-16 #1300 把默认档的出料去掉后 main 上 android_vk_test 连红即此）。
-# 出料口径：缺省每次重出。只有模拟机型档（sim_tiers.sh 设 S2A_TBUF_REUSE=1，同一检出连跑十几次 run.sh）才复用，
+# 出料口径：缺省每次重出。只有模拟机型档（sim_tiers.sh 设 S2A_TBUF_REUSE=1，同一检出连跑十几次 run.sh）与默认档递归进 --tbuf-compiler-core（默认档刚出过）才复用，
 #   且三样产物（两份 json + 编译器 CLI）都在才复用，缺一样照样重出。
 # 链本身的断言在 android/test.sh 的门禁里照跑，这里只要它的产物。
 tbuf_cli=$repo/graphics/tools/direct/compiler/cli/bin/Release/net10.0/S2A.DirectCompiler.Cli.dll
@@ -142,6 +142,15 @@ if [ "$(uname -s)" = Darwin ]; then
 fi
 # 以下是 Linux：在宿主上（原生跑；缺原生工具时转容器，见下），或已在 tests/vulkan/run.sh 起的离线容器里（带 S2A_VULKAN_IMAGE_ID）。
 in_container=${S2A_VULKAN_IMAGE_ID:+1}
+# 同参同源只编一次（12-02）：26 个独立夹具各用一条 cc 把同一套后端从头编成可执行文件，默认档 90 次编 backend_vulkan.c、占整步七成。
+#   ccshim/cc 把这类调用拆成逐个源文件经 ccache -c 并行编（同次与跨次复用都由 ccache 按全部 include 内容判），链接按原顺序回放；没有 ccache 原样直编。
+#   最外层设一次，嵌套调起的 run.sh / 夹具沿用；S2A_VK_CC_REUSE=0 关掉（照旧逐条直编）
+if [ "${S2A_VK_CC_REUSE:-1}" = 1 ] && [ -z "${S2A_VK_REAL_CC:-}" ] && command -v cc > /dev/null 2>&1; then
+    if [ -n "$in_container" ]; then vk_obj_root=/tmp/s2a-vk-objreuse; else vk_obj_root="$repo/build/vk-objreuse"; fi
+    rm -rf "$vk_obj_root"   # 只放每次调用的临时目标文件（链接完即删），这里清掉上次被打断留下的
+    S2A_VK_REAL_CC=$(command -v cc); S2A_VK_OBJDIR="$vk_obj_root/$$"
+    export S2A_VK_REAL_CC S2A_VK_OBJDIR PATH="$repo/android/tests/vk/ccshim:$PATH"
+fi
 if [ -z "$mode" ] && [ ! -f "$repo/build/696-real-compiler/compiled/program.json" ]; then
     if [ -n "$in_container" ]; then
         echo "【红】缺 build/696-real-compiler/compiled/program.json：真编译器链要 dotnet、NDK 29、首次联网还原 NuGet，离线容器里跑不了。" >&2
@@ -1019,7 +1028,9 @@ fi
 if [ "$mode" = "" ]; then bash "$repo/android/tests/vk/run.sh" --gs-core; fi
 if [ "$mode" = "" ]; then bash "$repo/android/tests/vk/run.sh" --separate-core; fi
 if [ "$mode" = "" ]; then bash "$repo/android/tests/vk/run.sh" --tbuf-core; fi
-if [ "$mode" = "" ]; then bash "$repo/android/tests/vk/run.sh" --tbuf-compiler-core; fi
+# 默认档上面已在宿主出过 TBUF 料（同一检出、同一次运行），递归进 --tbuf-compiler-core 复用它，不再重出一遍（12-02：一次默认档出两遍、各约 68 秒）；
+#   复用仍按三样产物都在才复用，缺一样照样重出。
+if [ "$mode" = "" ]; then S2A_TBUF_REUSE=1 bash "$repo/android/tests/vk/run.sh" --tbuf-compiler-core; fi
 if [ "$mode" = "" ]; then bash "$repo/android/tests/vk/run_replay_copy_t2b.sh"; fi
 if [ "$mode" = "" ]; then bash "$repo/android/tests/vk/run_replay_read_texels.sh"; fi   # ReadTexels 读 GPU 内容（rp_read_texels.inc + 真后端）
 if [ "$mode" = "" ]; then bash "$repo/android/tests/vk/run_replay_clear_tex.sh"; fi
@@ -1035,6 +1046,17 @@ if [ "$mode" = "" ]; then
     elif [ "$cr_rc" -ne 0 ]; then exit "$cr_rc"; fi
 fi
 
+# 另外三遍（两级回放开 / 描述符组备忘关 / 描述符组回收关）与缺省这遍互不依赖：先放后台同时跑，日志各写各的，
+#   下面原位置等它跑完、原样打出日志、按原判据判（12-02：四遍串行各约 35 秒）。用例的临时目录都是 mkdtemp 各建各的，不互相踩。
+#   中途红退出时 EXIT 收掉还在跑的（timeout 收到 TERM 会转给用例），再照旧删临时目录。
+suite_pids=
+suite_bg() { local name=$1; shift; env "$@" timeout 600 "$out/t_backend_vk" "$out/shaders" > "$out/$name" 2>&1 & suite_pids="$suite_pids $!"; printf -v "pid_$name" '%s' "$!"; }
+suite_wait() { local p="pid_$1"; set +e; wait "${!p}"; rc=$?; set -e; cat "$out/$1"; }
+#   陷阱里每条都兜住失败：set -e 下陷阱里 kill 一个已收掉的进程会让整步以 1 退出（12-02 影子跑全绿却 rc=1）。
+trap 'for p in $suite_pids; do kill "$p" 2> /dev/null || true; done; wait 2> /dev/null || true; rm -rf "$out"' EXIT
+suite_bg log_dq S2A_TEST_NVK_DQ=1
+suite_bg log_memo S2A_TEST_DESC_MEMO=0
+suite_bg log_dset0 S2A_TEST_DSET_REC=0
 set +e
 # 整套三遍的超时只用来发现卡死，不量性能：负载高的机器（列车机同时跑多份同类用例，软件渲染）上单遍已接近原先的 180 / 240 秒，
 # 主线自己也会被误判超时。放到 600 秒。
@@ -1099,10 +1121,7 @@ if [ "$bad" -ne 0 ]; then
 fi
 
 # 同一套用例在「两级回放开」（vkCmd* 调用交给录制线程）下再跑一遍：像素期望和校验层判据不变。
-set +e
-S2A_TEST_NVK_DQ=1 timeout 600 "$out/t_backend_vk" "$out/shaders" 2>&1 | tee "$out/log_dq"
-rc=${PIPESTATUS[0]}
-set -e
+suite_wait log_dq
 if [ "$rc" -ne 0 ]; then
     echo "【红】两级回放开着的那一遍用例失败（rc=${rc}）" >&2
     exit 1
@@ -1117,10 +1136,7 @@ fi
 # 描述符组备忘关掉（开关 nvk_desc_memo=0：UBO 用静态偏移、不备忘，回到 #1233 之前的老路径）再跑一遍：像素期望不变、校验层 0 条。
 # 缺省那几遍跑的是备忘开着（缺省开，管线的 UBO 不超设备上限就走动态偏移）；C208 在这一遍里核「备忘关则一律静态」，
 # 并保留按「分配了几组」写的那几条期望（备忘开着时内容相同的组不再分配，那几条在缺省遍里不比）。
-set +e
-S2A_TEST_DESC_MEMO=0 timeout 600 "$out/t_backend_vk" "$out/shaders" 2>&1 | tee "$out/log_memo"
-rc=${PIPESTATUS[0]}
-set -e
+suite_wait log_memo
 bad=$(grep -cE "Validation Error|VUID-" "$out/log_memo" || true)
 if [ "$rc" -ne 0 ] || [ "$bad" -ne 0 ]; then
     echo "【红】描述符组备忘关着的那一遍：rc=${rc}，validation 报错 $bad 条" >&2
@@ -1130,10 +1146,7 @@ fi
 
 # 描述符组按布局回收关掉（开关 nvk_dset_rec=0，回到每笔向驱动分配）再跑一遍：像素期望不变、校验层 0 条。
 # C204 各臂自带开关值，这一遍管的是其余用例走老路径（缺省那三遍跑的是回收开着）。
-set +e
-S2A_TEST_DSET_REC=0 timeout 600 "$out/t_backend_vk" "$out/shaders" 2>&1 | tee "$out/log_dset0"
-rc=${PIPESTATUS[0]}
-set -e
+suite_wait log_dset0
 bad=$(grep -cE "Validation Error|VUID-" "$out/log_dset0" || true)
 if [ "$rc" -ne 0 ] || [ "$bad" -ne 0 ]; then
     echo "【红】描述符组回收关着的那一遍：rc=${rc}，validation 报错 $bad 条" >&2

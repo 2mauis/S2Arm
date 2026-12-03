@@ -259,12 +259,18 @@ int rp_buf_gpu_write_pending(uint64_t addr, uint64_t len);
 int rp_buf_cpu_read_source(uint64_t addr, uint64_t len, const uint8_t **source);
 uint64_t rp_buf_gpu_write_note(uint64_t addr, uint64_t len, uint64_t *pool_key); void rp_buf_gpu_write_land(uint64_t pool_key, uint64_t id, int ok);
 struct rp_gpu_write_ref { uint64_t pool_key, id; uint32_t index; };
+extern struct nvn_gpu_diag_hooks nvn_vk_diag_hooks __attribute__((weak));
+uint64_t rp_buf_gpu_write_note_source(uint64_t addr, uint64_t len, uint64_t copy_len,
+                                     uint64_t *pool_key, int *merged, unsigned source);
+void rp_buf_gpu_write_snapshot_diag(const struct rp_gpu_write_ref *refs, uint32_t count,
+                                    nvn_gpu_readback_span *spans, uint8_t *sources);
 void rp_buf_gpu_write_snapshot(const struct rp_gpu_write_ref *refs, uint32_t count, nvn_gpu_readback_span *spans);
 void rp_buf_gpu_write_land_from(uint64_t pool_key, uint64_t id, int ok, const uint8_t *staged);
 // 同段合并版登记（merged 非空才合并，开关 nvk_land_merge）：本次提交里相交 / 首尾相接的已有登记并成一条，*merged = 1、返回已有那条的登记号（不要再记新落地项）。
 // len owns the full mirror interval; copy_len only limits staging and guest materialization.
 uint64_t rp_buf_gpu_write_note_prefix(uint64_t addr, uint64_t len, uint64_t copy_len, uint64_t *pool_key, int *merged);
 int rp_post_gpu_write_prefix(uint64_t addr, uint64_t len, uint64_t copy_len);
+int rp_post_gpu_write_source(uint64_t addr, uint64_t len, unsigned source);
 uint64_t rp_buf_gpu_write_note2(uint64_t addr, uint64_t len, uint64_t *pool_key, int *merged);
 int rp_rc_skip(void);                   // 条件渲染判成不画的那一段里
 enum { RP_NOTE_DS = 1, RP_NOTE_SHADER_WRITE = 2 };   // rp_pass_note_draw 的位
@@ -275,6 +281,12 @@ void rp_pass_noatt_size(uint32_t *w, uint32_t *h);   // 当前是无附件通道
 // 调试读回（rp_draw.c）：上屏线程登记，提交线程在一次提交收尾时执行；fence 是提交线程的时间线值，每读一张 +1
 void rp_debug_dump_request(uint64_t present_serial, uint64_t frame);
 void rp_debug_dump_poll(uint64_t *fence);
+
+// 并行回放（rp_split / nvk_split）：前缀走做 defer 类命令的 CPU 侧；skip_defer = 并行录制者模式（跳过 defer 类 CPU 侧）。
+void rp_prefix_walk(const uint8_t *q);
+void rp_exec_set_skip_defer(int on);
+struct rp_split_plan;
+const struct rp_split_plan *rp_split_current_plan(void);
 
 // #653：无能力 / 段超 64 槽时沿用 guest_tick 的报告数（OOM 不伪造读数），取走清零。
 uint64_t rp_timestamp_fallback_take(void);

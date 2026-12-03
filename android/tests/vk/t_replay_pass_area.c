@@ -283,7 +283,7 @@ static void run_case(enum scenario kind, uint64_t signal) {
     nvn_gpu_err e = {0};
     const nvn_gpu_rc committed = nvn_gpu_cmd_commit(active, signal, on_done, NULL, &e);
     CHECK(OK(committed), "area submit case=%d: %s", kind, e.why);
-    const nvn_gpu_rc retired = OK(committed) ? nvn_gpu_fence_wait(signal, 5000000000ull, &e) : committed;
+    const nvn_gpu_rc retired = OK(committed) ? nvn_gpu_fence_wait(signal, S2A_TEST_FENCE_NS, &e) : committed;
     CHECK(OK(retired), "area retire case=%d: %s", kind, e.why);
     if (OK(retired)) check_pixels(readback, kind);
     const unsigned initial = kind == DS_CROSSES || kind == MSAA;
@@ -398,7 +398,7 @@ static void run_delay_case(enum delay_case kind, int on, uint64_t signal) {
     nvn_gpu_copy_tex_buf(active, image_b, 0, 0, NULL, rb, full_bytes + mip_bytes, W * 4, full_bytes);
     nvn_gpu_err e = {0};
     CHECK(OK(nvn_gpu_cmd_commit(active, signal, on_done, NULL, &e)), "ClearTex delay commit %s", e.why);
-    CHECK(OK(nvn_gpu_fence_wait(signal, 5000000000ull, &e)), "ClearTex delay fence %s", e.why);
+    CHECK(OK(nvn_gpu_fence_wait(signal, S2A_TEST_FENCE_NS, &e)), "ClearTex delay fence %s", e.why);
     delay_check_pixels(rb, 0, W * H, kind == MIP_ATTACHMENT ? green : blue, "clear mip0");
     delay_check_pixels(rb, full_bytes, W * H / 4, red, "clear mip1");
     const uint8_t *expect_b = kind == OVERLAP_SAMPLE ? red :
@@ -440,7 +440,7 @@ static void run_adaptive(void) {
         nvn_gpu_err e = {0};
         const uint64_t signal = 10 + (unsigned)phase;
         CHECK(OK(nvn_gpu_cmd_commit(active, signal, on_done, NULL, &e)), "adaptive submit: %s", e.why);
-        CHECK(OK(nvn_gpu_fence_wait(signal, 5000000000ull, &e)), "adaptive retire: %s", e.why);
+        CHECK(OK(nvn_gpu_fence_wait(signal, S2A_TEST_FENCE_NS, &e)), "adaptive retire: %s", e.why);
         check_pixels(readback, kind);
         CHECK(num_draws == 1 + 2 * PAIRS, "phase=%d draws=%u", phase, num_draws);
         CHECK(num_areas == 1 + PAIRS + (kind == GROW ? reduced : 0), "phase=%d passes=%u", phase, num_areas);

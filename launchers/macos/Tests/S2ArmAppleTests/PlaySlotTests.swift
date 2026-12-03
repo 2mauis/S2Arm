@@ -35,7 +35,7 @@ import S2ArmAppleAdapter
     //   搬家类用例自己等到那次重读真发出去（waitOp("locations:")），不让它落到收尾之后
     override func tearDown() async throws {
         for _ in 0..<1500 where runner.inflight > 0 { try await Task.sleep(for: .milliseconds(20)) }
-        XCTAssertEqual(runner.inflight, 0, "tearDown 时本用例不该还有在途作业")
+        XCTAssertEqual(runner.inflight, 0, "tearDown 时本用例不该还有在途作业（在途：\(runner.openOps)；收到的：\(runner.ops)）")
         runner.close(); try? FileManager.default.removeItem(at: root)
     }
 
@@ -290,10 +290,12 @@ private final class PlaySlotRunner: JobProcessRunner {
     var ops: [String] { lock.withLock { seen } }
     var heldCount: Int { lock.withLock { heldOther.count } }
     func releaseHeld() { let fs = lock.withLock { () -> [() -> Void] in let fs = heldOther; heldOther = []; return fs }; fs.forEach { $0() } }
-    private var running = 0
+    private var running: [String] = []
     /// 已读到请求、还没回结局的作业数（扣住的 launch / 搬家也算，直到放行回结局）
-    var inflight: Int { lock.withLock { running } }
-    private func done() { lock.withLock { running -= 1 } }
+    var inflight: Int { lock.withLock { running.count } }
+    /// 在途的是哪几单（「操作:游戏号」）：12-02 门禁偶发 tearDown 30 秒后仍在途 1 单，只报个数定不了是哪单
+    var openOps: [String] { lock.withLock { running } }
+    private func done(_ key: String) { lock.withLock { if let i = running.firstIndex(of: key) { running.remove(at: i) } } }
 
     /// 用例收尾：之后再起的作业不读请求文件（目录要删了），当场按空结果结束
     func close() { lock.withLock { closed = true } }
@@ -308,25 +310,25 @@ private final class PlaySlotRunner: JobProcessRunner {
             return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path))) as? [String: Any])
         }
         guard let request = read else { DispatchQueue.main.async { onExit(0) }; return Handle() }
-        lock.withLock { running += 1 }
         let task = request["taskId"] ?? ""
         func line(_ e: [String: Any]) { onLine(try! JSONSerialization.data(withJSONObject: e)) }
         let op = request["operation"] as? String ?? ""
-        lock.withLock { seen.append(op + ":" + (request["gameId"] as? String ?? "")) }
+        let key = op + ":" + (request["gameId"] as? String ?? "")
+        lock.withLock { running.append(key); seen.append(key) }
         if hold.contains(op) {
             DispatchQueue.main.async { line(["schema": 1, "taskId": task, "type": "stage", "state": "running", "stage": "搬到新位置", "message": "搬到新位置"]) }
             lock.withLock {
-                heldOther.append { DispatchQueue.main.async { line(["schema": 1, "taskId": task, "type": "result", "state": "completed", "result": [:], "message": ""]); onExit(0); self.done() } }
+                heldOther.append { DispatchQueue.main.async { line(["schema": 1, "taskId": task, "type": "result", "state": "completed", "result": [:], "message": ""]); onExit(0); self.done(key) } }
             }
         } else if op == "launch" {
             DispatchQueue.main.async {
                 line(["schema": 1, "taskId": task, "type": "stage", "state": "running", "stage": "游戏运行中", "message": "游戏运行中"])
             }
             lock.withLock {
-                held = { DispatchQueue.main.async { line(["schema": 1, "taskId": task, "type": "result", "state": "completed", "result": [:], "message": ""]); onExit(0); self.done() } }
+                held = { DispatchQueue.main.async { line(["schema": 1, "taskId": task, "type": "result", "state": "completed", "result": [:], "message": ""]); onExit(0); self.done(key) } }
             }
         } else {
-            DispatchQueue.main.async { line(["schema": 1, "taskId": task, "type": "result", "state": "completed", "result": ["crashed": []], "message": ""]); onExit(0); self.done() }
+            DispatchQueue.main.async { line(["schema": 1, "taskId": task, "type": "result", "state": "completed", "result": ["crashed": []], "message": ""]); onExit(0); self.done(key) }
         }
         return Handle()
     }

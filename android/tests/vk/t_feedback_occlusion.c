@@ -4,6 +4,7 @@
 // 一个查询要不到续段槽（保险丝）或有一段没读到时，只这一个查询按「未完成」读 0，不留部分和，别的查询和整段不受影响。
 // 真实 Vulkan 驱动（lavapipe）+ validation 层。每笔反馈绘制是 4×4 的全屏三角形 = 16 个样本，样本数用整数断言。
 #include "nvn_backend.h"
+#include "vk_die.h"
 #include "nvn_plat_vk.h"
 #include "nvn_unimpl.h"
 #include "vk_device.h"
@@ -21,7 +22,7 @@ uint32_t nvn_gpu_vk_test_occl_declared_miss(uint32_t on); // 声明槽那一段�
 static nvn_gpu_err err;
 static int dq_mode, stale_properties;
 static unsigned failures;
-#define REQUIRE(x) do { if (!(x)) { fprintf(stderr, "fixture failed line %d: %s rc=%d why=%s\n", __LINE__, #x, err.rc.code, err.why); exit(2); } } while (0)
+#define REQUIRE(x) do { if (!(x)) { fprintf(stderr, "fixture failed line %d: %s rc=%d why=%s\n", __LINE__, #x, err.rc.code, err.why); s2a_vk_die(2); } } while (0)
 #define GPU(x) REQUIRE(nvn_gpu_ok(x))
 #define EXPECT(cond, ...) do { if (!(cond)) { failures++; printf("  EXPECT 失败 line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
 
@@ -205,7 +206,7 @@ static void run_case(struct s2a_vk_device *device, const char *dir, const struct
     unsigned bad = 0;
     // 整段必须成功：续不下去 / 没读到的只是那一个查询按未完成处理，不是整段失败
     GPU(r);
-    GPU(nvn_gpu_fence_wait(1, 5000000000ull, &err));
+    GPU(nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &err));
     for (int i = 0; i < 5000 && !atomic_load(&g_done.n); i++) { struct timespec ts = {0, 1000000}; nanosleep(&ts, NULL); }
     (void)nvn_gpu_vk_test_occl_declared_miss(0);
     if (!atomic_load(&g_done.n) || g_done.status != NVN_GPU_DONE_OK) { bad++; EXPECT(0, "回调应为 OK，实为 n=%d status=%u why=%s", atomic_load(&g_done.n), g_done.status, g_done.why); }

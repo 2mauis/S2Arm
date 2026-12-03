@@ -102,7 +102,7 @@ static void pool_memo_seg(nvn_gpu_pipe pipe, int mode, nvn_gpu_buf out, nvn_gpu_
     r = nvn_gpu_cmd_commit(c, ticket, on_done, NULL, &err);
     CHECK(nvn_gpu_ok(r), "%s: commit: rc=%d %s", what, r.code, err.why);
     if (nvn_gpu_ok(r)) {
-        r = nvn_gpu_fence_wait(ticket, 5000000000ull, &err);
+        r = nvn_gpu_fence_wait(ticket, S2A_TEST_FENCE_NS, &err);
         CHECK(nvn_gpu_ok(r), "%s: fence: rc=%d %s", what, r.code, err.why);
         const float *got = (const float *)buf_cpu(out), *got_b = out_b ? (const float *)buf_cpu(out_b) : NULL;
         for (unsigned i = 0; i < 28; i++) {
@@ -132,7 +132,7 @@ static void pool_rec_multi(nvn_gpu_pipe pipe, unsigned n, nvn_gpu_buf *outs, nvn
     const uint64_t ticket = g_pool_memo_ticket++;
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, ticket, on_done, NULL, &err);
     CHECK(nvn_gpu_ok(r), "%s: commit: rc=%d %s", what, r.code, err.why);
-    if (nvn_gpu_ok(r)) { r = nvn_gpu_fence_wait(ticket, 5000000000ull, &err); CHECK(nvn_gpu_ok(r), "%s: fence: rc=%d %s", what, r.code, err.why); }
+    if (nvn_gpu_ok(r)) { r = nvn_gpu_fence_wait(ticket, S2A_TEST_FENCE_NS, &err); CHECK(nvn_gpu_ok(r), "%s: fence: rc=%d %s", what, r.code, err.why); }
     for (int i = 0; i < 16; i++) d[i] = nvn_gpu_vk_test_pool_sets(i) - s0[i];
 }
 
@@ -305,7 +305,7 @@ int main(int argc, char **argv) {
             if (pool_test_held) { VkResult hr = pool_hold_release(); CHECK(hr == VK_SUCCESS, "release held submit: %d", hr); }
             CHECK(nvn_gpu_ok(r), "pool dispatch commit: rc=%d %s", r.code, err.why);
             if (nvn_gpu_ok(r)) {
-                r = nvn_gpu_fence_wait(1, 5000000000ull, &err);
+                r = nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &err);
                 CHECK(nvn_gpu_ok(r), "pool dispatch fence: rc=%d %s", r.code, err.why);
                 const float expected[28] = {0,1,0,1, .5f,.5f,0,1, 0,0,1,1, 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0};
                 const float *got = (const float *)buf_cpu(output);

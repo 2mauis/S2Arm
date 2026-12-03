@@ -55,7 +55,7 @@ static void run_color_mirror(struct s2a_vk_device *device) {
         nvn_unimpl_reset();rp_op_copy_t2t(command,&op,&op);
         nvn_gpu_copy_tex_buf(command,mirror_images[1],sub,dl,&full,output,0,48,576);
         if(sub)nvn_gpu_copy_tex_buf(command,mirror_images[1],sub,0,&full,output,608,48,576);
-        GPU(nvn_gpu_cmd_commit(command,1+cases,done,NULL,&err));GPU(nvn_gpu_fence_wait(1+cases,5000000000ull,&err));
+        GPU(nvn_gpu_cmd_commit(command,1+cases,done,NULL,&err));GPU(nvn_gpu_fence_wait(1+cases,S2A_TEST_FENCE_NS,&err));
         const uint8_t *actual=nvn_gpu_buf_cpu(output);REQUIRE(actual);
         for(unsigned y=0;y<12;y++)for(unsigned x=0;x<12;x++)for(unsigned component=0;component<4;component++) {
             int want=(int)(initial[y*12+x]>>(8*component))&255;

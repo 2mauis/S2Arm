@@ -26,6 +26,7 @@ from unittest import mock
 import zipfile
 
 from jobcase import JobCase, ROOT
+import core
 import program_pack
 
 sys.path.insert(0, str(ROOT))
@@ -60,6 +61,10 @@ def make_kit(d):
 
 def sha(p):
     return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+
+
+def git_short9(d):
+    return subprocess.run(["git", "-C", str(d), "rev-parse", "--short=9", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
 
 
 class ProgramPackTests(JobCase):
@@ -112,6 +117,9 @@ class ProgramPackTests(JobCase):
         (self.kit / "addr_need.tsv").write_text("b\n")
         self.build(); self.assertNotEqual((pkg / "meta.json").stat().st_mtime_ns, t0, "程序件变了要重出")
 
+    # 出包版本字由 core.display_version 现算：开发树按发版 tag 算，门禁树 / 不带 tag 的克隆里没有 tag 取不到（空串，清单不写这一项）。
+    #   这两条测的是「出包时记下的值原样进清单 / 旧包不冒充」，与环境里有没有 tag 无关：版本字固定成已知值，期望照它手写
+    @mock.patch.object(core, "display_version", lambda engine: "v9.8.7-dev+abc1234")
     def test_sign_writes_catalogue_and_caches_per_team(self):
         pkg = self.build(); calls = []
         def signer(dylib, team, bundle):
@@ -120,11 +128,32 @@ class ProgramPackTests(JobCase):
         self.assertEqual(calls, [(f"S2AImages-{GID}.dylib", "TEAMA", "io.example.games")])
         cat = json.loads((out / "catalogue.json").read_text(encoding="utf-8"))
         want = dict(schema=1, title_id=GID, name="甲游戏", display_version="1.2.0", host_abi=7, chain="abcdef012345", rewriter_id="rw01",
-                    image=f"S2AImages-{GID}.dylib", image_sha256=sha(out / f"S2AImages-{GID}.dylib"), team="TEAMA", icon=f"Games/{GID}/icon.jpg")
+                    image=f"S2AImages-{GID}.dylib", image_sha256=sha(out / f"S2AImages-{GID}.dylib"), team="TEAMA", icon=f"Games/{GID}/icon.jpg",
+                    packed_by_version="v9.8.7-dev+abc1234", packed_by_build=git_short9(self.c.engine))   # 出包版本（12-03）：版本字见上面固定值；构建号测试里直接跑 git 算
+        self.assertEqual(len(want["packed_by_build"]), 9)
         self.assertEqual(cat, want)
         self.assertEqual(sorted(p.name for p in out.iterdir() if not p.name.startswith(".")), ["Games", f"S2AImages-{GID}.dylib", "catalogue.json"])
         program_pack.sign(self.c, GID, "TEAMA", "io.example.games", signer, pkg=pkg); self.assertEqual(len(calls), 1, "同团队同包名不再签")
         program_pack.sign(self.c, GID, "TEAMB", "io.example.games", signer, pkg=pkg); self.assertEqual(len(calls), 2, "换团队要重签")
+
+    @mock.patch.object(core, "display_version", lambda engine: "v9.8.7-dev+abc1234")   # 同上
+    def test_old_meta_without_packed_by_writes_none(self):
+        # 本字段之前出的未签名包（meta.json 没有 packed_by_*）键没变照旧复用：清单不写这两项（手机起局写「未记」），不拿现在的版本冒充当初出包的那版
+        pkg = self.build(); m = json.loads((pkg / "meta.json").read_text(encoding="utf-8"))
+        self.assertIn("packed_by_build", m)
+        for k in ("packed_by_version", "packed_by_build"):
+            m.pop(k)
+        (pkg / "meta.json").write_text(json.dumps(m), encoding="utf-8")
+        cat = json.loads((program_pack.sign(self.c, GID, "TEAMA", "io.b", lambda d, t, bd: None, pkg=pkg) / "catalogue.json").read_text(encoding="utf-8"))
+        self.assertNotIn("packed_by_version", cat); self.assertNotIn("packed_by_build", cat)
+
+    def test_packed_by_reads_engine_snapshot(self):
+        # 发布快照（没有 .git）读 engine.json：displayVersion 原样、commit 取前 9 位；两项都没有 → 空 dict
+        snap = self.root / "snap"; snap.mkdir()
+        (snap / "engine.json").write_text(json.dumps({"displayVersion": "v9.8.7", "commit": "0123456789abcdef0123"}))
+        self.assertEqual(core.packed_by(snap), {"packed_by_version": "v9.8.7", "packed_by_build": "012345678"})
+        bare = self.root / "bare"; bare.mkdir(); (bare / "engine.json").write_text("{}")
+        self.assertEqual(core.packed_by(bare), {})
 
     def test_sign_cache_follows_signer_kind(self):
         # 同团队同包名、换了签法（Mac 从 Xcode 钥匙串换到 plumesign + s2a-selfsign）：不能命中旧签法的缓存，要重签，签好的哈希随之变（推送按哈希判要不要推）

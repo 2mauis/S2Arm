@@ -139,7 +139,7 @@ static void test_depth_blit(void) {
             {.ent=1,.cls=NVN_GPU_RES_TEX_SAMP,.u.ts={stencil,sampler}},
             {.ent=2,.cls=NVN_GPU_RES_SSBO,.u.b={output,0,sizeof initial}}};
         nvn_gpu_set_pipe(cmd,pipe);nvn_gpu_bind(cmd,NVN_GPU_SH_CS,bindings,3);nvn_gpu_dispatch(cmd,pipe,1,1,1,NULL,0);
-        GPU(nvn_gpu_cmd_commit(cmd,200+round,done,NULL,&err));GPU(nvn_gpu_fence_wait(200+round,5000000000ull,&err));
+        GPU(nvn_gpu_cmd_commit(cmd,200+round,done,NULL,&err));GPU(nvn_gpu_fence_wait(200+round,S2A_TEST_FENCE_NS,&err));
         const uint32_t *actual=(const uint32_t *)nvn_gpu_buf_cpu(output);CHECK(actual);
         for (unsigned y=0;y<4;y++)for(unsigned x=0;x<4;x++) {
             int inside=x>=1&&x<3&&y>=1&&y<3;unsigned q=inside ? (y-1)*2+x-1 : 0;

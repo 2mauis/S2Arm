@@ -3,6 +3,7 @@
 // 存储缓冲的绑定窗口：基址不对齐 minStorageBufferOffsetAlignment、长度超 maxStorageBufferRange——真实 rp_draw + rp_buf + Vulkan 后端，读回像素。
 // 片元着色器读窗口里的第 1 个 uint（字节 4）：等同编译器在基址不对齐时生成的「地址 − (基址 & −对齐)」取数（这里基址余数固定是 4）。
 #include "rp_exec.h"
+#include "vk_die.h"
 #include "replay_pass_barrier_fixture.h"
 #include "rp_state.h"
 #include "rp_res.h"
@@ -22,7 +23,7 @@ extern uint64_t nvn_vk_dbg_dq_recs(void);
 static nvn_gpu_err err;
 static atomic_int retired;
 static unsigned failures;
-#define REQUIRE(x) do { if(!(x)){fprintf(stderr,"assertion failed line %d: %s rc=%d why=%s\n",__LINE__,#x,err.rc.code,err.why);exit(2);} } while(0)
+#define REQUIRE(x) do { if(!(x)){fprintf(stderr,"assertion failed line %d: %s rc=%d why=%s\n",__LINE__,#x,err.rc.code,err.why);s2a_vk_die(2);} } while(0)
 #define GPU(x) REQUIRE(nvn_gpu_ok(x))
 const char *const *nvn_plat_vk_instance_exts(uint32_t *n){*n=0;return NULL;}
 VkResult nvn_plat_vk_surface_create(VkInstance i,void *w,VkSurfaceKHR *s){(void)i;(void)w;*s=VK_NULL_HANDLE;return VK_ERROR_EXTENSION_NOT_PRESENT;}
@@ -127,7 +128,7 @@ static int run_case(struct s2a_vk_device *d,const char *dir,uint64_t addr_off,ui
  *drew=(int)(emitted-before);
  rp_pass_flush(active);nvn_gpu_copy_tex_buf(active,tex,0,0,NULL,rb,0,256,16384);
  nvn_gpu_rc rc=nvn_gpu_cmd_commit(active,1,done,NULL,&err);int ok=nvn_gpu_ok(rc);
- if(ok){GPU(nvn_gpu_fence_wait(1,5000000000ull,&err));
+ if(ok){GPU(nvn_gpu_fence_wait(1,S2A_TEST_FENCE_NS,&err));
   const uint8_t *q=nvn_gpu_buf_cpu(rb);const uint8_t px[4]={17,34,51,255};unsigned bad=0;
   for(unsigned i=0;i<64*64;i++)if(memcmp(q+i*4,px,4))bad++;
   if(bad){fprintf(stderr,"FAIL off=%#llx size=%#llx: %u pixels differ, pixel 0 = %u,%u,%u,%u\n",(unsigned long long)addr_off,(unsigned long long)size,bad,q[0],q[1],q[2],q[3]);failures+=bad;}}

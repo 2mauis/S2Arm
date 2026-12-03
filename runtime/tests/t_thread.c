@@ -92,6 +92,20 @@ static void np_iter(void *t) {   // 0x32 查完句柄之后：放目标退出（
     extern void (*s2a_test_after_lookup)(void *); s2a_test_after_lookup = NULL; g_np_t = t;
     atomic_store(&g_np_go, 1); usleep(200000);
     atomic_store(&g_np_in_pause, 1); uint64_t c[31] = {g_np_h}; svc_thread(0x16, c); atomic_store(&g_np_in_pause, 0); }   // 关句柄这一刻 0x32 还要用对象
+// ── 宿主调用里停（#2253 D-2Y9H）：目标在切过栈的宿主调用里睡 2 秒以上，暂停方不判死、等它回游戏代码时（entry.S 钩子 = s2a_guest_return）自己停 ──
+//   切栈槽用本测试自己的键与假槽（cur ≠ top = 在宿主调用里），顶掉 thread.c 的弱缺省（键 0 = 不知道）
+static pthread_key_t g_hr_key; static uint64_t g_hr_slot[2] = {1, 2}; static _Atomic int g_hr_ready, g_hr_back, g_hr_after;
+uint64_t sw_xstack_pause_key(void) { return (uint64_t)g_hr_key; }
+int sw_xstack_slot_in_call(uint64_t slotp) { const uint64_t *sl = (const uint64_t *)(uintptr_t)slotp; return sl && sl[0] != sl[1]; }
+void s2a_guest_return(void);
+static void hr_target(uint64_t arg) {
+    (void)arg; pthread_setspecific(g_hr_key, g_hr_slot); atomic_store(&g_hr_ready, 1);
+    usleep(2600000);                                   // 宿主函数里睡 2.6 秒（> 2 秒判死线），不在游戏代码、不在系统调用
+    pthread_setspecific(g_hr_key, NULL); atomic_store(&g_hr_back, 1);
+    s2a_guest_return();                                // = entry.S xs_entry 里 blr 之后、ret 回游戏代码之前：暂停在这里自己停
+    atomic_store(&g_hr_after, 1);
+    uint64_t e[31] = {0}; svc_thread(0x0A, e);
+}
 static module_t g_fake_mod;
 module_t *module_of(const void *p) {
     uint64_t a = (uint64_t)p, lo = (uint64_t)(void *)guest_spin, lo2 = (uint64_t)(void *)preempt_spin;
@@ -1244,6 +1258,22 @@ int main(void) {
         CHECK(pr[0] == 0xFA01, "暂停中不释放：暂停开始前目标已退出，SetThreadActivity 期望回 0xfa01（InvalidState，审计 P1-49：原先回 0 当成已暂停）→ 实 %#llx", (unsigned long long)pr[0]);
         CHECK(atomic_load(&g_np_free_in) + atomic_load(&g_np_free_after) == 1, "暂停中不释放：对象总共释放 %d 次（期望 1，不漏）", atomic_load(&g_np_free_in) + atomic_load(&g_np_free_after));
         s2a_test_thr_freed = NULL;
+    }
+#endif
+#if defined(__APPLE__) && defined(S2A_TEST_REAL_PLAT)   // 读目标线程的切栈槽要真平台层的 TSD 偏移（tsd_slot）；假平台层读不到，照旧判死
+    {   // 宿主调用里停（#2253 D-2Y9H）：期望按规则手写——暂停 rc 0（不判死）；返回时目标已回到钩子、没越过钩子、停住；恢复后越过钩子
+        g_case = "宿主调用里停";
+        void s2a_core_leave(void);
+        if (!g_hr_key) { pthread_key_create(&g_hr_key, NULL); if (!g_hr_key) pthread_key_create(&g_hr_key, NULL); }   // 键 0 在 thread.c 里表示「不知道」
+        uint32_t h; spawn(hr_target, 0, &h); s2a_core_leave();
+        CHECK(wait_flag(&g_hr_ready, WAIT_LONG), "宿主调用里停：目标没起来");
+        uint64_t pr[31] = {h, 1}; svc_thread(0x32, pr); s2a_core_leave();
+        int back = atomic_load(&g_hr_back), after = atomic_load(&g_hr_after), parked = s2a_test_parked(h);
+        uint64_t ur[31] = {h, 0}; svc_thread(0x32, ur); s2a_core_leave();
+        int after2 = wait_flag(&g_hr_after, WAIT_LONG);
+        CHECK(pr[0] == 0 && back && !after && parked && ur[0] == 0 && after2,
+              "宿主调用里停 期望 暂停 rc 0、回到钩子 1、越过钩子 0、停住 1、恢复 rc 0、恢复后越过 1 → 实 %#llx、%d、%d、%d、%#llx、%d",
+              (unsigned long long)pr[0], back, after, parked, (unsigned long long)ur[0], after2);
     }
 #endif
 #if defined(__APPLE__)

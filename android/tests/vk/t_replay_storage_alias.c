@@ -22,7 +22,7 @@ static void finish(void) {
     nvn_gpu_err e = {0};
     ++fixture_fence_value;
     CHECK(OK(nvn_gpu_cmd_commit(active, fixture_fence_value, on_done, NULL, &e)), "commit %s", e.why);
-    CHECK(OK(nvn_gpu_fence_wait(fixture_fence_value, 5000000000ull, &e)), "wait %s", e.why);
+    CHECK(OK(nvn_gpu_fence_wait(fixture_fence_value, S2A_TEST_FENCE_NS, &e)), "wait %s", e.why);
     active = NULL;
 }
 

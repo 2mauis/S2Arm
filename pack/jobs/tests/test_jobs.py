@@ -723,7 +723,7 @@ class JobsTests(unittest.TestCase):
         self.assertEqual((seen["env"]["S2A_PACK_PLAT"], seen["env"]["DOTNET_ROOT"]), ("ios", str(home)))
         # 直连包本身仍与机型无关（一包通用 10-30）；随包管线归档按架构出，目标设备认得出 GPU 架构就交给出包（ipa.pso_env），
         #   别的机型装这个包照常能玩，只是首遇现编（11-20 维护者定）
-        self.assertEqual((seen["env"]["S2A_PSO_ARCHS"], seen["env"]["S2A_PSO_OS"]), ("applegpu_g17p", "26"))
+        self.assertEqual(seen["env"]["S2A_PSO_PAIRS"], "applegpu_g17p:26")
         self.assertEqual(r["buildId"], "abc-123")
         image = gdir / "image" / "ios"
         self.assertEqual((r["ipa"], r["outputPath"]), ("", str(image)))   # 不再交付单款 ipa：装机时现组容器
@@ -1254,6 +1254,25 @@ class JobsTests(unittest.TestCase):
             manifest = json.loads(archive.read("manifest.json"))
             self.assertEqual(manifest["budget"]["skipped"], [f"pso/{games[1]}.tsv", f"pso/{games[2]}.tsv"])
             self.assertEqual(manifest["budget"]["limit"], 600 << 10)
+
+    def test_diagnostics_zip_member_cap_truncates_instead_of_refusing(self):
+        # 成员数预算（DIAGNOSTIC_ZIP_MEMBERS，收件 1000 个文件上限，#2390）：不归任务的日志子目录 20 个文件，上限临时压到 5：
+        #   包里 manifest 之外恰好 5 个成员；这 20 个日志要么在包里、要么在 manifest budget.skipped 里，一个不丢、不重。期望按规则手写
+        import zipfile
+        from unittest import mock
+        many = self.c.logs / "many"; many.mkdir(parents=True, exist_ok=True)
+        names = [f"logs/many/x{i:02d}.log" for i in range(20)]
+        for i in range(20): (many / f"x{i:02d}.log").write_text(f"第 {i} 份\n", encoding="utf-8")
+        destination = self.root / "diag-members.zip"; destination.unlink(missing_ok=True); self.c.r["path"] = str(destination)
+        with mock.patch.object(library, "DIAGNOSTIC_ZIP_MEMBERS", 5):
+            library.diagnostics(self.c)
+        with zipfile.ZipFile(destination) as archive:
+            got = [n for n in archive.namelist() if n != "manifest.json"]
+            self.assertEqual(len(got), 5)
+            manifest = json.loads(archive.read("manifest.json"))
+            skipped = manifest["budget"]["skipped"]
+            self.assertEqual(manifest["budget"]["members"], 5)
+            self.assertEqual(sorted([n for n in got if n.startswith("logs/many/")] + [n for n in skipped if n.startswith("logs/many/")]), names)
 
     def test_diagnostics_zip_budget_absent_when_everything_fits(self):
         # 预算放得下时 manifest 不出现 budget（现有 manifest 形状不变）

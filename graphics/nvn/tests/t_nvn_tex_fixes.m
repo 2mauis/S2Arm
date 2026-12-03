@@ -5,6 +5,7 @@
 //   ② 同存储双 tex_cpu_content NvPkg（[alias] split）：GPU 写其中一个（Copy / Clear）后，另一个同存储对象读到新内容
 //   ③ 32-bit 整数 TextureBuffer 绑到 float 声明图像/纹理槽（img_fit / tex_float_fit）：零拷贝返回同缓冲的 R32Float 视图
 //   ⑩ 起点不同、部分重叠的新描述首用读到 GPU 早先渲染进同一段内存的内容（王国之泪草）
+//   ⑪ 游戏 CPU 直接读 GPU 渲染过的贴图存储（没有新描述从这段内存上传）：写它的提交做完、下一帧起头就落回游戏内存（0100F2C0115B6000 草 09:30 后）
 #include "../gfx/nvn/nvn_mtl.m"
 #include "../gfx/nvn/nvn_protos.h"
 #include <signal.h>
@@ -488,6 +489,36 @@ static void test_overlap_gpu_content(void) {
     API(nvnTextureFinalize)(&tb); API(nvnTextureFinalize)(&ta);
 }
 
+static void test_eager_land(void) {
+    // ⑪ 游戏 CPU 直接读 GPU 渲染过的贴图存储，中间没有任何新描述从这段内存上传（12-02 0100F2C0115B6000 草 D-8D8D 余下那批：gpu_land 只在上传前落回，
+    //   游戏自己在 CPU 上从渲染过的存储拷图块，读到渲染前的 0）。A = 64×64 RGBA8（存储 16384 字节）整张清成 0x5A，提交做完；换一帧再起一次提交，
+    //   游戏内存这 16384 字节期望手算：清色的四个通道都是 0x5A，块线性只换顺序，所以全部 16384 个都是 0x5A。负对照关掉主动落回：一个 0x5A 都没有（仍是 0）
+    const int W = 64, H = 64;
+    for (int pass = 0; pass < 2; pass++) {
+        const size_t off = (size_t)(14 + pass) << 20;
+        g_eager_off = pass == 0;   // 先负对照（关），再正式（开）
+        NVNtextureBuilder b; API(nvnTextureBuilderSetDefaults)(&b); API(nvnTextureBuilderSetDevice)(&b, &device);
+        API(nvnTextureBuilderSetTarget)(&b, NVN_TEXTURE_TARGET_2D);
+        API(nvnTextureBuilderSetSize2D)(&b, W, H);
+        API(nvnTextureBuilderSetLevels)(&b, 1);
+        API(nvnTextureBuilderSetFormat)(&b, NVN_FORMAT_RGBA8);
+        API(nvnTextureBuilderSetStorage)(&b, &pool, (ptrdiff_t)off);
+        size_t sz = API(nvnTextureBuilderGetStorageSize)(&b); REQUIRE(sz == 16384);
+        memset(memory + off, 0, sz);
+        NVNtexture ta = {0}; REQUIRE(API(nvnTextureInitialize)(&ta, &b));
+        NVNcopyRegion whole = {0, 0, 0, W, H, 1};
+        const float c[4] = {90 / 255.0f, 90 / 255.0f, 90 / 255.0f, 90 / 255.0f};
+        nvn_be_set_frame(1000 + 10 * (uint64_t)pass); begin_cmd(); API(nvnCommandBufferClearTexture)(&commands, &ta, NULL, &whole, c, 15); submit_cmd();   // GPU 渲染 A，做完
+        nvn_be_set_frame(1001 + 10 * (uint64_t)pass); begin_cmd(); submit_cmd();   // 下一帧的提交起头
+        size_t n5a = 0;
+        for (size_t i = 0; i < sz; i++) n5a += memory[off + i] == 0x5A;
+        if (pass == 0) CHECK(n5a == 0, "⑪ 负对照（主动落回关）：游戏内存里 0x5A %zu 个（期望 0：只有上传前才落回）", n5a);
+        else CHECK(n5a == sz, "⑪ 写它的提交做完、下一帧起头：游戏内存里 0x5A %zu 个（期望 %zu）", n5a, sz);
+        API(nvnTextureFinalize)(&ta);
+    }
+    g_eager_off = 0;
+}
+
 int main(void) { @autoreleasepool {
     setvbuf(stdout, NULL, _IOLBF, 0);
     struct sigaction sa = {0}; sa.sa_sigaction = fault; sa.sa_flags = SA_SIGINFO;
@@ -514,6 +545,7 @@ int main(void) { @autoreleasepool {
     test_x32_stencil_swizzle_and_override();
     test_tbuf_atomic_and_ghost_view_reuse();
     test_overlap_gpu_content();
+    test_eager_land();
 
     API(nvnCommandBufferFinalize)(&commands); API(nvnQueueFinalize)(&queue);
     API(nvnMemoryPoolFinalize)(&pool); API(nvnDeviceFinalize)(&device); free(memory);

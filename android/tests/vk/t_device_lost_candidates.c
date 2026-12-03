@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0
  * Copyright 2026 S2Arm contributors */
 #include "capprobe/capprobe.h"
+#include "vk_die.h"
 #include "nvn_backend.h"
 #include "nvn_plat_vk.h"
 #include "sha256.h"
@@ -27,7 +28,7 @@ static atomic_int callbacks[4];
 static char compute_digest[65], vertex_digest[65];
 
 static nvn_gpu_err err;
-#define REQUIRE(x) do { if (!(x)) { fprintf(stderr, "fixture setup failed line %d: %s (%d %s)\n", __LINE__, #x, err.rc.code, err.why); exit(2); } } while (0)
+#define REQUIRE(x) do { if (!(x)) { fprintf(stderr, "fixture setup failed line %d: %s (%d %s)\n", __LINE__, #x, err.rc.code, err.why); s2a_vk_die(2); } } while (0)
 #define GPU(x) REQUIRE(nvn_gpu_ok(x))
 
 static void release_wait(void) {
@@ -250,7 +251,7 @@ int main(int argc, char **argv) {
         nvn_gpu_rc commit = nvn_gpu_cmd_commit(cmd, i + 1, done, NULL, &err);
         if (i == 2 && mode == SUBMIT_LOSS) REQUIRE(commit.code == NVN_GPU_E_DEVICE);
         else GPU(commit);
-        if (i == 0) GPU(nvn_gpu_fence_wait(1, UINT64_C(5000000000), &err));
+        if (i == 0) GPU(nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &err));
     }
     REQUIRE(vkDeviceWaitIdle(device.device) == VK_SUCCESS);
     release_wait();

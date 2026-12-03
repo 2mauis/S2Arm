@@ -173,6 +173,37 @@ class SGradeTests(unittest.TestCase):
         self.assertEqual((r["games"][0]["state"], r["games"][0]["progress"]), ("done", 1.0))
         self.assertEqual(self.c.emit.__name__, "<lambda>", "收尾还原成原来的 c.emit（不是删掉）")
 
+    @unittest.skipUnless(sys.platform == "darwin", "Mac 运行版本只在 Mac 上补")
+    def test_upgrade_progress_tool_counters_stay_in_their_slot(self):
+        # #2484 / D-6VZP（Mac 实机）：段内阶段工具的子计数（带 counters，core.emit_stage_counter）原先直接当段内完成度，一个 9/10 就把整款顶到
+        #   (1 + 0.9) ÷ 2 = 0.95、最后一段封顶 99%，后面「直连库·编批库（MB）」2644 / 11185 也拉不回来，界面停在 99%。
+        # 现在子计数只在当前格（最近一条普通 progress 的 k / n）里插值。两段，没有 iPhone 件，期望逐条手算：
+        #   开始 0；段一 1/2 → 0.25、做完 0.5；段二 阶段 0/5 → 0.5、子计数 9/10 → (1 + (0 + 0.9)/5) ÷ 2 = 0.59、阶段 1/5 → 0.6、阶段 2/5 → 0.7、
+        #   子计数 2644/11185 MB → (1 + (2 + 2644/11185)/5) ÷ 2 = 0.72364 → 0.7236、整款做完 1.0
+        self._manual_fixture("0100A")
+        shutil.rmtree(self.t / "lib/0100A/image/ios")
+        self.c.r = {"gameIds": ["0100A"]}; self.c.library = self.t; self.c.logs = self.t
+        seen = []
+        self.c.emit = lambda k="progress", text="", **kw: seen.append((k, kw.get("sgradeProgress")))
+        def seg_mac(c, g, *a, **k):
+            c.emit("progress", done=1, total=2)
+            return True
+        def seg_bf(c, g, *a, **k):
+            c.emit("progress", done=0, total=5)
+            c.emit(message="直连抽取 9/10", done=9, total=10, unit="项", counters=[])
+            c.emit("progress", done=1, total=5)
+            c.emit("progress", done=2, total=5)
+            c.emit(message="直连库·编批库（MB） 2644/11185", done=2644, total=11185, unit="MB", counters=[])
+            return True
+        import rewrite_refresh
+        import sgrade_bf
+        with patch.object(rewrite_refresh, "refresh_mac", side_effect=seg_mac), patch.object(sgrade_bf, "upgrade_mac", side_effect=seg_bf), \
+             patch.object(rewrite_refresh, "refresh_ios", side_effect=AssertionError("没有 iPhone 件不补")):
+            sgrade.upgrade_batch(self.c)
+        got = [p for k, p in seen if k != "batch"]
+        self.assertEqual(got, [0.0, 0.25, 0.5, 0.5, 0.59, 0.6, 0.7, 0.7236, 1.0],
+                         "子计数只在当前阶段那一格里插值，不把整款顶到 99%")
+
     def test_upgrade_game_refused_while_playing(self):
         # 这款正在运行（开始游戏拿着这款的 S 级锁）：点升级报原因、什么都不做、不写标记
         self._manual_fixture("0100A")

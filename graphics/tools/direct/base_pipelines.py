@@ -48,7 +48,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cs_pipelines import container, lib_functions, tt_command, tt_suffix, run_tt, clone, sdk_tool, run_tool   # 同一套库读法与 metal-tt 调法
+from cs_pipelines import container, lib_functions, tt_command, tt_suffix, run_tt, clone, sdk_tool, run_tool, WIN, win_tool   # 同一套库读法与 metal-tt 调法
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'tools'))
 from pool_workers import cores   # 核数 / 进程池路数唯一来源（tools/pool_workers.py，#1332）
@@ -191,7 +191,8 @@ def main():
     skip = '、'.join(f'{k} {n}' for k, n in left.items() if n) or '无'
     head = f'拉取基础管线归档：着色器对 {len(pairs)} 对（{"、".join(f"{k} {n}" for k, n in src.items())}；跳过：{skip}）'
     a.out.mkdir(parents=True, exist_ok=True)
-    ext = EXT + '.lzfse' if a.plat == 'ios' else EXT   # 随包文件扩展名：iPhone 逐对压，Mac 原样
+    pack = a.plat == 'ios' and not WIN   # Windows 没有 libcompression：iPhone 包也原样放（设备 hybrid_pkg_open 有原样直接开，体积约两倍）
+    ext = EXT + '.lzfse' if pack else EXT   # 随包文件扩展名：iPhone 逐对压，Mac 原样
     path = lambda job: a.out / f'{bkey(job[0], job[1], job[2])}{ext}'
     res = {}   # 对 → (结果, 按整段库带函数次数)；结果 'hit' / 'built' / (退出码, 谁, 原因)
     used, warm = 0, '没出（0 对）'
@@ -276,7 +277,7 @@ def main():
                 time.sleep(0.2 * (n + 1) + random.random() * 0.2)
             if rc or not tmp.is_file() or not tmp.stat().st_size:
                 return (rc, 'metal-tt', text.strip().splitlines()[-1][:160] if text.strip() else '无输出')
-            if a.plat == 'ios':
+            if pack:
                 try: tmp.write_bytes(lzfse(tmp.read_bytes()))
                 except (OSError, ValueError) as e: return ('-', 'lzfse', str(e)[:160])
             if cf:
@@ -298,9 +299,10 @@ def main():
         warm_files = (a.out / f'{WARM}{ext}', a.out / f'{WARM}.metallib')
         if jobs:   # 首查预热对先出（本工具现编小库，与目标同 SDK、同最低系统版本，库与归档一起随包）
             wm = work / f'{WARM}.metal'; wm.write_text(WARM_SRC); wair, wlib = work / f'{WARM}.air', work / f'{WARM}.metallib'
-            p = subprocess.run(['xcrun', '-sdk', sdk, 'metal', f'-m{a.plat}-version-min={a.os}.0', '-c', str(wm), '-o', str(wair)], capture_output=True, text=True)
+            mc = [str(win_tool('metal')), '-target', f'air64-apple-{a.plat}{a.os}.0'] if WIN else ['xcrun', '-sdk', sdk, 'metal', f'-m{a.plat}-version-min={a.os}.0']
+            p = subprocess.run(mc + ['-c', str(wm), '-o', str(wair)], capture_output=True, text=True)
             if not p.returncode:
-                p = subprocess.run(['xcrun', '-sdk', sdk, 'metallib', str(wair), '-o', str(wlib)], capture_output=True, text=True)
+                p = subprocess.run(sdk_tool(sdk, 'metallib') + [str(wair), '-o', str(wlib)], capture_output=True, text=True)
             if p.returncode:
                 r = (p.returncode, 'metal', (p.stderr.strip().splitlines() or ['无输出'])[-1][:160])
             else:
@@ -329,7 +331,7 @@ def main():
     ok = len(jobs) - len(fail)
     for v, f, rc, who, why in fail[:8]:
         print(f'【黄】拉取基础管线 {v} × {f} 没编成（{who}，退出 {rc}）：{why}', file=sys.stderr)
-    how = '逐对 lzfse 压缩' if a.plat == 'ios' else '原样不压'
+    how = '逐对 lzfse 压缩' if pack else '原样不压'
     pair_bytes = sum(path(job).stat().st_size for job in jobs if path(job).is_file())
     used += pair_bytes
     print(f'{head}，出 {ok} 对（缓存命中 {stat["hit"]}、现编 {stat["built"]}，'

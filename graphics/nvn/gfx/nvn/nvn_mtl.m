@@ -420,15 +420,17 @@ static int m3_buf_at(uint64_t gpu, id<MTLBuffer> __strong *buf, NSUInteger *off)
 int mtl_m3_buf(uint64_t gpu, void **buf, uint64_t *off) { NSUInteger o = 0; id<MTLBuffer> b; int ok = m3_buf_at(gpu, &b, &o); *buf = (__bridge void *)b; *off = o; return ok; }   // for tests/t_nvn_m3.m
 static NSHashTable *g_res_objects;
 // Residency churn by call site (the power line every 300 frames, nvn_be_res_stats): each commit with changes is a kernel call whose cost grows with what was added or removed
-enum { RS_SITES = 16 }; static struct { int line; uint64_t n, bytes; } g_rs_site[RS_SITES]; static uint64_t g_rs_rm, g_rs_commits, g_rs_commit_ns;
+// RS_SITES 128：每个 res_add 调用点各占一格（现约 76 处；原 16 格时多出的调用点挤进最后一格，按行拆账会串）
+enum { RS_SITES = 128 }; static struct { int line; uint64_t n, bytes; } g_rs_site[RS_SITES]; static uint64_t g_rs_rm, g_rs_commits, g_rs_commit_ns;
 // S2Arm 11-15 (#1117: textures held only by the residency set grew by about 2 GB over 10,000 frames): each resource remembers the line that added it, so removals in the
 //   window (g_rs_rmsite) and what is resident now (g_rs_live, kept across windows) are counted by that line too: a line whose resident count only grows adds without a removal
-static struct { int line; uint64_t n; } g_rs_rmsite[RS_SITES]; static struct { int line; int64_t n, bytes; } g_rs_live[RS_SITES]; static char g_rs_line_key;
-static void rs_live_bump(int line, int64_t n, int64_t bytes) {   // under g_res_mu
+static struct { int line; uint64_t n; } g_rs_rmsite[RS_SITES]; static struct { int line; int64_t n, bytes; const char *fn; } g_rs_live[RS_SITES]; static char g_rs_line_key;
+// fn：建它的函数名（__func__，常量串；显存拆账按它归类，行号每版都变、函数名不变）。放掉时传 NULL，不动已记的名字
+static void rs_live_bump(int line, const char *fn, int64_t n, int64_t bytes) {   // under g_res_mu
     int k = 0; while (k < RS_SITES - 1 && g_rs_live[k].line && g_rs_live[k].line != line) k++;
-    g_rs_live[k].line = line; g_rs_live[k].n += n; g_rs_live[k].bytes += bytes;
+    g_rs_live[k].line = line; g_rs_live[k].n += n; g_rs_live[k].bytes += bytes; if (fn && !g_rs_live[k].fn) g_rs_live[k].fn = fn;
 }
-#define res_add(r) res_add_at((r), __LINE__)
+#define res_add(r) res_add_at((r), __LINE__, __func__)
 // 大贴图建立账（S2A_MEM_SPLIT=1，缺省关；11-05 时之笛第二十三版读档进场景：约 0.1 秒私有贴图 417 → 1708 MB，同期随包首传只有约 325 MB，要知道多出来的是哪些）：
 //   进驻留集的私有贴图 ≥ 4 MB 各打一行（建它的源码行号定是哪条路：GPU 贴图 / 随包上传 / 升级 / 放宽 / 内部分辨率 / 临时图），带 Metal 侧尺寸、格式、级数、层数、用途与累计；
 //   GPU 贴图另有 tex_big_note 一行补 NVN 侧描述（flags、池 flags、存储碰没碰过）。只按 ≥ 4 MB 打，前 400 行后按 2 的幂
@@ -457,9 +459,9 @@ static _Atomic uint64_t g_stl_cpu_tex, g_stl_gpu_tex, g_stl_flush_tex;
 static uint64_t g_stl_radd_b[3], g_stl_rc_b[3], g_stl_radd_n[3], g_stl_rm_n;   // residency bytes added (under g_res_mu) by kind: 0 texture, 1 private buffer (staging), 2 shared buffer (zero-copy sources, CPU staging); rc: of them, made resident by commits this frame   // pkg_upload_ textures that took the CPU path / the GPU path; up_flush calls that committed a batch
 static char g_sp_heap_key;   // Metal 稀疏贴图 → 它的稀疏堆（nvn_sparse_tex.inc）
 static char g_rh_owner_key;   // 回收堆里的贴图 → 它的堆主（NvRecycledHeap，rh_place）：驻留集收的是堆，贴图本身不进不出
-static void res_add_at_body(id<MTLResource> r, int line);
-static void res_add_at(id<MTLResource> r, int line) { uint64_t t0 = stl_now(); @autoreleasepool { res_add_at_body(r, line); } stl_add(STL_RADD, t0); }
-static void res_add_at_body(id<MTLResource> r, int line) {
+static void res_add_at_body(id<MTLResource> r, int line, const char *fn);
+static void res_add_at(id<MTLResource> r, int line, const char *fn) { uint64_t t0 = stl_now(); @autoreleasepool { res_add_at_body(r, line, fn); } stl_add(STL_RADD, t0); }
+static void res_add_at_body(id<MTLResource> r, int line, const char *fn) {
     if (!r) return;
     if (objc_getAssociatedObject(r, &g_rh_owner_key)) return;   // 回收堆里的贴图：堆从建起就常驻（rh_heap），到 rh_trim 才出
     pthread_mutex_lock(&g_res_mu);
@@ -467,7 +469,7 @@ static void res_add_at_body(id<MTLResource> r, int line) {
     if ([g_res_objects containsObject:r]) { pthread_mutex_unlock(&g_res_mu); return; }   // already resident (a shared texture resolved again): marking the set dirty would cost a commit that changes nothing
     if (big_tex_on()) big_tex_res(r, line);   // first time into the residency set only
     { int k = 0; while (k < RS_SITES - 1 && g_rs_site[k].line && g_rs_site[k].line != line) k++; g_rs_site[k].line = line; g_rs_site[k].n++; g_rs_site[k].bytes += r.allocatedSize; }
-    rs_live_bump(line, 1, (int64_t)r.allocatedSize); objc_setAssociatedObject(r, &g_rs_line_key, @(line), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    rs_live_bump(line, fn, 1, (int64_t)r.allocatedSize); objc_setAssociatedObject(r, &g_rs_line_key, @(line), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     { id<MTLHeap> sh = objc_getAssociatedObject(r, &g_sp_heap_key);   // Metal 稀疏贴图（nvn_sparse_tex.inc）：堆要驻留；老式稀疏堆的贴图驻留集不收（验证层断言），
       //   放置式（Metal 4）贴图本身另有元数据，也要驻留（只收堆时 Metal 4 队列上 GPU 缺页，本机实测）
       //   老式稀疏堆（Metal 3）连堆也不进驻留集：本机 NXGAL_BE=mtl3 实测，加进去后 [g_res commit] 在 AGX 驱动 enumResources 里 SIGSEGV
@@ -493,7 +495,7 @@ static void res_remove_body(id<MTLResource> r) {
     if (g_m3 && [r conformsToProtocol:@protocol(MTLBuffer)]) m3_buf_del((id<MTLBuffer>)r);
     g_res_dirty = 1; g_rs_rm++; g_stl_rm_n++;
     { NSNumber *ln = objc_getAssociatedObject(r, &g_rs_line_key); int line = ln ? ln.intValue : 0;
-      rs_live_bump(line, -1, -(int64_t)r.allocatedSize);
+      rs_live_bump(line, NULL, -1, -(int64_t)r.allocatedSize);
       int k = 0; while (k < RS_SITES - 1 && g_rs_rmsite[k].line && g_rs_rmsite[k].line != line) k++; g_rs_rmsite[k].line = line; g_rs_rmsite[k].n++; }
     pthread_mutex_unlock(&g_res_mu);
 }
@@ -509,10 +511,11 @@ enum { RH_CAP = 256u << 20 }; static const uint64_t RH_IDLE_NS = 3000000000ull;
 typedef struct { void *heap; uint64_t size, t; } rh_ent;   // heap：持有（CFBridgingRetain）；t：开始等待的时刻
 static os_unfair_lock g_rh_lk = OS_UNFAIR_LOCK_INIT; static rh_ent *g_rh; static unsigned g_rh_n, g_rh_cap; static uint64_t g_rh_bytes;
 static _Atomic uint64_t g_rh_made, g_rh_reused, g_rh_trimmed;   // 内存读数行
+static _Atomic uint64_t g_rh_heap_bytes;   // 活着的回收堆合计（在用 + 等待；建堆进驻留集时加、出驻留集放掉时减；显存拆账，堆里的贴图不进按行账）
 static int rh_on(void) { static int m = -1; if (m < 0) { const char *e = getenv("DM_NVN_RT_RECYCLE"); m = !(e && *e == '0'); } return m && !g_m3; }
 static void rh_res(id<MTLHeap> h, int add) {   // 堆进 / 出驻留集（排队，下一次 res_commit 生效；出集的堆由队列持有到那次 commit）
     pthread_mutex_lock(&g_res_mu); res_q_put((id<MTLAllocation>)h, add); g_res_dirty = 1;
-    if (add) { g_stl_radd_b[0] += h.size; g_stl_radd_n[0]++; } else g_stl_rm_n++;
+    if (add) { g_stl_radd_b[0] += h.size; g_stl_radd_n[0]++; atomic_fetch_add(&g_rh_heap_bytes, h.size); } else { g_stl_rm_n++; atomic_fetch_sub(&g_rh_heap_bytes, h.size); }
     pthread_mutex_unlock(&g_res_mu);
 }
 // 贴图放掉了，它的堆等下一张装得下的贴图。在贴图最后一个引用消失处跑（defer_drain：提交线程或完成回调）
@@ -697,6 +700,27 @@ static void res_drop_all(void) { @autoreleasepool {
     MLOG("【红】 GPU 内存用满安全停：驻留集清空，放掉 %lu 个对象、%llu MB", (unsigned long)n, (unsigned long long)(b >> 20));
 } }
 // Since the last call: residency commits (count, time), additions by source line (count, MB; the four largest by bytes) and removals
+// 显存拆账（12-03 D-FPJC ①，常驻诊断、每 300 帧随驻留统计一行）：Metal 资源按建它的函数归类——8 GB iPad 上宿主自身约 3 GB、Mac 同款 footprint 显卡私有 2649 MB，
+//   要知道是哪类。零拷贝缓冲（套在游戏内存上，存储已算在游戏那份里）单列不计入宿主；回收堆里的贴图不进按行账，按活着的堆合计记（g_rh_heap_bytes，在用 + 等待）
+enum { MS_NOCOPY, MS_PKG, MS_TEX, MS_UPG, MS_OTHER, MS_N };
+static int ms_cat(const char *fn) {
+    if (!fn) return MS_OTHER;
+    if (!strcmp(fn, "pool_res") || !strcmp(fn, "gmem_scan") || !strcmp(fn, "gmem_map") || !strcmp(fn, "up_tex_src")) return MS_NOCOPY;   // nocopy_buf 建的缓冲进驻留集的四处：池缓冲（建池时 / 原始池表按需 / 原始池表兜底常驻）与上传源
+    if (!strncmp(fn, "pkg_upload", 10)) return MS_PKG;   // 随包贴图上传后的私有副本
+    if (!strncmp(fn, "tex_mtl", 7)) return MS_TEX;       // 游戏贴图私有副本（直建；进回收堆的另记）
+    if (!strcmp(fn, "tex_upgrade")) return MS_UPG;       // 为写入 / 格式视图 / 原子升级出的新根
+    return MS_OTHER;
+}
+static void ms_log(const int64_t *ms, const int64_t *mn, const char *const *tf, const int64_t *tb) {
+    uint64_t rh = atomic_load(&g_rh_heap_bytes), rhw; os_unfair_lock_lock(&g_rh_lk); rhw = g_rh_bytes; os_unfair_lock_unlock(&g_rh_lk);
+    int64_t host = ms[MS_PKG] + ms[MS_TEX] + ms[MS_UPG] + ms[MS_OTHER] + (int64_t)rh;
+    MLOG("[显存拆账] 帧 %llu：宿主 Metal 资源约 %lld MB = 随包贴图 %lld MB（%lld 张）+ 游戏贴图直建 %lld MB（%lld 张）+ 回收堆 %llu MB（其中等待 %llu MB）+ 升级根 %lld MB（%lld 张）"
+         "+ 其他 %lld MB（最大：%s %lld MB、%s %lld MB）；另零拷贝游戏内存 %llu MB（存储算在游戏那份，不另占）；Metal 合计 %llu MB",
+         (unsigned long long)atomic_load(&g_cur_frame), (long long)(host >> 20), (long long)(ms[MS_PKG] >> 20), (long long)mn[MS_PKG], (long long)(ms[MS_TEX] >> 20), (long long)mn[MS_TEX],
+         (unsigned long long)(rh >> 20), (unsigned long long)(rhw >> 20), (long long)(ms[MS_UPG] >> 20), (long long)mn[MS_UPG], (long long)(ms[MS_OTHER] >> 20),
+         tf[0] ? tf[0] : "-", (long long)(tb[0] >> 20), tf[1] ? tf[1] : "-", (long long)(tb[1] >> 20),
+         (unsigned long long)(atomic_load(&g_nocopy_bytes) >> 20), (unsigned long long)(g_dev ? [g_dev currentAllocatedSize] >> 20 : 0));
+}
 void nvn_be_res_stats(char *out, size_t n) {
     pthread_mutex_lock(&g_res_mu);
     uint64_t tn = 0, tb = 0; for (int k = 0; k < RS_SITES; k++) { tn += g_rs_site[k].n; tb += g_rs_site[k].bytes; }
@@ -717,7 +741,13 @@ void nvn_be_res_stats(char *out, size_t n) {
           if (best < 0) break; used[best] = 1; o += snprintf(out + o, n - o, "%sline %d: %lld, %.1f MB", i ? ", " : "", g_rs_live[best].line, (long long)g_rs_live[best].n, g_rs_live[best].bytes / 1048576.0); } }
     if (o < n) snprintf(out + o, n - o, ")");
     memset(g_rs_site, 0, sizeof g_rs_site); memset(g_rs_rmsite, 0, sizeof g_rs_rmsite); g_rs_rm = g_rs_commits = g_rs_commit_ns = 0;
+    int64_t ms[MS_N] = {0}, mn[MS_N] = {0}; int top[2] = {-1, -1};   // 显存拆账（下面 ms_log）：按建它的函数归类，锁里取数
+    for (int k = 0; k < RS_SITES; k++) { if (!g_rs_live[k].line || g_rs_live[k].n <= 0) continue; int c = ms_cat(g_rs_live[k].fn); ms[c] += g_rs_live[k].bytes; mn[c] += g_rs_live[k].n;
+        if (c == MS_OTHER) { if (top[0] < 0 || g_rs_live[k].bytes > g_rs_live[top[0]].bytes) { top[1] = top[0]; top[0] = k; } else if (top[1] < 0 || g_rs_live[k].bytes > g_rs_live[top[1]].bytes) top[1] = k; } }
+    const char *tf[2] = {NULL, NULL}; int64_t tb2[2] = {0, 0};
+    for (int i = 0; i < 2; i++) if (top[i] >= 0) { tf[i] = g_rs_live[top[i]].fn ? g_rs_live[top[i]].fn : "?"; tb2[i] = g_rs_live[top[i]].bytes; }
     pthread_mutex_unlock(&g_res_mu);
+    ms_log(ms, mn, tf, tb2);
 }
 
 static char g_atomic_root_key;   // associated object on an RGBA8 view: the R32 integer storage it was made over for image atomics (tex_upgrade)
@@ -2037,6 +2067,7 @@ static void up_pool_trim(void);   // upload staging pool (with up_flush)
 static void pool_age(void);   // below (with gmem_scan)
 static int g_dsp_game_bar;
 static uint32_t g_game_barrier;   // pending NVN barrier bits issued since the last draw pass began (draw_barriers=game)
+static void gpu_land_eager(void);   // below (with gpu_land)
 void nvn_be_sub_begin(void) {
     adhoc_drop();   // 上一次提交里地址兜底登记的池（addr_adhoc）
     dsnap_stale();   // #387: depth may change between submissions (CPU writes, other queues)
@@ -2053,6 +2084,7 @@ void nvn_be_sub_begin(void) {
     atomic_store(&g_last_commit_error, 0); g_handle_read_failed = 0;
     g_sub_pool = objc_autoreleasePoolPush();
     main_barrier_reset(); g_game_barrier = 0; g_cb = rec_cb_new();
+    gpu_land_eager();   // GPU writes completed since: their content lands in guest memory (see gpu_land_eager)
     gstex_sync_all();   // GPU 写的稀疏贴图跟上上次提交以来本池的映射（nvn_stex.inc 胶水）
     // Do not wait for the GPU mid-frame (hot real device: with a fixed rotation of 3, when the GPU cannot keep up every frame blocks here, and the submit thread runs at low frequency after waking, instruction count −18% but CPU time +49%):
     // pick an allocator the GPU has finished with; if all are in use create a new one; only at the cap wait for the oldest one. How far ahead it runs is bounded by the wait where the game acquires the swapchain texture, same as the old interface.
@@ -6424,6 +6456,7 @@ static uint64_t g_land_calls, g_land_tex, g_land_b, g_land_ns, g_land_left_b;
 static int g_land_off = -1;   // DM_NVN_GPU_LAND=0 (read once); a test may set it around a negative control
 typedef struct { alias_key k; void *o; uint64_t wf; size_t sz; } land_e;
 static int land_cmp(const void *a, const void *b) { uint64_t x = ((const land_e *)a)->wf, y = ((const land_e *)b)->wf; return x < y ? 1 : x > y ? -1 : 0; }   // latest write first
+static const char *g_land_why = "before an upload";   // the log line's reason: before an upload (gpu_land's callers) / after its writes completed (gpu_land_eager)
 static void gpu_land(const tex_t *t) {
     if (g_land_off < 0) { const char *e = getenv("DM_NVN_GPU_LAND"); g_land_off = e && atoi(e) == 0; }
     int off = g_land_off;
@@ -6505,10 +6538,60 @@ static void gpu_land(const tex_t *t) {
     uint64_t t3 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); g_land_ns += t3 - t0;
     uint64_t *r1 = NULL, left = 0; gpw_stale(t->mem, t->L.size, &r1, &left); free(r1); g_land_left_b += left;   // stale bytes no known GPU texture covered (or a write still being recorded)
     // the first 256 calls and every call over 2 ms get their line (frame number and the stall it adds to that frame, to set against frames.tsv): wait for the writers' last write / read back / lay out and write the guest bytes
-    uint64_t c = g_land_calls; if (c <= 256 || !(c & (c - 1)) || t3 - t0 > 2000000) MLOG("GPU content landed in guest memory before an upload: ser=%llu %ux%u format %#x, %u GPU texture(s) over its window, %llu bytes landed, %llu stale bytes left, frame %llu, "
+    uint64_t c = g_land_calls; if (c <= 256 || !(c & (c - 1)) || t3 - t0 > 2000000) MLOG("GPU content landed in guest memory %s: ser=%llu %ux%u format %#x, %u GPU texture(s) over its window, %llu bytes landed, %llu stale bytes left, frame %llu, "
         "%.2f ms (wait %.2f, read back %.2f, write %.2f) (%llu calls, %llu MB, %.1f ms on the submit thread so far)",
-        (unsigned long long)t->serial, t->d.width, t->d.height, t->d.format, n, (unsigned long long)landed, (unsigned long long)left, (unsigned long long)atomic_load(&g_cur_frame),
+        g_land_why, (unsigned long long)t->serial, t->d.width, t->d.height, t->d.format, n, (unsigned long long)landed, (unsigned long long)left, (unsigned long long)atomic_load(&g_cur_frame),
         (t3 - t0) / 1e6, (t1 - t0) / 1e6, (t2 - t1) / 1e6, (t3 - t2) / 1e6, (unsigned long long)c, (unsigned long long)(g_land_b >> 20), g_land_ns / 1e6);
+}
+// GPU-written content the game reads with the CPU, no texture uploading from that memory (12-02 0100F2C0115B6000 grass, D-8D8D, after gpu_land): on the Switch the GPU's
+//   rendering is in the memory as soon as the work is done, and the game reads it with the CPU (the grass streaming copies tiles out of rendered storage); gpu_land only
+//   lands it when a texture is about to upload from that memory, so a CPU read before that (or with no such texture at all) got the bytes from before the rendering, and the
+//   09:30 batch of grass tiles stayed zero (Mac and iPhone: grass ratio 0.52–0.74 with gpu_land only; landed each frame, 1.0). Ryujinx's GPU emulation had this as
+//   8a1e542566 (a read flush registered on every GPU-modified buffer / texture group); the direct path never went through it. Harmony has the same cause and fix (5a4b1e113d).
+// So at the start of each frame's first submission every shared texture whose last GPU write has completed (g_alias_wrote, fence ≤ g_done) is landed through gpu_land over its own
+//   storage: only the GOBs still stale since that write go to guest memory (the CPU's later writes stay), the same criterion and the same CPU-accessible pools as gpu_land.
+//   A texture is landed again at most once per 30 frames (a render target the GPU rewrites every frame would otherwise be read back every frame); its first completed write
+//   lands at once. DM_NVN_LAND_EAGER=0 turns this off (A/B only); DM_NVN_GPU_LAND=0 turns off both.
+static nvn_hmap g_eager_at = {.klen = sizeof(alias_key)};   // key → 1 + the frame it was last landed eagerly (under g_smu)
+static uint64_t g_eager_frames, g_eager_tex, g_eager_b0;
+static int g_eager_off = -1;   // DM_NVN_LAND_EAGER=0 (read once); a test may set it around a negative control
+enum { EAGER_EVERY = 30, EAGER_PRUNE = 600 };
+static void gpu_land_eager(void) {
+    if (g_eager_off < 0) { const char *e = getenv("DM_NVN_LAND_EAGER"); g_eager_off = e && atoi(e) == 0; }
+    if (g_eager_off || !on_sub_thread()) return;
+    static uint64_t last = UINT64_MAX; uint64_t f = atomic_load(&g_cur_frame); if (f == last) return; last = f; g_eager_frames++;
+    pthread_mutex_lock(&g_mu); uint64_t done = g_done; pthread_mutex_unlock(&g_mu);
+    alias_key *ks = NULL; uint32_t n = 0, cap = 0;
+    pthread_mutex_lock(&g_smu);
+    for (uint32_t i = 0; i < g_alias_wrote.cap; i++) {
+        void *v = g_alias_wrote.vals[i]; if (!v || (uint64_t)(uintptr_t)v > done) continue;   // never written / last write not completed yet
+        const alias_key *k = (const alias_key *)(g_alias_wrote.keys + (size_t)i * g_alias_wrote.klen);
+        uint64_t at = (uint64_t)(uintptr_t)nvn_hm_get(&g_eager_at, k);
+        if (at && f + 1 - at < EAGER_EVERY) continue;
+        if (n == cap) { uint32_t nc = cap ? 2 * cap : 64; alias_key *q = realloc(ks, nc * sizeof *q); if (!q) break; ks = q; cap = nc; }
+        ks[n++] = *k; nvn_hm_put(&g_eager_at, k, (void *)(uintptr_t)(f + 1));
+    }
+    if (!(g_eager_frames % EAGER_PRUNE)) {   // keys whose texture is gone (no longer in g_alias_wrote)
+        alias_key *dk = NULL; uint32_t dn = 0, dc = 0;
+        for (uint32_t i = 0; i < g_eager_at.cap; i++) { if (!g_eager_at.vals[i]) continue; const alias_key *k = (const alias_key *)(g_eager_at.keys + (size_t)i * g_eager_at.klen);
+            if (nvn_hm_get(&g_alias_wrote, k)) continue;
+            if (dn == dc) { uint32_t nc = dc ? 2 * dc : 64; alias_key *q = realloc(dk, nc * sizeof *q); if (!q) break; dk = q; dc = nc; }
+            dk[dn++] = *k; }
+        for (uint32_t i = 0; i < dn; i++) nvn_hm_del(&g_eager_at, &dk[i]);
+        free(dk);
+    }
+    pthread_mutex_unlock(&g_smu);
+    uint64_t b0 = g_land_b; g_land_why = "after its writes completed";
+    for (uint32_t i = 0; i < n; i++) {
+        pool_t *p = (pool_t *)(uintptr_t)ks[i].pool; if (!p || !p->mem) continue;
+        tex_t t; memset(&t, 0, sizeof t); t.d = ks[i].d; t.pool = p; t.off = ks[i].off; nvn_tex_layout(&t.d, &t.L); t.mem = p->mem + ks[i].off;
+        if (!t.L.size || t.off < 0 || (uint64_t)t.off + t.L.size > p->size) continue;
+        gpu_land(&t); g_eager_tex++;
+    }
+    g_land_why = "before an upload"; free(ks);
+    g_eager_b0 += g_land_b - b0;
+    if (g_eager_frames <= 4 || !(g_eager_frames & (g_eager_frames - 1))) MLOG("GPU content landed after its writes completed: frame %llu, %u texture(s) checked, %llu bytes landed (%llu frames, %llu checks, %llu MB so far)",
+        (unsigned long long)f, n, (unsigned long long)(g_land_b - b0), (unsigned long long)g_eager_frames, (unsigned long long)g_eager_tex, (unsigned long long)(g_eager_b0 >> 20));
 }
 static int tex_init_fill(const tex_t *t, id<MTLTexture> mt) {
     if (!t->mem || !t->pool || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) || t->has_layout) return 0;
@@ -15245,6 +15328,7 @@ static void pool_session_reset(void) {
 // Snapshot substitution for same-pass feedback sampling (registered by fb_prepare, used by encode_args; see the notes before draw)
 static uint64_t g_draw_seq, g_fb_seq, g_fb_count; static int g_fb_n, g_fb_rebind;
 static uint64_t g_fb_depth, g_fb_depth_reuse;   // draws that sampled their own pass's depth attachment and read a new copy / an earlier copy of unchanged depth (#387)
+static uint64_t g_dsnap_unused;   // 读本遍深度但读出的值没有去处（tex_color_only + 本遍不写颜色）：绑占位深度，不断遍不拷
 static uint64_t g_fb_hits, g_fb_bytes;   // draws found sampling a color attachment of their own pass / bytes copied into snapshots (fb_report)
 static __unsafe_unretained id<MTLTexture> g_fb_src[4]; static __strong id<MTLTexture> g_fb_use[4]; static uint64_t g_fb_rid[4];
 static uint8_t g_args_dirty[6] = {1, 1, 1, 1, 1, 1};
@@ -18715,6 +18799,11 @@ static void fb_report(uint64_t frame) {   // every 300 frames: hits per layer an
     {   static uint64_t q0[FB4_N]; char line[512]; int at = 0; uint64_t tot = 0;
         for (int i = 0; i < FB4_N; i++) { uint64_t d = g_fb4[i] - q0[i]; q0[i] = g_fb4[i]; tot += d; if (d) at += snprintf(line + at, sizeof line - (size_t)at, "%s%s %llu", at ? ", " : "", g_fb4_name[i], (unsigned long long)d); if (at >= (int)sizeof line) break; }
         if (tot) MLOG("same-pass feedback sampling up to frame %llu: ④ snapshots by case: %s", (unsigned long long)frame, line); }
+    {   static uint64_t dd0, dr0, du0; uint64_t dd = g_fb_depth - dd0;   // 同遍深度采样：新拷 / 读旧拷 / 读出的值没去处、绑占位（每 300 帧）
+        if (dd || g_fb_depth_reuse != dr0 || g_dsnap_unused != du0)
+            MLOG("same-pass depth sampling up to frame %llu: %llu copies, %llu reads of an earlier copy, %llu unused reads given a placeholder",
+                 (unsigned long long)frame, (unsigned long long)dd, (unsigned long long)(g_fb_depth_reuse - dr0), (unsigned long long)(g_dsnap_unused - du0));
+        dd0 = g_fb_depth; dr0 = g_fb_depth_reuse; du0 = g_dsnap_unused; }
     {   static uint64_t ev0; MLOG("same-pass feedback sampling up to frame %llu: snapshot pool keeps %.1f MB (cap %u MB), %llu released at the cap since the last report",
                                   (unsigned long long)frame, g_fbsnap_bytes / 1048576.0, FB_SNAP_CAP >> 20, (unsigned long long)(g_fbsnap_cap_evict - ev0)); ev0 = g_fbsnap_cap_evict; }
 }
@@ -18800,7 +18889,10 @@ static void tex3d_prepare(NvProg *pr) {
         if (tid >= 0 && tid < g_ntreg && g_treg[tid].ok) { void *tv = NULL; tex_fast_rid(tid, &tv); t = (__bridge id<MTLTexture>)tv; treg_t *r = &g_treg[tid];
             if (t && r->alt && r->alt_copy && r->alt_of == (__bridge void *)t) { have = (__bridge id<MTLTexture>)r->alt; made = r->alt_made; } }
         rmu_unlock();
-        unsigned depth = t ? t3b_depth((int)t.textureType, T3B_TYPE_3D, (unsigned)t.sampleCount, (unsigned)t.arrayLength, t3b_pf_plain(t.pixelFormat)) : 0;
+        unsigned depth = t ? t3b_depth((int)t.textureType, T3B_TYPE_3D, (unsigned)t.sampleCount, (unsigned)t.arrayLength, t3b_pf_plain(t.pixelFormat), t.width, t.height) : 0;
+        if (t && !depth && (t.width > T3B_MAX_3D || t.height > T3B_MAX_3D || t.arrayLength > T3B_MAX_3D) && t3b_depth((int)t.textureType, T3B_TYPE_3D, (unsigned)t.sampleCount, 1, t3b_pf_plain(t.pixelFormat), 1, 1)) {
+            static int once; if (!once++) MLOG("【红】 a %lux%lu texture (%lu layers, format %lu) in a 3D slot (shader %s slot %d) is past Metal's 3D limit of %d: no 3D copy, the slot reads 0 (first case; D-9SHZ: copying it aborted the process)",
+                                               (unsigned long)t.width, (unsigned long)t.height, (unsigned long)t.arrayLength, (unsigned long)t.pixelFormat, fs->key, b->reg, T3B_MAX_3D); }
         if (!depth || (have && t3b_action(made, frame, g_enc != nil) == T3B_USE)) continue;
         if (!have) { MTLTextureDescriptor *d = [MTLTextureDescriptor new]; d.textureType = MTLTextureType3D; d.pixelFormat = t.pixelFormat; d.width = t.width; d.height = t.height; d.depth = depth;
             d.mipmapLevelCount = 1; d.storageMode = MTLStorageModePrivate; d.usage = MTLTextureUsageShaderRead;
@@ -18827,7 +18919,27 @@ static void tex3d_prepare(NvProg *pr) {
 }
 // Copy a depth attachment before a fragment shader samples it. Called for both
 // ordinary texture slots and texture IDs held in a uniform buffer.
-static void fb_prepare_depth_tid(int tid, uint64_t ser, NvShader *fs, int reg, int *settled) {
+// 占位深度（fb_prepare_depth_tid 读出的值没有去处时绑它）：同格式、同类型（2D / 2D 多重采样）、1x1，按 (格式, 类型, 采样数) 留 4 份
+static id<MTLTexture> dsnap_placeholder(MTLPixelFormat pf, MTLTextureType tt, NSUInteger samples) {
+    static __strong id<MTLTexture> slot[4]; static int next;
+    if (!samples) samples = 1;
+    for (int i = 0; i < 4; i++) if (slot[i] && slot[i].pixelFormat == pf && slot[i].textureType == tt && slot[i].sampleCount == samples) return slot[i];
+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pf width:1 height:1 mipmapped:NO];
+    if (tt == MTLTextureType2DMultisample) { d.textureType = tt; d.sampleCount = samples; }
+    d.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView; d.storageMode = MTLStorageModePrivate;
+    id<MTLTexture> n = [g_dev newTextureWithDescriptor:d]; if (!n) { static int once; if (!once++) MLOG("【红】 same-pass depth sampling: cannot create the placeholder depth (format %lu); the draw keeps the copy path", (unsigned long)pf); return nil; }
+    res_add(n); if (slot[next]) defer_obj_release(slot[next]); slot[next] = n; next = (next + 1) & 3; return n;
+}
+// 深度 / 模板格式每像素字节（mtl_pf_bytes 只管颜色格式、深度给 0：原先按 1 计，日志里深度快照的「MB copied」其实是像素数，少算 4–5 倍）。模板平面按 1 字节另算
+static uint64_t dsnap_px_bytes(MTLPixelFormat pf) {
+    switch (pf) { case MTLPixelFormatDepth16Unorm: return 2; case MTLPixelFormatDepth32Float: return 4; case MTLPixelFormatDepth32Float_Stencil8: return 5;
+        case MTLPixelFormatStencil8: return 1;
+#if TARGET_OS_OSX
+        case MTLPixelFormatDepth24Unorm_Stencil8: return 4;
+#endif
+        default: return (uint64_t)MAX(mtl_pf_bytes(pf), 1u); }
+}
+static void fb_prepare_depth_tid(NvProg *pr, int tid, uint64_t ser, NvShader *fs, int reg, int texu, int *settled) {
     rmu_lock(); void *tv = NULL; tex_fast_rid(tid, &tv); id<MTLTexture> t = (__bridge id<MTLTexture>)tv; rmu_unlock();
     int dup = 0; for (int q = 0; q < g_fb_n; q++) dup |= g_fb_src[q] == t;
     if (!t || dup) return;
@@ -18835,7 +18947,18 @@ static void fb_prepare_depth_tid(int tid, uint64_t ser, NvShader *fs, int reg, i
     if (!dsnap_copyable(t.textureType, t.sampleCount, base.parentTexture != nil)) { RED_ONCE(179, "same-pass depth sampling: the sampled view cannot be copied whole (type %lu samples %lu, shader %s); left as is", (unsigned long)t.textureType, (unsigned long)t.sampleCount, fs->key); return; }
     int ms = t.textureType == MTLTextureType2DMultisample;
     NSUInteger nl = t.mipmapLevelCount;
-    if (g_dsnap.valid && g_dsnap.ser == ser && g_dsnap.src == t && g_dsnap.use) {   // the same view of an unchanged depth: read the copy made for an earlier draw, the pass stays open
+    if (!texu && reg >= 0 && reg < 256 && (fs->rf.tex_color_only[reg >> 6] >> (reg & 63) & 1) && fs->rf.color_known) {   // 读出的值只进颜色 RGB（翻译器 Taint.cs）
+        int wr = 0; for (int i = 0; i < R.rt.n && i < 8 && !wr; i++) wr = R.rt.color[i] && (fs->rf.color_mask >> i & 1) && ((S.chmask.mask >> (4 * i)) & 0xf);
+        if (!wr) {   // 本遍一个颜色都不写：读出的值没有去处。绑同格式同类型的 1x1 占位深度（不是本遍附件，不算同遍读写），不断遍、不拷
+            //   12-02 01006BB00C6F0000：特效粒子在 2048² 阴影图那遍按槽 15 做阴影比较采样、只写颜色 RGB，每笔断遍 + 拷 2048²（D-TWYG / D-FNBJ 尖峰窗）
+            id<MTLTexture> ph = dsnap_placeholder(base.pixelFormat, t.textureType, t.sampleCount);
+            if (ph) {
+            if (g_fb_use[g_fb_n] && g_fb_use[g_fb_n] != ph) defer_obj_unref(g_fb_use[g_fb_n]);
+            g_fb_src[g_fb_n] = t; g_fb_use[g_fb_n] = ph; g_fb_rid[g_fb_n] = ph.gpuResourceID._impl; g_fb_n++; g_fb_hits++; g_dsnap_unused++;
+            if (g_dsnap_unused == 1) MLOG("same-pass depth sampling: draw %llu (shader %s slot %d) reads its pass's depth %lux%lu but writes no color in this pass and the read only feeds color RGB: bound a placeholder, no copy, the pass stays open (first case)",
+                                        (unsigned long long)g_draw_seq, fs->key, reg, (unsigned long)base.width, (unsigned long)base.height);
+                return; } } }   // 占位建不出：照旧拷
+    if (g_dsnap.valid && g_dsnap.ser == ser && g_dsnap.src == t && g_dsnap.use) {   // the same view of an unchanged depth: read the copy made for an earlier draw, the pass stays open   // the same view of an unchanged depth: read the copy made for an earlier draw, the pass stays open
         if (g_fb_use[g_fb_n] && g_fb_use[g_fb_n] != g_dsnap.use) defer_obj_unref(g_fb_use[g_fb_n]);
         g_fb_src[g_fb_n] = t; g_fb_use[g_fb_n] = g_dsnap.use; g_fb_rid[g_fb_n] = g_dsnap.use.gpuResourceID._impl; g_fb_n++; g_fb_hits++; g_fb_depth_reuse++;
         return; }
@@ -18845,10 +18968,10 @@ static void fb_prepare_depth_tid(int tid, uint64_t ser, NvShader *fs, int reg, i
     if (!*settled) { int pend = g_nlc || R.clear_d || R.clear_s; for (int c = 0; c < 8; c++) pend |= R.clear_c[c];
         *settled = 1; if (pend) { lc_land(); rp_flush(); memset(g_fb_dirty, 0, sizeof g_fb_dirty); } }
     if (g_enc) rp_end();
-    id<MTL4ComputeCommandEncoder> e = blit();
+    id<MTL4ComputeCommandEncoder> e = blit(); uint64_t pb = dsnap_px_bytes(base.pixelFormat);
     for (NSUInteger l = 0; l < nl; l++) { NSUInteger w = mip_extent(base.width, tl + l), h = mip_extent(base.height, tl + l);
         enc_b_copy_texture(e, base, ts, tl + l, MTLOriginMake(0, 0, 0), MTLSizeMake(w, h, 1), snap, 0, l, MTLOriginMake(0, 0, 0));   // the view's own layer (audit P2-247: was layer 0)
-        g_fb_bytes += (uint64_t)w * h * (uint64_t)MAX(mtl_pf_bytes(base.pixelFormat), 1u); }
+        g_fb_bytes += (uint64_t)w * h * pb; }
     id<MTLTexture> use = fb_narrow_view(snap, t, ms ? MTLTextureType2DMultisample : MTLTextureType2D, 0, nl, 0, 1);
     if (!use) { RED_ONCE(180, "same-pass depth sampling: cannot create the snapshot view (format %lu); left as is", (unsigned long)t.pixelFormat); return; }
     if (g_fb_use[g_fb_n] && g_fb_use[g_fb_n] != use) defer_obj_unref(g_fb_use[g_fb_n]);
@@ -18859,6 +18982,18 @@ static void fb_prepare_depth_tid(int tid, uint64_t ser, NvShader *fs, int reg, i
         || vf == MTLPixelFormatX24_Stencil8
 #endif
         ; }
+    {   // 每种深度快照（底图尺寸 / 格式 / 读的级与层 / 挂着的级与层）记一次，最多 16 种：玩家日志里只有第 1 / 100 次，尖峰窗每次约 4 Mi 像素的那张（D-TWYG / D-FNBJ）没留下是谁、读哪层
+        static struct { NSUInteger w, h, tl, ts; MTLPixelFormat pf; int lv, sl; } seen[16]; static int nseen;
+        uint64_t s9; int alv = 0, asl = 0; rt_sub(&R.rt, 8, &s9, &alv, &asl); int known = 0;
+        for (int i = 0; i < nseen && !known; i++) known = seen[i].w == base.width && seen[i].h == base.height && seen[i].pf == base.pixelFormat && seen[i].tl == tl && seen[i].ts == ts && seen[i].lv == alv && seen[i].sl == asl;
+        if (!known && nseen < 16) { seen[nseen++] = (typeof(seen[0])){base.width, base.height, tl, ts, base.pixelFormat, alv, asl};
+            unsigned att = 0, wr = 0; for (int i = 0; i < R.rt.n && i < 8; i++) if (R.rt.color[i]) { att |= 1u << i; if ((fs->rf.color_mask >> i & 1) && ((S.chmask.mask >> (4 * i)) & 0xf)) wr |= 1u << i; }
+            int sw = 0; for (int st = 0; st < 6 && pr; st++) { __unsafe_unretained NvShader *sh = pr->sh[st]; if (!sh) continue; for (int i = 0; i < sh->rf.nb; i++) if (sh->rf.b[i].rw) sw = 1; }
+            MLOG("same-pass depth sampling: new kind %d: depth %lux%lu format %lu (base type %lu, %lu layers, %lu levels), the draw reads view type %lu level %lu+%lu layer %lu, the pass draws level %d layer %d%s; shader %s slot %d (draw %llu); "
+                 "pass colors %#x, this draw writes colors %#x (color list %s), may discard %d, writes sample mask %d, depth test %d write %d, writable storage bindings %d",
+                 nseen, (unsigned long)base.width, (unsigned long)base.height, (unsigned long)base.pixelFormat, (unsigned long)base.textureType, (unsigned long)base.arrayLength, (unsigned long)base.mipmapLevelCount,
+                 (unsigned long)t.textureType, (unsigned long)tl, (unsigned long)nl, (unsigned long)ts, alv, asl, g_rp_layered ? " (layered pass)" : "", fs->key, reg, (unsigned long long)g_draw_seq,
+                 att, wr, fs->rf.color_known ? "known" : "not recorded", fs->rf.may_discard, fs->rf.writes_smask, S.ds.dt, S.ds.dw, sw); } }
     if (g_fb_depth == 1 || g_fb_depth == 100 || g_fb_depth % 100000 == 0) MLOG("same-pass depth sampling: draw %llu (shader %s) samples its pass's depth attachment ser=%llu (%lux%lu format %lu); the pass ends and it reads a copy (%llu so far)",
         (unsigned long long)g_draw_seq, fs->key, (unsigned long long)ser, (unsigned long)base.width, (unsigned long)base.height, (unsigned long)base.pixelFormat, (unsigned long long)g_fb_depth);
     PD("N %llu same-pass depth sampling: depth attachment ser=%llu sampled at slot %d; the pass ends and this draw reads a copy", g_stat_pass, (unsigned long long)ser, reg);
@@ -18945,7 +19080,7 @@ static void fb_prepare(NvProg *pr) {
             rmu_lock();
             if (tid >= 0 && tid < g_ntreg && g_treg[tid].ok) { ser = g_treg[tid].t.serial; alias_key_of(&sampled, &g_treg[tid].t); ok = 1; }
             rmu_unlock();
-            if (ser && ok && fb_depth_alias_match(tid, ser, &sampled)) fb_prepare_depth_tid(tid, ser, fs, b->reg, &settled);
+            if (ser && ok && fb_depth_alias_match(tid, ser, &sampled)) fb_prepare_depth_tid(pr, tid, ser, fs, b->reg, 1, &settled);
         }
     }
     // 贴图槽表是 0..NTEX-1（256）：原先只查 128 号以下，从 128 号以上读自己附件的绘制（#839：一款动作游戏的 FXAA 从 128 号槽读正在写的场景图）不换快照、原地边读边写，
@@ -18957,7 +19092,7 @@ static void fb_prepare(NvProg *pr) {
         //   The colour checks below never looked at the depth attachment, so these draws read it in place (Diablo III's street-lamp halos, 1600x900 Depth32Float_Stencil8:
         //   tile-shaped black blocks that moved between replays, gone once the pass was split). Same as a colour attachment's snapshot: end the pass, copy the sampled view, read the copy
         if (datt && g_fb_n < 4 && fb_depth_alias_match(tid, ser, &sampled)) {
-            fb_prepare_depth_tid(tid, ser, fs, b->reg, &settled);
+            fb_prepare_depth_tid(pr, tid, ser, fs, b->reg, 0, &settled);
             continue;
         }
         for (int k = 0; k < R.rt.n && k < 8 && g_fb_n < 4; k++) {

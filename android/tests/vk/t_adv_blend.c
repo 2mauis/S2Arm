@@ -7,6 +7,7 @@
 //   反证：同一夹具画不带事实的 fs_0（片元原样写源色），像素必须不等于 OVERLAY 的期望（夹具读到的确是混合结果，不是源色本身）。
 // 用法：t_adv_blend <着色器目录（fullscreen.vert.spv）> <料目录> <事实十六进制>|neg
 #include "nvn_backend.h"
+#include "vk_die.h"
 #include "nvn_plat_vk.h"
 #include "vk_device.h"
 #include <math.h>
@@ -14,7 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 static nvn_gpu_err err;
-#define REQUIRE(x) do { if(!(x)){fprintf(stderr,"fixture failed line %d: %s rc=%d why=%s\n",__LINE__,#x,err.rc.code,err.why);exit(2);} } while(0)
+#define REQUIRE(x) do { if(!(x)){fprintf(stderr,"fixture failed line %d: %s rc=%d why=%s\n",__LINE__,#x,err.rc.code,err.why);s2a_vk_die(2);} } while(0)
 #define GPU(x) REQUIRE(nvn_gpu_ok(x))
 const char *const *nvn_plat_vk_instance_exts(uint32_t *n){*n=0;return NULL;}
 VkResult nvn_plat_vk_surface_create(VkInstance i,void *w,VkSurfaceKHR *s){(void)i;(void)w;*s=VK_NULL_HANDLE;return VK_ERROR_EXTENSION_NOT_PRESENT;}
@@ -61,7 +62,7 @@ static void draw(const char *shaders,const char *dir,const char *tag,float out[1
     if(has_fb){nvn_gpu_binding b={0};b.cls=NVN_GPU_RES_TEX_SAMP;b.u.ts.view=sample;b.u.ts.samp=sampler;nvn_gpu_bind(cmd,NVN_GPU_SH_FS,&b,1);}
     nvn_gpu_draw_args a={0};a.prim=4;a.count=3;a.instances=1;nvn_gpu_draw(cmd,&a);
     nvn_gpu_pass_end(cmd);nvn_gpu_copy_tex_buf(cmd,img,0,0,NULL,rb,0,64,256);
-    GPU(nvn_gpu_cmd_commit(cmd,1,done,NULL,&err));GPU(nvn_gpu_fence_wait(1,5000000000ull,&err));
+    GPU(nvn_gpu_cmd_commit(cmd,1,done,NULL,&err));GPU(nvn_gpu_fence_wait(1,S2A_TEST_FENCE_NS,&err));
     REQUIRE(nvn_gpu_fence_failed()==0);
     memcpy(out,nvn_gpu_buf_cpu(rb),256);
     nvn_gpu_buf_release(rb,NULL,NULL);nvn_gpu_samp_release(sampler);nvn_gpu_view_release(sample);nvn_gpu_view_release(att);nvn_gpu_tex_release(img);

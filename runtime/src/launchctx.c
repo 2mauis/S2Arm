@@ -264,6 +264,26 @@ int s2a_program_catalogue_path(char *out, size_t n, const char *game_data) {
     return 0;
 }
 
+// 出包版本 / 运行版本两行（12-03）：见 s2a_launch_ctx.h
+void s2a_version_lines(const char *program_catalogue, const char *gid, const char *run_ver, const char *run_build,
+                       char *packed, size_t pn, char *run, size_t rn) {
+    char pv[80] = "", pb[48] = "", why[300] = ""; int have = 0;   // have：1 两项读到、0 清单里没记、-1 读不了、2 程序在 App 包里
+    if (!program_catalogue || !*program_catalogue || !is_file(program_catalogue)) have = 2;
+    else { size_t n; char *buf = slurp(program_catalogue, &n, why, sizeof why); const char *os, *oe;
+        if (!buf) have = -1;
+        else if (!find_obj(buf, n, gid, &os, &oe)) { have = -1; snprintf(why, sizeof why, "清单里没有 %s", gid); }
+        else { obj_str(os, oe, "packed_by_version", pv, sizeof pv); obj_str(os, oe, "packed_by_build", pb, sizeof pb); have = pv[0] || pb[0]; }
+        free(buf); }
+    const char *rv = run_ver && *run_ver ? run_ver : "?", *rb = run_build && *run_build ? run_build : "?";
+    if (have == 1) snprintf(packed, pn, "出包版本：%s（构建 %s）", pv[0] ? pv : "?", pb[0] ? pb : "?");
+    else if (have == 0) snprintf(packed, pn, "出包版本：未记（出这款程序包的启动器早于记出包版本的那一版）");
+    else if (have == 2) snprintf(packed, pn, "出包版本：同运行版本（程序在 App 包里，和 App 一起出）");
+    else snprintf(packed, pn, "出包版本：读不了（%s）", why);
+    // 构建号比前 9 位（App 的 S2ACommit 是整串，清单记 9 位）；只在两边都读到时比
+    int differ = have == 1 && pb[0] && run_build && *run_build && strncmp(pb, run_build, strlen(pb) < 9 ? strlen(pb) : 9);
+    snprintf(run, rn, "运行版本：%s（构建 %.9s）%s", rv, rb, differ ? "，与出包版本不同" : "");
+}
+
 // 本款程序包（game_data = 这款资源包根）：清单不在 → 0；在 → 写随行目录 <程序包>/Games/<gid> 与镜像包 <程序包>/<清单 image>、回 1；
 //   清单读不了 / 没这款 / image 不合规 / 缺件 → -1（why 写原因）。module_dir、images 各 S2A_LCTX_PATH 字节
 static int program_paths(const char *game_data, const char *gid, char *module_dir, char *images, char *why, size_t why_n) {
@@ -518,6 +538,10 @@ const char *s2a_launch_ctx_select(const char *gid) {
                 char w0[600]; snprintf(w0, sizeof w0, "%s", w); pk = NULL; rc = open_pk(c.images, &pk, w, sizeof w);
                 LOG("启动上下文：%s 的程序库注册签名失败（%s），已用手机上的签名身份重签 → 再注册%s", gid, w0, rc ? "仍失败" : "成功");
             }
+        }
+        if (rc == 3) {   // 签名不认：把现用证书的签发者 / 序列号 / 到期 / 是否装 App 那张 / 吊销查询记一行（D-HAKS：团队对得上仍被拒，诊断要分得清是哪种，不用再问玩家）
+            void (*rep)(const char *) = (void (*)(const char *))dlsym(RTLD_DEFAULT, "s2a_selfsign_report_current");
+            if (rep) rep(getenv("HOME"));
         }
         if (rc == 3) { if (rsw[0]) snprintf(why, sizeof why, "ios_program_resign：游戏 %s 的程序库签名本机不认（%s），手机上也重签不了：%s", gid, w, rsw);
                        else snprintf(why, sizeof why, "ios_program_resign：游戏 %s 的程序库签名本机不认（%s）：要在电脑上重新签名这款", gid, w); g_sel_kind = S2A_SELECT_NEEDS_RESIGN; r = why; goto out; }   // 3 = S2A_IMG_ESIGN（runtime/src/imgpack.h）

@@ -63,7 +63,7 @@ static int sample_view_once(nvn_gpu_pipe cp, nvn_gpu_view v, nvn_gpu_samp samp, 
     nvn_gpu_err e = {0};
     uint64_t sig = ++g_sig;
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, sig, on_done, NULL, &e);
-    int ok = OK(r) && OK(nvn_gpu_fence_wait(sig, 5000000000ull, &e));
+    int ok = OK(r) && OK(nvn_gpu_fence_wait(sig, S2A_TEST_FENCE_NS, &e));
     CHECK(ok, "sample_view_once submit/wait: %s", e.why);
     if (ok) memcpy(out_rgba, buf_cpu(out), 16);
     nvn_gpu_buf_release(in, NULL, NULL);
@@ -81,7 +81,7 @@ static nvn_gpu_tex create_and_upload_bc(uint32_t fmt, uint32_t usage, const void
     nvn_gpu_err e = {0};
     uint64_t sig = ++g_sig;
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, sig, on_done, NULL, &e);
-    CHECK(OK(r) && OK(nvn_gpu_fence_wait(sig, 5000000000ull, &e)),
+    CHECK(OK(r) && OK(nvn_gpu_fence_wait(sig, S2A_TEST_FENCE_NS, &e)),
           "upload bc fmt=0x%x: %s", fmt, e.why);
     return t;
 }

@@ -10,12 +10,13 @@ mkdir -p "$out/shaders"
 : "${S2A_LAVAPIPE_ICD:?lavapipe required}"
 : "${S2A_VK_LAYER_DIR:?validation required}"
 [ -f "$repo/build/c883-ndk/vulkan/vulkan_core.h" ] || { echo 'NDK 29 headers missing' >&2; exit 2; }
-for shader in linear dynamic atomic translated; do
+for shader in linear dynamic atomic translated shift; do
     flags=()
     case "$shader" in
         translated) flags+=(-DDRIVER_BASE);;
         dynamic) flags+=(-DDATA_INDEX);;
         atomic) flags+=(-DATOMIC_WRITE);;
+        shift) flags+=(-DSIGNED_SHIFT);;
     esac
     "${GLSLC:-glslc}" --target-env=vulkan1.1 "${flags[@]}" "$repo/android/tests/vk/shaders/land_bound.comp" -o "$out/shaders/$shader.spv"
 done
@@ -35,11 +36,16 @@ build_test() {
 build_test
 export VK_DRIVER_FILES="$S2A_LAVAPIPE_ICD" VK_LAYER_PATH="$S2A_VK_LAYER_DIR" VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
 export VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
-for arm in off default dynamic atomic indirect over-bound linear translated reopen; do
+for arm in off default dynamic atomic indirect over-bound linear translated reopen shift; do
     timeout 120 "$out/test" "$out/shaders" "$arm" 2>&1 | tee "$out/$arm.log"
     if grep -qE 'Validation Error|VUID-|SYNC-HAZARD-' "$out/$arm.log"; then exit 1; fi
 done
-
+shift_id=$(spirv-dis --raw-id "$out/shaders/shift.spv" | awk '/OpShiftRightArithmetic/{sub(/^%/, "", $1); print $1; exit}')
+test -n "$shift_id"
+grep -E "reason=index-expression fail_opcode=195 fail_id=$shift_id fail_word=[1-9]" "$out/shift.log"
+atomic_id=$(spirv-dis --raw-id "$out/shaders/atomic.spv" | awk '/OpAtomicIAdd/{sub(/^%/, "", $1); print $1; exit}')
+test -n "$atomic_id"
+grep -E "reason=store-pointer-use fail_opcode=234 fail_id=$atomic_id fail_word=[1-9]" "$out/atomic.log"
 # Both mutations must fail on the intended assertion after completing a real dispatch.
 original=${src[1]}
 for mutation in whole short; do
@@ -57,3 +63,4 @@ for mutation in whole short; do
     grep -F "$assertion" "$out/mutation-$mutation.log"
     if grep -qE 'Validation Error|VUID-|SYNC-HAZARD-' "$out/mutation-$mutation.log"; then exit 1; fi
 done
+echo 'RESULT: PASS（客体回写逐字节，写界拒绝指令及 Result ID，双负控）'

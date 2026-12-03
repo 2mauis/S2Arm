@@ -143,7 +143,7 @@ int main(void) {
         probe_bars=filter; if(probe_bars){pd.crop[0]=4;pd.crop[1]=2;pd.crop[2]=48;pd.crop[3]=24;pd.dst[0]=40;pd.dst[1]=20;pd.dst[2]=240;pd.dst[3]=140;}
         probe_value=values[val];probe_active=1;
         CHECK(OK(nvn_gpu_present(sf,&dr,&pd,ticket,on_shown,NULL,&e)),"present %s",e.why);probe_active=0;
-        CHECK(OK(nvn_gpu_fence_wait(ticket++,5000000000ull,&e)),"wait %s",e.why);
+        CHECK(OK(nvn_gpu_fence_wait(ticket++,S2A_TEST_FENCE_NS,&e)),"wait %s",e.why);
         nvn_gpu_view_release(v);nvn_gpu_tex_release(t);
     }
     // 灰阶本身无法检验通道顺序与 Y 翻转；用不对称彩色条带逐像素核对。
@@ -161,7 +161,7 @@ int main(void) {
         nvn_gpu_present_desc pd={0};pd.src=v;pd.flip_y=flip;
         probe_pattern=probe_active=1;probe_flip=flip;probe_bars=0;
         CHECK(OK(nvn_gpu_present(sf,&dr,&pd,ticket,on_shown,NULL,&e)),"pattern present");probe_active=probe_pattern=0;
-        CHECK(OK(nvn_gpu_fence_wait(ticket++,5000000000ull,&e)),"pattern wait");
+        CHECK(OK(nvn_gpu_fence_wait(ticket++,S2A_TEST_FENCE_NS,&e)),"pattern wait");
         nvn_gpu_view_release(v);nvn_gpu_tex_release(t);
     }
     // 默认单遍直写交换链。强制二遍时，前面的 sRGB 源已共用同一张编码图。
@@ -191,7 +191,7 @@ int main(void) {
         uint64_t dh = s2a_vk_easu_hits() - hits0;
         CHECK(dh == 1, "upscale: EASU 应被选中，实际 %llu（回落 blit 说明适用条件不满足）", (unsigned long long)dh);
         printf("PRESENT_UPSCALE SRGB→UNORM：EASU 次数 %llu\n", (unsigned long long)dh);
-        CHECK(OK(nvn_gpu_fence_wait(ticket++, 5000000000ull, &e)), "upscale wait %s", e.why);
+        CHECK(OK(nvn_gpu_fence_wait(ticket++, S2A_TEST_FENCE_NS, &e)), "upscale wait %s", e.why);
         g_upscale_flag = -1; probe_bars=0; probe_alpha255=0;
         nvn_gpu_view_release(v); nvn_gpu_tex_release(t);
     }

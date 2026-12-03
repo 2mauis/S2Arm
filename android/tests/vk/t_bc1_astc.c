@@ -141,7 +141,7 @@ static int encode(nvn_gpu_pipe pipe, unsigned nblocks, nvn_gpu_buf in, nvn_gpu_b
     nvn_gpu_dispatch(cmd, pipe, (nblocks + 63) / 64, 1, 1, NULL, 0);
     nvn_gpu_err e = {0};
     const int ok = OK(nvn_gpu_cmd_commit(cmd, serial, on_done, NULL, &e)) &&
-                   OK(nvn_gpu_fence_wait(serial, 5000000000ull, &e));
+                   OK(nvn_gpu_fence_wait(serial, S2A_TEST_FENCE_NS, &e));
     CHECK(ok, "BC1 ASTC fixture submit: %s", e.why);
     return ok;
 }
@@ -177,7 +177,7 @@ static void transparent_fallback(void) {
         if (pixels_after) nvn_gpu_copy_tex_buf(cmd, rgba, 0, 0, NULL, pixels_after, 0, 16, 64);
         nvn_gpu_err e = {0};
         int ok = OK(nvn_gpu_cmd_commit(cmd, 3, on_done, NULL, &e)) &&
-                 OK(nvn_gpu_fence_wait(3, 5000000000ull, &e));
+                 OK(nvn_gpu_fence_wait(3, S2A_TEST_FENCE_NS, &e));
         CHECK(ok, "BC1 transparent fallback submit: %s", e.why);
         if (ok && pixels_after) {
             const uint8_t red[4] = {255, 0, 0, 255}, black[4] = {0};

@@ -145,6 +145,7 @@ namespace S2A.Services
         [DllImport("s2a_native")] private static extern int s2a_snap_replay_begin(int seq);
         [DllImport("s2a_native")] private static extern int s2a_snap_replay_end(int seq);
         [DllImport("s2a_native")] private static extern int s2a_snap_need_handle(uint h);
+        [DllImport("s2a_native")] private static extern int s2a_snap_adopt_session_handle(ulong cookie);
         [DllImport("s2a_native")] private static extern void s2a_snap_hcommit(int seq);
 
         // ---------- HIPC 描述符 ----------
@@ -314,8 +315,13 @@ namespace S2A.Services
             //   网络连接请求 nifm IRequest 的取结果（1）：只回结果码。取请求状态（0）只有 Submit 之后第一次改状态（清挂起、发事件），由 NifmLast 按对象只留最后一对；
             //   取事件句柄（2）、取消（3）、提交（4）、设选项（11）照常记（D-NXYJ：哈迪斯离线轮询 nifm，开局 40 秒请求日志 128 MB / 63.8 万条，托管堆每 30 秒涨约 200 MB 到 abort）
             if (NifmRulesOn && n.EndsWith("Nifm.StaticService.IRequest") && c == 1) return true;
+            //   好友服务的纯查询：CheckFriendListAvailability（10120）等只往回复写值，不改状态、不建句柄。
+            //   有的游戏进联机后高频轮询 CheckFriendListAvailability（实测 01000BF0152FA000 几分钟 4000–7000 次），
+            //   持续撑大请求日志并触发原生层句柄检查。GetCompletionEvent（0，建句柄）与在线会话状态修改（10600 / 10601）照常记
+            if (FriendQueryRulesOn && n.EndsWith("FriendService") && (c == 10100 || c == 10101 || c == 10120 || c == 10400 || c == 10420 || c == 20100 || c == 20101)) return true;
             return false;
         }
+        internal static bool FriendQueryRulesOn = true;   // 单测负对照用：关掉就 FriendService 的纯查询照常进日志
         internal static bool NifmRulesOn = true;   // 单测负对照用：关掉就 nifm IRequest 的提交 / 查询照常进主日志
         internal const string NifmRequest = "Nifm.StaticService.IRequest";
         // nifm IRequest 每个对象只留最后一对「提交（4）+ 其后第一次取请求状态（0）」，存档时接在日志末尾（同 _lastMm）。离线时提交把请求置「挂起」，
@@ -864,6 +870,12 @@ namespace S2A.Services
                     Ryujinx.HLE.S2AHooks.SnapForceDomainIds = outIds.TryGetValue(seq, out int[] want) ? new Queue<int>(want) : null;
                     Ryujinx.Horizon.S2AHorizonHooks.SnapForceDomainIds = Ryujinx.HLE.S2AHooks.SnapForceDomainIds;   // 同一个队列：这条请求的目标是 HLE 域还是 Horizon 域，谁分对象谁取
                     bool tipc = (*(uint*)msgAddr & 0xFFFF) >= 0x10;   // 处理前看请求头的类型（处理完缓冲已是应答）
+                    if (name == CameraNoDevice.SessionName && d.GetSession(cookie) == null)
+                    {
+                        bool ok = d.SnapAdoptCamera(cookie);
+                        Console.Error.WriteLine($"[s2a] {(ok ? "" : "【红】")}即时存档恢复：摄像头会话不在会话表（原生层直接建的，日志里没有建它那条），按原 cookie 补建{(ok ? "" : "失败：原格已被占")}");
+                        if (ok) s2a_snap_adopt_session_handle(cookie);   // 原生句柄格也按快照放回（重放不会再建它）；结果原生侧自己打日志
+                    }
                     uint rc = d.SnapRequest(num, cookie, (byte*)msgAddr, size);
                     Ryujinx.HLE.S2AHooks.SnapNrrAddress = 0;   // 这条不是 LoadNrr / 没走到登记：不留给下一条
                     forcedLeft += Ryujinx.HLE.S2AHooks.SnapForceDomainIds?.Count ?? 0; Ryujinx.HLE.S2AHooks.SnapForceDomainIds = null; Ryujinx.Horizon.S2AHorizonHooks.SnapForceDomainIds = null;

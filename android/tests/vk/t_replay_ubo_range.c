@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // 常量缓冲长于着色器声明（64 KiB）且长于设备 maxUniformBufferRange：真实 rp_draw + rp_buf + Vulkan 后端，读回像素。
 #include "rp_exec.h"
+#include "vk_die.h"
 #include "replay_pass_barrier_fixture.h"
 #include "rp_state.h"
 #include "rp_res.h"
@@ -19,7 +20,7 @@
 static nvn_gpu_err err;
 static atomic_int retired;
 static unsigned failures;
-#define REQUIRE(x) do { if(!(x)){fprintf(stderr,"assertion failed line %d: %s rc=%d why=%s\n",__LINE__,#x,err.rc.code,err.why);exit(2);} } while(0)
+#define REQUIRE(x) do { if(!(x)){fprintf(stderr,"assertion failed line %d: %s rc=%d why=%s\n",__LINE__,#x,err.rc.code,err.why);s2a_vk_die(2);} } while(0)
 #define GPU(x) REQUIRE(nvn_gpu_ok(x))
 const char *const *nvn_plat_vk_instance_exts(uint32_t *n){*n=0;return NULL;}
 VkResult nvn_plat_vk_surface_create(VkInstance i,void *w,VkSurfaceKHR *s){(void)i;(void)w;*s=VK_NULL_HANDLE;return VK_ERROR_EXTENSION_NOT_PRESENT;}
@@ -176,7 +177,7 @@ static void run_case(struct s2a_vk_device *device, const char *dir, uint64_t siz
     nvn_gpu_copy_tex_buf(active, tex, 0, 0, NULL, readback, 0, 256, 16384);
 
     GPU(nvn_gpu_cmd_commit(active, 1, done, NULL, &err));
-    GPU(nvn_gpu_fence_wait(1, 5000000000ull, &err));
+    GPU(nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &err));
     const uint8_t *pixels = nvn_gpu_buf_cpu(readback);
     const uint8_t expected[2][4] = {{17, 34, 51, 255}, {119, 68, 85, 255}};
     unsigned bad = 0;

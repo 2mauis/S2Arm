@@ -70,6 +70,11 @@ int s2a_launch_ctx_select_kind(void);
 int s2a_host_abi_check(const char *program_catalogue, const char *app_catalogue, const char *gid, int *have, char *why, size_t why_n);
 // 本款程序包清单的位置：<资源包根的上一级>/program/catalogue.json（资源包根见 s2a_docs.h s2a_pack_root）；程序挪出 App 之前不存在
 int s2a_program_catalogue_path(char *out, size_t n, const char *game_data);
+// 出包版本 / 运行版本两行（12-03：起局日志第一屏对照，诊断卡头读它；private-tools ops/diag_card.py）。program_catalogue = 本款程序包清单
+//   （s2a_program_catalogue_path；NULL / 不在 = 程序在 App 包里），清单里这款的 packed_by_version / packed_by_build 由电脑出包时写（pack/jobs/core.py packed_by）；
+//   run_ver / run_build = 本 App 的版本字（S2ADisplayVersion）与提交号（S2ACommit，取前 9 位）。packed / run 各写一行（不带换行）。纯函数，只读清单
+void s2a_version_lines(const char *program_catalogue, const char *gid, const char *run_ver, const char *run_build,
+                       char *packed, size_t pn, char *run, size_t rn);
 // 本款程序包（<程序包根>/<游戏号>/program/）：有清单 → 写随行目录与镜像包路径（各 S2A_LCTX_PATH 字节）、回 1；没有程序包 → 0；清单读不了 / 没这款 / 缺件 → -1。
 //   s2a_launch_ctx_resolve_game 同一套取法；多款容器构造期算地址窗口时（vawin.c s2a_window_container_need）逐款调
 int s2a_program_game_paths(const char *home, const char *gid, char *module_dir, char *images, char *why, size_t why_n);

@@ -5,6 +5,7 @@
 // 期望值手算：红 = k + 63.75 四舍五入（k = 32 → 96，k = 160 → 224）；绿蓝 0；alpha 255。
 // 建图 / 要显存次数用 --wrap 数真实驱动调用；贴图显存池（nvk_texmem）关掉，让 vkAllocateMemory 只数真分配。
 #include "nvn_backend.h"
+#include "vk_die.h"
 #include "nvn_plat_vk.h"
 #include "vk_device.h"
 #include <stdatomic.h>
@@ -16,7 +17,7 @@ static nvn_gpu_err err;
 static int dq_mode, pool_mb = 256;
 static unsigned failures;
 static uint64_t next_signal;
-#define REQUIRE(x) do { if(!(x)){fprintf(stderr,"fixture failed line %d: %s rc=%d why=%s\n",__LINE__,#x,err.rc.code,err.why);exit(2);} } while(0)
+#define REQUIRE(x) do { if(!(x)){fprintf(stderr,"fixture failed line %d: %s rc=%d why=%s\n",__LINE__,#x,err.rc.code,err.why);s2a_vk_die(2);} } while(0)
 #define GPU(x) REQUIRE(nvn_gpu_ok(x))
 #define CHECK(cond, ...) do { if(!(cond)){failures++;printf("  【红】");printf(__VA_ARGS__);printf("\n");} } while(0)
 void nvn_vk_fbpool_stat(uint64_t out[5]);
@@ -98,7 +99,7 @@ static void seg(struct target *ts,unsigned n,unsigned red,int commit){
         NVNcopyRegion r={0,0,0,4,1,1};nvn_gpu_copy_tex_buf(cmd,t->tex,0,0,&r,t->rb,0,16,16);
     }
     if(!commit){nvn_gpu_cmd_abort(cmd);return;}
-    next_signal++;GPU(nvn_gpu_cmd_commit(cmd,next_signal,done,NULL,&err));GPU(nvn_gpu_fence_wait(next_signal,5000000000ull,&err));
+    next_signal++;GPU(nvn_gpu_cmd_commit(cmd,next_signal,done,NULL,&err));GPU(nvn_gpu_fence_wait(next_signal,S2A_TEST_FENCE_NS,&err));
 }
 // 栅栏到了之后完成线程才 finish_cmd（放回池）：等池里张数到 want（最多 2 秒）
 static int settle(uint64_t want){

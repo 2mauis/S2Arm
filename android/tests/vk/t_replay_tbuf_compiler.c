@@ -173,7 +173,7 @@ int main(int argc, char **argv) {
     nvn_gpu_cmd cmd = begin_cmd(); active_cmd = cmd; p_draw draw = {0}; draw.prim = 0; draw.count = draw.instances = 1;
     rp_draw(cmd, &draw, NULL, &draw); rp_pass_flush(cmd); nvn_gpu_copy_tex_buf(cmd, tex, 0, 0, NULL, rb, 0, 16, 64);
     nvn_gpu_err e = {0}; nvn_gpu_rc r = nvn_gpu_cmd_commit(cmd, 1, on_done, NULL, &e); CHECK(OK(r), "core commit %d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(1, 5000000000ull, &e); CHECK(OK(r), "core wait %d %s", r.code, e.why);
+    r = nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &e); CHECK(OK(r), "core wait %d %s", r.code, e.why);
     uint64_t drawn = 0, skipped = 0; rp_draw_stats(&drawn, &skipped); CHECK(compile_calls == 1 && drawn == 1 && skipped == 0, "one exact request and one replay draw");
     for (int i = 0; i < 16; i++) { const uint8_t green[4] = {17,34,51,255}; const uint8_t *v = buf_cpu(rb) + 4*i;
         CHECK(!memcmp(v, green, 4), "core pixel %d got %u,%u,%u,%u", i, v[0],v[1],v[2],v[3]); }

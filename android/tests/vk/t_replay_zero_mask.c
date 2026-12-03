@@ -3,6 +3,7 @@
 // Zero color masks: production rp_pass/rp_draw/rp_buf and the real Vulkan backend.
 // Only resource registration and shader lookup are fixtures; selection is never mocked.
 #include "rp_exec.h"
+#include "vk_die.h"
 #include "rp_state.h"
 #include "rp_res.h"
 #include "rp_shader.h"
@@ -21,7 +22,7 @@ extern uint64_t nvn_vk_dbg_dq_recs(void);
 static nvn_gpu_err err;
 static unsigned failures, cases;
 static int dq_mode;
-#define REQUIRE(x) do { if(!(x)){fprintf(stderr,"assertion failed line %d: %s rc=%d why=%s\n",__LINE__,#x,err.rc.code,err.why);exit(2);} } while(0)
+#define REQUIRE(x) do { if(!(x)){fprintf(stderr,"assertion failed line %d: %s rc=%d why=%s\n",__LINE__,#x,err.rc.code,err.why);s2a_vk_die(2);} } while(0)
 #define GPU(x) REQUIRE(nvn_gpu_ok(x))
 const char *const *nvn_plat_vk_instance_exts(uint32_t *n){*n=0;return NULL;}
 VkResult nvn_plat_vk_surface_create(VkInstance i,void *w,VkSurfaceKHR *s){(void)i;(void)w;*s=VK_NULL_HANDLE;return VK_ERROR_EXTENSION_NOT_PRESENT;}
@@ -177,7 +178,7 @@ static void run_case(struct s2a_vk_device *device,const char *dir,int which) {
     if(which==5)REQUIRE(attached(0)==3); // no zero-attachment capability: preserve existing real draw
     if(which==6)REQUIRE(attached(0)==0 && passes[0].depth.view && passes[0].stencil.view);
     for(int i=0;i<2;i++)nvn_gpu_copy_tex_buf(active,images[i],0,0,NULL,readback,(uint64_t)i*BYTES,W*4,BYTES);
-    GPU(nvn_gpu_cmd_commit(active,1,done,NULL,&err));GPU(nvn_gpu_fence_wait(1,5000000000ull,&err));completed=1;
+    GPU(nvn_gpu_cmd_commit(active,1,done,NULL,&err));GPU(nvn_gpu_fence_wait(1,S2A_TEST_FENCE_NS,&err));completed=1;
     const uint8_t *bytes=nvn_gpu_buf_cpu(readback);unsigned bad=0;
     for(unsigned i=0;i<2;i++)for(unsigned p=0;p<W*H;p++)if(memcmp(bytes+i*BYTES+p*4,expected[i],4))bad++;
     for(unsigned i=BYTES*2;i<sizeof sentinel;i++)if(bytes[i]!=0xa5)bad++;

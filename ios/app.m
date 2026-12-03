@@ -1224,6 +1224,14 @@ static void library_play_go(const char *gid, S2ASceneDelegate *sd) {
     [NSUserDefaults.standardUserDefaults setObject:@(gid) forKey:@"S2ALastGameId"];   // 诊断包在库里导出时认这一款（diag.m last_container_game_root）
     s2a_boot_rebase("点 Play（多款容器选了游戏、启动上下文已冻结）");   // 起局计时从这里算，库界面停留不计
     LOG("游戏库：选了 %s，%s", gid, s2a_host_pre_ui_checks());
+    {   // 出包版本 / 运行版本（12-03）：起局日志第一屏两行对照，诊断卡头读它（private-tools ops/diag_card.py）
+        const s2a_launch_ctx *lc = s2a_launch_ctx_get(); char pc[S2A_LCTX_PATH] = "", pk[400], rn[300];
+        if (lc && lc->from_program && s2a_program_catalogue_path(pc, sizeof pc, lc->game_data)) pc[0] = 0;
+        NSDictionary *info = NSBundle.mainBundle.infoDictionary;
+        NSString *rv = info[@"S2ADisplayVersion"] ?: info[@"CFBundleShortVersionString"] ?: @"", *rb = info[@"S2ACommit"] ?: @"";
+        s2a_version_lines(pc, gid, rv.UTF8String, rb.UTF8String, pk, sizeof pk, rn, sizeof rn);
+        LOG("%s", pk); LOG("%s", rn);
+    }
     [sd enterGame];
 }
 // 游戏库按款核资源包（11-07 Duo「游戏没能启动：系统功能没能准备好」：库里对资源包不在机上的款仍给 Play，服务层读 资源包/exefs/main.npdm 抛 DirectoryNotFound）。

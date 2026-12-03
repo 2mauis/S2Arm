@@ -44,7 +44,7 @@ static void check_attachment(uint32_t format, unsigned w, unsigned h) {
         nvn_gpu_copy_tex_buf(cmd, tex, 2, 0, NULL, readback, 0, bytes, bytes);
         nvn_gpu_rc submitted = nvn_gpu_cmd_commit(cmd, 1, NULL, NULL, &err);
         CHECK(OK(submitted), "valid mip pass format=%u: %s", format, err.why);
-        if (OK(submitted) && OK(nvn_gpu_fence_wait(1, 5000000000ull, &err))) {
+        if (OK(submitted) && OK(nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &err))) {
             const uint8_t *pixels = buf_cpu(readback);
             const uint8_t rgba[] = {255, 0, 0, 255};
             const float half = 0.5f;

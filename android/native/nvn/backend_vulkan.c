@@ -43,6 +43,7 @@
 #include "nvn_vk_land_auto.h"
 #include <unistd.h>
 #include "nvn_plat.h"   // 调试开关与一行日志（上屏段的调试色、GPU 时间读数）
+#include "nvn_diag.h"
 #include "nvn_vk_format.h"
 #include "nvn_vk_float_blend_nan.h"
 #include "nvn_pipe_flight.h"   // 配方级在途表（纯逻辑）：同配方合并成一份创建，不同配方不互相排队
@@ -71,6 +72,7 @@ _Static_assert(NVN_GPU_CONTRACT_VERSION == 30, "核对 Vulkan 后端与新版 NV
 //   此前的写按命令缓冲记在这张小表里——写的命令（拷贝 / 填充 / 清图 / 解析 / 派发 / 结束通道 / 变换反馈）一律经 nvn_vk_dq.inc 的包装，
 //   包装里按命令种类记一笔（dq_pd_kind），不靠各调用点自觉。表里查不到的命令缓冲一律按「全部待可见」算（宁多补不漏补）。
 enum { PD_SLOTS = 64 };
+uint32_t g_nvn_diag;
 static struct { _Atomic uintptr_t cb; _Atomic uint32_t pending; } g_pd[PD_SLOTS];
 static _Atomic uint32_t g_pd_next;
 #define PD_ALL (NVK_PD_W_XFER | NVK_PD_W_COMPUTE | NVK_PD_W_GSTORE | NVK_PD_W_ATTACH)
@@ -279,6 +281,7 @@ struct nvn_gpu_pipe_s {
     uint32_t stage_push_off[6], stage_push_bytes[6];
     nvn_gpu_pipe_desc key;
     uint32_t actual_samples; // 主机实际管线样本数；key 保留请求以匹配预热与查找。
+    uint8_t prebuilt_for_draw;  // 发布后不变，跨多次绘制保留来源
     uint8_t warm;          // 1 = 这份对象是预热带 / 预热线程建的，真实 draw 第一次命中时计数（见 nvn_gpu_pipe_get）
     uint64_t warm_tag;     // 管线预热清单的标签（槽号 + 槽代号，见 nvn_vk_pipe_warm.h）；0 = 没设过。原子读写，随对象销毁
     struct nvn_gpu_pipe_s *all_next;
@@ -367,6 +370,7 @@ struct vk_segment {
     int executed;
     int embedded;   // cmd owns this record; finish_cmd frees it with cmd
     int internal;   // 后端自己的段（呈现）：不占时间线上的值，完成后只回收
+    uint8_t diag_trace;
     uint64_t wsi_seq;   // 呈现段的序号（>0）：worker 等到它的栅栏后记进 g.wsi_done，取图复用信号量前按它等（见 backend_vulkan_wsi.inc）
     nvn_gpu_rc rc;
     char why[192];
@@ -386,6 +390,7 @@ struct feedback_copy {
 };
 
 enum { LOSS_PROGRAMS_PER_SEGMENT = 16 };
+enum { DIAG_LAND_BUCKETS = 6 };
 
 struct nvn_gpu_cmd_s {
     struct vk_segment segment; // reserve before recording: commit cannot lose done to allocation failure
@@ -394,6 +399,7 @@ struct nvn_gpu_cmd_s {
     uint64_t land_eligible_bytes;
     struct vk_land_slot *land_slot;
     VkDeviceSize land_bytes, land_invalidate_bytes;
+    uint64_t diag_land_bytes[DIAG_LAND_BUCKETS];
     const struct nvn_gpu_pipe_s *loss_programs[LOSS_PROGRAMS_PER_SEGMENT], *loss_last_pipe;
     uint8_t loss_nprograms, loss_programs_truncated;
     VkCommandBuffer cb;
@@ -446,10 +452,10 @@ struct nvn_gpu_cmd_s {
     int report_ts_host_reset;                // 1 = report_ts 已在创建时经 VK_EXT_host_query_reset 主机重置（提交时免 init_cb 与全管线屏障）
     uint64_t report_used, report_begin_ns;
     uint32_t report_count;
-    VkQueryPool tsq;                         // 调试读数 nvk_gputime：段首尾各一个 GPU 时间戳，后面每个通道首尾各一个（没开就是空）
+    VkQueryPool tsq;                         // 调试读数 nvk_diag 的 GPUTIME 位：段首尾各一个 GPU 时间戳，后面每个通道首尾各一个（没开就是空）
     struct { uint16_t w, h, draws; uint8_t ncol, ds; } tsp[TS_PASS_MAX];
     uint32_t ntsp;
-    VkQueryPool gtq;                         // 逐帧 GPU 时间（#48 P8）：段首尾各一个时间戳（设备支持时间戳时每段都有；开着 nvk_gputime 时改用 tsq 的 0 / 1 两槽，不另建）
+    VkQueryPool gtq;                         // 逐帧 GPU 时间（#48 P8）：段首尾各一个时间戳（设备支持时间戳时每段都有；开着 nvk_diag 的 GPUTIME 位 时改用 tsq 的 0 / 1 两槽，不另建）
     uint64_t gt_commit_ns, gt_ns;            // 交给队列前的主机时刻；完成后算出的本段 GPU 独占时长（纳秒，gpu_time_take）
     uint64_t adpf_session, adpf_seq;        // 开段时记录，完成时用原会话和帧号
     uint8_t gt_ok;                           // 1 = gt_ns 可信：完成回调按 NVN_GPU_TIME_DURATION 报给回放层
@@ -557,6 +563,16 @@ static void es_reset(struct nvn_gpu_cmd_s *c) { memset(&c->es, 0, sizeof c->es);
 
 // 每个 2 的幂区间分八档，0–7 ns 精确。固定内存，覆盖 uint64_t 全范围。
 enum { PIPE_DURATION_SUB_BUCKETS = 8, PIPE_DURATION_BUCKETS = PIPE_DURATION_SUB_BUCKETS * 62 };
+static _Atomic uint64_t g_draw_by_origin[2], g_demand_builds, g_demand_build_ns, g_demand_unknown;
+
+void nvn_vk_lane_counts(struct nvk_lane_counts *out) {
+    out->warm_draw_miss = atomic_load_explicit(&g_draw_by_origin[0], memory_order_relaxed);
+    out->warm_draw_hit = atomic_load_explicit(&g_draw_by_origin[1], memory_order_relaxed);
+    out->pso_first_use = atomic_load_explicit(&g_demand_builds, memory_order_relaxed);
+    out->pso_first_use_ns = atomic_load_explicit(&g_demand_build_ns, memory_order_relaxed);
+    out->pso_feedback_unknown = atomic_load_explicit(&g_demand_unknown, memory_order_relaxed);
+}
+
 struct pipe_creation_counters {
     _Atomic uint64_t no_feedback, app_hit, driver_ns, wall_ns;
     _Atomic uint64_t duration[PIPE_DURATION_BUCKETS];
@@ -694,7 +710,7 @@ static void float_nan_src_free(struct nvn_vk_blend_shader *guard) {
 static uint64_t g_border_nearest;     // sampler_border_color_nearest 计数（samp_border_nearest_note）
 static int g_border_nearest_said;     // 本局已打过边框色就近那一行：开会话时清零
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
-// 诊断读数（nvk_gputime 开着时每 300 次上屏打一行）：每帧新建了多少个驱动对象、写了多少次描述符、开了多少个查询。
+// 诊断读数（nvk_diag 的 GPUTIME 位 开着时每 300 次上屏打一行）：每帧新建了多少个驱动对象、写了多少次描述符、开了多少个查询。
 enum { OC_RP, OC_FB, OC_CPOOL, OC_DPOOL, OC_DALLOC, OC_DWRITE, OC_QUERY, OC_VIEW, OC_N };
 static uint64_t g_oc[OC_N], g_oc_total[OC_N];
 // 连续 buf_write 合并诊断（会话内只增，nvn_gpu_open 清零）：0=写次数 1=实发屏障 2=实发拷贝命令 3=重叠WAW刷新 4=STAT_WRITES取锁次数
@@ -749,10 +765,10 @@ static uint64_t g_prs_why[4];   // 没走回收的原因累计（原子）：碰
 static uint64_t g_pool_uid;                         // 池快照序号发号器（持 g_mu）
 enum { PN_NEED, PN_HIT, PN_NEW, PN_FB, PN_ELEMS, PN_RHIT, PN_RMISS, PN_RNEW, PN_RFALL, PN_RPATCH, PN_N };
 // 回收（nvk_pool_rec）读数：PN_RHIT 取到键相同的空闲组（整池免写）/ PN_RMISS 取到键不同的空闲组（整表重写）/ PN_RNEW 向驱动新建 / PN_RFALL 没走回收（退回老路径）/ PN_RPATCH 反馈补丁写入的项数
-static uint64_t g_pool_n[PN_N], g_pool_ns[3];   // 整池组读数：要的组数 / 段内备忘命中 / 新建（建池 + 分组）/ 因反馈拷贝在用而绕开备忘 / 整池写入的描述符项数 / 回收：取到键相同的空闲组 / 取到键不同的 / 向驱动新建 / 没走回收 / 反馈补丁写入项数；新建（建池 + 分组）与整池写入的纳秒（nvk_gputime 开着才计）
+static uint64_t g_pool_n[PN_N], g_pool_ns[3];   // 整池组读数：要的组数 / 段内备忘命中 / 新建（建池 + 分组）/ 因反馈拷贝在用而绕开备忘 / 整池写入的描述符项数 / 回收：取到键相同的空闲组 / 取到键不同的 / 向驱动新建 / 没走回收 / 反馈补丁写入项数；新建（建池 + 分组）与整池写入的纳秒（nvk_diag 的 GPUTIME 位 开着才计）
 // 诊断累加器（g_desc_* / g_draw_ns）只增不清零：每个读者自带一份「上次读到的值」，读数 = 当前 − 上次。
 // 近 300 帧读数（backend_vulkan_wsi.inc）与每 5 秒的逐笔读数（nvn_gpu_draw 末尾）原先各自对同一批累加器 exchange 清零，
-// 互相取走对方窗口里的一部分，两边读数的每帧值、每笔值都偏小（nvk_gputime 开着时）。
+// 互相取走对方窗口里的一部分，两边读数的每帧值、每笔值都偏小（nvk_diag 的 GPUTIME 位 开着时）。
 // 64 位累加器只增不清零，不会溢出：纳秒累加器按每秒 1e9 算，约 584 年才回绕。
 // 「上次读到的值」是各读者函数里的 static，与同一个函数里原有的 np / w_t0 / w_n 一样，只由调用这个函数的那一个线程读写，不加锁。
 static inline uint64_t diag_delta(const uint64_t *g, uint64_t *last) {
@@ -760,15 +776,15 @@ static inline uint64_t diag_delta(const uint64_t *g, uint64_t *last) {
     *last = cur;
     return d;
 }
-// 诊断读数（nvk_gputime 开着才计）：贴图 / 视图 / 帧缓冲的建与拆各用多久、各几次。
+// 诊断读数（nvk_diag 的 GPUTIME 位 开着才计）：贴图 / 视图 / 帧缓冲的建与拆各用多久、各几次。
 // 0 vkCreateImage，1 要显存并绑定，2 默认视图，3 帧缓冲，4 附件视图，5 拆视图，6 从帧缓冲表里摘（pc_drop_view），7 拆贴图（视图 + 图 + 还显存）
 static uint64_t g_life_ns[8], g_life_n[8];
 #define LIFE_T0 uint64_t lt_ = g_draw_tm ? now_ns() : 0
 #define LIFE_ADD(i) do { if (g_draw_tm) { uint64_t ln_ = now_ns(); __atomic_fetch_add(&g_life_ns[i], ln_ - lt_, __ATOMIC_RELAXED); __atomic_fetch_add(&g_life_n[i], 1, __ATOMIC_RELAXED); lt_ = ln_; } } while (0)
 static uint64_t now_ns(void);
 static int g_draw_tm; static uint64_t g_draw_ns[3];   // 绘制入口分段计时：描述符 / 状态 / 顶点索引与绘制调用
-static uint64_t g_feedback_stats[4]; // nvk_gputime：只读采样 draw / 快照 vkCmdCopyImage / 反馈重开次数 / 整池数组与写着的附件重叠而免拷的 draw 数，只增不清零
-static uint64_t g_feedback_snap[2];  // nvk_gputime：反馈快照图 新建 / 同段同源复用 次数，只增不清零
+static uint64_t g_feedback_stats[4]; // nvk_diag 的 GPUTIME 位：只读采样 draw / 快照 vkCmdCopyImage / 反馈重开次数 / 整池数组与写着的附件重叠而免拷的 draw 数，只增不清零
+static uint64_t g_feedback_snap[2];  // nvk_diag 的 GPUTIME 位：反馈快照图 新建 / 同段同源复用 次数，只增不清零
 // 反馈快照池（跨段复用快照图，见 backend_vulkan_feedback.inc）：放在 g_mu 下。数组按放回先后排，[0] 最久没用。
 //   上限按字节（开关 nvk_feedback_pool_mb，缺省 256，0 = 关、回到每段新建），会话打开时读一次。
 enum { FBPOOL_N = 256 };
@@ -779,8 +795,7 @@ static uint64_t g_fbpool_cnt[3];   // 缺省常开、只计数（只增不清零
 void nvn_vk_fbpool_stat(uint64_t out[5]);
 void nvn_vk_fbbar_stat(uint64_t out[7]);   // 到屏障才重拍读数（backend_vulkan_feedback.inc）：借用同通道 / 跨通道、重拍原因三类、重拍绘制笔数   // 读数出口（backend_vulkan_feedback.inc）：新建 / 命中 / 淘汰 / 池里张数 / 池里字节
 static uint64_t g_draw_log_ns = 5000000000ull;         // 逐笔读数（nvn_gpu_draw 末尾）的周期，缺省 5 秒；测试钩子 nvn_gpu_vk_test_diag_timing 可缩短
-static void draw_tm_init(void) { if (!g_draw_tm) g_draw_tm = nvn_plat_flag("nvk_gputime", 0) != 0; }   // 与 GPU 时间戳同一个开关
-// 回放线程取 g_mu（nvk_gputime 开着才计）：先 trylock，没拿到的记「真等了几次、等了多久」。持 g_mu 的别的线程（游戏工作线程销毁视图、
+// 回放线程取 g_mu（nvk_diag 的 GPUTIME 位 开着才计）：先 trylock，没拿到的记「真等了几次、等了多久」。持 g_mu 的别的线程（游戏工作线程销毁视图、
 // 完成线程摘段）会把回放线程挡在这里；回放耗时里有多少是在这儿干等，看这一项。只用在回放线程独占的录制路径上（cmd_ref_at / 附件视图 / 建视图）。
 static uint64_t g_gmu_n, g_gmu_wait_n, g_gmu_wait_ns;
 static void gmu_lock_rt(void) {
@@ -999,10 +1014,18 @@ static pthread_mutex_t g_seg_mu = PTHREAD_MUTEX_INITIALIZER;
 static int seg_reuse_on(void) { static int cur = -1; static uint32_t k; int c = __atomic_load_n(&cur, __ATOMIC_RELAXED); if (c < 0 || !(__atomic_add_fetch(&k, 1, __ATOMIC_RELAXED) & 63)) { c = nvn_plat_flag("nvk_seg_reuse", 1) != 0; __atomic_store_n(&cur, c, __ATOMIC_RELAXED); } return c; }
 // 命令段固定成本读数（每 5 秒随回放分时行打，见 rp_present.c）：开段次数与墙钟、其中取池 + vkResetCommandPool 的墙钟、交段次数与墙钟、
 //   时间戳查询池新建 / 复用次数。只是计数与取时钟，不改行为。
-enum { SEGC_BEGIN_N, SEGC_BEGIN_NS, SEGC_RESET_NS, SEGC_NEWPOOL_N, SEGC_COMMIT_N, SEGC_COMMIT_NS, SEGC_QNEW, SEGC_QREUSE, SEGC_N };
+enum {
+    SEGC_BEGIN_N, SEGC_BEGIN_NS, SEGC_RESET_NS, SEGC_NEWPOOL_N, SEGC_COMMIT_N, SEGC_COMMIT_NS, SEGC_QNEW, SEGC_QREUSE,
+    SEGC_DIAG_FIRST,
+    SEGC_SUBMIT_MU_NS = SEGC_DIAG_FIRST, SEGC_QSUBMIT_NS, SEGC_N
+};
 static uint64_t g_segc[SEGC_N];
-void nvn_gpu_seg_cost_take(uint64_t out[SEGC_N]);
-void nvn_gpu_seg_cost_take(uint64_t out[SEGC_N]) { for (int i = 0; i < SEGC_N; i++) out[i] = __atomic_exchange_n(&g_segc[i], 0, __ATOMIC_RELAXED); }
+void nvn_gpu_seg_cost_take(uint64_t out[SEGC_DIAG_FIRST]);
+void nvn_gpu_seg_cost_take(uint64_t out[SEGC_DIAG_FIRST]) {
+    for (int i = 0; i < SEGC_DIAG_FIRST; i++) out[i] = __atomic_exchange_n(&g_segc[i], 0, __ATOMIC_RELAXED);
+}
+// 弱链接[androiddraw]：nvn_vk_diag_longframe_take
+#include "backend_vulkan_diag.inc"
 static uint64_t now_ns(void);
 static int seg_take_cmd(VkCommandPool *pool, VkCommandBuffer *cb, VkCommandBuffer *init_cb) {
     const uint64_t t0 = now_ns();
@@ -1442,7 +1465,7 @@ static void view_unlink_locked(struct nvn_gpu_vk *vk, struct nvn_gpu_view_s *v) 
     v->all_next = NULL;
     v->all_pprev = NULL;
 }
-// 诊断读数（nvk_gputime 开着才计）：销毁视图的次数、整个函数的用时、其中摘链的用时；见 nvn_gpu_present 里的「视图销毁」那一行。
+// 诊断读数（nvk_diag 的 GPUTIME 位 开着才计）：销毁视图的次数、整个函数的用时、其中摘链的用时；见 nvn_gpu_present 里的「视图销毁」那一行。
 static uint64_t g_dv_ns[2], g_dv_n;
 
 static void destroy_view_locked(struct nvn_gpu_vk *vk, struct nvn_gpu_view_s *v) {
@@ -1527,7 +1550,7 @@ static void ref_drop(void *obj, int type) {
 enum { REF_SEEN_BITS = 10, REF_SEEN_N = 1 << REF_SEEN_BITS };
 static uint64_t g_rel_epoch;                 // 有句柄被 release 的次数（持 g_mu 加；回放线程无锁读）
 static int g_ref_seen = 1;                   // 恒 1；只有测试钩子会改（改的时候没有会话在录制）
-static uint64_t g_ref_n, g_ref_hit;          // 读数（nvk_gputime 开着才计）：进 cmd_ref_at 的次数 / 备忘命中次数
+static uint64_t g_ref_n, g_ref_hit;          // 读数（nvk_diag 的 GPUTIME 位 开着才计）：进 cmd_ref_at 的次数 / 备忘命中次数
 static inline void rel_epoch_bump(void) { __atomic_fetch_add(&g_rel_epoch, 1, __ATOMIC_RELEASE); }   // 调用方持 g_mu，紧跟在 released = 1 之后
 // 录制点（函数名 + 行号）随报错带出：「release 之后仍在使用」只在真机长局里出现（#937），
 // 光凭一句话分不清是哪类句柄、哪条录制路径，普查报告里这一行就要能定位。
@@ -2228,7 +2251,14 @@ static VkResult land_readback_invalidate(struct nvn_gpu_vk *vk, const struct nvn
         .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, .memory = b->memory, .size = c->land_invalidate_bytes,
     };
     // 暂存由 GPU 独占写，录制的 HOST_READ 可见性屏障和上方实际 fence wait 均已完成。
-    return vkInvalidateMappedMemoryRanges(vk->d, 1, &range);
+    if (!diag_on(NVN_DIAG_LAND)) return vkInvalidateMappedMemoryRanges(vk->d, 1, &range);
+    const int section = diag_begin_section("S2A.NVN.LandInvalidate");
+    const uint64_t begin = now_ns();
+    const VkResult result = vkInvalidateMappedMemoryRanges(vk->d, 1, &range);
+    const uint64_t elapsed = now_ns() - begin;
+    diag_end_section(section);
+    diag_land_note(c, elapsed);
+    return result;
 }
 
 // 逐帧 GPU 时间：段的栅栏已等到时读首尾两个时间戳，算这一段在 GPU 上的独占时长，由 segment_done 报给回放层（gpu_time_open）。
@@ -2284,7 +2314,7 @@ static int gpu_time_take(struct vk_segment *s, int adpf, uint64_t *adpf_ns) {
     return adpf;
 }
 
-// 三条时间线（回放层上屏处每 5 秒取走，rp_present.c）：调试读数 nvk_gputime 的段首尾时间戳按窗口累计——GPU 段内纳秒 / 段与段之间空着的纳秒 / 段数
+// 三条时间线（回放层上屏处每 5 秒取走，rp_present.c）：调试读数 nvk_diag 的 GPUTIME 位 的段首尾时间戳按窗口累计——GPU 段内纳秒 / 段与段之间空着的纳秒 / 段数
 static _Atomic uint64_t g_gtw[3];
 void nvn_gpu_gputime_win_take(uint64_t out[3]) { for (int i = 0; i < 3; i++) out[i] = atomic_exchange_explicit(&g_gtw[i], 0, memory_order_relaxed); }
 static void process_segment(struct nvn_gpu_vk *vk, struct vk_segment *s) {
@@ -2438,11 +2468,14 @@ static void process_segment(struct nvn_gpu_vk *vk, struct vk_segment *s) {
             }
         }
         if (s->signal > 0 && s->signal > vk->completed) vk->completed = s->signal;
+        const uint64_t published_ns = diag_on(NVN_DIAG_SYNC) ? now_ns() : 0;
         submitted_compact_locked(vk);
         vk->stats[STAT_DONE_OK]++;
         pthread_cond_broadcast(&g_cv);
         pthread_mutex_unlock(&g_mu);
+        if (published_ns) diag_fence_note(s->signal, DIAG_PUBLISHED, published_ns, 0, 0);
     }
+    if (s->diag_trace) diag_end_fence(s->signal);
     if (s->fence) vkDestroyFence(vk->d, s->fence, NULL);
     int embedded = s->embedded;
     finish_cmd(s->cmd, s->executed);
@@ -2616,7 +2649,7 @@ static void *plcw_main(void *arg) {
     if (w == 0) {
         __atomic_store_n(&g_plcw_failed, 0, __ATOMIC_RELEASE);
         __atomic_fetch_add(&g_plcw_ok, 1, __ATOMIC_RELAXED);
-        plc_logf(NVN_PLAT_LOG_INFO, "管线缓存：局中写出 %zu 字节（本局经缓存建管线 %llu 条；触发线程用时 %.1f ms，后台写盘 %.1f ms）", j->size, j->made, j->get_ms, ms);
+        plc_logf(NVN_PLAT_LOG_INFO, "管线缓存：局中写出 %zu 字节（本局经缓存建管线 %llu 条；触发线程用时 %.1f ms，后台写盘 %.1f ms） driver_blob save_ok=1 saved_bytes=%zu pipelines_created=%llu", j->size, j->made, j->get_ms, ms, j->size, j->made);
     } else {
         __atomic_store_n(&g_plcw_failed, 1, __ATOMIC_RELEASE);
         __atomic_fetch_add(&g_plcw_fail, 1, __ATOMIC_RELAXED);
@@ -2776,8 +2809,8 @@ static void plc_close(uint64_t deadline) {
                     int w = nvk_driver_cache_write(g_plc_dir, g_plc_uuid, buf, size, why, sizeof why);
                     uint64_t t2 = now_ns();
                     if (w == 0)
-                        plc_logf(NVN_PLAT_LOG_INFO, "管线缓存：写出 %zu 字节（读入时 %zu；本局经缓存建管线 %llu 条；取数据 %.1f ms，写盘 %.1f ms）",
-                                 size, g_plc_loaded, made, plc_ms(t0, t1), plc_ms(t1, t2));
+                        plc_logf(NVN_PLAT_LOG_INFO, "管线缓存：写出 %zu 字节（读入时 %zu；本局经缓存建管线 %llu 条；取数据 %.1f ms，写盘 %.1f ms） driver_blob save_ok=1 saved_bytes=%zu pipelines_created=%llu",
+                                 size, g_plc_loaded, made, plc_ms(t0, t1), plc_ms(t1, t2), size, made);
                     else
                         plc_logf(NVN_PLAT_LOG_WARN, "管线缓存：没写成（%s）。下一局照旧要慢一次，本局不受影响", why);
                 } else {
@@ -2802,6 +2835,7 @@ nvn_gpu_rc nvn_gpu_open(const nvn_gpu_open_desc *d, nvn_gpu_err *err) {
         return fail(err, NVN_GPU_E_ARG, "host_device 不是已建好的 Vulkan 设备上下文");
 
     memset(&g, 0, sizeof g);
+    diag_open();
     memset(g_sh_ht, 0, sizeof g_sh_ht);
     g_sh_shared = g_sh_made = 0;
     g.dev = dev;
@@ -3127,6 +3161,8 @@ nvn_gpu_rc nvn_gpu_close(uint64_t timeout_ns, nvn_gpu_err *err) {
     g.nsub = g.capsub = 0;
     g.closed = 1;
     g.close_active = 0;
+    if (g_nvn_diag) diag_report_window(1);
+    nvn_vk_diag_hooks = (struct nvn_gpu_diag_hooks){0};
     g_open = 0;
     return rc(NVN_GPU_OK);
 }
@@ -4687,6 +4723,36 @@ static nvn_gpu_rc spv_compliance_check(const nvn_gpu_shader_src *s, nvn_gpu_err 
 static int array_query_default(void) {
     return g.dev->properties.vendorID == 0x19E5u && !strncmp(g.dev->driver_name, "Maleoon", 7);
 }
+static void shader_write_bounds(struct nvn_gpu_shader_s *sh, const VkShaderModuleCreateInfo *ci) {
+    if (!sh->nent) return;
+    const int enabled = nvn_plat_flag("nvk_land_bound", 1);
+    if (!diag_on(NVN_DIAG_WRITEBOUND)) {
+        if (enabled)
+            sh->write_bounds = s2a_spirv_write_bounds(ci->pCode, ci->codeSize, sh->entry, sh->ents, sh->nent, NULL, NULL);
+        return;
+    }
+    struct wb_reject module = {0}, rejects[WB_MAX_BINDINGS] = {{0}};
+    struct s2a_write_bound *bounds =
+        s2a_spirv_write_bounds(ci->pCode, ci->codeSize, sh->entry, sh->ents, sh->nent, rejects, &module);
+    char sha[65];
+    s2a_sha256_hex(sh->spirv_digest, sha);
+    for (uint32_t i = 0; i < sh->nent; ++i) {
+        const nvn_gpu_layout_ent *e = &sh->ents[i];
+        if (e->src_kind != NVN_RB_SBUFP || !(e->access & NVN_GPU_ACC_W) || e->count != 1 ||
+            (bounds && bounds[i].end_first_group)) continue;
+        const struct wb_reject *r = module.reason ? &module : &rejects[i];
+        if (!r->reason) continue;
+        char line[240];
+        // 无 Result ID 的指令（如 OpStore）以模块 word offset 定位。
+        snprintf(line, sizeof line,
+                 "v=1 spirv_sha256=%s set=%u binding=%u reason=%s fail_opcode=%u fail_id=%u fail_word=%u",
+                 sha, e->set, e->binding, r->reason, r->opcode, r->id, r->word);
+        nvn_plat_log(NVN_PLAT_LOG_INFO, "write-bound", line);
+    }
+    if (enabled) sh->write_bounds = bounds;
+    else free(bounds);
+}
+
 nvn_gpu_rc nvn_gpu_shader_load(const nvn_gpu_shader_src *s, nvn_gpu_shader *out, nvn_gpu_err *err) {
     if (!session_accepting()) return fail(err, NVN_GPU_E_STOPPED, "会话正在关闭 / 未打开");
     if (!out) return fail(err, NVN_GPU_E_ARG, "out 为空");
@@ -4795,9 +4861,13 @@ nvn_gpu_rc nvn_gpu_shader_load(const nvn_gpu_shader_src *s, nvn_gpu_shader *out,
         }
         VkResult module_result = vkCreateShaderModule(g.d, &ci, NULL, &sh->mod);
         if (module_result == VK_SUCCESS) sh->xfb = spv_declares_xfb(ci.pCode, ci.codeSize);
-        if (module_result == VK_SUCCESS && s->precompiled) {
-            sh->precompiled = 1;
-            memcpy(sh->stage_key, s->key, sizeof sh->stage_key);
+        if (module_result == VK_SUCCESS &&
+            (s->precompiled || (sh->stage == NVN_GPU_SH_CS &&
+                               diag_on(NVN_DIAG_WRITEBOUND)))) {
+            if (s->precompiled) {
+                sh->precompiled = 1;
+                memcpy(sh->stage_key, s->key, sizeof sh->stage_key);
+            }
             s2a_sha256 hash;
             s2a_sha256_init(&hash);
             s2a_sha256_update(&hash, ci.pCode, ci.codeSize);
@@ -4809,8 +4879,9 @@ nvn_gpu_rc nvn_gpu_shader_load(const nvn_gpu_shader_src *s, nvn_gpu_shader *out,
             destroy_shader_objects(g.d, sh);
             return fail(err, NVN_GPU_E_OOM, "FP16 3D 存储：着色器选靶分配失败");
         }
-        if (module_result == VK_SUCCESS && sh->stage == NVN_GPU_SH_CS && nvn_plat_flag("nvk_land_bound", 1))
-            sh->write_bounds = s2a_spirv_write_bounds(ci.pCode, ci.codeSize, sh->entry, sh->ents, sh->nent);
+        if (module_result == VK_SUCCESS && sh->stage == NVN_GPU_SH_CS) {
+            shader_write_bounds(sh, &ci);
+        }
         if (module_result == VK_SUCCESS && s->stage == NVN_GPU_SH_FS && g.float_blend_nan_guard) {
             struct nvn_vk_blend_shader *guard = calloc(1, sizeof *guard);
             uint32_t *source = guard ? malloc(ci.codeSize) : NULL;
@@ -5109,6 +5180,15 @@ static uint64_t pipe_duration_bucket_end(unsigned bucket) {
 }
 
 // 只从实际 vkCreate 调用回来时记录；不进对象命中路径，不在驱动调用两侧加锁。
+static void demand_build_note(uint64_t ns, const VkPipelineCreationFeedback *feedback) {
+    if (t_warm_scope) return;
+    const int valid = feedback->flags & VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT;
+    if (valid && (feedback->flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT)) return;
+    if (!valid) atomic_fetch_add_explicit(&g_demand_unknown, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&g_demand_builds, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&g_demand_build_ns, ns, memory_order_relaxed);
+}
+
 static void pipe_creation_note(int compute, uint64_t wall_ns, const VkPipelineCreationFeedback *feedback) {
     const unsigned bucket = (t_warm_scope ? NVK_PIPE_GFX_WARM : NVK_PIPE_GFX_DRAW) + compute;
     struct pipe_creation_counters *c = &g_pipe_creation[bucket];
@@ -5168,7 +5248,7 @@ void nvn_gpu_pipe_warm_tag_set(nvn_gpu_pipe p, uint64_t tag) { if (p) __atomic_s
 static struct nvn_gpu_pipe_s *pipe_find_locked(const nvn_gpu_pipe_desc *d) {
     const uint32_t ph = pipe_hash(d);
     const int walk_all = !g_pipe_ht_n || (g_pipe_ht_test & 1);   // 表建不出来（内存不够）时退回整表逐条比：慢，答案不变
-    // 计时只在 nvk_gputime 开着才取（#1130）。开关值 g_draw_tm 由绘制入口 / 每 300 帧的读数块刷新，这里只读
+    // 计时只在会话打开时启用的 GPUTIME 档进行（#1130）。
     struct timespec lk0 = {0, 0}; if (g_draw_tm) clock_gettime(CLOCK_MONOTONIC, &lk0);
     uint32_t steps = 0, cmp = 0;
     for (struct nvn_gpu_pipe_s *q = walk_all ? g.pipes : g_pipe_ht[ph & (g_pipe_ht_n - 1)]; q; q = walk_all ? q->all_next : q->hnext) {
@@ -5874,7 +5954,10 @@ static nvn_gpu_rc pipe_build_flagged(const nvn_gpu_pipe_desc *d, VkPipelineCreat
         destroy_pipe_objects(p);
         return bad;
     }
-    if (!cache_probe) plc_created();
+    if (!cache_probe) {
+        demand_build_note(wall_ns, &feedback);
+        plc_created();
+    }
     { // 原有长帧读数也含 plc_created 的局中补写；PSO feedback 的墙钟只量 vkCreate。
       static int slow = -1; if (slow < 0) slow = nvn_plat_flag("nvk_hitch_log", 0) != 0;
       const uint64_t dt = slow ? now_ns() - pl_t0 : 0;
@@ -5956,6 +6039,7 @@ static void install_link(void *ctx, void *fresh) {
     pipe_ht_add(p);
     if (t_warm_scope) {   // 预热线程建的：打 warm 标记，等真实 draw 第一次命中
         p->warm = 1;
+        p->prebuilt_for_draw = 1;
         __atomic_fetch_add(&g_warm_created, 1, __ATOMIC_RELAXED);
     }
 }
@@ -6173,7 +6257,10 @@ static VkResult cpipe_create_handle(VkShaderModule module, const char *entry,
     VkResult cpvr = vkCreateComputePipelines(g.d, g_plc, 1, &cp, NULL, out);
     const uint64_t wall_ns = now_ns() - pc_t0;
     pipe_creation_note(1, wall_ns, cpvr == VK_SUCCESS && want_feedback ? &feedback : NULL);
-    if (cpvr == VK_SUCCESS) plc_created();
+    if (cpvr == VK_SUCCESS) {
+        demand_build_note(wall_ns, &feedback);
+        plc_created();
+    }
     return cpvr;
 }
 
@@ -7574,7 +7661,7 @@ static int bind_descriptor_groups(struct nvn_gpu_cmd_s *c, const struct nvn_gpu_
     }
     if (!dirty && !c->dyn_dirty && p->texel_binds < 0) return 1;
     const uint8_t dynd = c->dyn_dirty;   // 只有动态 UBO 偏移变了：不重写组，下面只用新偏移重绑
-    const int tm = g_draw_tm; const uint64_t t0 = tm ? now_ns() : 0;   // 诊断：这四步各用多久（nvk_gputime 开着才计）
+    const int tm = g_draw_tm; const uint64_t t0 = tm ? now_ns() : 0;   // 诊断：这四步各用多久（nvk_diag 的 GPUTIME 位 开着才计）
     // 描述符组备忘（nvk_desc_memo，缺省开，0 = 关；照 d2r-mobile 安卓笔记 perf-round2 发现 4）：
     // 同一段里内容完全相同的组（同一布局、每条描述符的绑定号 / 类型 / 资源都相同）直接用上次写好的那一组，不再分配、不再写。
     // 一款 3D 游戏每帧重写 2800 组、1.13 万条描述符（分配 2.3 毫秒 + 写入 2.05 毫秒）。组归这一段的描述符池，段做完才销毁；
@@ -7751,7 +7838,6 @@ static inline int diag_draw_mode(void) {
 } while (0)
 
 void nvn_gpu_draw(nvn_gpu_cmd ch, const nvn_gpu_draw_args *a) {
-    draw_tm_init();   // 诊断：这笔绘制各段用时（nvk_gputime 开着才计）
     const int dtm = g_draw_tm; const uint64_t dt0 = dtm ? now_ns() : 0;
     struct nvn_gpu_cmd_s *c = ch;
     if (!c || !rc_is(c->sticky, NVN_GPU_OK)) return;
@@ -7957,7 +8043,11 @@ void nvn_gpu_draw(nvn_gpu_cmd ch, const nvn_gpu_draw_args *a) {
     } else {
         DIAG_DRAW(vkCmdDraw(c->cb, a->count, inst, a->first, a->base_instance));
     }
-    if (dm != 1 && (a->ind ? !a->cnt || a->max_draws : a->count)) loss_note_program(c, p);
+    if (dm != 1 && (a->ind ? !a->cnt || a->max_draws : a->count)) {
+        if (diag_on(NVN_DIAG_LONGFRAME))
+            atomic_fetch_add_explicit(&g_draw_by_origin[p->prebuilt_for_draw], 1, memory_order_relaxed);
+        loss_note_program(c, p);
+    }
     if (dtm) { const uint64_t dt3 = now_ns(); __atomic_fetch_add(&g_draw_ns[0], dt1 - dt0, __ATOMIC_RELAXED); __atomic_fetch_add(&g_draw_ns[1], dt2 - dt1, __ATOMIC_RELAXED); __atomic_fetch_add(&g_draw_ns[2], dt3 - dt2, __ATOMIC_RELAXED);
         // 每 5 秒一次：把后端逐笔的三段（描述符 / 状态 / 顶点索引与绘制调用）摊到每笔上打印，
         // 找到后端这笔 5 微秒里到底是谁（真机读数见坑记录续 27）。
@@ -10182,11 +10272,10 @@ nvn_gpu_rc nvn_gpu_cmd_begin(const nvn_gpu_cmd_desc *d, nvn_gpu_cmd *out, nvn_gp
             if (c->adpf_seq) c->adpf_session = epoch;
         }
     }
-    {   // 调试读数（debug 开关 nvk_gputime）：段首尾各写一个 GPU 时间戳，完成时算这一段在 GPU 上从开始到结束用了多久
-        static int on = -1; if (on < 0) on = nvn_plat_flag("nvk_gputime", 0);
+    if (diag_on(NVN_DIAG_GPUTIME)) {
         VkQueryPoolCreateInfo qi; memset(&qi, 0, sizeof qi);
         qi.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO; qi.queryType = VK_QUERY_TYPE_TIMESTAMP; qi.queryCount = 2 + 2 * TS_PASS_MAX;
-        if (on && vkCreateQueryPool(g.d, &qi, NULL, &c->tsq) == VK_SUCCESS) {
+        if (vkCreateQueryPool(g.d, &qi, NULL, &c->tsq) == VK_SUCCESS) {
             query_pool_reset(c->cb, c->tsq, 0, 2 + 2 * TS_PASS_MAX);
             vkCmdWriteTimestamp(c->cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, c->tsq, 0);
         } else c->tsq = VK_NULL_HANDLE;
@@ -10355,7 +10444,10 @@ static nvn_gpu_rc commit_impl(nvn_gpu_cmd ch, uint64_t signal, nvn_gpu_done_fn d
     s->user = user;
     s->cb = c->cb;
 
+    const int diagnose = diag_on(NVN_DIAG_SYNC);
+    const uint64_t submit_mu_start = diagnose ? now_ns() : 0;
     pthread_mutex_lock(&g_submit_mu);
+    if (diagnose) __atomic_fetch_add(&g_segc[SEGC_SUBMIT_MU_NS], now_ns() - submit_mu_start, __ATOMIC_RELAXED);
 
     pthread_mutex_lock(&g_mu);
     int closing = g.closing, lost = g.device_lost, inject = g.fault_inject, failed_state = g.failed != 0;
@@ -10429,7 +10521,16 @@ static nvn_gpu_rc commit_impl(nvn_gpu_cmd ch, uint64_t signal, nvn_gpu_done_fn d
             if (si.commandBufferCount) {
                 atomic_store(&g.submitting, s);
                 c->gt_commit_ns = now_ns();   // 逐帧 GPU 时间：本段在 GPU 上不可能早于此刻开始（gpu_time_take 的上限）
-                r = vkQueueSubmit(g.queue, 1, &si, fence);
+                if (diagnose) {
+                    const int section = diag_begin_section("S2A.NVN.QueueSubmit");
+                    s->diag_trace = diag_begin_fence(signal);
+                    uint64_t driver_ns = 0;
+                    r = dq_queue_submit(g.queue, 1, &si, fence, &driver_ns);
+                    __atomic_fetch_add(&g_segc[SEGC_QSUBMIT_NS], driver_ns, __ATOMIC_RELAXED);
+                    diag_end_section(section);
+                } else {
+                    r = vkQueueSubmit(g.queue, 1, &si, fence);
+                }
             }
             if (r == VK_SUCCESS) {
                 s->fence = fence;
@@ -10486,8 +10587,15 @@ nvn_gpu_rc nvn_gpu_cmd_commit(nvn_gpu_cmd ch, uint64_t signal, nvn_gpu_done_fn d
     g.commit_active++;
     pthread_mutex_unlock(&g_mu);
     const uint64_t segc_t0 = now_ns();
+    const int section = diag_on(NVN_DIAG_SYNC) ? diag_begin_section("S2A.NVN.Commit") : 0;
     nvn_gpu_rc r = commit_impl(ch, signal, done, user, err);
-    __atomic_fetch_add(&g_segc[SEGC_COMMIT_N], 1, __ATOMIC_RELAXED); __atomic_fetch_add(&g_segc[SEGC_COMMIT_NS], now_ns() - segc_t0, __ATOMIC_RELAXED);
+    const uint64_t elapsed = now_ns() - segc_t0;
+    __atomic_fetch_add(&g_segc[SEGC_COMMIT_N], 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&g_segc[SEGC_COMMIT_NS], elapsed, __ATOMIC_RELAXED);
+    if (diag_on(NVN_DIAG_SYNC)) {
+        diag_end_section(section);
+        diag_fence_note(signal, DIAG_COMMIT, segc_t0, elapsed, r.code);
+    }
     pthread_mutex_lock(&g_mu);
     g.commit_active--;
     pthread_cond_broadcast(&g_cv);
@@ -10511,7 +10619,7 @@ uint64_t nvn_gpu_fence_failed(void) {
     return v;
 }
 
-nvn_gpu_rc nvn_gpu_fence_wait(uint64_t v, uint64_t timeout_ns, nvn_gpu_err *err) {
+static nvn_gpu_rc fence_wait_impl(uint64_t v, uint64_t timeout_ns, nvn_gpu_err *err) {
     if (!g_open) return fail(err, NVN_GPU_E_STOPPED, "后端未打开");
     if (g_in_callback) return fail(err, NVN_GPU_E_ORDER, "回调里不许等栅栏");
     if (v == 0) return fail(err, NVN_GPU_E_ARG, "v = 0 不是提交过的值");
@@ -10553,6 +10661,17 @@ nvn_gpu_rc nvn_gpu_fence_wait(uint64_t v, uint64_t timeout_ns, nvn_gpu_err *err)
     }
     pthread_mutex_unlock(&g_mu);
     return rc(NVN_GPU_OK);
+}
+
+nvn_gpu_rc nvn_gpu_fence_wait(uint64_t v, uint64_t timeout_ns, nvn_gpu_err *err) {
+    if (!diag_on(NVN_DIAG_SYNC)) return fence_wait_impl(v, timeout_ns, err);
+    const int section = diag_begin_section("S2A.NVN.GuestWait");
+    const uint64_t begin = now_ns();
+    nvn_gpu_rc result = fence_wait_impl(v, timeout_ns, err);
+    const uint64_t elapsed = now_ns() - begin;
+    diag_end_section(section);
+    diag_fence_note(v, DIAG_GUEST, begin, elapsed, result.code);
+    return result;
 }
 
 // ---------------------------------------------------------------- 读数 / 测试钩子
@@ -10789,7 +10908,7 @@ void nvn_vk_dbg_xfer_batch_stat(uint64_t out[5], int reset) {
     }
 }
 
-// 测试钩子（C207）：直接开 / 关诊断计时（nvk_gputime 的效果，g_draw_tm），并把逐笔读数的周期改成 draw_log_ns 纳秒（0 = 还原 5 秒）。只给测试用。
+// 测试钩子（C207）：直接开 / 关诊断计时（nvk_diag 的 GPUTIME 位 的效果，g_draw_tm），并把逐笔读数的周期改成 draw_log_ns 纳秒（0 = 还原 5 秒）。只给测试用。
 void nvn_gpu_vk_test_diag_timing(int on, uint64_t draw_log_ns) {
     __atomic_store_n(&g_draw_log_ns, draw_log_ns ? draw_log_ns : 5000000000ull, __ATOMIC_RELAXED);
     g_draw_tm = on != 0;

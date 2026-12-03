@@ -4023,7 +4023,9 @@ static void t_gs_dirty_and_topology(void) {
     stream s = {0}; q_env(&s);
     p_bind_program_id *id = put(&s, OP_BIND_PROGRAM, sizeof *id); id->prog = &pg; id->serial = pg.serial; id->stages = 0x1f;
     q_draw(&s);
-    p_bind_buf *ub = put(&s, OP_BIND_UBO, sizeof *ub); ub->stage = 2; ub->index = 0; ub->addr = 0x4000; ub->size = 64;
+    // 换的是 GS 的贴图句柄（不是常量缓冲）：#2460 起常量缓冲另走 rp_args_ubo 标脏，用它触发就测不出 rp_args_dirty[2] 是否生效
+    //   （gs_replay_mutation_test 的 gs-dirty 变异删掉 rp_args_dirty[2] 后本用例必须红）
+    p_bind_handles *gh = put(&s, OP_BIND_TEX, sizeof *gh); gh->stage = 2; gh->first = 0; gh->n = 1; gh->h[0] = 7 | 3 << 20;
     q_draw(&s);
     end(&s); submit1(&s); fake_complete(NVN_GPU_DONE_OK);
     CHECK(g_resolves == 2);
@@ -5795,14 +5797,20 @@ static void t_gpu_land_merge(void) {
     rp_buf_gpu_write_land(key, id5, 1);                                                                     // 被吞掉那条的登记号迟到落地
     CHECK(g_land_copies == 1 && g_land_copied == 64 && rp_test_gw_live() == 0);
     // 先登记右侧写，再从左侧并入：镜像的原区间保留，两次写的有效前缀都要落地。
-    uint64_t partial = rp_buf_gpu_write_note_prefix(base + 160, 48, 8, &key, &m);
+    uint64_t partial = rp_buf_gpu_write_note_source(base + 160, 48, 8, &key, &m, NVN_GPU_LAND_CS_PREFIX);
     CHECK(partial && !m);
-    CHECK(rp_buf_gpu_write_note_prefix(base + 144, 32, 4, &key, &m) == partial && m);
+    CHECK(rp_buf_gpu_write_note_source(base + 144, 32, 4, &key, &m, NVN_GPU_LAND_IMAGE) == partial && m);
     CHECK(rp_test_gw_get(key, 0, &o, &l) == 1 && o == 144 && l == 64);
     struct rp_gpu_write_ref ref = {.pool_key=key, .id=partial, .index=0};
     nvn_gpu_readback_span staged = {0};
     rp_buf_gpu_write_snapshot(&ref, 1, &staged);
     CHECK(staged.src == b && staged.offset == 144 && staged.bytes == 24);
+    nvn_gpu_readback_span observed = {0};
+    uint8_t sources = 0;
+    rp_buf_gpu_write_snapshot_diag(&ref, 1, &observed, &sources);
+    CHECK(observed.src == staged.src && observed.offset == staged.offset &&
+          observed.bytes == staged.bytes && observed.readback_offset == staged.readback_offset);
+    CHECK(sources == (NVN_GPU_LAND_CS_PREFIX | NVN_GPU_LAND_IMAGE));
     memset(b->cpu + 144, 0xcd, 64);
     g_land_copied = 0;
     rp_buf_gpu_write_land(key, partial, 1);

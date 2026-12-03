@@ -472,6 +472,13 @@ int main(void) {
       }
       char q[700]; snprintf(q, sizeof q, "rm -rf %s/patches %s/main.npdm", T, T); (void)!system(q); unsetenv("S2A_PATCH_DIR"); }
     char c[700]; snprintf(c, sizeof c, "rm -rf %s", T); (void)!system(c);
+    {   // 通用满屏会画坏的款（#2475）：按 main 构建号前 16 位认，大小写不敏感、只比前 16 位；期望按登记手写
+        int s2a_widen_broken_build(const char *mb);
+        CHECK(s2a_widen_broken_build("8ce1ac48e9fa74479051f3520e632df4") == 1 && s2a_widen_broken_build("431E4428F830EA18") == 1,
+              "满屏会画坏：登记的两个构建号（全长 / 前 16 位大写）应认出");
+        CHECK(s2a_widen_broken_build("8ce1ac48e9fa7446ffffffffffffffff") == 0 && s2a_widen_broken_build(NULL) == 0 && s2a_widen_broken_build("") == 0,
+              "满屏会画坏：差一位 / 空指针 / 空串不应认出");
+    }
     if (bad) { printf("✗ t_widen：%d 项红\n", bad); return 1; }
     printf("✓ t_widen：启用表按档位读 4 项（掌机 1564 / 主机 1280 / 只有旧合并表 1280 / 环境变量覆盖 1564）+ 值槽 8 项（asp 原值 2 / f2w 原值 1 / f2w 加宽 2 / 宽高比上限 3）+ 第三层表 3 项（一行 1 / 一行 0 / 没有表）+ 宿主门 lytsz / capsz 4 项 + 界面布局宽 2 项 + f32 代码段内外 2 项 + 补丁启用行 8 项（同构建开 / 关 / 原字不对、换构建特征定位 / 特征不对 / 没 orig、只有主机段、程序号不对）\n"); return 0;
 }

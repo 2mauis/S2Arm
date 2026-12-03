@@ -239,6 +239,7 @@ def _build(c):
     tgt = None if os.name == "nt" else resolve_target(c)
     # E：出包第一步读设备窗口，提示窗口大小与需求（只提示，不中止）
     if tgt: _iml_device_hint(c, tgt, gid)
+    pso_tgts, pso_unknown, pso_src = pso_targets(c, tgt)   # 随包管线出给哪几台（没有就整段不出，收尾 base_pipelines_note 明说）
     # 发版应用（请求带 engineBundle）与 Windows：C# 件随发版预编（Binaries/Prepare，Mac 全为 NativeAOT 单文件）、iOS 壳随包（Resources/Shell，内含 NativeAOT C# 库），
     #   运行不要任何 .NET（Windows 侧仍带随包 .NET 运行时，另案）；只有源码树开发构建才现出壳、要外部 SDK
     packaged = os.name == "nt" or bool(c.r.get("engineBundle"))
@@ -287,7 +288,7 @@ def _build(c):
         prev_direct = layout.ios_pack(c, gid) / "shaders/direct"   # 电脑上这款现有的 iPhone 资源包（= 手机上那份）的直连库：这次出成空库时资源包沿用它（pack/pkg_srcs.direct_src，D-P744）
         if prev_direct.is_dir():
             env["S2A_PREV_DIRECT"] = str(prev_direct)
-        for k, v in pso_env(tgt).items():   # 随包管线（计算 / 基础）按目标设备出：不传时 pack/jobs/archs.py 对用户 iPhone 包不猜、管线段整段跳过（0 份）
+        for k, v in pso_env(pso_tgts).items():   # 随包管线（计算 / 基础）按目标设备出（pso_targets：选的 / 连着的那台，否则配对过的全部）
             env.setdefault(k, v)
         # 存档游戏身份（和 Mac 存档作业 saves.identity 同一份）：一键出包只在「从原件出包」时自己生成，启动器走 --from-extract 一直缺，
         #   iPhone 包里没有 save-identity.json → 存档管理页报「缺少游戏身份」、iCloud 存档不同步（11-09 真机）。这里按游戏库目录写好交给它
@@ -381,6 +382,7 @@ def _build(c):
     if root:
         from build import warn_offline_empty, collect_degrade
         warn_offline_empty(c, root, layout.ios_pack(c, gid) / "shaders/direct")   # 离线 0 支（#470）：照常交付，完成页带黄字；沿用了上一份库的报「沿用」
+        base_pipelines_note(c, root, pso_tgts, pso_unknown, pso_src)   # 没带上随包基础管线：明说原因
         notes = collect_degrade(c, root)   # 降级继续的玩家提示：随结果交给完成卡（v0.3.1）；清理会删产物根，先读
     # 早装先收尾再清理：清理会删它正在读的现行产物根（roots/<款>@现行 指向的版本）与 .early（审计 P1-146：直连命中缓存时出包比早装推得快）
     pre = early.finish() if early else None
@@ -931,20 +933,99 @@ def oneclick_result(path):
     return result
 
 
-def pso_env(tgt):
-    """目标设备 → 出包管线归档的目标对（pack/jobs/archs.py 读 S2A_PSO_ARCHS / S2A_PSO_OS）。认得出 GPU 架构才给；
-    系统大版本只给读得到的正值（0 / 空会出 ios0 归档）。认不出（没目标、前端没带 gpuArch）→ 空，管线段照旧按 archs.py 规则处理"""
-    arch = (tgt or {}).get("gpuArch") or ""
-    if not arch:
-        return {}
-    out = {"S2A_PSO_ARCHS": arch}
+DEFAULT_PAIRS = Path(__file__).resolve().parents[1] / "pso_default_pairs.tsv"
+
+
+def default_pairs():
+    """随引擎的常见机型表 pack/pso_default_pairs.tsv（近 30 天玩家诊断里覆盖 ≥80% 玩家的几对：架构、系统大版本、芯片名、占比）→ 设备行。
+    一台设备都没见过（纯侧载导出、Windows 出包）时随包管线按它出（12-02 维护者定：导出页不加问句）"""
+    out = []
     try:
-        osv = int((tgt or {}).get("os") or 0)
-    except (TypeError, ValueError):
-        osv = 0
-    if osv > 0:
-        out["S2A_PSO_OS"] = str(osv)
+        for line in DEFAULT_PAIRS.read_text(encoding="utf-8").splitlines():
+            f = line.split("\t")
+            if len(f) >= 3 and not line.startswith("#") and f[1].isdigit():
+                out.append(dict(gpuArch=f[0], os=int(f[1]), model=f[2]))
+    except OSError:
+        pass
     return out
+
+
+def pso_targets(c, tgt):
+    """随包管线（计算 / 基础）给哪几台设备出 → (设备行, 认不出 GPU 的台数, 来源 selected | paired | default | "")。
+    请求里给了 / 连着恰好一台、认出了 GPU → 就那一台；否则 = 这台电脑配对过的全部 iPhone / iPad（devicectl 记得，不在线也算，
+    导出到文件夹时玩家装的一般就是它们）；一台都没有（纯侧载、Windows 没有 devicectl）→ 常见机型表 default_pairs。
+    原先只认「恰好一台」，没勾设备 / 配对过几台就整段跳过（九成玩家包 0 份，12-02）"""
+    if tgt and tgt.get("gpuArch"):
+        return [tgt], 0, "selected"
+    devs = []
+    if os.name != "nt":
+        import target as tg
+        try:
+            devs = tg.connected(c)
+        except (tg.TargetError, OSError, KeyError, subprocess.SubprocessError):
+            devs = []
+    known = [d for d in devs if d.get("gpuArch")]
+    unknown = len(devs) - len(known)
+    if known:
+        return known, unknown, "paired"
+    dflt = default_pairs()
+    return dflt, unknown, "default" if dflt else ""
+
+
+def pso_env(tgts):
+    """设备行 → 出包管线归档的目标对 S2A_PSO_PAIRS（pack/jobs/archs.py：逐对「架构:系统大版本」，不做全组合）。
+    每台按它真实的架构 × 大版本（12-02 维护者：iOS 27 设备不认 26 目标的归档，出包按大版本分目录 pipelines.ios<大版本>/ 各出一份）；
+    目标表里出不了的对（如 iOS 26 没有 A20 的 g19p）不给，免得整段报红；大版本读不到（0）的只给架构，按 SDK 大版本出。没有设备 → 空"""
+    from archs import target_table
+    table, pairs = target_table(), []
+    for t in tgts or []:
+        a = (t or {}).get("gpuArch") or ""
+        if not a:
+            continue
+        try:
+            v = int(t.get("os") or 0)
+        except (TypeError, ValueError):
+            v = 0
+        if v <= 0:
+            pairs.append(a)
+        elif table.get(("ios", v, a), (0, "x"))[1] == "":
+            pairs.append(f"{a}:{v}")
+    return {"S2A_PSO_PAIRS": " ".join(dict.fromkeys(pairs))} if pairs else {}
+
+
+def base_pipelines_note(c, root, tgts, unknown, src="", win=None):
+    """出包收尾：这款有 Metal 直连库、包里却一份随包基础管线都没有 → 完成页明说没带上、为什么（不拦出包）；
+    Windows 出包机的 Metal 工具出不了某个系统大版本（12-02：Windows 出包机的 32023.850 出不了 iOS 27）→ 明说缺了哪个大版本；
+    按常见机型表出的 → 明说出了哪几款、别的设备会现编。原先这一段出不了只在出包日志里打一行黄字（12-02 维护者：失败不许悄悄用旧的）"""
+    d = Path(root) / "shaders/direct"
+    if (d / "runtime_only.txt").is_file() or not any(p.is_file() for p in d.glob("b-*/lib.idx") if not p.parent.name.endswith("-vk")):
+        return None
+    have = {p.name for p in d.glob("pipelines*") if any(p.glob("p*.mtl4archive*"))}
+    out = []
+    win = os.name == "nt" if win is None else win
+    if tgts and (win or have):   # 要的系统大版本里有没出的（全没出走下面那几句）
+        miss = sorted({int(t.get("os") or 0) for t in tgts} - {int(n[len("pipelines.ios"):]) for n in have if n[len("pipelines.ios"):].isdigit()} - {0}, reverse=True)
+        if miss and (win or any(n.startswith("pipelines.ios") for n in have)):
+            vs = ", ".join(f"iOS {v}" for v in miss)
+            why = f"这次没带上 {vs} 的随包管线：这台电脑的 Metal 开发工具版本不支持" if win else f"这次没带上 {vs} 的随包管线：出包时没编成"
+            c.diagnostic(why, code="base_pipelines_missing", severity="warning"); out.append(why)
+    if have and src == "default":
+        by = {}
+        for t in tgts:
+            by.setdefault(int(t.get("os") or 0), []).append(t.get("model") or t["gpuArch"])
+        names = " · ".join(f"iOS {v}: " + ", ".join(dict.fromkeys(m)) for v, m in sorted(by.items(), reverse=True) if f"pipelines.ios{v}" in have)   # 不带中文标点：译文里原样嵌
+        why = f"随包管线按常见机型出了：{names}；你的设备不在其中的话，首次遇到的画面会现编"
+        c.diagnostic(why, code="base_pipelines_default", severity="warning"); out.append(why)
+    if have or out:
+        return "；".join(out) or None
+    if unknown and not tgts:
+        why = "这款没带上随包管线：电脑上的 Xcode 认不出要装的设备的 GPU，请把 Xcode 更新到最新版"
+    elif not tgts:
+        why = "这款没带上随包管线：导出时没选要装的设备，这台电脑也没连过 iPhone / iPad"
+    else:
+        why = "这款没带上随包管线：出包时没编成"
+    c.diagnostic(why, code="base_pipelines_missing", severity="warning")
+    return why
 
 
 def resolve_target(c):

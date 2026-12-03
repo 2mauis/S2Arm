@@ -233,7 +233,7 @@ static void run_clear(const char *dir, enum shape shape, int expect_trim) {
     ++signal;
     const nvn_gpu_rc committed = nvn_gpu_cmd_commit(active, signal, on_done, NULL, &err);
     CHECK(OK(committed), "submit shape %d: %s", shape, err.why);
-    const nvn_gpu_rc retired = OK(committed) ? nvn_gpu_fence_wait(signal, 5000000000ull, &err) : committed;
+    const nvn_gpu_rc retired = OK(committed) ? nvn_gpu_fence_wait(signal, S2A_TEST_FENCE_NS, &err) : committed;
     CHECK(OK(retired), "retire shape %d: %s", shape, err.why);
     active = NULL;
     if (OK(retired)) {
@@ -405,7 +405,7 @@ static void run_fold(const char *dir, enum fold_case scenario, int expect_fold) 
     ++case_signal;
     const nvn_gpu_rc committed = nvn_gpu_cmd_commit(active, case_signal, on_done, NULL, &err);
     CHECK(OK(committed), "submit fold case=%d: %s", scenario, err.why);
-    const nvn_gpu_rc retired = OK(committed) ? nvn_gpu_fence_wait(case_signal, 5000000000ull, &err) : committed;
+    const nvn_gpu_rc retired = OK(committed) ? nvn_gpu_fence_wait(case_signal, S2A_TEST_FENCE_NS, &err) : committed;
     CHECK(OK(retired), "retire fold case=%d: %s", scenario, err.why);
     active = NULL;
     if (OK(retired)) for (unsigned i = 0; i < 4; i++) {
@@ -574,7 +574,7 @@ static void run_clear_chain(const char *dir, int expect_fold) {
         nvn_gpu_copy_tex_buf(active, image[i], 0, 0, NULL, pixels[i], 0, WIDTH * 4, WIDTH * HEIGHT * 4);
     nvn_gpu_err err = {0};
     const nvn_gpu_rc submitted = nvn_gpu_cmd_commit(active, 1, on_done, NULL, &err);
-    const nvn_gpu_rc retired = OK(submitted) ? nvn_gpu_fence_wait(1, 5000000000ull, &err) : submitted;
+    const nvn_gpu_rc retired = OK(submitted) ? nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &err) : submitted;
     CHECK(OK(retired), "clear chain submit and retire: %s", err.why);
     if (OK(retired)) for (unsigned i = 0; i < COLORS; i++) {
         const uint8_t *data = buf_cpu(pixels[i]);

@@ -70,6 +70,21 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual([u.split("/")[2] for u in b["urls"]], ["dl.s2arm.com", "github.com"])
         self.assertRegex(b["sha256"], r"^[0-9a-f]{64}$")
         self.assertRegex(b["commit"], r"^[0-9a-f]{40}$")
+        self.assertRegex(b["product"], r"^[0-9.]+-r[0-9]+$")   # 产物代号：旧包确认页按它判新旧（12-02 v2.3.7）
+
+    def test_real_registry_supports_both_updates(self):
+        # 12-02 v2.3.7：同一包件支持 1.0.34.0 与 1.0.35.0，各自登记 main 构建号（同下游 port_addr.py）
+        vs = ds.load()["d2r-mobile"]["needs"]["versions"]
+        self.assertEqual([(v["updateVersion"], v["updateDisplay"]) for v in vs], [(2228224, "1.0.34.0"), (2293760, "1.0.35.0")])
+        self.assertEqual([v["mainBuildId"] for v in vs], ["db0507f36b84200ac05f75d76ed5026f", "721f42ea94fe5f6f1af00ba3836032a8"])
+
+    def test_version_without_number_is_a_registry_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "schemes.json"
+            for bad in (dict(updateDisplay="1.0.35.0"), dict(updateVersion=2293760, mainBuildId="721f42ea")):
+                p.write_text(json.dumps(dict(schema=1, schemes=[scheme(needs=dict(versions=[bad]))])), encoding="utf-8")
+                with self.subTest(bad=bad), self.assertRaises(ds.SchemeError):
+                    ds.load(p)
 
     def test_registry_text_has_no_game_name(self):
         # 公开仓文字不写游戏名：界面上的游戏名取玩家自己游戏包里的；登记表只写程序号与方案名
@@ -134,25 +149,32 @@ class EngineSnapshotTest(unittest.TestCase):
 
 
 class EligibilityTest(unittest.TestCase):
-    s = scheme(name="D2R-Mobile", needs=dict(updateVersion=2228224, updateDisplay="1.0.34.0"))
+    """12-02 v2.3.7：一个包件同时支持 1.0.34.0（2228224 = 34 << 16）与 1.0.35.0（2293760 = 35 << 16），登记表 needs.versions 两项"""
+    s = scheme(name="D2R-Mobile", needs=dict(versions=[dict(updateVersion=2228224, updateDisplay="1.0.34.0"),
+                                                      dict(updateVersion=2293760, updateDisplay="1.0.35.0")]))
 
-    def test_right_update(self):
+    def test_each_supported_update(self):
         self.assertEqual(ds.eligibility(self.s, game((2228224, "1.0.34.0"))), (True, ""))
+        self.assertEqual(ds.eligibility(self.s, game((2293760, "1.0.35.0"))), (True, ""))
 
-    def test_other_update_says_only_which_and_what_to_do(self):
-        self.assertEqual(ds.eligibility(self.s, game((2293760, "1.0.35.0"))),
-                         (False, "D2R-Mobile 只支持 1.0.34.0 更新，你导入的是 1.0.35.0。导入 1.0.34.0 更新后可选"))
+    def test_other_update_says_which_and_what_to_do(self):
+        self.assertEqual(ds.eligibility(self.s, game((2162688, "1.0.33.0"))),
+                         (False, "D2R-Mobile 只支持 1.0.34.0 / 1.0.35.0 更新，你导入的是 1.0.33.0。导入 1.0.34.0 / 1.0.35.0 更新后可选"))
 
     def test_english_reason(self):
-        self.assertEqual(ds.eligibility(self.s, game((2293760, "1.0.35.0")), "en"),
-                         (False, "D2R-Mobile supports update 1.0.34.0 only, and you imported 1.0.35.0. Import update 1.0.34.0 to choose it"))
+        self.assertEqual(ds.eligibility(self.s, game((2162688, "1.0.33.0")), "en"),
+                         (False, "D2R-Mobile supports update 1.0.34.0 / 1.0.35.0 only, and you imported 1.0.33.0. Import update 1.0.34.0 / 1.0.35.0 to choose it"))
 
     def test_no_update(self):
         self.assertEqual(ds.eligibility(self.s, game()),
-                         (False, "D2R-Mobile 只支持 1.0.34.0 更新，你还没导入更新。导入 1.0.34.0 更新后可选"))
+                         (False, "D2R-Mobile 只支持 1.0.34.0 / 1.0.35.0 更新，你还没导入更新。导入 1.0.34.0 / 1.0.35.0 更新后可选"))
 
     def test_newest_update_counts(self):
-        self.assertEqual(ds.eligibility(self.s, game((2162688, "1.0.33.0"), (2228224, "1.0.34.0")))[0], True)
+        self.assertEqual(ds.eligibility(self.s, game((2162688, "1.0.33.0"), (2293760, "1.0.35.0")))[0], True)
+        self.assertEqual(ds.eligibility(self.s, game((2228224, "1.0.34.0"), (2359296, "1.0.36.0")))[0], False)
+
+    def test_no_versions_means_any(self):
+        self.assertEqual(ds.eligibility(scheme(), game((2162688, "1.0.33.0"))), (True, ""))
 
 
 class RequestTest(unittest.TestCase):
@@ -281,16 +303,35 @@ class BundleTest(unittest.TestCase):
 
 
 class ExefsTest(unittest.TestCase):
-    def test_exefs_must_be_the_pinned_build(self):
+    """解包出的 main 构建号（NSO 头 0x40 起 16 字节）要等于登记的某一版：两版各登记构建号，任一版对上就放行，都不对就停。
+    构建号按 12-02 下游 port_addr.py 的登记手写：1.0.34.0 = db0507f3…，1.0.35.0 = 721f42ea…"""
+    B34, B35 = "db0507f36b84200ac05f75d76ed5026f", "721f42ea94fe5f6f1af00ba3836032a8"
+    s = scheme(name="D2R-Mobile", needs=dict(versions=[dict(updateVersion=2228224, updateDisplay="1.0.34.0", mainBuildId=B34),
+                                                      dict(updateVersion=2293760, updateDisplay="1.0.35.0", mainBuildId=B35.upper())]))
+
+    def check(self, build_hex):
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "exefs").mkdir()
-            (Path(d) / "exefs" / "main").write_bytes(b"other build")
-            s = scheme(needs=dict(updateDisplay="1.0.34.0", exefsSha256=dict(main=hashlib.sha256(b"pinned").hexdigest())))
-            with self.assertRaises(Failure) as e:
-                ds._check_exefs(s, d)
+            if build_hex is not None:
+                (Path(d) / "exefs" / "main").write_bytes(b"NSO0" + b"\0" * 0x3c + bytes.fromhex(build_hex) + b"\0" * 16 + b"code")
+            ds._check_exefs(self.s, d)
+
+    def test_each_registered_build_passes(self):
+        self.check(self.B34)
+        self.check(self.B35)   # 登记表写大写也认
+
+    def test_other_or_missing_build_stops(self):
+        for build in ("00" * 16, self.B34[:-2] + "00", None):
+            with self.subTest(build=build), self.assertRaises(Failure) as e:
+                self.check(build)
             self.assertEqual(e.exception.code, "downstream_ineligible")
-            (Path(d) / "exefs" / "main").write_bytes(b"pinned")
-            ds._check_exefs(s, d)
+            self.assertEqual(str(e.exception), "解包出的游戏程序不是 D2R-Mobile 支持的版本（1.0.34.0 / 1.0.35.0），做不出来。导入 1.0.34.0 / 1.0.35.0 更新后再导出。")
+
+    def test_build_id_read_from_nso_header(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "exefs").mkdir()
+            (Path(d) / "exefs" / "main").write_bytes(b"\xff" * 0x40 + bytes(range(16)) + b"\xee" * 32)
+            self.assertEqual(ds.main_build_id(d), "000102030405060708090a0b0c0d0e0f")
 
 
 IML = "com.apple.developer.kernel.increased-memory-limit"
@@ -437,7 +478,7 @@ class ExportTest(unittest.TestCase):
 
     def test_export_ios_outputs(self):
         import install as inst
-        s = scheme(needs=dict(updateDisplay="1.0.34.0"), targets=dict(ios=dict(entitlements=[
+        s = scheme(needs=dict(versions=[dict(updateVersion=2228224, updateDisplay="1.0.34.0")]), targets=dict(ios=dict(entitlements=[
             "com.apple.developer.kernel.increased-memory-limit", "com.apple.developer.kernel.extended-virtual-addressing"])))
         with tempfile.TemporaryDirectory() as d:
             c = self.ctx(d); rec = self.record(d); folder = Path(d) / "lib" / "Demo game"
@@ -514,6 +555,60 @@ class OldPackageTest(unittest.TestCase):
     def test_current_package_is_used_without_asking(self):
         with tempfile.TemporaryDirectory() as d, self.go(d, dict(tag="v1", commit=COMMIT)):
             self.assertEqual(ds.need_record(FakeContext(d), TITLE, scheme())["commit"], COMMIT)
+
+    def test_same_product_from_newer_bundle_installs_without_asking(self):
+        """12-02 v2.3.7：包件提交号变了，但 1.0.34 的产物与 v2.3.6 逐字节相同（代号仍 3.3.94012-r46）→ 不弹「不通用」"""
+        s = scheme(bundle=dict(tag="v2.3.7", commit=COMMIT, product="3.3.94012-r46", urls=[], sha256=""))
+        with tempfile.TemporaryDirectory() as d, self.go(d, dict(tag="v2.3.6", commit="a" * 40, product="3.3.94012-r46")):
+            self.assertEqual(ds.need_record(FakeContext(d), TITLE, s)["tag"], "v2.3.6")
+
+    def test_other_product_still_asks(self):
+        s = scheme(bundle=dict(tag="v2.3.7", commit=COMMIT, product="3.3.94012-r47", urls=[], sha256=""))
+        for rec in (dict(tag="v2.3.6", commit="a" * 40, product="3.3.94012-r46"), dict(tag="v2.3.4", commit="b" * 40)):
+            with self.subTest(rec=rec), tempfile.TemporaryDirectory() as d, self.go(d, rec):
+                with self.assertRaises(Failure) as e:
+                    ds.need_record(FakeContext(d), TITLE, s)
+                self.assertEqual(e.exception.code, "downstream_old_package")
+
+    # 12-03 D2R-Mobile v2.3.8：1.0.35.0（main 构建号 721f…）上 v2.3.7 出的包玩几分钟会崩，修在宿主、生成内容没变、代号仍 r46；
+    #   登记 bundle.rebuild 点名「这个构建号、早于 v2.3.8 出的」要重出，其余照旧按代号相同直接装
+    B34, B35 = "db0507f36b84200ac05f75d76ed5026f", "721f42ea94fe5f6f1af00ba3836032a8"
+    V238 = dict(tag="v2.3.8", commit=COMMIT, product="3.3.94012-r46", urls=[], sha256="", rebuild=[dict(mainBuildId=B35, before="v2.3.8")])
+
+    def rec(self, tag, bid):
+        return dict(tag=tag, commit="a" * 40, product="3.3.94012-r46", mainBuildId=bid)
+
+    def test_rebuild_listed_build_from_older_bundle_asks(self):
+        with tempfile.TemporaryDirectory() as d, self.go(d, self.rec("v2.3.7", self.B35)):
+            with self.assertRaises(Failure) as e:
+                ds.need_record(FakeContext(d), TITLE, scheme(bundle=self.V238))
+            self.assertEqual(e.exception.code, "downstream_old_package")
+
+    def test_rebuild_other_build_installs_without_asking(self):
+        with tempfile.TemporaryDirectory() as d, self.go(d, self.rec("v2.3.7", self.B34)):
+            self.assertEqual(ds.need_record(FakeContext(d), TITLE, scheme(bundle=self.V238))["tag"], "v2.3.7")
+
+    def test_rebuild_listed_build_from_fixed_bundle_installs(self):
+        with tempfile.TemporaryDirectory() as d, self.go(d, self.rec("v2.3.8", self.B35)):
+            self.assertEqual(ds.need_record(FakeContext(d), TITLE, scheme(bundle=self.V238))["tag"], "v2.3.8")
+
+    def test_rebuild_old_record_without_build_id_installs(self):
+        """边界：12-03 前的出包记录没存构建号，命中不了，照旧按代号相同直接装"""
+        r = self.rec("v2.3.7", None); r.pop("mainBuildId")
+        with tempfile.TemporaryDirectory() as d, self.go(d, r):
+            self.assertEqual(ds.need_record(FakeContext(d), TITLE, scheme(bundle=self.V238))["tag"], "v2.3.7")
+
+    def test_rebuild_player_can_still_accept_old(self):
+        with tempfile.TemporaryDirectory() as d, self.go(d, self.rec("v2.3.7", self.B35)):
+            self.assertEqual(ds.need_record(FakeContext(d, dict(acceptOldPackage=True)), TITLE, scheme(bundle=self.V238))["tag"], "v2.3.7")
+
+    def test_rebuild_entries_validated(self):
+        for bad in ([dict(mainBuildId="xyz", before="v2.3.8")], [dict(mainBuildId=self.B35, before="2.3.8")], ["x"]):
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as d:
+                p = Path(d) / "s.json"
+                p.write_text(json.dumps(dict(schema=1, schemes=[scheme(bundle=dict(self.V238, rebuild=bad))])), encoding="utf-8")
+                with self.assertRaises(ds.SchemeError):
+                    ds.load(p)
 
     def test_never_built_says_export_first(self):
         with tempfile.TemporaryDirectory() as d, self.go(d, None):

@@ -185,6 +185,17 @@ public static class ImportOutcome
         return (id, wasEmpty ? id : null);
     }
 
+    /// <summary>#2390：导入作业回成功，可这次一款可见的游戏都没加进来（结果里没有游戏号、导入的那款在库里是隐藏的），也没有认不出的、
+    /// 没有只缺本体的——原先这种情况弹窗「成功自动关」、欢迎页原地不动，玩家看到的是「点了添加游戏就回到主界面，什么也没发生」。
+    /// 调用方据此在弹窗里写明，不关窗。</summary>
+    public static bool NothingAdded(JsonElement result, IEnumerable<LibraryGame> listed) =>
+        AfterImport(result, listed, wasEmpty: false).Selected is null && Failed(result).Count == 0 && MissingBase(result).Count == 0;
+
+    /// <summary>这次导入是不是在走欢迎页三步（导入的这一款要记成欢迎页那一款）：还没连库 / 库里没有可见的游戏（第一次用），
+    /// 或者玩家点顶栏品牌名 / 「使用指南」回到了欢迎页（welcomeHome，#2390：库里已有游戏时原先不算，第 2 步永远不打勾）。</summary>
+    public static bool InWelcomeFlow(LibraryCatalog? catalog, bool welcomeHome) =>
+        catalog is null || catalog.Games.All(g => g.Hidden) || welcomeHome;
+
     public static IReadOnlyList<Unrecognized> Failed(JsonElement result)
     {
         var rows = new List<Unrecognized>();

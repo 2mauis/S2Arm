@@ -3,6 +3,7 @@
 // VVL 1.4.341 + syncval；旧校验层看不出计算 SSBO 写，不能作为修前红。
 // automatic: 被测生产路径；manual: 外置完整屏障控制；no-producer: 无计算写控制。
 #include "rp_exec.h"
+#include "vk_die.h"
 #include "rp_state.h"
 #include "rp_res.h"
 #include "rp_shader.h"
@@ -17,7 +18,7 @@
 #include <stdalign.h>
 #include <stdatomic.h>
 static nvn_gpu_err err;
-#define REQUIRE(x) do { if(!(x)){fprintf(stderr,"assertion failed line %d: %s rc=%d why=%s\n",__LINE__,#x,err.rc.code,err.why);exit(2);} } while(0)
+#define REQUIRE(x) do { if(!(x)){fprintf(stderr,"assertion failed line %d: %s rc=%d why=%s\n",__LINE__,#x,err.rc.code,err.why);s2a_vk_die(2);} } while(0)
 #define GPU(x) REQUIRE(nvn_gpu_ok(x))
 const char *const *nvn_plat_vk_instance_exts(uint32_t *n){*n=0;return NULL;}
 VkResult nvn_plat_vk_surface_create(VkInstance i,void *w,VkSurfaceKHR *s){(void)i;(void)w;*s=VK_NULL_HANDLE;return VK_ERROR_EXTENSION_NOT_PRESENT;}
@@ -49,7 +50,7 @@ int rp_shader_resolve(const struct rp_shader_req *q,const struct rp_prog **o){(v
 // These compute-read fixtures never bind an advanced-blend graphics program.
 void rp_pass_force_feedback(void) {
     fprintf(stderr, "unexpected advanced-blend feedback request in compute-read fixture\n");
-    exit(2);
+    s2a_vk_die(2);
 }
 void rp_pass_barrier(uint32_t bits){pending|=bits;}
 uint32_t rp_pass_take_barrier(void){uint32_t b=pending;pending=0;return b;}
@@ -263,7 +264,7 @@ int main(int argc,char **argv){
  uint64_t draws=0,skips=0;rp_draw_stats(&draws,&skips);
  REQUIRE(draws==expected_draws&&skips==0);REQUIRE(!nvn_unimpl_kinds());
  rp_pass_flush(active);nvn_gpu_copy_tex_buf(active,tex,0,0,NULL,rb,0,256,16384);
- GPU(nvn_gpu_cmd_commit(active,serial,done,NULL,&err));GPU(nvn_gpu_fence_wait(serial,5000000000ull,&err));
+ GPU(nvn_gpu_cmd_commit(active,serial,done,NULL,&err));GPU(nvn_gpu_fence_wait(serial,S2A_TEST_FENCE_NS,&err));
  REQUIRE(ndraw==expected_draws&&ndispatch==(unsigned)(!no_producer&&!zero)+(unsigned)rewrite);
  unsigned before=ndispatch?dispatch_bar[0]:draw_bar[0],after=draw_bar[ndraw-1],compute_after=draw_compute_bar[ndraw-1];
  if(no_producer||zero||readonly||game||disable_compute_access){REQUIRE(compute_after==0);}

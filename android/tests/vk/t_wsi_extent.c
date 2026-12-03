@@ -5,6 +5,7 @@
 // Android compositor orientation. Invalid requests are intercepted strictly,
 // never made acceptable by relaxing real-driver requirements.
 #include "nvn_backend.h"
+#include "vk_die.h"
 #include "vk_device.h"
 #include "nvn_plat_vk.h"
 #include <stdio.h>
@@ -26,7 +27,7 @@ static int probe_pixels, probe_crop, probe_upscale;
 static unsigned pixel_cases, pixel_bad;
 static int single_matrix, single_enabled, no_color_attachment;
 static unsigned blits, clears, copies, passes;
-#define REQUIRE(x) do { if (!(x)) { fprintf(stderr, "fixture failure line %d: %s (%s)\n", __LINE__, #x, error.why); exit(2); } } while (0)
+#define REQUIRE(x) do { if (!(x)) { fprintf(stderr, "fixture failure line %d: %s (%s)\n", __LINE__, #x, error.why); s2a_vk_die(2); } } while (0)
 #define GPU(x) REQUIRE(nvn_gpu_ok(x))
 
 const char *const *nvn_plat_vk_instance_exts(uint32_t *n) {
@@ -453,7 +454,7 @@ int main(int argc, char **argv) {
         memcpy(srgb_pixels + i, (const unsigned char[]){64,64,64,255}, 4);
     nvn_gpu_tex_upload(cmd, srgb_tex, 0, 0, NULL, srgb_pixels, 64 * 4, sizeof srgb_pixels);
     GPU(nvn_gpu_cmd_commit(cmd, 1, done, NULL, &error));
-    GPU(nvn_gpu_fence_wait(1, 5000000000ull, &error));
+    GPU(nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &error));
 
     if (single_matrix) {
         const int result = single_pass_matrix();

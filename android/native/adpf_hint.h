@@ -28,7 +28,7 @@ uint64_t s2a_adpf_gpu_session(void);
 uint64_t s2a_adpf_gpu_seq(void);
 void s2a_adpf_gpu_segment(uint64_t epoch, uint64_t seq, uint64_t gpu_ns, int measured);
 void s2a_adpf_gpu_frame_end(uint64_t epoch, uint64_t seq, uint64_t completed_ns);
-// 普通会话保留 nvk_gputime 的诊断段结算。图形会话使用带帧号的入口。
+// 普通会话保留 nvk_diag 的 GPUTIME 位 的诊断段结算。图形会话使用带帧号的入口。
 void s2a_adpf_legacy_gpu_segment(uint64_t gpu_ns);
 void s2a_adpf_legacy_gpu_frame_end(void);
 

@@ -15,6 +15,8 @@
 
 int s2a_selfsign_identity(const void *p12, size_t n, const char *password, SecKeyRef *key, CFArrayRef *chain);
 int s2a_selfsign_macho(const uint8_t *in, size_t n, const char *ident, const char *team, const char *appid, SecKeyRef key, CFArrayRef chain, uint8_t **out, size_t *out_n, char *why, size_t why_n);
+CFArrayRef s2a_selfsign_chain_for(SecCertificateRef leaf);
+void s2a_selfsign_cert_report(const uint8_t *der, size_t n, CFArrayRef chain, const char *home, const char *sha, int net, char *out, size_t on);
 void s2a_log_line(const char *fmt, ...) { (void)fmt; }
 
 static int fails;
@@ -236,6 +238,31 @@ int main(void) {
         }
         free(k1); free(cd); free(ss.p); free(nm);
         s2a_identity_test_store(NULL);
+    }
+    {   // ⑧ 签名证书报告（D-HAKS）：真值全由 openssl 对同一张证书读出（签发者 CN / OU、序列号、到期日），描述文件表三种写法，吊销不联网 → 没查成、不报吊销
+        printf("⑧ 签名证书报告\n");
+        char cmd[1400]; snprintf(cmd, sizeof cmd, "cd %s && openssl x509 -in c.pem -outform DER -out r.der && openssl x509 -in c.pem -noout -serial | cut -d= -f2 > r_ser.txt"
+                 " && openssl x509 -in c.pem -noout -enddate -dateopt iso_8601 | cut -d= -f2 | cut -c1-10 > r_exp.txt && openssl dgst -sha1 -r r.der | cut -c1-40 > r_sha.txt", dir);
+        int pr = system(cmd); char ser[80] = "", exp[16] = "", sha[48] = "", p8[700];
+        const char *nm8[3] = {"r_ser.txt", "r_exp.txt", "r_sha.txt"}; char *dst8[3] = {ser, exp, sha}; size_t dn8[3] = {sizeof ser, sizeof exp, sizeof sha};
+        for (int i = 0; i < 3; i++) { snprintf(p8, sizeof p8, "%s/%s", dir, nm8[i]); FILE *f = fopen(p8, "r"); if (f) { if (fgets(dst8[i], (int)dn8[i], f)) dst8[i][strcspn(dst8[i], "\n")] = 0; fclose(f); } }
+        for (char *q = ser; *q; q++) if (*q >= 'A' && *q <= 'F') *q = (char)(*q - 'A' + 'a');
+        size_t dn = 0; snprintf(p8, sizeof p8, "%s/r.der", dir); uint8_t *db = slurp(p8, &dn);
+        CHECK(pr == 0 && db && ser[0] && strlen(exp) == 10 && strlen(sha) == 40, "openssl 读出真值：序列号 %s、到期 %s、sha1 %s", ser, exp, sha);
+        CFDataRef cd8 = db ? CFDataCreate(NULL, db, (CFIndex)dn) : NULL; SecCertificateRef leaf = cd8 ? SecCertificateCreateWithData(NULL, cd8) : NULL;
+        CFArrayRef ch8 = leaf ? s2a_selfsign_chain_for(leaf) : NULL;
+        const char *apps[3] = {NULL, "{\"cert_sha1\": [\"%s\"]}", "{\"cert_sha1\": [\"0000000000000000000000000000000000000000\"]}"};
+        const char *want[3] = {"描述文件证书表读不到", "是装本 App 的那张", "不在本 App 描述文件里"};
+        for (int i = 0; db && i < 3; i++) {
+            char h8[600], idd[700], cmd2[900]; snprintf(h8, sizeof h8, "%s/home8_%d", dir, i); snprintf(idd, sizeof idd, "%s/Library/Application Support/S2Arm/identity", h8);
+            snprintf(cmd2, sizeof cmd2, "mkdir -p '%s'", idd); system(cmd2);
+            if (apps[i]) { char j[200]; snprintf(j, sizeof j, apps[i], sha); snprintf(p8, sizeof p8, "%s/app.json", idd); FILE *f = fopen(p8, "w"); if (f) { fputs(j, f); fclose(f); } }
+            char line[700] = ""; s2a_selfsign_cert_report(db, dn, ch8, h8, sha, 0, line, sizeof line);
+            char ser_want[90]; snprintf(ser_want, sizeof ser_want, "序列号 %s", ser); char ser_want0[92]; snprintf(ser_want0, sizeof ser_want0, "序列号 00%s", ser);
+            CHECK(strstr(line, "签发者 t_selfsign / ABCDE12345") && (strstr(line, ser_want) || strstr(line, ser_want0)) && strstr(line, exp) && strstr(line, want[i])
+                  && strstr(line, "没查成") && !strstr(line, "已吊销"), "描述文件%s：%s", i == 0 ? "没有" : i == 1 ? "含这张" : "不含这张", line);
+        }
+        if (ch8) CFRelease(ch8); if (leaf) CFRelease(leaf); if (cd8) CFRelease(cd8); free(db);
     }
     char c[600]; snprintf(c, sizeof c, "rm -rf %s", dir); system(c);
     return S2A_T_RESULT("t_selfsign", fails);

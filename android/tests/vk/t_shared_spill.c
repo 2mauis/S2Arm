@@ -4,13 +4,14 @@
 // Reference fits the physical device; candidate is transformed against a
 // deliberately smaller 4 KiB limit. Direct and indirect dispatch both run.
 #include <vulkan/vulkan.h>
+#include "vk_die.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 
-#define VK_OK(x) do { VkResult r_ = (x); if (r_ != VK_SUCCESS) { fprintf(stderr,"Vulkan line %d: %s = %d\n",__LINE__,#x,r_); exit(2); } } while (0)
-#define CHECK(x) do { if (!(x)) { fprintf(stderr,"assertion line %d: %s\n",__LINE__,#x); exit(2); } } while (0)
+#define VK_OK(x) do { VkResult r_ = (x); if (r_ != VK_SUCCESS) { fprintf(stderr,"Vulkan line %d: %s = %d\n",__LINE__,#x,r_); s2a_vk_die(2); } } while (0)
+#define CHECK(x) do { if (!(x)) { fprintf(stderr,"assertion line %d: %s\n",__LINE__,#x); s2a_vk_die(2); } } while (0)
 enum { NX = 2, NY = 3, NZ = 2, GROUPS = NX * NY * NZ, WORDS = GROUPS * 9 };
 static unsigned validation_errors;
 static VKAPI_ATTR VkBool32 VKAPI_CALL callback(VkDebugUtilsMessageSeverityFlagBitsEXT sev,

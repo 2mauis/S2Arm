@@ -757,6 +757,7 @@
   "welcome.sheet.result.inLibrary": "Les jeux importés sont disponibles dans votre bibliothèque.",
   "welcome.sheet.result.view": "Voir les détails",
   "import.noBase": "« {0} » contient uniquement une mise à jour ou un DLC ; le jeu de base est manquant. Ajoutez également son NSP / XCI de base avant d'exporter.",
+  "import.nothingAdded": "L'importation est terminée, mais aucun jeu n'a pu être ajouté à la bibliothèque. Si vous avez bien choisi un fichier de jeu Switch (NSP / XCI / NSZ / XCZ ou un dossier extrait), cliquez sur Signaler un problème et envoyez-nous le code affiché.",
   "welcome.sheet.result.back": "Précédent",
   "welcome.sheet.result.retry": "Réessayer",
   "welcome.sheet.result.fileName": "Nom de fichier",
@@ -4589,6 +4590,22 @@
   "这次没能更新着色器库，沿用手机上已有的（{0}）": "La bibliothèque de shaders n'a pas pu être mise à jour cette fois : celle déjà présente sur votre appareil est conservée ({0})",
   "不用做什么，照常玩；手机上原来那份着色器库没动。想知道这次为什么没更新成，可以导出诊断反馈给我们。": "Rien à faire, jouez normalement : la bibliothèque de shaders déjà présente sur votre appareil n'a pas été modifiée. Pour savoir pourquoi elle n'a pas pu être mise à jour cette fois, exportez le diagnostic et envoyez-le-nous.",
   "着色器库这次没更新": "Bibliothèque de shaders non mise à jour cette fois",
-  "这次没能更新着色器库，沿用手机上已有的那份，游戏照常流畅。": "La bibliothèque de shaders n'a pas pu être mise à jour cette fois : celle déjà présente sur votre appareil est conservée et le jeu reste aussi fluide qu'avant."
+  "这次没能更新着色器库，沿用手机上已有的那份，游戏照常流畅。": "La bibliothèque de shaders n'a pas pu être mise à jour cette fois : celle déjà présente sur votre appareil est conservée et le jeu reste aussi fluide qu'avant.",
+  "这款有 {0} 处用了兼容写法，个别场景可能不稳定，遇到请反馈": "Ce jeu utilise une solution de compatibilité à {0} endroits ; certaines scènes peuvent être instables. Signalez-le-nous si vous rencontrez un problème.",
+  "这款有 {0} 处程序代码暂时没法改写、保持原样，玩到用到它们的地方可能出错，遇到请反馈": "{0} endroits du code de ce jeu ne peuvent pas encore être convertis et ont été laissés tels quels ; le jeu peut mal fonctionner quand il les utilise. Signalez-le-nous si vous rencontrez un problème.",
+  "这款的着色器没能提前编好，第一次进新场景会卡一下，遇到请反馈": "Les shaders de ce jeu n'ont pas été précompilés : le jeu saccadera brièvement la première fois que vous entrerez dans une nouvelle scène. Signalez-le-nous si vous le remarquez.",
+  "这款有部分着色器没能提前编好，第一次进新场景可能会卡一下，遇到请反馈": "Certains shaders de ce jeu n'ont pas été précompilés : le jeu peut saccader brièvement la première fois que vous entrerez dans une nouvelle scène. Signalez-le-nous si vous le remarquez.",
+  "这次没带上 {0} 的随包管线：这台电脑的 Metal 开发工具版本不支持": "Les pipelines précompilés pour {0} n'ont pas été inclus cette fois : les outils de développement Metal de cet ordinateur ne le prennent pas en charge",
+  "这次没带上 {0} 的随包管线：出包时没编成": "Les pipelines précompilés pour {0} n'ont pas été inclus cette fois : ils n'ont pas pu être compilés pendant cette exportation",
+  "这款没带上随包管线：电脑上的 Xcode 认不出要装的设备的 GPU，请把 Xcode 更新到最新版": "Pipelines précompilés non inclus : le Xcode de cet ordinateur ne reconnaît pas le GPU de l'appareil cible. Mettez Xcode à jour vers la dernière version",
+  "这款没带上随包管线：导出时没选要装的设备，这台电脑也没连过 iPhone / iPad": "Pipelines précompilés non inclus : aucun appareil cible n'a été choisi pour cette exportation et cet ordinateur n'a jamais été connecté à un iPhone ou un iPad",
+  "这款没带上随包管线：出包时没编成": "Pipelines précompilés non inclus : ils n'ont pas pu être compilés pendant cette exportation",
+  "随包管线按常见机型出了：{0}；你的设备不在其中的话，首次遇到的画面会现编": "Les pipelines précompilés ont été générés pour les appareils courants : {0}. Si votre appareil n'en fait pas partie, les scènes rencontrées pour la première fois sont compilées sur l'appareil",
+  "随包管线按常见机型出": "Pipelines précompilés pour les appareils courants",
+  "不用做什么。想让你的设备也不卡：导出时勾上它，或先把它连到这台电脑一次，再重新出包。": "Rien à faire. Pour que ce soit fluide aussi sur votre appareil, cochez-le lors de l'exportation, ou connectez-le une fois à cet ordinateur, puis exportez à nouveau.",
+  "第一次遇到的画面，常见机型直接用随包的，别的设备要现编。": "Les scènes rencontrées pour la première fois utilisent les pipelines inclus sur les appareils courants ; les autres appareils les compilent.",
+  "游戏照常能玩，只是第一次遇到的画面要手机现编，开头会卡一下、更费电（编过的会记住）。导出时勾上要装的设备，或先把设备连到这台电脑一次，再重新出包就能带上。": "Le jeu fonctionne normalement, mais les scènes rencontrées pour la première fois doivent être compilées sur l'appareil : le début saccade un peu et consomme plus (ce qui est compilé est mémorisé). Cochez l'appareil d'installation lors de l'exportation, ou connectez-le une fois à cet ordinateur, puis exportez à nouveau pour les inclure.",
+  "没带上随包管线": "Pipelines précompilés non inclus",
+  "第一次遇到的画面要手机现编，开头会卡一下、更费电。": "Les scènes rencontrées pour la première fois sont compilées sur l'appareil : le début saccade un peu et consomme plus."
  }
 }

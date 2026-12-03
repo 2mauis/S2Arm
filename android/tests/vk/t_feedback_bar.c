@@ -12,6 +12,7 @@
 //   xclear 笔 / 结束通道、通道外把附件清成 0（清图）、再开回 / 笔：源图被写过必须重拍：读 0 写 0.25 = 64，拷 2；通道 2 + 1 + 1 + 1 + 1 = 6。
 // 每笔绘制时描述符里绑的都不能是附件本身（observed_overlap = 0），同步校验全开、零报错。
 #include "nvn_backend.h"
+#include "vk_die.h"
 #include "nvn_plat_vk.h"
 #include "vk_device.h"
 #include <stdio.h>
@@ -20,7 +21,7 @@
 static nvn_gpu_err err;
 static int dq_mode;
 static unsigned failures, begins, ncases;
-#define REQUIRE(x) do { if(!(x)){fprintf(stderr,"fixture failed line %d: %s rc=%d why=%s\n",__LINE__,#x,err.rc.code,err.why);exit(2);} } while(0)
+#define REQUIRE(x) do { if(!(x)){fprintf(stderr,"fixture failed line %d: %s rc=%d why=%s\n",__LINE__,#x,err.rc.code,err.why);s2a_vk_die(2);} } while(0)
 #define GPU(x) REQUIRE(nvn_gpu_ok(x))
 #include "feedback_observer.h"
 static void on_begin(const VkRenderPassBeginInfo *p){(void)p;begins++;}
@@ -83,7 +84,7 @@ static void run_case(struct s2a_vk_device *device,const char *dir,int which) {
     }
     nvn_gpu_pass_end(cmd);nvn_gpu_copy_tex_buf(cmd,image,0,0,NULL,rb,0,16,64);
     nvn_gpu_view_release(other);nvn_gpu_samp_release(sampler);nvn_gpu_view_release(sample);nvn_gpu_view_release(att);nvn_gpu_tex_release(image);
-    GPU(nvn_gpu_cmd_commit(cmd,1,done,NULL,&err));GPU(nvn_gpu_fence_wait(1,5000000000ull,&err));
+    GPU(nvn_gpu_cmd_commit(cmd,1,done,NULL,&err));GPU(nvn_gpu_fence_wait(1,S2A_TEST_FENCE_NS,&err));
     REQUIRE(nvn_gpu_fence_failed()==0);REQUIRE(observed_draws==draws+(which==C_CLEAR));   // 通道内清除由后端画一笔整屏三角形（nvn_gpu_clear_rect），也经过 vkCmdDraw
     const unsigned char *bytes=nvn_gpu_buf_cpu(rb);
     // 红通道期望区间（8 位 unorm 取整差 1 以内）：0.25 → 64，0.5 → 127–128，0.75 → 191–192

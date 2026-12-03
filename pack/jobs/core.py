@@ -528,6 +528,29 @@ def display_version(engine):
     return f"v{short}-dev+{commit[:7]}"
 
 
+def engine_commit(engine):
+    """引擎提交号前 9 位（同 pack/stage_keyfiles.sh src_commit9、包号的提交段）：发布快照读打包时写进 engine.json 的 commit，开发树 git 现算；都取不到 → 空串"""
+    eng = Path(engine) / "engine.json"
+    if eng.is_file():
+        try:
+            v = json.loads(eng.read_text(encoding="utf-8")).get("commit")
+            if isinstance(v, str) and v:
+                return v[:9]
+        except (OSError, ValueError):
+            pass
+    try:
+        r = subprocess.run(["git", "-C", str(engine), "rev-parse", "--short=9", "HEAD"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def packed_by(engine):
+    """出包版本（12-03：手机起局日志、诊断卡头对照「出包版本 / 运行版本」，一眼看出包是不是旧启动器出的）：
+    → {packed_by_version: 界面版本字（display_version）, packed_by_build: 提交号前 9 位}；取不到的项不写"""
+    out = dict(packed_by_version=display_version(engine), packed_by_build=engine_commit(engine))
+    return {k: v for k, v in out.items() if v}
+
 def digest(path, progress=None):
     h = _sha256()
     done = 0

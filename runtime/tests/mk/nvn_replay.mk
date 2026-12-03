@@ -4,7 +4,7 @@
 #   2. 分层扫描：回放核心（rp_*.c / rp_*.h / nvn_unimpl.* / nvn_plat.h）注释外不许出现 Vulkan / Metal / 安卓 / 鸿蒙的头文件与类型，
 #      也不许直接读系统属性或环境变量（开关只走 nvn_plat_flag）。nvn_plat_vk.h 是给后端的，不在扫描范围。
 NVN_REPLAY_DIR := graphics/nvn/replay
-NVN_REPLAY_CORE := $(NVN_REPLAY_DIR)/rp_exec.c $(NVN_REPLAY_DIR)/rp_copy_t2b.c $(NVN_REPLAY_DIR)/rp_clear_tex.c $(NVN_REPLAY_DIR)/rp_draw_tex.c $(NVN_REPLAY_DIR)/rp_state.c $(NVN_REPLAY_DIR)/rp_entry.c $(NVN_REPLAY_DIR)/rp_res.c $(NVN_REPLAY_DIR)/rp_buf.c $(NVN_REPLAY_DIR)/rp_pass.c $(NVN_REPLAY_DIR)/rp_present.c $(NVN_REPLAY_DIR)/rp_draw.c $(NVN_REPLAY_DIR)/nvn_unimpl.c \
+NVN_REPLAY_CORE := $(NVN_REPLAY_DIR)/rp_exec.c $(NVN_REPLAY_DIR)/rp_copy_t2b.c $(NVN_REPLAY_DIR)/rp_clear_tex.c $(NVN_REPLAY_DIR)/rp_draw_tex.c $(NVN_REPLAY_DIR)/rp_state.c $(NVN_REPLAY_DIR)/rp_entry.c $(NVN_REPLAY_DIR)/rp_res.c $(NVN_REPLAY_DIR)/rp_buf.c $(NVN_REPLAY_DIR)/rp_pass.c $(NVN_REPLAY_DIR)/rp_present.c $(NVN_REPLAY_DIR)/rp_draw.c $(NVN_REPLAY_DIR)/rp_split.c $(NVN_REPLAY_DIR)/nvn_unimpl.c \
   graphics/nvn/gfx/nvn/nvn_tex.c graphics/nvn/gfx/tex/nvn_deswizzle.c
 # 回放核心对平台 / 后端的可选件写的是弱引用（缺实现 = 地址为空、走不到调用）。ELF 链接器认未定义弱符号，苹果 ld 默认不认：
 #   逐个列名允许缺，不用 dynamic_lookup 一刀切——真漏掉的强符号照样链接红。放行清单只从源码登记生成（「// 弱链接[replay]：符号」，见 tools/weak_link_decl.py）
@@ -79,3 +79,34 @@ native-test-nvn_clear_tex:
 	  -o $(BUILD)/tests/t_nvn_clear_tex graphics/nvn/tests/t_nvn_clear_tex.c $(NVN_REPLAY_CORE) $(NVN_REPLAY_WEAK) -lm
 	timeout 30 $(BUILD)/tests/t_nvn_clear_tex
 TEST_TARGETS += native-test-nvn_clear_tex
+
+# native-test-rp_split：并行回放切 chunk 规划器（rp_split.c 纯逻辑）宿主单测；mutation 负对照见 graphics/nvn/tests/rp_split_mutation_test.py。
+.PHONY: native-test-rp_split
+native-test-rp_split:
+	@mkdir -p $(BUILD)/tests
+	$(CC) $(CFLAGS) -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -I. -Igraphics/nvn/gfx/nvn -Igraphics/nvn/gfx/nvn/include -I$(NVN_REPLAY_DIR) \
+	  -o $(BUILD)/tests/t_rp_split graphics/nvn/tests/t_rp_split.c $(NVN_REPLAY_DIR)/rp_split.c
+	timeout 30 $(BUILD)/tests/t_rp_split
+	@echo '✓ t_rp_split：切 chunk 规划器 分区 / hazard / 下限 / 上限 / 分类表'
+TEST_TARGETS += native-test-rp_split
+
+# native-test-rp_prefix：前缀走等价性（串行全量 vs 前缀走+skip_defer）；mutation 负对照见 graphics/nvn/tests/rp_prefix_mutation_test.py。
+.PHONY: native-test-rp_prefix
+native-test-rp_prefix:
+	@mkdir -p $(BUILD)/tests
+	$(CC) $(CFLAGS) -DS2A_TEST_TS_ALLOC -DS2A_GPU_LAND_TEST -DS2A_TEST_TREG_SCRUB -DS2A_RP_PREFIX_TEST -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -I. -Igraphics/nvn/gfx/nvn -Igraphics/nvn/gfx/nvn/include -Igraphics/nvn/gfx/tex -I$(NVN_REPLAY_DIR) \
+	  -o $(BUILD)/tests/t_rp_prefix graphics/nvn/tests/t_rp_prefix.c graphics/nvn/tests/nvn_clear_view_unused.c $(NVN_REPLAY_CORE) $(NVN_REPLAY_WEAK) -lm
+	timeout 30 $(BUILD)/tests/t_rp_prefix
+	@echo '✓ t_rp_prefix：前缀走+skip_defer 与串行全量等价（状态/条件渲染账/回写账/同步校验）'
+TEST_TARGETS += native-test-rp_prefix
+
+
+# native-test-rp_state：回放长期状态跨线程延续守卫（游戏两队列两线程交替提交时，绑定/计数必须延续）。
+.PHONY: native-test-rp_state
+native-test-rp_state:
+	@mkdir -p $(BUILD)/tests
+	$(CC) $(CFLAGS) -DS2A_TEST_TS_ALLOC -DS2A_GPU_LAND_TEST -DS2A_TEST_TREG_SCRUB -DS2A_RP_STATE_TEST -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -I. -Igraphics/nvn/gfx/nvn -Igraphics/nvn/gfx/nvn/include -Igraphics/nvn/gfx/tex -I$(NVN_REPLAY_DIR) \
+	  -o $(BUILD)/tests/t_rp_state graphics/nvn/tests/t_rp_state.c graphics/nvn/tests/nvn_clear_view_unused.c $(NVN_REPLAY_CORE) $(NVN_REPLAY_WEAK) -lm -lpthread
+	timeout 30 $(BUILD)/tests/t_rp_state
+	@echo '✓ t_rp_state：长期回放状态跨线程延续（换线程接手续提交仍见前一线程的绑定与计数）'
+TEST_TARGETS += native-test-rp_state

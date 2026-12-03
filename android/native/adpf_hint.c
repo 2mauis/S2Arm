@@ -327,7 +327,7 @@ static int npinned, nextra, nmembers, threads_dirty, scan_frames;
 static uint64_t session_gen, members_gen;
 static int thread_logs;
 static int logged_legacy_report2;
-// 普通会话沿用 nvk_gputime 已结算的诊断读数。
+// 普通会话沿用 nvk_diag 的 GPUTIME 位 已结算的诊断读数。
 static _Atomic uint64_t legacy_gpu_acc, legacy_gpu_last;
 static _Atomic int legacy_gpu_seen;
 static struct { unsigned report2, report2_fail; } stats;

@@ -87,7 +87,7 @@ static void draw_pixels(nvn_gpu_pipe pipe, int blend, unsigned arm) {
     static uint64_t signal;
     signal++;
     if (!OK(nvn_gpu_cmd_commit(cmd, signal, on_done, NULL, &err)) ||
-        !OK(nvn_gpu_fence_wait(signal, 5000000000ull, &err))) {
+        !OK(nvn_gpu_fence_wait(signal, S2A_TEST_FENCE_NS, &err))) {
         CHECK(0, "RGBA16F submit/readback arm %u: %s", arm, err.why);
         goto out;
     }

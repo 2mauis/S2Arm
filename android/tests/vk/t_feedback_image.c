@@ -6,6 +6,7 @@
 //   第 0、2 笔：存储图像 = 附件 A 自己（重叠）→ 必须整笔跳过：A 的这两列留着清屏值，计数 +1
 //   第 1、3 笔：存储图像 = 另一张图 B（不重叠）→ 照常画：A 的这两列是绿色，B 的这两列红通道 +0.25
 #include "nvn_backend.h"
+#include "vk_die.h"
 #include "nvn_plat_vk.h"
 #include "vk_device.h"
 #include "nvn_unimpl.h"
@@ -16,7 +17,7 @@
 static nvn_gpu_err err;
 static int dq_mode;
 static volatile uint32_t done_status = 99;
-#define REQUIRE(x) do { if (!(x)) { fprintf(stderr, "fixture failed line %d: %s rc=%d why=%s\n", __LINE__, #x, err.rc.code, err.why); exit(2); } } while (0)
+#define REQUIRE(x) do { if (!(x)) { fprintf(stderr, "fixture failed line %d: %s rc=%d why=%s\n", __LINE__, #x, err.rc.code, err.why); s2a_vk_die(2); } } while (0)
 #define GPU(x) REQUIRE(nvn_gpu_ok(x))
 const char *const *nvn_plat_vk_instance_exts(uint32_t *n) { *n = 0; return NULL; }
 VkResult nvn_plat_vk_surface_create(VkInstance i, void *w, VkSurfaceKHR *s) { (void)i; (void)w; *s = VK_NULL_HANDLE; return VK_ERROR_EXTENSION_NOT_PRESENT; }
@@ -130,7 +131,7 @@ int main(int argc, char **argv) {
 
     // 提交 / 等待不用 GPU() 包：时间线失败时要走到下面的读数，不能在这里直接退出
     nvn_gpu_rc rc_commit = nvn_gpu_cmd_commit(cmd, 1, on_done, NULL, &err);
-    nvn_gpu_rc rc_wait = nvn_gpu_fence_wait(1, 5000000000ull, &err);
+    nvn_gpu_rc rc_wait = nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &err);
     const unsigned commit_bad = !nvn_gpu_ok(rc_commit), wait_bad = !nvn_gpu_ok(rc_wait);
     const unsigned fenced_bad = nvn_gpu_fence_failed() != 0, done_bad = done_status != NVN_GPU_DONE_OK;
     const uint64_t skips = nvn_unimpl_count("draw", "graphics_image_feedback_overlap");
