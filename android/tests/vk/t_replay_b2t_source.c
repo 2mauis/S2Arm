@@ -98,7 +98,7 @@ int main(int argc, char **argv) {
                                  size * 4, size * size * 4);
     }
     GPU(nvn_gpu_cmd_commit(active, 1, done, NULL, &err));
-    GPU(nvn_gpu_fence_wait(1, 5000000000ull, &err));
+    GPU(nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &err));
     rp_buf_gpu_write_land(wkey[0], wid[0], 1);
     uint32_t produced;
     memcpy(&produced, guest + 256, sizeof produced);

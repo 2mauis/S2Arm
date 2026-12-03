@@ -454,7 +454,7 @@ int main(int argc, char **argv) {
         memcpy(srgb_pixels + i, (const unsigned char[]){64,64,64,255}, 4);
     nvn_gpu_tex_upload(cmd, srgb_tex, 0, 0, NULL, srgb_pixels, 64 * 4, sizeof srgb_pixels);
     GPU(nvn_gpu_cmd_commit(cmd, 1, done, NULL, &error));
-    GPU(nvn_gpu_fence_wait(1, 5000000000ull, &error));
+    GPU(nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &error));
 
     if (single_matrix) {
         const int result = single_pass_matrix();

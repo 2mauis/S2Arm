@@ -270,7 +270,7 @@ static void run_draw_and_readback(nvn_gpu_tex tex, nvn_gpu_buf readback, uint32_
     nvn_gpu_copy_tex_buf(active, tex, 0, 0, NULL, readback, 0, 256, 16384);
     const uint64_t fence = next_fence++;
     GPU(nvn_gpu_cmd_commit(active, fence, done, NULL, &err));
-    GPU(nvn_gpu_fence_wait(fence, 5000000000ull, &err));
+    GPU(nvn_gpu_fence_wait(fence, S2A_TEST_FENCE_NS, &err));
     active = NULL;
 }
 

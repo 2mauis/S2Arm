@@ -53,7 +53,7 @@ static void run_rgba(void) {
     CHECK(g_guest[16] == 0x11, "guest changed before GPU completion");
     g_guest[24] = 0x42;  // 提交中的填充并非 GPU 输出。
     rc = nvn_gpu_cmd_commit(c, 1, copy_done, NULL, &e); CHECK(OK(rc), "RGBA commit: %d %s", rc.code, e.why);
-    rc = nvn_gpu_fence_wait(1, 5000000000ull, &e); CHECK(OK(rc), "RGBA wait: %d %s", rc.code, e.why);
+    rc = nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &e); CHECK(OK(rc), "RGBA wait: %d %s", rc.code, e.why);
     for (int z = 0; z < 2; z++) for (int y = 0; y < 2; y++) for (int x = 0; x < 8; x++) {
         uint8_t got = g_guest[16 + z * 48 + y * 16 + x]; uint8_t want = src[z][(y + 1) * 16 + 4 + x];
         CHECK(got == want, "RGBA z=%d y=%d byte=%d: %u != %u", z, y, x, got, want);
@@ -78,7 +78,7 @@ static void run_3d(void) {
     int prev = g_write_n; rp_op_copy_t2b(c, &p, &p);
     CHECK(g_write_n == prev + 1 && g_unimpl == 0, "3D registration=%d unsupported=%d", g_write_n, g_unimpl);
     rc = nvn_gpu_cmd_commit(c, 2, copy_done, NULL, &e); CHECK(OK(rc), "3D commit: %d %s", rc.code, e.why);
-    rc = nvn_gpu_fence_wait(2, 5000000000ull, &e); CHECK(OK(rc), "3D wait: %d %s", rc.code, e.why);
+    rc = nvn_gpu_fence_wait(2, S2A_TEST_FENCE_NS, &e); CHECK(OK(rc), "3D wait: %d %s", rc.code, e.why);
     for (int z = 0; z < 2; z++) for (int y = 0; y < 2; y++) for (int x = 0; x < 8; x++) {
         uint8_t got = g_guest[16 + z * 32 + y * 12 + x]; uint8_t want = src[z][(y + 1) * 16 + 4 + x];
         CHECK(got == want, "3D z=%d y=%d byte=%d: %u != %u", z, y, x, got, want);
@@ -99,7 +99,7 @@ static void run_bc1(void) {
     int prev = g_write_n; rp_op_copy_t2b(c, &p, &p);
     CHECK(g_write_n == prev + 1 && g_unimpl == 0, "BC1 registration=%d unsupported=%d", g_write_n, g_unimpl);
     rc = nvn_gpu_cmd_commit(c, 3, copy_done, NULL, &e); CHECK(OK(rc), "BC1 commit: %d %s", rc.code, e.why);
-    rc = nvn_gpu_fence_wait(3, 5000000000ull, &e); CHECK(OK(rc), "BC1 wait: %d %s", rc.code, e.why);
+    rc = nvn_gpu_fence_wait(3, S2A_TEST_FENCE_NS, &e); CHECK(OK(rc), "BC1 wait: %d %s", rc.code, e.why);
     CHECK(!memcmp(g_guest + 32, block, sizeof block) && g_guest[31] == 0x11 && g_guest[40] == 0x11, "BC1 raw block mismatch / overwritten neighbour");
     nvn_gpu_buf_release(g_dst, NULL, NULL); nvn_gpu_tex_release(g_src);
 }
@@ -129,7 +129,7 @@ static void run_1d_array(void) {
     rc = nvn_gpu_cmd_commit(c, 4, copy_done, NULL, &e);
     CHECK(OK(rc), "1D_ARRAY T2B commit: %s", e.why);
     if (OK(rc)) {
-        rc = nvn_gpu_fence_wait(4, 5000000000ull, &e);
+        rc = nvn_gpu_fence_wait(4, S2A_TEST_FENCE_NS, &e);
         CHECK(OK(rc), "1D_ARRAY T2B wait: %s", e.why);
     }
     uint8_t expected[sizeof g_guest];

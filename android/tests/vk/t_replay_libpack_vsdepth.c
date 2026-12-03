@@ -218,7 +218,7 @@ static void clip_control_draws(nvn_gpu_tex depth, uint64_t signal, int clamp_onl
     }
     nvn_gpu_err e = {0};
     CHECK(OK(nvn_gpu_cmd_commit(cmd, signal, on_done, NULL, &e)), "%s commit: %s", tag, e.why);
-    CHECK(OK(nvn_gpu_fence_wait(signal, 5000000000ull, &e)), "%s wait: %s", tag, e.why);
+    CHECK(OK(nvn_gpu_fence_wait(signal, S2A_TEST_FENCE_NS, &e)), "%s wait: %s", tag, e.why);
     for (unsigned pass = 0; pass < 3; pass++) {
         float got[16];
         memcpy(got, buf_cpu(readback) + pass * 64, sizeof got);
@@ -304,7 +304,7 @@ static void test_warm_depth(nvn_gpu_tex depth) {
     nvn_gpu_copy_tex_buf(cmd, depth, 0, 0, NULL, readback, 0, 16, 64);
     nvn_gpu_err e = {0};
     CHECK(OK(nvn_gpu_cmd_commit(cmd, 1, on_done, NULL, &e)), "warm depth: commit %s", e.why);
-    CHECK(OK(nvn_gpu_fence_wait(1, 5000000000ull, &e)), "warm depth: wait %s", e.why);
+    CHECK(OK(nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &e)), "warm depth: wait %s", e.why);
     for (int i = 0; i < 16; i++) {
         float f;
         memcpy(&f, buf_cpu(readback) + 4 * i, sizeof f);
@@ -464,7 +464,7 @@ int main(int argc, char **argv) {
     const uint64_t hits2 = s2a_libpack_hits() - h0 - hits1, rej = s2a_libpack_rejects() - j0;
     nvn_gpu_err e = {0};
     nvn_gpu_rc rc = nvn_gpu_cmd_commit(cmd, 1, on_done, NULL, &e); CHECK(OK(rc), "commit %d %s", rc.code, e.why);
-    rc = nvn_gpu_fence_wait(1, 5000000000ull, &e); CHECK(OK(rc), "wait %d %s", rc.code, e.why);
+    rc = nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &e); CHECK(OK(rc), "wait %d %s", rc.code, e.why);
 
     CHECK(hits1 == 1, "vs+fs: library hit (hits+%llu)", (unsigned long long)hits1);
     for (int i = 0; i < 16; i++) { const uint8_t red[4] = {255, 0, 0, 255}; const uint8_t *v = buf_cpu(rbc) + 4 * i;

@@ -163,7 +163,7 @@ int main(int argc,char **argv){
  if(dd){rp_dispatch(active,&dp,NULL);}     // dd：紧跟着再派发一次，中间没有传输
  REQUIRE(nvn_unimpl_kinds()==0);
  const uint64_t sig=xseg?2:1;
- GPU(nvn_gpu_cmd_commit(active,sig,done,NULL,&err));GPU(nvn_gpu_fence_wait(sig,5000000000ull,&err));
+ GPU(nvn_gpu_cmd_commit(active,sig,done,NULL,&err));GPU(nvn_gpu_fence_wait(sig,S2A_TEST_FENCE_NS,&err));
  // 屏障数在 fence 之后按快照算：被测派发是第 tested 个（有预派发时是第 1 个），dd 的第二次是下一个
  const int tested=untracked?0:1,before=bar_before(tested,untracked?1:0),between=dd?bar_before(tested+1,0):0;
  REQUIRE(nev<=64&&before>=0&&between>=0);

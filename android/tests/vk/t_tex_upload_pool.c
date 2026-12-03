@@ -61,7 +61,7 @@ static void on_done_ok(void *u, const nvn_gpu_done *d) {
 static void submit_and_wait(nvn_gpu_cmd cmd) {
     uint64_t s = ++g_sig;
     GPU(nvn_gpu_cmd_commit(cmd, s, on_done_ok, NULL, &err));
-    GPU(nvn_gpu_fence_wait(s, 10000000000ull, &err));
+    GPU(nvn_gpu_fence_wait(s, S2A_TEST_FENCE_NS, &err));
 }
 
 static void fill_u32(uint32_t *p, size_t n, uint32_t v) {

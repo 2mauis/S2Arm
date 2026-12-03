@@ -44,7 +44,7 @@ static void run_spill(const char *dir, int spilled, int indirect, uint64_t seria
     else { dp.x = 2; dp.y = 3; dp.z = 2; }
     rp_dispatch(active, &dp, NULL); REQUIRE(nvn_unimpl_kinds() == 0);
     GPU(nvn_gpu_cmd_commit(active, serial, done, NULL, &err));
-    GPU(nvn_gpu_fence_wait(serial, 5000000000ull, &err));
+    GPU(nvn_gpu_fence_wait(serial, S2A_TEST_FENCE_NS, &err));
     memcpy(result, (const uint8_t *)nvn_gpu_buf_cpu(mirror) + off, SPILL_WORDS * 4);
     for (int k = 0; k < nw; k++) rp_buf_gpu_write_land(wkey[k], wid[k], 0);
     nw = 0; rp_draw_reset(); rp_buf_reset(); nvn_gpu_shader_release(prog.sh[0]);

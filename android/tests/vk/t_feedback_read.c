@@ -229,7 +229,7 @@ static void read_case_run(struct s2a_vk_device *device,const char *dir,const str
     if(!test->depth)nvn_gpu_copy_tex_buf(cmd,images[0],0,0,NULL,rb,64,16,64);
     nvn_gpu_samp_release(sampler);nvn_gpu_view_release(sample);
     for(unsigned i=0;i<2;i++){nvn_gpu_view_release(views[i]);nvn_gpu_tex_release(images[i]);}
-    GPU(nvn_gpu_cmd_commit(cmd,1,done,NULL,&err));GPU(nvn_gpu_fence_wait(1,5000000000ull,&err));
+    GPU(nvn_gpu_cmd_commit(cmd,1,done,NULL,&err));GPU(nvn_gpu_fence_wait(1,S2A_TEST_FENCE_NS,&err));
     int changes=(test->sequence>0&&test->sequence<5)||test->sequence>=7;
     unsigned expected=(changes? (test->depth?191:192):128),bad_pixels=0,source_diff=0;
     const unsigned char *bytes=nvn_gpu_buf_cpu(rb);

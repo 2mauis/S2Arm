@@ -264,7 +264,7 @@ int main(int argc,char **argv){
  uint64_t draws=0,skips=0;rp_draw_stats(&draws,&skips);
  REQUIRE(draws==expected_draws&&skips==0);REQUIRE(!nvn_unimpl_kinds());
  rp_pass_flush(active);nvn_gpu_copy_tex_buf(active,tex,0,0,NULL,rb,0,256,16384);
- GPU(nvn_gpu_cmd_commit(active,serial,done,NULL,&err));GPU(nvn_gpu_fence_wait(serial,5000000000ull,&err));
+ GPU(nvn_gpu_cmd_commit(active,serial,done,NULL,&err));GPU(nvn_gpu_fence_wait(serial,S2A_TEST_FENCE_NS,&err));
  REQUIRE(ndraw==expected_draws&&ndispatch==(unsigned)(!no_producer&&!zero)+(unsigned)rewrite);
  unsigned before=ndispatch?dispatch_bar[0]:draw_bar[0],after=draw_bar[ndraw-1],compute_after=draw_compute_bar[ndraw-1];
  if(no_producer||zero||readonly||game||disable_compute_access){REQUIRE(compute_after==0);}

@@ -86,7 +86,7 @@ int main(void) {
         nvn_gpu_set_pipe(cmd, pipe);
         nvn_gpu_bind(cmd, NVN_GPU_SH_CS, bindings, 2);
         nvn_gpu_dispatch(cmd, pipe, 1, 1, 1, NULL, 0);
-        GPU(nvn_gpu_cmd_commit(cmd, round + 1, done, NULL, &err)); GPU(nvn_gpu_fence_wait(round + 1, 5000000000ull, &err));
+        GPU(nvn_gpu_cmd_commit(cmd, round + 1, done, NULL, &err)); GPU(nvn_gpu_fence_wait(round + 1, S2A_TEST_FENCE_NS, &err));
         uint8_t *cpu = nvn_gpu_buf_cpu(output); CHECK(cpu); uint32_t actual; memcpy(&actual, cpu, 4);
         CHECK(actual == width); for (unsigned i = 4; i < sizeof sentinel; ++i) CHECK(cpu[i] == 0xcc);
         printf("TXQ width: expected %u -> actual %u; sentinel 12/12\n", width, actual);

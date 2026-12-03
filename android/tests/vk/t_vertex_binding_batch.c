@@ -129,7 +129,7 @@ int main(int argc, char **argv) {
     nvn_gpu_buf_release(vb[1], retired, NULL);
     REQUIRE(atomic_load(&retired_buffers) == 0);
     GPU(nvn_gpu_cmd_commit(cmd, 1, done, NULL, &err));
-    GPU(nvn_gpu_fence_wait(1, 5000000000ull, &err));
+    GPU(nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &err));
     REQUIRE(observed_draws == 5);
     printf("vertex binding batch=%d dq=%d calls=%u/%u/%u/%u/%u draw-state=ok\n",
            batch, dq_mode, binds[0], binds[1], binds[2], binds[3], binds[4]);

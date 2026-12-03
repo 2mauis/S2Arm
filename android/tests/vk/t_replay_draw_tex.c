@@ -101,7 +101,7 @@ static int run_case(const struct dt_case *k, nvn_gpu_tex rt_tex) {
     nvn_gpu_copy_tex_buf(g_c, rt_tex, 0, 0, NULL, rb, 0, TW * 4, TW * TH * 4);
     nvn_gpu_rc r = nvn_gpu_cmd_commit(g_c, (uint64_t)++g_sig, on_done, NULL, &e);
     CHECK(OK(r), "%s commit：%d %s", k->name, r.code, e.why);
-    r = nvn_gpu_fence_wait((uint64_t)g_sig, 5000000000ull, &e);
+    r = nvn_gpu_fence_wait((uint64_t)g_sig, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "%s wait：%d %s", k->name, r.code, e.why);
     const uint8_t *px = buf_cpu(rb);
     for (int y = 0; y < TH; y++) for (int x = 0; x < TW; x++) {
@@ -137,7 +137,7 @@ int main(int argc, char **argv) {
     nvn_gpu_cmd c = begin_cmd();
     nvn_gpu_copy_buf_tex(c, up, 0, SW * 4, sizeof texels, src, 0, 0, NULL);
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, (uint64_t)++g_sig, on_done, NULL, &e); CHECK(OK(r), "upload commit：%d %s", r.code, e.why);
-    CHECK(OK(nvn_gpu_fence_wait((uint64_t)g_sig, 5000000000ull, &e)), "upload wait：%s", e.why);
+    CHECK(OK(nvn_gpu_fence_wait((uint64_t)g_sig, S2A_TEST_FENCE_NS, &e)), "upload wait：%s", e.why);
     memset(&g_src_snap, 0, sizeof g_src_snap); g_src_snap.serial = 2; g_src_snap.d.target = NVN_TEXTURE_TARGET_2D; g_src_snap.d.format = NVN_FORMAT_RGBA8;
     g_src_snap.d.width = SW; g_src_snap.d.height = SH; g_src_snap.d.depth = 1; g_src_snap.d.levels = 1;
     g_rt_snap = g_src_snap; g_rt_snap.serial = 1; g_rt_snap.d.width = TW; g_rt_snap.d.height = TH;

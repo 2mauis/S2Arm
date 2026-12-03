@@ -193,7 +193,7 @@ int main(int argc, char **argv) {
     nvn_gpu_copy_tex_buf(cmd, color, 0, 0, NULL, buffer, 0, 16, 64);
     nvn_gpu_copy_tex_buf(cmd, depth, 0, 0, NULL, buffer, 64, 16, 64);
     GPU(nvn_gpu_cmd_commit(cmd, 1, done, NULL, &err));
-    GPU(nvn_gpu_fence_wait(1, 5000000000ull, &err));
+    GPU(nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &err));
     const unsigned char *bytes = nvn_gpu_buf_cpu(buffer);
     for (unsigned i = 0; i < 16; i++) {
         REQUIRE(bytes[i * 4] == 64 && !bytes[i * 4 + 1] && !bytes[i * 4 + 2] && bytes[i * 4 + 3] == 255);
@@ -210,7 +210,7 @@ int main(int argc, char **argv) {
     nvn_gpu_cmd empty;
     GPU(nvn_gpu_cmd_begin(NULL, &empty, &err));
     GPU(nvn_gpu_cmd_commit(empty, 2, done, NULL, &err));
-    GPU(nvn_gpu_fence_wait(2, 5000000000ull, &err));
+    GPU(nvn_gpu_fence_wait(2, S2A_TEST_FENCE_NS, &err));
     const int color_freed = atomic_load(&freed);
     printf("color retired: freed=%d expected=%d before close\n", color_freed, prefer_rt);
     REQUIRE(color_freed == prefer_rt);

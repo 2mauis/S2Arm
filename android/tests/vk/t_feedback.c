@@ -120,7 +120,7 @@ static void run_case(struct s2a_vk_device *device,const char *dir,int which) {
         failures+=copy_bad+overlap_bad+begins_bad+logs_bad;
         nvn_gpu_buf_release(rb,NULL,NULL);nvn_gpu_shader_release(vs);nvn_gpu_shader_release(fs);GPU(nvn_gpu_close(5000000000ull,&err));return;
     }
-    GPU(nvn_gpu_cmd_commit(cmd,1,done,NULL,&err));GPU(nvn_gpu_fence_wait(1,5000000000ull,&err));
+    GPU(nvn_gpu_cmd_commit(cmd,1,done,NULL,&err));GPU(nvn_gpu_fence_wait(1,S2A_TEST_FENCE_NS,&err));
     REQUIRE(nvn_gpu_fence_failed()==0);   // 时间线没进失败终态（done 回调里另有「状态 OK」断言：没有粘滞错误）
     REQUIRE(observed_draws==draws);unsigned pixels_bad=0;const unsigned char *bytes=nvn_gpu_buf_cpu(rb);
     // 整池数组里登记着本通道正在写的附件：缺省不拷快照、不拆通道——着色器读不读它由表里的索引决定，
@@ -171,7 +171,7 @@ static void run_depth(struct s2a_vk_device *device,const char *dir,unsigned form
     nvn_gpu_copy_tex_buf(cmd,images[0],0,0,NULL,rb,0,16,64);
     nvn_gpu_samp_release(sampler);nvn_gpu_view_release(sample);
     for(unsigned i=0;i<2;i++){nvn_gpu_view_release(views[i]);nvn_gpu_tex_release(images[i]);}
-    GPU(nvn_gpu_cmd_commit(cmd,1,done,NULL,&err));GPU(nvn_gpu_fence_wait(1,5000000000ull,&err));
+    GPU(nvn_gpu_cmd_commit(cmd,1,done,NULL,&err));GPU(nvn_gpu_fence_wait(1,S2A_TEST_FENCE_NS,&err));
     REQUIRE(observed_draws==2);unsigned bad=0;const unsigned char *bytes=nvn_gpu_buf_cpu(rb);
     // D32 stores 0.25 -> 0.5 exactly; second output is 0.75, rounded to UNORM 191.
     for(unsigned i=0;i<16;i++)if(bytes[i*4]!=191||bytes[i*4+1]||bytes[i*4+2]||bytes[i*4+3]!=255)bad++;
@@ -221,7 +221,7 @@ static void run_rec_restore(struct s2a_vk_device *device,const char *dir) {
         nvn_gpu_bind(cmd,NVN_GPU_SH_FS,&sb,1);GPU(nvn_gpu_pool_bind(cmd,NVN_GPU_SH_FS,0,pool,&err));
         nvn_gpu_draw(cmd,&a);nvn_gpu_note_texture_barrier(cmd);nvn_gpu_draw(cmd,&a);   // 两笔之间发游戏屏障：本案例核的是「每笔重拍」路径上的补丁还原（到屏障才重拍时第二笔会借第一笔的快照）
         nvn_gpu_pass_end(cmd);
-        GPU(nvn_gpu_cmd_commit(cmd,1+seg,done,NULL,&err));GPU(nvn_gpu_fence_wait(1+seg,5000000000ull,&err));
+        GPU(nvn_gpu_cmd_commit(cmd,1+seg,done,NULL,&err));GPU(nvn_gpu_fence_wait(1+seg,S2A_TEST_FENCE_NS,&err));
     }
     REQUIRE(nvn_gpu_fence_failed()==0);
     const uint64_t hit_seg2=nvn_gpu_vk_test_pool_sets(5)-hit0-hit_seg1,patches=nvn_gpu_vk_test_pool_sets(9)-patch0;

@@ -49,7 +49,7 @@ static void finish(nvn_gpu_cmd cmd) {
     nvn_gpu_err err = {0};
     ++signal;
     CHECK(OK(nvn_gpu_cmd_commit(cmd, signal, on_done, NULL, &err)), "submit: %s", err.why);
-    CHECK(OK(nvn_gpu_fence_wait(signal, 5000000000ull, &err)), "wait: %s", err.why);
+    CHECK(OK(nvn_gpu_fence_wait(signal, S2A_TEST_FENCE_NS, &err)), "wait: %s", err.why);
 }
 
 static void sample(const char *dir, const char *frag, nvn_gpu_view sv, int format, void *pixels) {

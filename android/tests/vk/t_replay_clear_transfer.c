@@ -162,7 +162,7 @@ static void clear_xfer_scene(const char *directory) {
         nvn_gpu_copy_tex_buf(cmd, image, 0, 0, NULL, rb, i * BYTES, WIDTH * 4, BYTES);
     }
     REQUIRE(OK(nvn_gpu_cmd_commit(cmd, signal + 1, NULL, NULL, &err)));
-    REQUIRE(OK(nvn_gpu_fence_wait(signal + 1, 5000000000ull, &err)));
+    REQUIRE(OK(nvn_gpu_fence_wait(signal + 1, S2A_TEST_FENCE_NS, &err)));
     const uint8_t *pixels = nvn_gpu_buf_cpu(rb);
     REQUIRE(pixels);
     unsigned bad = 0;

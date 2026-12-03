@@ -26,6 +26,7 @@
 #include <unistd.h>
 
 #include "nvn_backend.h"
+#include "vk_die.h"
 #include "nvn_unimpl.h"
 #include "nvn_vk_format.h"
 #include "nvn_vk_bcdec.h"
@@ -827,7 +828,7 @@ static void c1581_cmdpool(void) {
         if (!t || !c) { CHECK(0, "C1581 create %llu", (unsigned long long)i); break; }
         nvn_gpu_rc r = nvn_gpu_cmd_commit(c, i, on_done, NULL, &e);
         CHECK(OK(r), "C1581 commit %llu: %s", (unsigned long long)i, e.why);
-        if (OK(r)) CHECK(OK(nvn_gpu_fence_wait(i, 5000000000ull, &e)), "C1581 wait %llu: %s", (unsigned long long)i, e.why);
+        if (OK(r)) CHECK(OK(nvn_gpu_fence_wait(i, S2A_TEST_FENCE_NS, &e)), "C1581 wait %llu: %s", (unsigned long long)i, e.why);
         nvn_gpu_tex_release(t);
         if (!OK(r)) break;
         nvn_gpu_cmd abandoned = begin_cmd();
@@ -878,7 +879,7 @@ static void t01_fill32(void) {
     atomic_store(&g_probe_order, 1);
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 1, on_done, NULL, &e);
     CHECK(OK(r), "commit 1：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(1, 2000000000ull, &e);
+    r = nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "wait 1：%d %s", r.code, e.why);
     uint8_t *p = buf_cpu(b);
     CHECK(p != NULL, "SHARED 缓冲没有 CPU 地址");
@@ -905,7 +906,7 @@ static void t02_write_copy(void) {
     nvn_gpu_err e;
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 2, on_done, NULL, &e);
     CHECK(OK(r), "commit 2：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(2, 2000000000ull, &e);
+    r = nvn_gpu_fence_wait(2, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "wait 2：%d %s", r.code, e.why);
     CHECK(memcmp(buf_cpu(a), buf_cpu(b), 256) == 0, "copy 后 dst 与 src 不同");
     CHECK(memcmp(buf_cpu(a) + 32, w, sizeof w) == 0, "buf_write 内容不对");
@@ -930,7 +931,7 @@ static void t03_keepalive_unsubmitted(void) {
     nvn_gpu_err e;
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 3, on_done, NULL, &e);
     CHECK(OK(r), "commit 3：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(3, 2000000000ull, &e);
+    r = nvn_gpu_fence_wait(3, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "wait 3：%d %s", r.code, e.why);
     for (int i = 0; i < 64; i++) CHECK(buf_cpu(dst)[i] == 0xAB, "保活期间内容被改，字节 %d", i);
     CHECK(wait_until(&g_retired, retired_before + 1, 2000), "commit 完成后 src 没有退休");
@@ -953,7 +954,7 @@ static void t03b_buf_use(void) {
     nvn_gpu_err e;
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 4, on_done, NULL, &e);
     CHECK(OK(r), "commit 4：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(4, 2000000000ull, &e);
+    r = nvn_gpu_fence_wait(4, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "wait 4：%d %s", r.code, e.why);
     CHECK(wait_until(&g_retired, retired_before + 1, 2000), "buf_use 段完成后没有退休");
     CHECK(atomic_load(&g_retired) == retired_before + 1, "retired 调了不止一次");
@@ -1001,7 +1002,7 @@ static void t05_failure_terminal(void) {
 
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c1, 5, on_done, NULL, &e);
     CHECK(OK(r), "段 1 commit：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(5, 2000000000ull, &e);
+    r = nvn_gpu_fence_wait(5, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "wait(5)：%d %s", r.code, e.why);
 
     nvn_gpu_vk_test_set_fault(1);
@@ -1037,7 +1038,7 @@ struct waiter_arg { uint64_t v; int ok; };
 static void *waiter_main(void *p) {
     struct waiter_arg *a = p;
     nvn_gpu_err e;
-    a->ok = OK(nvn_gpu_fence_wait(a->v, 5000000000ull, &e));
+    a->ok = OK(nvn_gpu_fence_wait(a->v, S2A_TEST_FENCE_NS, &e));
     return NULL;
 }
 
@@ -1113,7 +1114,7 @@ static void t11_clear_color(void) {
     nvn_gpu_err e;
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 2, on_done, NULL, &e);
     CHECK(OK(r), "commit 2：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(2, 2000000000ull, &e);
+    r = nvn_gpu_fence_wait(2, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "wait 2：%d %s", r.code, e.why);
     for (int i = 0; i < 64; i++) {
         const uint8_t want[4] = {0xFF, 0x00, 0x00, 0xFF};
@@ -1142,7 +1143,7 @@ static void t12_upload_copy_tex(void) {
     nvn_gpu_err e;
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 3, on_done, NULL, &e);
     CHECK(OK(r), "commit 3：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(3, 2000000000ull, &e);
+    r = nvn_gpu_fence_wait(3, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "wait 3：%d %s", r.code, e.why);
     CHECK(memcmp(buf_cpu(b), pat, sizeof pat) == 0, "上传 + 复制后的像素与 CPU 真值不同");
     nvn_gpu_tex_release(src);
@@ -1164,7 +1165,7 @@ static void t13_clear_depth(void) {
     nvn_gpu_err e;
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 4, on_done, NULL, &e);
     CHECK(OK(r), "commit 4：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(4, 2000000000ull, &e);
+    r = nvn_gpu_fence_wait(4, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "wait 4：%d %s", r.code, e.why);
     for (int i = 0; i < 16; i++) {
         uint32_t word;
@@ -1329,7 +1330,7 @@ static void tri_impl(const char *shader_dir, uint32_t tex_fmt, const uint8_t *te
     nvn_gpu_samp_release(samp);
     r = nvn_gpu_cmd_commit(c, g_tri_signal, on_done, NULL, &e);
     CHECK(OK(r), "commit 5：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(g_tri_signal, 5000000000ull, &e);
+    r = nvn_gpu_fence_wait(g_tri_signal, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "wait 5：%d %s", r.code, e.why);
 
     for (int y = 0; y < 64; y++) {
@@ -1440,7 +1441,7 @@ static int c975_clear_raw(nvn_gpu_tex t, nvn_gpu_view v, int as_rt, const float 
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, sig, on_done, NULL, &e);
     int got = -1;
     if (OK(r)) {
-        r = nvn_gpu_fence_wait(sig, 5000000000ull, &e);
+        r = nvn_gpu_fence_wait(sig, S2A_TEST_FENCE_NS, &e);
         CHECK(OK(r), "C975 wait %llu：%d %s", (unsigned long long)sig, r.code, e.why);
         uint16_t w; memcpy(&w, buf_cpu(rb), 2); got = w;
         for (int i = 1; i < 4; i++) { uint16_t x; memcpy(&x, buf_cpu(rb) + i * 2, 2); if (x != w) got = -2; }
@@ -1559,7 +1560,7 @@ static void c71_present(void) {
     r = nvn_gpu_present(sf, &dr, &pd, 42, on_shown, NULL, &e);   // 上传那一段还没等完成：呈现段排在它后面
     CHECK(OK(r), "C71 present：%d %s", r.code, e.why);
     CHECK(g_shown_n == 1 && g_shown_ticket == 42 && g_shown_status == NVN_GPU_SHOWN_UNKNOWN, "C71 presented 应恰好一次、UNKNOWN（没有上屏时刻），得 n=%d status=%u", g_shown_n, g_shown_status);
-    CHECK(OK(nvn_gpu_fence_wait(7, 5000000000ull, &e)), "C71 wait 7：%d %s", e.rc.code, e.why);
+    CHECK(OK(nvn_gpu_fence_wait(7, S2A_TEST_FENCE_NS, &e)), "C71 wait 7：%d %s", e.rc.code, e.why);
     if (g_shown_timing_test == 2) {
         struct timespec pause = {5, 100000000};
         while (nanosleep(&pause, &pause) && errno == EINTR) {}
@@ -1641,7 +1642,7 @@ static void c71_present(void) {
           if (!OK(nvn_gpu_present(sf, &q, &pd, 300 + (uint64_t)i, on_shown, NULL, &e))) bad = 1 + i;
       }
       CHECK(!bad, "C71w worker 落后时连呈现 20 帧：第 %d 帧取图 / 呈现失败：%s", bad, e.why);
-      CHECK(OK(nvn_gpu_fence_wait(8, 5000000000ull, &e)), "C71w wait 8：%d %s", e.rc.code, e.why);
+      CHECK(OK(nvn_gpu_fence_wait(8, S2A_TEST_FENCE_NS, &e)), "C71w wait 8：%d %s", e.rc.code, e.why);
       nvn_gpu_vk_test_delay_segment(0, 0);
     }
 
@@ -1790,7 +1791,7 @@ static void c192_bc_order(void) {
     nvn_gpu_copy_tex_buf(c, b, 0, 0, NULL, rb, 256, 32, 256);
     nvn_gpu_err e; nvn_gpu_rc rc = nvn_gpu_cmd_commit(c, 6, on_done, NULL, &e);
     CHECK(OK(rc), "C192 commit：%d %s", rc.code, e.why);
-    CHECK(OK(nvn_gpu_fence_wait(6, 5000000000ull, &e)), "C192 wait：%s", e.why);
+    CHECK(OK(nvn_gpu_fence_wait(6, S2A_TEST_FENCE_NS, &e)), "C192 wait：%s", e.why);
     c = begin_cmd();
     nvn_gpu_tex_upload(c, bc, 0, 0, &region, blocks, 8, 8);
     nvn_gpu_cmd_abort(c);
@@ -1799,7 +1800,7 @@ static void c192_bc_order(void) {
     nvn_gpu_copy_tex_buf(c, b, 0, 0, NULL, rb, 512, 32, 256);
     rc = nvn_gpu_cmd_commit(c, 7, on_done, NULL, &e);
     CHECK(OK(rc), "C192 abort 后 commit：%d %s", rc.code, e.why);
-    CHECK(OK(nvn_gpu_fence_wait(7, 5000000000ull, &e)), "C192 abort 后 wait：%s", e.why);
+    CHECK(OK(nvn_gpu_fence_wait(7, S2A_TEST_FENCE_NS, &e)), "C192 abort 后 wait：%s", e.why);
     for (int image = 0; image < 3; image++) for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) {
         int k = (y / 4) * 2 + x / 4; if (image && k == 1) k = 2;
         CHECK(memcmp(buf_cpu(rb) + image * 256 + (y * 8 + x) * 4, colors[k], 4) == 0,
@@ -1822,7 +1823,7 @@ static void c193_bc_readback_rejected(void) {
     nvn_gpu_copy_tex_buf(c, bc, 0, 0, NULL, rb, 32, 16, 16);             // ② 左块零、右块原字节
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 1, on_done, NULL, &e);
     CHECK(OK(r), "C193 解码贴图按压缩块回读 commit：%d %s", r.code, e.why);
-    CHECK(OK(nvn_gpu_fence_wait(1, 5000000000ull, &e)), "C193 wait：%s", e.why);
+    CHECK(OK(nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &e)), "C193 wait：%s", e.why);
     uint8_t want[64]; memcpy(want, init, sizeof want);
     memset(want, 0, 16); memset(want + 32, 0, 8); memcpy(want + 40, blk, 8);
     CHECK(memcmp(buf_cpu(rb), want, sizeof want) == 0, "C193 解码贴图回读应给原压缩字节（没上传过的为零）");
@@ -1869,7 +1870,7 @@ static void c196_bc_abort_reclaim(void) {
         CHECK(g_bc_in_seen == 2, "C196 ② 第 2 片解码输入图注入未命中（%d）", g_bc_in_seen);
         r = nvn_gpu_cmd_commit(c, 1, on_done, NULL, &e);
         CHECK(r.code == NVN_GPU_E_DEVICE && strstr(e.why, "BC 解码失败"), "C196 ② 解码资源建失败应 commit 报 DEVICE：%d %s", r.code, e.why);
-        if (OK(r)) nvn_gpu_fence_wait(1, 5000000000ull, &e);
+        if (OK(r)) nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &e);
         CHECK(bc_track_wait_drained(), "C196 ② 失败段的解码临时资源应随段回收，剩 %d", g_bc_img_live);
         nvn_gpu_tex_release(t3);
     }
@@ -1904,7 +1905,7 @@ static void c197_bc_upload_in_segment(void) {
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 1, on_done, NULL, &e);
     CHECK(OK(r), "C197 commit：%d %s", r.code, e.why);
     if (OK(r)) {
-        CHECK(OK(nvn_gpu_fence_wait(1, 5000000000ull, &e)), "C197 wait：%s", e.why);
+        CHECK(OK(nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &e)), "C197 wait：%s", e.why);
         for (int p = 0; p < 16; p++) {
             CHECK(!memcmp(buf_cpu(rb) + p * 4, want_red, 4), "C197 第一次上传后拷走的应是红，像素 %d", p);
             CHECK(!memcmp(buf_cpu(rb) + 64 + p * 4, want_blue, 4), "C197 第二次上传后拷走的应是蓝，像素 %d", p);
@@ -1980,7 +1981,7 @@ static void c198_bc_bulk_upload(int pool_on) {
     r = nvn_gpu_cmd_commit(c, 1, on_done, NULL, &e);
     CHECK(OK(r), "C198 commit：%d %s", r.code, e.why);
     if (OK(r)) {
-        CHECK(OK(nvn_gpu_fence_wait(1, 10000000000ull, &e)), "C198 wait：%s", e.why);
+        CHECK(OK(nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &e)), "C198 wait：%s", e.why);
         const uint8_t *o = buf_cpu(rb);
         for (int i = 0; i < N2; i++) {
             for (int p = 0; p < 16; p++) CHECK(!memcmp(o + 128 * i + p * 4, want[i], 4), "C198 2D %d 第 0 级像素 %d：%u,%u,%u", i, p, o[128 * i + p * 4], o[128 * i + p * 4 + 1], o[128 * i + p * 4 + 2]);
@@ -2024,7 +2025,7 @@ static void c697e_bc_small_mip_block_region(int decoded) {   // decoded=0：原�
         nvn_gpu_copy_tex_buf(c, out, 0, 0, NULL, rb, 0, 8, 16);
     }
     rc = nvn_gpu_cmd_commit(c, 100, on_done, NULL, &e); CHECK(OK(rc), "C697e 整块区域写 2×2 级应接受：%d %s", rc.code, e.why);
-    CHECK(OK(nvn_gpu_fence_wait(100, 5000000000ull, &e)), "C697e wait：%s", e.why);
+    CHECK(OK(nvn_gpu_fence_wait(100, S2A_TEST_FENCE_NS, &e)), "C697e wait：%s", e.why);
     if (decoded) for (int i = 0; i < 4; i++) CHECK(!memcmp(buf_cpu(rb) + i * 4, expect, 4), "C697e 像素 %d 应为纯蓝", i);
     NVNcopyRegion too_big = {0, 0, 0, 8, 8, 1};
     c = begin_cmd();
@@ -2051,7 +2052,7 @@ static void c697f_bc_3d_slice_from_buf(void) {
     nvn_gpu_cmd c = begin_cmd();
     nvn_gpu_copy_buf_tex(c, src, 0, 16, 32, bc, 0, 1, &whole);
     rc = nvn_gpu_cmd_commit(c, 90, on_done, NULL, &e); CHECK(OK(rc), "C697f 缓冲 → 3D BC 第 1 切片应接受：%d %s", rc.code, e.why);
-    CHECK(OK(nvn_gpu_fence_wait(90, 5000000000ull, &e)), "C697f wait：%s", e.why);
+    CHECK(OK(nvn_gpu_fence_wait(90, S2A_TEST_FENCE_NS, &e)), "C697f wait：%s", e.why);
     nvn_gpu_tex_release(bc); nvn_gpu_buf_release(src, NULL, NULL); g_dev.bc_decode_mask = saved_mask;
     printf("C697f 3D BC 按切片号上传：已核对\n");
 }
@@ -2079,7 +2080,7 @@ static void c194_bc_cube_mips(void) {
     nvn_gpu_copy_tex(c, bc, 1, 4, NULL, out, 0, 0, NULL);
     nvn_gpu_copy_tex_buf(c, out, 0, 0, NULL, rb, 64, 16, 64);
     rc = nvn_gpu_cmd_commit(c, 8, on_done, NULL, &e); CHECK(OK(rc), "C194 commit：%d %s", rc.code, e.why);
-    CHECK(OK(nvn_gpu_fence_wait(8, 5000000000ull, &e)), "C194 wait：%s", e.why);
+    CHECK(OK(nvn_gpu_fence_wait(8, S2A_TEST_FENCE_NS, &e)), "C194 wait：%s", e.why);
     for (int i = 0; i < 32; i++) CHECK(!memcmp(buf_cpu(rb) + i * 4, expected[i / 16], 4), "C194 面 %d 像素 %d", i / 16, i % 16);
     nvn_gpu_view_release(v); nvn_gpu_tex_release(bc); nvn_gpu_tex_release(out); nvn_gpu_buf_release(rb, NULL, NULL);
 }
@@ -2137,7 +2138,7 @@ static void t16_fence_failure(void) {
     CHECK(OK(r), "commit 2：%d %s", r.code, e.why);
     r = nvn_gpu_cmd_commit(c3, 3, on_done, NULL, &e);
     CHECK(OK(r), "commit 3：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(1, 5000000000ull, &e);
+    r = nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "wait(1)：%d %s", r.code, e.why);
     CHECK(nvn_gpu_fence_wait(2, 5000000000ull, &e).code == NVN_GPU_E_FAILED, "wait(2) 应 FAILED");
     CHECK(nvn_gpu_fence_failed() == 2, "F 应为 2，实为 %llu", (unsigned long long)nvn_gpu_fence_failed());
@@ -2295,7 +2296,7 @@ static void t18_combined_sampler(const char *dir) {
     nvn_gpu_samp_release(samp);
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 1, on_done, NULL, &e);
     CHECK(OK(r), "commit 1：%d %s", r.code, e.why);
-    CHECK(OK(nvn_gpu_fence_wait(1, 5000000000ull, &e)), "wait 1：%d %s", e.rc.code, e.why);
+    CHECK(OK(nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &e)), "wait 1：%d %s", e.rc.code, e.why);
     check_triangle_pixels(rb, texels);
     nvn_gpu_buf_release(vb, NULL, NULL);
     nvn_gpu_buf_release(rb, NULL, NULL);
@@ -2313,7 +2314,7 @@ static void t19_signal_contract(void) {
     nvn_gpu_fill_buf(c0, b, 0, 16, 0xAABBCCDDu);
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c0, 5, on_done, NULL, &e);
     CHECK(OK(r), "合法 commit 5：%d %s", r.code, e.why);
-    CHECK(OK(nvn_gpu_fence_wait(5, 5000000000ull, &e)), "wait 5：%d %s", e.rc.code, e.why);
+    CHECK(OK(nvn_gpu_fence_wait(5, S2A_TEST_FENCE_NS, &e)), "wait 5：%d %s", e.rc.code, e.why);
     int base = atomic_load(&g_ndone);
     nvn_gpu_cmd c1 = begin_cmd();
     nvn_gpu_fill_buf(c1, b, 0, 16, 0x11111111u);
@@ -2396,7 +2397,7 @@ static void t21_clear_int(void) {
     nvn_gpu_err e;
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 1, on_done, NULL, &e);
     CHECK(OK(r), "整数 clear commit：%d %s", r.code, e.why);
-    CHECK(OK(nvn_gpu_fence_wait(1, 2000000000ull, &e)), "整数 clear wait：%d %s", e.rc.code, e.why);
+    CHECK(OK(nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &e)), "整数 clear wait：%d %s", e.rc.code, e.why);
     for (int i = 0; i < 16; i++) {
         uint32_t word;
         memcpy(&word, buf_cpu(b) + i * 4, 4);
@@ -2467,7 +2468,7 @@ static void t21b_clear_load_bits(void) {
         nvn_gpu_rc rc = nvn_gpu_cmd_commit(c, signal, on_done, NULL, &e);
         CHECK(OK(rc), "clear-load bits commit：格式 %u %d %s", fmt, rc.code, e.why);
         if (OK(rc)) {
-            rc = nvn_gpu_fence_wait(signal, 2000000000ull, &e);
+            rc = nvn_gpu_fence_wait(signal, S2A_TEST_FENCE_NS, &e);
             CHECK(OK(rc), "clear-load bits wait：格式 %u %d %s", fmt, rc.code, e.why);
         }
         if (OK(rc)) {
@@ -2695,7 +2696,7 @@ static void t31_vertex_formats(const char *dir) {
         nvn_gpu_copy_tex_buf(c, out, 0, 0, NULL, rb, 0, 8 * 4, 8 * 8 * 4);
         r = nvn_gpu_cmd_commit(c, which + 1, on_done, NULL, &e);
         CHECK(OK(r), "顶点格式 commit %d：%d %s", which + 1, r.code, e.why);
-        CHECK(OK(nvn_gpu_fence_wait(which + 1, 2000000000ull, &e)), "顶点格式 wait %d：%d %s", which + 1, e.rc.code, e.why);
+        CHECK(OK(nvn_gpu_fence_wait(which + 1, S2A_TEST_FENCE_NS, &e)), "顶点格式 wait %d：%d %s", which + 1, e.rc.code, e.why);
         int red = 0;
         for (int i = 0; i < 8 * 8; i++) {
             const uint8_t *p = buf_cpu(rb) + i * 4;
@@ -2799,7 +2800,7 @@ static void t_gs_pixels(const char *dir) {
         nvn_gpu_pass_end(cmd); nvn_gpu_copy_tex_buf(cmd, tex, 0, 0, NULL, rb, passno * 64, 16, 64);
     }
     r = nvn_gpu_cmd_commit(cmd, 1, on_done, NULL, &e); CHECK(OK(r), "GS commit %d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(1, 5000000000ull, &e); CHECK(OK(r), "GS wait %d %s", r.code, e.why);
+    r = nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &e); CHECK(OK(r), "GS wait %d %s", r.code, e.why);
     for (int passno = 0; passno < 2; passno++) for (int i = 0; i < 16; i++) {
         const uint8_t *v = buf_cpu(rb) + passno * 64 + i * 4;
         const uint8_t green[4] = {0,255,0,255}, changed[4] = {0,191,64,255};
@@ -2873,7 +2874,7 @@ static void t_gs_tstrip_pixels(const char *dir) {
             nvn_gpu_pass_end(cmd); nvn_gpu_copy_tex_buf(cmd, tex, 0, 0, NULL, rb, (uint64_t)k * 16, 16, 16);
         }
         nvn_gpu_rc r = nvn_gpu_cmd_commit(cmd, 2, on_done, NULL, &e); CHECK(OK(r), "GS 三角带 commit %d %s", r.code, e.why);   // 同一会话里 t_gs_pixels 用了围栏 1
-        r = nvn_gpu_fence_wait(2, 5000000000ull, &e); CHECK(OK(r), "GS 三角带 wait %d %s", r.code, e.why);
+        r = nvn_gpu_fence_wait(2, S2A_TEST_FENCE_NS, &e); CHECK(OK(r), "GS 三角带 wait %d %s", r.code, e.why);
         // 原生 strip 同 Vulkan 顺序列表。原生 fan 的公共顶点在每个输入三角形的最后。
         static const uint8_t want[4][4][4] = {
             {{7, 8, 9, 0}, {9, 8, 10, 1}, {9, 10, 11, 2}, {0, 0, 0, 0}},
@@ -2930,7 +2931,7 @@ static void t_gs_compiler_pixels(const char *dir) {
     nvn_gpu_draw_args draw = {0}; draw.prim = 0; draw.count = draw.instances = 1; nvn_gpu_draw(cmd, &draw);
     nvn_gpu_pass_end(cmd); nvn_gpu_copy_tex_buf(cmd, tex, 0, 0, NULL, rb, 0, 16, 64);
     r = nvn_gpu_cmd_commit(cmd, 1, on_done, NULL, &e); CHECK(OK(r), "Maxwell GS commit %d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(1, 5000000000ull, &e); CHECK(OK(r), "Maxwell GS wait %d %s", r.code, e.why);
+    r = nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &e); CHECK(OK(r), "Maxwell GS wait %d %s", r.code, e.why);
     for (int i = 0; i < 16; i++) { const uint8_t green[4] = {0,255,0,255}; const uint8_t *v = buf_cpu(rb) + i * 4;
         CHECK(!memcmp(v, green, 4), "Maxwell GS pixel %d got %u,%u,%u,%u expected 0,255,0,255", i, v[0],v[1],v[2],v[3]); }
     nvn_gpu_buf_release(rb, NULL, NULL); nvn_gpu_view_release(view); nvn_gpu_tex_release(tex); nvn_gpu_buf_release(ub, NULL, NULL);
@@ -3099,7 +3100,7 @@ static void attach_swizzle_case(const char *dir, int explicit_view) {
     if (!OK(r)) CHECK(wait_until(&g_attach_done, 1, 5000), "attachment swizzle failure callback missing");
     CHECK(OK(r), "attachment swizzle %s commit: %d %s", explicit_view ? "explicit" : "inherited", r.code, g_attach_why);
     if (OK(r)) {
-        r = nvn_gpu_fence_wait(1, 5000000000ull, &e);
+        r = nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &e);
         CHECK(OK(r), "attachment swizzle wait: %d %s", r.code, e.why);
         const uint8_t want_raw[4] = {51, 102, 153, 255};
         const uint8_t want_inherited[4] = {153, 102, 51, 255};
@@ -3191,7 +3192,7 @@ static void attach_swizzle_subresource_case(const char *dir, int srgb) {
     if (!OK(r)) CHECK(wait_until(&g_attach_done, 1, 5000), "attachment subresource callback missing");
     CHECK(OK(r), "attachment subresource %s commit: %d %s", srgb ? "sRGB" : "multi-mip", r.code, g_attach_why);
     if (OK(r)) {
-        r = nvn_gpu_fence_wait(1, 5000000000ull, &e);
+        r = nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &e);
         CHECK(OK(r), "attachment subresource wait: %d %s", r.code, e.why);
         const uint8_t rgba_linear[4] = {51, 102, 153, 255};
         const uint8_t rgba_srgb[4] = {137, 188, 225, 255};
@@ -3240,7 +3241,7 @@ static void t33_two_passes(const char *dir) {
     nvn_gpu_copy_tex_buf(c, U, 0, 0, NULL, rb, 0, 64 * 4, 64 * 64 * 4);
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 1, on_done, NULL, &e);
     CHECK(OK(r), "C33 commit：%d %s", r.code, e.why);
-    CHECK(OK(nvn_gpu_fence_wait(1, 5000000000ull, &e)), "C33 wait：%d %s", e.rc.code, e.why);
+    CHECK(OK(nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &e)), "C33 wait：%d %s", e.rc.code, e.why);
     expect_rect(buf_cpu(rb), 0, 0, 64, 64, 255, 0, 0, "C33 U");
     nvn_gpu_view_release(vT); nvn_gpu_view_release(vU);
     nvn_gpu_tex_release(T); nvn_gpu_tex_release(U);
@@ -3275,7 +3276,7 @@ static void t34_two_pass_load(const char *dir) {
     nvn_gpu_err e;
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 2, on_done, NULL, &e);
     CHECK(OK(r), "C34 commit：%d %s", r.code, e.why);
-    CHECK(OK(nvn_gpu_fence_wait(2, 5000000000ull, &e)), "C34 wait：%d %s", e.rc.code, e.why);
+    CHECK(OK(nvn_gpu_fence_wait(2, S2A_TEST_FENCE_NS, &e)), "C34 wait：%d %s", e.rc.code, e.why);
     expect_rect(buf_cpu(rb), 0, 0, 32, 64, 0, 255, 0, "C34 左半");
     expect_rect(buf_cpu(rb), 32, 0, 32, 64, 0, 0, 255, "C34 右半");
     nvn_gpu_view_release(vT); nvn_gpu_tex_release(T); nvn_gpu_buf_release(rb, NULL, NULL);
@@ -3322,7 +3323,7 @@ static void t35_three_passes(const char *dir) {
     nvn_gpu_copy_tex_buf(c, T, 0, 0, NULL, r3, 0, 64 * 4, 64 * 64 * 4);
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 3, on_done, NULL, &e);
     CHECK(OK(r), "C35 commit：%d %s", r.code, e.why);
-    CHECK(OK(nvn_gpu_fence_wait(3, 5000000000ull, &e)), "C35 wait：%d %s", e.rc.code, e.why);
+    CHECK(OK(nvn_gpu_fence_wait(3, S2A_TEST_FENCE_NS, &e)), "C35 wait：%d %s", e.rc.code, e.why);
     expect_rect(buf_cpu(r1), 0, 0, 64, 64, 255, 0, 0, "C35 通道1 T");
     expect_rect(buf_cpu(r2), 0, 0, 64, 64, 255, 0, 0, "C35 通道2 U");
     expect_rect(buf_cpu(r3), 0, 0, 64, 64, 0, 255, 255, "C35 通道3 T反色");
@@ -3389,7 +3390,7 @@ static void run_quad(const char *dir, int inst, const void *vb, size_t vbytes,
     nvn_gpu_err e;
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, sig, on_done, NULL, &e);
     CHECK(OK(r), "C36 commit %llu：%d %s", (unsigned long long)sig, r.code, e.why);
-    CHECK(OK(nvn_gpu_fence_wait(sig, 5000000000ull, &e)), "C36 wait %llu：%d %s", (unsigned long long)sig, e.rc.code, e.why);
+    CHECK(OK(nvn_gpu_fence_wait(sig, S2A_TEST_FENCE_NS, &e)), "C36 wait %llu：%d %s", (unsigned long long)sig, e.rc.code, e.why);
     memcpy(rb, buf_cpu(rbuf), 64 * 64 * 4);
     nvn_gpu_view_release(ov); nvn_gpu_tex_release(out);
     nvn_gpu_buf_release(vbuf, NULL, NULL); nvn_gpu_buf_release(rbuf, NULL, NULL);
@@ -3566,7 +3567,7 @@ static void blend_draw(nvn_gpu_pipe pipe, const float clear[4], const float vb[4
     nvn_gpu_err e;
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, sig, on_done, NULL, &e);
     CHECK(OK(r), "blend commit：%d %s", r.code, e.why);
-    CHECK(OK(nvn_gpu_fence_wait(sig, 5000000000ull, &e)), "blend wait：%d %s", e.rc.code, e.why);
+    CHECK(OK(nvn_gpu_fence_wait(sig, S2A_TEST_FENCE_NS, &e)), "blend wait：%d %s", e.rc.code, e.why);
     memcpy(out, buf_cpu(rb), 64 * 64 * 4);
     nvn_gpu_view_release(v); nvn_gpu_tex_release(t);
     nvn_gpu_buf_release(buf, NULL, NULL); nvn_gpu_buf_release(rb, NULL, NULL);
@@ -3696,7 +3697,7 @@ static int prim_draw(const char *dir, uint32_t prim, uint32_t count, const float
     nvn_gpu_copy_tex_buf(c, t, 0, 0, NULL, rb, 0, 64 * 4, 64 * 64 * 4);
     nvn_gpu_err e;
     r = nvn_gpu_cmd_commit(c, sig, on_done, NULL, &e);
-    if (OK(r)) (void)nvn_gpu_fence_wait(sig, 5000000000ull, &e);
+    if (OK(r)) (void)nvn_gpu_fence_wait(sig, S2A_TEST_FENCE_NS, &e);
     memcpy(out, buf_cpu(rb), 64 * 64 * 4);
     nvn_gpu_view_release(v); nvn_gpu_tex_release(t);
     nvn_gpu_buf_release(buf, NULL, NULL); nvn_gpu_buf_release(rb, NULL, NULL);
@@ -3780,7 +3781,7 @@ static void blend2_draw(const char *dir, const blend_st b[2], uint8_t *out0, uin
     nvn_gpu_copy_tex_buf(c, t1, 0, 0, NULL, r1, 0, 256, 16384);
     nvn_gpu_rc rc = nvn_gpu_cmd_commit(c, sig, on_done, NULL, &e);
     CHECK(OK(rc), "C45 commit：%d %s", rc.code, e.why);
-    CHECK(OK(nvn_gpu_fence_wait(sig, 5000000000ull, &e)), "C45 wait：%d %s", e.rc.code, e.why);
+    CHECK(OK(nvn_gpu_fence_wait(sig, S2A_TEST_FENCE_NS, &e)), "C45 wait：%d %s", e.rc.code, e.why);
     memcpy(out0, buf_cpu(r0), 64 * 64 * 4); memcpy(out1, buf_cpu(r1), 64 * 64 * 4);
     nvn_gpu_view_release(v0); nvn_gpu_view_release(v1);
     nvn_gpu_tex_release(t0); nvn_gpu_tex_release(t1);
@@ -3868,7 +3869,7 @@ static void c47_case(const char *dir, unsigned op, unsigned fmt, unsigned mask,
     nvn_gpu_copy_tex_buf(c,t,0,0,NULL,rb,0,256,16384);
     if(mixed)nvn_gpu_copy_tex_buf(c,ft,0,0,NULL,fr,0,1024,65536);
     rc=nvn_gpu_cmd_commit(c,serial+round,on_done,NULL,&e);CHECK(OK(rc),"C47 commit: %d %s",rc.code,e.why);
-    if(OK(rc)){rc=nvn_gpu_fence_wait(serial+round,5000000000ull,&e);CHECK(OK(rc),"C47 wait");}
+    if(OK(rc)){rc=nvn_gpu_fence_wait(serial+round,S2A_TEST_FENCE_NS,&e);CHECK(OK(rc),"C47 wait");}
     if(OK(rc)){const uint8_t *out=buf_cpu(rb);for(int i=0;i<64*64*4;i++){
         uint8_t want=(mask & (1u<<(i%4)))?expected:0x3c;
         if(fmt==NVN_FORMAT_RGBA8_SRGB && i%4==3) want=150; // alpha is not sRGB encoded
@@ -4007,7 +4008,7 @@ static int restart_draw_with(const char *dir, int on, uint8_t *out, uint64_t sig
     nvn_gpu_pass_end(c);
     nvn_gpu_copy_tex_buf(c, t, 0, 0, NULL, rb, 0, 256, 16384);
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, sig, on_done, NULL, &e);
-    if (OK(r)) (void)nvn_gpu_fence_wait(sig, 5000000000ull, &e);
+    if (OK(r)) (void)nvn_gpu_fence_wait(sig, S2A_TEST_FENCE_NS, &e);
     memcpy(out, buf_cpu(rb), 64 * 64 * 4);
     nvn_gpu_view_release(v); nvn_gpu_tex_release(t); nvn_gpu_buf_release(vbuf, NULL, NULL);
     nvn_gpu_buf_release(ib, NULL, NULL); nvn_gpu_buf_release(rb, NULL, NULL);
@@ -4142,7 +4143,7 @@ static void c51_array(const char *dir) {
     nvn_gpu_copy_tex_buf(c, out, 0, 0, NULL, rb, 0, 256, 16384);
     CHECK(OK(nvn_gpu_cmd_commit(c, 11, on_done, NULL, &e)), "C51 commit：%d %s", e.rc.code, e.why);
     (void)0;
-    CHECK(OK(nvn_gpu_fence_wait(11, 5000000000ull, &e)), "C51 wait：%d %s", e.rc.code, e.why);
+    CHECK(OK(nvn_gpu_fence_wait(11, S2A_TEST_FENCE_NS, &e)), "C51 wait：%d %s", e.rc.code, e.why);
     uint8_t img[64*64*4]; memcpy(img, buf_cpu(rb), sizeof img);
     const int pts[4][2] = {{16,16},{48,16},{16,48},{48,48}};
     const uint8_t *exp[4] = {colors[0], colors[1], colors[2], colors[3]};
@@ -4219,7 +4220,7 @@ static void sample_tex(const char *dir, const char *frag, uint32_t target, uint3
     nvn_gpu_pass_end(c);
     nvn_gpu_copy_tex_buf(c, out, 0, 0, NULL, rb, 0, 256, 16384);
     CHECK(OK(nvn_gpu_cmd_commit(c, sig, on_done, NULL, &e)), "%s commit：%d %s", frag, e.rc.code, e.why);
-    CHECK(OK(nvn_gpu_fence_wait(sig, 5000000000ull, &e)), "%s wait：%d %s", frag, e.rc.code, e.why);
+    CHECK(OK(nvn_gpu_fence_wait(sig, S2A_TEST_FENCE_NS, &e)), "%s wait：%d %s", frag, e.rc.code, e.why);
     memcpy(img, buf_cpu(rb), 64*64*4);
     nvn_gpu_view_release(sv); nvn_gpu_view_release(ov);
     nvn_gpu_tex_release(src); nvn_gpu_tex_release(out);
@@ -4345,7 +4346,7 @@ static void c55_compute(const char *dir) {
     nvn_gpu_bind(c, NVN_GPU_SH_CS, &b, 1);
     nvn_gpu_dispatch(c, cp, 4, 1, 1, NULL, 0);
     CHECK(OK(nvn_gpu_cmd_commit(c, 17, on_done, NULL, &e)), "C55 commit：%d %s", e.rc.code, e.why);
-    CHECK(OK(nvn_gpu_fence_wait(17, 5000000000ull, &e)), "C55 wait：%d %s", e.rc.code, e.why);
+    CHECK(OK(nvn_gpu_fence_wait(17, S2A_TEST_FENCE_NS, &e)), "C55 wait：%d %s", e.rc.code, e.why);
     uint32_t rd[64]; memcpy(rd, buf_cpu(buf), sizeof rd);
     int bad = 0;
     for (uint32_t i = 0; i < 64; i++) if (rd[i] != i + 1) bad++;
@@ -4359,7 +4360,7 @@ static void c55_compute(const char *dir) {
     nvn_gpu_bind(c2, NVN_GPU_SH_CS, &b, 1);
     nvn_gpu_dispatch(c2, cp, 0, 0, 0, ind, 0);
     CHECK(OK(nvn_gpu_cmd_commit(c2, 18, on_done, NULL, &e)), "C55 间接 commit：%d %s", e.rc.code, e.why);
-    CHECK(OK(nvn_gpu_fence_wait(18, 5000000000ull, &e)), "C55 间接 wait：%d %s", e.rc.code, e.why);
+    CHECK(OK(nvn_gpu_fence_wait(18, S2A_TEST_FENCE_NS, &e)), "C55 间接 wait：%d %s", e.rc.code, e.why);
     memcpy(rd, buf_cpu(buf), sizeof rd);
     bad = 0;
     for (uint32_t i = 0; i < 64; i++) if (rd[i] != i + 1) bad++;
@@ -4387,7 +4388,7 @@ static void c55_compute(const char *dir) {
     nvn_gpu_bind(c3, NVN_GPU_SH_CS, &b, 1);
     nvn_gpu_dispatch(c3, cp, 0, 0, 0, gpu_ind, 4);
     CHECK(OK(nvn_gpu_cmd_commit(c3, 19, on_done, NULL, &e)), "C55 GPU indirect commit: %d %s", e.rc.code, e.why);
-    CHECK(OK(nvn_gpu_fence_wait(19, 5000000000ull, &e)), "C55 GPU indirect wait: %d %s", e.rc.code, e.why);
+    CHECK(OK(nvn_gpu_fence_wait(19, S2A_TEST_FENCE_NS, &e)), "C55 GPU indirect wait: %d %s", e.rc.code, e.why);
     memcpy(rd, buf_cpu(buf), sizeof rd);
     bad = 0;
     for (uint32_t i = 0; i < 64; i++) if (rd[i] != (i < 32 ? i + 1 : 0)) bad++;
@@ -4404,7 +4405,7 @@ static void c55_compute(const char *dir) {
     nvn_gpu_bind(c4, NVN_GPU_SH_CS, &b, 1);
     nvn_gpu_dispatch(c4, cp, 0, 1, 1, NULL, 0);
     CHECK(OK(nvn_gpu_cmd_commit(c4, 20, on_done, NULL, &e)), "C55 0 组 dispatch 后 commit 失败：%d %s", e.rc.code, e.why);
-    CHECK(OK(nvn_gpu_fence_wait(20, 5000000000ull, &e)), "C55 0 组 wait：%d %s", e.rc.code, e.why);
+    CHECK(OK(nvn_gpu_fence_wait(20, S2A_TEST_FENCE_NS, &e)), "C55 0 组 wait：%d %s", e.rc.code, e.why);
     nvn_gpu_buf_release(ind, NULL, NULL);
     nvn_gpu_buf_release(buf, NULL, NULL);
     nvn_gpu_shader_release(sh); free(cm);
@@ -4547,7 +4548,7 @@ static void c56_push_fs(const char *dir) {
     nvn_gpu_copy_tex_buf(c, out, 0, 0, NULL, rb, 0, 64 * 4, 64 * 64 * 4);
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 100, on_done, NULL, &e);
     CHECK(OK(r), "C56 commit：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(100, 5000000000ull, &e);
+    r = nvn_gpu_fence_wait(100, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "C56 wait：%d %s", r.code, e.why);
     expect_rect(buf_cpu(rb), 0, 0, 64, 32, 64, 128, 191, "C56 上半");
     expect_rect(buf_cpu(rb), 0, 32, 64, 32, 255, 0, 0, "C56 下半");
@@ -4584,7 +4585,7 @@ static void c57_push_cs(const char *dir) {
     nvn_gpu_err e;
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 101, on_done, NULL, &e);
     CHECK(OK(r), "C57 commit：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(101, 5000000000ull, &e);
+    r = nvn_gpu_fence_wait(101, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "C57 wait：%d %s", r.code, e.why);
     const uint32_t *rd = (const uint32_t *)buf_cpu(buf);
     int bad = 0;
@@ -4626,7 +4627,7 @@ static void c58d_push_pipe_resize(const char *dir) {
     nvn_gpu_dispatch(cmd, pb, 1, 1, 1, NULL, 0);
     nvn_gpu_err error; nvn_gpu_rc result = nvn_gpu_cmd_commit(cmd, 102, on_done, NULL, &error);
     CHECK(OK(result), "C58d commit %d %s", result.code, error.why);
-    result = nvn_gpu_fence_wait(102, 5000000000ull, &error);
+    result = nvn_gpu_fence_wait(102, S2A_TEST_FENCE_NS, &error);
     CHECK(OK(result), "C58d wait %d %s", result.code, error.why);
     const uint32_t *values = (const uint32_t *)buf_cpu(out);
     int bad = 0; for (uint32_t i = 0; i < 64; i++) if (values[i] != 7 + i) bad++;
@@ -4769,7 +4770,7 @@ static void c59_tbuf(const char *dir) {
     nvn_gpu_dispatch(c, cp, 1, 1, 1, NULL, 0);
     r = nvn_gpu_cmd_commit(c, 105, on_done, NULL, &e);
     CHECK(OK(r), "C59 commit：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(105, 5000000000ull, &e);
+    r = nvn_gpu_fence_wait(105, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "C59 wait：%d %s", r.code, e.why);
     CHECK(!memcmp(buf_cpu(output), src, sizeof src), "C59 采样读回与输入不同");
     CHECK(wait_until(&g_retired, retired_before + 1, 2000), "C59 完成后底层缓冲未退休");
@@ -4791,7 +4792,7 @@ static void c59_tbuf(const char *dir) {
         nvn_gpu_dispatch(c, cp, 1, 1, 1, NULL, 0);
         r = nvn_gpu_cmd_commit(c, 106, on_done, NULL, &e);
         CHECK(OK(r), "C59 RGBA8UI commit：%d %s", r.code, e.why);
-        r = nvn_gpu_fence_wait(106, 5000000000ull, &e);
+        r = nvn_gpu_fence_wait(106, S2A_TEST_FENCE_NS, &e);
         CHECK(OK(r), "C59 RGBA8UI wait：%d %s", r.code, e.why);
         CHECK(!memcmp(buf_cpu(output), expected, sizeof expected), "C59 RGBA8UI 采样结果不符");
         nvn_gpu_view_release(view);
@@ -4857,7 +4858,7 @@ static void c60_image_tbuf(const char *dir) {
     nvn_gpu_dispatch(c, cp, 1, 1, 1, NULL, 0);
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 107, on_done, NULL, &e);
     CHECK(OK(r), "C60 commit：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(107, 5000000000ull, &e);
+    r = nvn_gpu_fence_wait(107, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "C60 wait：%d %s", r.code, e.why);
     const uint32_t *rd = (const uint32_t *)buf_cpu(ib);
     int bad = 0;
@@ -5023,7 +5024,7 @@ static void c60b_unknown_image_tbuf(const char *dir) {
                 nvn_gpu_dispatch(c, cp, 1, 1, 1, NULL, 0);
                 r = nvn_gpu_cmd_commit(c, 1, on_done, NULL, &e);
                 CHECK(OK(r), "C60b commit：%d %s", r.code, e.why);
-                r = nvn_gpu_fence_wait(1, 5000000000ull, &e);
+                r = nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &e);
                 CHECK(OK(r), "C60b wait：%d %s", r.code, e.why);
                 CHECK(!memcmp(buf_cpu(b), expected, sizeof expected), "C60b 写回不符");
                 nvn_gpu_view_release(v);
@@ -5086,7 +5087,7 @@ static void c60c_unknown_image_tbuf_read(const char *dir) {
                 nvn_gpu_bind(c, NVN_GPU_SH_CS, b, 2); nvn_gpu_dispatch(c, cp, 1, 1, 1, NULL, 0);
                 r = nvn_gpu_cmd_commit(c, 110, on_done, NULL, &e);
                 CHECK(OK(r), "C60c commit：%d %s", r.code, e.why);
-                r = nvn_gpu_fence_wait(110, 5000000000ull, &e);
+                r = nvn_gpu_fence_wait(110, S2A_TEST_FENCE_NS, &e);
                 CHECK(OK(r), "C60c wait：%d %s", r.code, e.why);
                 CHECK(!memcmp(buf_cpu(output), expected, sizeof expected), "C60c 读回不符");
                 nvn_gpu_view_release(v);
@@ -5127,7 +5128,7 @@ static void c61_storage_image(const char *dir) {
     nvn_gpu_err e;
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 108, on_done, NULL, &e);
     CHECK(OK(r), "C61 commit：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(108, 5000000000ull, &e);
+    r = nvn_gpu_fence_wait(108, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "C61 wait：%d %s", r.code, e.why);
     const uint32_t *rd = (const uint32_t *)buf_cpu(rb);
     int bad = 0;
@@ -5177,7 +5178,7 @@ static void c61s_storage_srgb_alias(const char *dir) {
             nvn_gpu_copy_tex_buf(c, t, 0, 0, NULL, rb, 0, 16, 64);
             r = nvn_gpu_cmd_commit(c, 1, on_done, NULL, &e);   // 自己一个会话（见 main），围栏号从 1 起
             CHECK(OK(r), "C61s commit：%d %s", r.code, e.why);
-            r = nvn_gpu_fence_wait(1, 5000000000ull, &e);
+            r = nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &e);
             CHECK(OK(r), "C61s wait：%d %s", r.code, e.why);
             const uint8_t *rd = (const uint8_t *)buf_cpu(rb);
             int bad = 0;
@@ -5232,7 +5233,7 @@ static void c62_tsamp_cs(const char *dir) {
     nvn_gpu_dispatch(c, cp, 1, 1, 1, NULL, 0);
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 109, on_done, NULL, &e);
     CHECK(OK(r), "C62 commit：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(109, 5000000000ull, &e);
+    r = nvn_gpu_fence_wait(109, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "C62 wait：%d %s", r.code, e.why);
     const uint32_t *rd = (const uint32_t *)buf_cpu(out);
     CHECK(rd[0] == 0x3F800000u && rd[1] == 0 && rd[2] == 0 && rd[3] == 0x3F800000u,
@@ -5255,7 +5256,7 @@ static void cp06_cube_of_array(const char *dir) {
     nvn_gpu_cmd c = begin_cmd();
     for (uint32_t k = 0; k < 6; k++) { float px[16]; for (int i = 0; i < 16; i++) px[i] = (float)k; nvn_gpu_tex_upload(c, t, 0, k, NULL, px, 16, 64); }
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 1, on_done, NULL, &e);
-    CHECK(OK(r) && OK(nvn_gpu_fence_wait(1, 5000000000ull, &e)), "P0-6 上传：%s", e.why);
+    CHECK(OK(r) && OK(nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &e)), "P0-6 上传：%s", e.why);
     view_t vv; memset(&vv, 0, sizeof vv);
     vv.set_target = 1; vv.target = NVN_TEXTURE_TARGET_CUBEMAP; vv.set_layers = 1; vv.min_layer = 0; vv.nlayers = 6;
     nvn_gpu_view bad = NULL; memset(&e, 0, sizeof e);
@@ -5284,7 +5285,7 @@ static void cp06_cube_of_array(const char *dir) {
             bs[2].ent = 2; bs[2].cls = NVN_GPU_RES_SSBO; bs[2].u.b.buf = out; bs[2].u.b.len = 6 * 16;
             nvn_gpu_bind(c, NVN_GPU_SH_CS, bs, 3); nvn_gpu_dispatch(c, cp, 6, 1, 1, NULL, 0);
             r = nvn_gpu_cmd_commit(c, 2, on_done, NULL, &e);
-            CHECK(OK(r) && OK(nvn_gpu_fence_wait(2, 5000000000ull, &e)), "P0-6 采样：%s", e.why);
+            CHECK(OK(r) && OK(nvn_gpu_fence_wait(2, S2A_TEST_FENCE_NS, &e)), "P0-6 采样：%s", e.why);
             if (OK(r)) {
                 const float (*got)[4] = (const float (*)[4])(const void *)buf_cpu(out); int badf = 0;
                 for (int f = 0; f < 6; f++) if (got[f][0] != (float)f) badf++;
@@ -5327,7 +5328,7 @@ static int samp_at_sh(const char *dir, const char *shader, nvn_gpu_tex t, nvn_gp
     nvn_gpu_err e;
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, signal, on_done, NULL, &e);
     CHECK(OK(r), "samp_at commit：%d %s", r.code, e.why);
-    int ok = OK(r) && OK(nvn_gpu_fence_wait(signal, 5000000000ull, &e));
+    int ok = OK(r) && OK(nvn_gpu_fence_wait(signal, S2A_TEST_FENCE_NS, &e));
     CHECK(ok, "samp_at wait：%s", e.why);
     if (ok) memcpy(got, buf_cpu(out), (size_t)n * 16);
     nvn_gpu_view_release(v);
@@ -5385,7 +5386,7 @@ static void c976m_mirror_clamp(const char *dir) {
         nvn_gpu_cmd c = begin_cmd();
         nvn_gpu_tex_upload(c, t, 0, 0, NULL, texels, 16, 16);
         r = nvn_gpu_cmd_commit(c, 1, on_done, NULL, &e);
-        CHECK(OK(r) && OK(nvn_gpu_fence_wait(1, 5000000000ull, &e)), "C976m 上传：%s", e.why);
+        CHECK(OK(r) && OK(nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &e)), "C976m 上传：%s", e.why);
         float got[5][4] = {{0}};
         if (samp_at(dir, t, samp, uv, 5, got, 2))
             for (int i = 0; i < 5; i++)
@@ -5480,7 +5481,7 @@ static void c976b_border_color(const char *dir) {
         nvn_gpu_cmd c = begin_cmd();
         nvn_gpu_tex_upload(c, t, 0, 0, NULL, texels, 64, 64);
         r = nvn_gpu_cmd_commit(c, 1, on_done, NULL, &e);
-        CHECK(OK(r) && OK(nvn_gpu_fence_wait(1, 5000000000ull, &e)), "C976b 浮点上传：%s", e.why);
+        CHECK(OK(r) && OK(nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &e)), "C976b 浮点上传：%s", e.why);
         float got[3][4] = {{0}};
         if (s && samp_at_sh(dir, "samp_at.comp", t, s, uv, 3, got, 2)) {
             for (int i = 0; i < 3; i += 2)
@@ -5503,7 +5504,7 @@ static void c976b_border_color(const char *dir) {
         nvn_gpu_cmd c = begin_cmd();
         nvn_gpu_tex_upload(c, t, 0, 0, NULL, texels, 64, 64);
         r = nvn_gpu_cmd_commit(c, 3, on_done, NULL, &e);
-        CHECK(OK(r) && OK(nvn_gpu_fence_wait(3, 5000000000ull, &e)), "C976b 整数上传：%s", e.why);
+        CHECK(OK(r) && OK(nvn_gpu_fence_wait(3, S2A_TEST_FENCE_NS, &e)), "C976b 整数上传：%s", e.why);
         int32_t got[3][4] = {{0}};
         if (s && samp_at_sh(dir, "samp_at_i.comp", t, s, uv, 3, got, 4)) {
             for (int i = 0; i < 3; i += 2)
@@ -5525,7 +5526,7 @@ static void c976b_border_color(const char *dir) {
         nvn_gpu_cmd c = begin_cmd();
         nvn_gpu_tex_upload(c, t, 0, 0, NULL, texels, 64, 64);
         r = nvn_gpu_cmd_commit(c, 5, on_done, NULL, &e);
-        CHECK(OK(r) && OK(nvn_gpu_fence_wait(5, 5000000000ull, &e)), "C976b 无符号上传：%s", e.why);
+        CHECK(OK(r) && OK(nvn_gpu_fence_wait(5, S2A_TEST_FENCE_NS, &e)), "C976b 无符号上传：%s", e.why);
         uint32_t got[3][4] = {{0}};
         if (s && samp_at_sh(dir, "samp_at_u.comp", t, s, uv, 3, got, 6)) {
             for (int i = 0; i < 3; i += 2)
@@ -5552,7 +5553,7 @@ static void c976r_reduction(const char *dir) {
     nvn_gpu_cmd c = begin_cmd();
     nvn_gpu_tex_upload(c, t, 0, 0, NULL, texels, 8, 8);
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 1, on_done, NULL, &e);
-    CHECK(OK(r) && OK(nvn_gpu_fence_wait(1, 5000000000ull, &e)), "C976r 上传：%s", e.why);
+    CHECK(OK(r) && OK(nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &e)), "C976r 上传：%s", e.why);
     uint64_t signal = 1;
     for (int i = 0; i < 3; i++) {
         samp_par sp; memset(&sp, 0, sizeof sp);
@@ -5633,7 +5634,7 @@ static void c976r_reduction(const char *dir) {
         nvn_gpu_tex ct = make_tex(2, 1, NVN_FORMAT_RGBA32F, NVN_GPU_TEX_SAMPLED | NVN_GPU_TEX_CPU_UPLOAD);
         c = begin_cmd(); nvn_gpu_tex_upload(c, ct, 0, 0, NULL, pixels, 32, 32);
         r = nvn_gpu_cmd_commit(c, ++signal, on_done, NULL, &e);
-        CHECK(OK(r) && OK(nvn_gpu_fence_wait(signal, 5000000000ull, &e)), "C976r 组合上传：%s", e.why);
+        CHECK(OK(r) && OK(nvn_gpu_fence_wait(signal, S2A_TEST_FENCE_NS, &e)), "C976r 组合上传：%s", e.why);
         float got[2][4] = {{0}};
         if (samp && samp_at(dir, ct, samp, coords, 2, got, ++signal)) {
             for (int j = 0; j < 4; j++) {
@@ -5688,7 +5689,7 @@ static void c976r_reduction(const char *dir) {
                 memset(&e, 0, sizeof e); r = nvn_gpu_cmd_commit(c, ++signal, on_done, NULL, &e);
                 CHECK(OK(r), "C976r 分离采样：期望绘制成功 → rc=%d why=%s", r.code, e.why);
                 if (OK(r)) {
-                    r = nvn_gpu_fence_wait(signal, 5000000000ull, &e);
+                    r = nvn_gpu_fence_wait(signal, S2A_TEST_FENCE_NS, &e);
                     CHECK(OK(r), "C976r 分离采样 wait：%s", e.why);
                     if (OK(r)) {
                         const uint8_t *pixel = (const uint8_t *)buf_cpu(rb) + (32 * 64 + 32) * 4;
@@ -5820,7 +5821,7 @@ static void c63_desc_array_elem(const char *dir) {
     nvn_gpu_copy_tex_buf(c, out, 0, 0, NULL, rb, 0, 64 * 4, 64 * 64 * 4);
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 110, on_done, NULL, &e);
     CHECK(OK(r), "C63 commit：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(110, 5000000000ull, &e);
+    r = nvn_gpu_fence_wait(110, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "C63 wait：%d %s", r.code, e.why);
     expect_rect(buf_cpu(rb), 0, 0, 64, 64, 0, 255, 0, "C63");
     nvn_gpu_view_release(vr); nvn_gpu_view_release(vg);
@@ -5893,7 +5894,7 @@ static void c63c_desc_array_same_view(const char *dir) {
     nvn_gpu_copy_tex_buf(c, out, 0, 0, NULL, rb, 0, 64 * 4, 64 * 64 * 4);
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 111, on_done, NULL, &e);
     CHECK(OK(r), "C63c commit：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(111, 5000000000ull, &e);
+    r = nvn_gpu_fence_wait(111, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "C63c wait：%d %s", r.code, e.why);
     if (OK(r)) {
         const uint8_t *px = (const uint8_t *)buf_cpu(rb) + (32 * 64 + 32) * 4;
@@ -5973,7 +5974,7 @@ static void c63b_desc_array_same(const char *dir) {
     nvn_gpu_copy_tex_buf(c, out, 0, 0, NULL, rb, 0, 64 * 4, 64 * 64 * 4);
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 1, on_done, NULL, &e);
     CHECK(OK(r), "C63b commit：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(1, 5000000000ull, &e);
+    r = nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "C63b wait：%d %s", r.code, e.why);
     expect_rect(buf_cpu(rb), 0, 0, 64, 64, 0, 255, 0, "C63b");
     nvn_gpu_view_release(vr); nvn_gpu_view_release(vg);
@@ -6052,7 +6053,7 @@ static void c65_depth_only_pass(void) {
     nvn_gpu_err e;
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 111, on_done, NULL, &e);
     CHECK(OK(r), "C65 commit：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(111, 5000000000ull, &e);
+    r = nvn_gpu_fence_wait(111, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "C65 wait：%d %s", r.code, e.why);
     { const float *f = (const float *)buf_cpu(rb); int bad = -1; for (int i = 0; i < 64 * 64; i++) if (f[i] != 0.5f) { bad = i; break; }
       CHECK(bad < 0, "C65 深度读回第 %d 个 = %g，期望 0.5", bad, bad < 0 ? 0.0 : (double)f[bad]); }
@@ -6105,7 +6106,7 @@ static void c66_pool_sets(const char *dir) {
     // 回收开着时一次向驱动要一批（1、2、4、8 组），被拒的次数与新池上的请求数随批大小变，这条严格数字只对老路径成立；回收开着时的池上限见 C204 臂 C。
     CHECK(g_memo_on || (nvn_vk_dbg_dset_stat(9) ? g_c66_rejects >= 1 : (g_c66_rejects == 1 && g_c66_sets_requested == 6)), "C66 应被拒 1 次、新池上请求 6 组（回收开着：被拒 ≥ 1 次），实为 被拒 %u 次、%u 组", g_c66_rejects, g_c66_sets_requested);
     CHECK(OK(r), "C66 commit：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(112, 5000000000ull, &e);
+    r = nvn_gpu_fence_wait(112, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "C66 wait：%d %s", r.code, e.why);
     for (int k = 0; k < n66; k++) { const uint32_t *v = (const uint32_t *)(buf_cpu(buf) + k * stride); int bad = -1;
         for (int i = 0; i < 16; i++) if (v[i] != (uint32_t)i + 1) { bad = i; break; }
@@ -6194,7 +6195,7 @@ static int c204_round_x(nvn_gpu_pipe cp, nvn_gpu_buf buf, nvn_gpu_buf extra, uin
     nvn_gpu_err e;
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, ++*sig, on_done, NULL, &e);
     CHECK(OK(r), "C204 %s commit：%d %s", tag, r.code, e.why);
-    r = nvn_gpu_fence_wait(*sig, 5000000000ull, &e);
+    r = nvn_gpu_fence_wait(*sig, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "C204 %s wait：%d %s", tag, r.code, e.why);
     c204_settle();
     int bad = 0;
@@ -6584,7 +6585,7 @@ static void c204_arm(const char *dir, int arm) {
             nvn_gpu_err e;
             nvn_gpu_rc r = nvn_gpu_cmd_commit(c, ++sig, on_done, NULL, &e);
             CHECK(OK(r), "C204 臂 I commit：%d %s", r.code, e.why);
-            r = nvn_gpu_fence_wait(sig, 5000000000ull, &e);
+            r = nvn_gpu_fence_wait(sig, S2A_TEST_FENCE_NS, &e);
             CHECK(OK(r), "C204 臂 I wait：%d %s", r.code, e.why);
             c204_settle(); s1 = c204_now();
             bad = 0;
@@ -6652,7 +6653,7 @@ static int c208_finish(nvn_gpu_cmd c, struct c208_env *E, uint64_t id, int npix,
     nvn_gpu_copy_tex_buf(c, E->out, 0, 0, NULL, E->rb, 0, 10 * 4, 40);
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, id, on_done, NULL, &e);
     CHECK(OK(r), "C208 %s commit：%d %s", tag, r.code, e.why);
-    r = nvn_gpu_fence_wait(id, 5000000000ull, &e);
+    r = nvn_gpu_fence_wait(id, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "C208 %s wait：%d %s", tag, r.code, e.why);
     c204_settle();
     const uint8_t *v = buf_cpu(E->rb);
@@ -6972,7 +6973,7 @@ static void c67_viewport_yflip(const char *dir) {
     nvn_gpu_copy_tex_buf(c, out, 0, 0, NULL, rb, 0, 64 * 4, 64 * 64 * 4);
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 113, on_done, NULL, &e);
     CHECK(OK(r), "C67 commit：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(113, 5000000000ull, &e);
+    r = nvn_gpu_fence_wait(113, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "C67 wait：%d %s", r.code, e.why);
     expect_rect(buf_cpu(rb), 0, 0, 64, 32, 0, 255, 0, "C67 行 0–31（视口内，绿）");
     expect_rect(buf_cpu(rb), 0, 32, 64, 32, 0, 0, 255, "C67 行 32–63（视口外，保持蓝底）");
@@ -7047,7 +7048,7 @@ static void c68_stencil_ops(const char *dir) {
     nvn_gpu_copy_tex_buf(c, out, 0, 0, NULL, rb, 0, 64 * 4, 64 * 64 * 4);
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 114, on_done, NULL, &e);
     CHECK(OK(r), "C68 commit：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(114, 5000000000ull, &e);
+    r = nvn_gpu_fence_wait(114, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "C68 wait：%d %s", r.code, e.why);
     expect_rect(buf_cpu(rb), 0, 0, 32, 64, 0, 255, 0, "C68 左半（①写了模板 1，②被 NOTEQUAL 挡住：绿）");
     expect_rect(buf_cpu(rb), 32, 0, 32, 64, 0, 0, 255, "C68 右半（模板还是 0，②画上：蓝）");
@@ -7111,7 +7112,7 @@ static void c1581k_ds_upload_arm(const char *dir, int subst) {
     nvn_gpu_copy_tex_buf(c, out, 0, 0, NULL, rb, 0, 64 * 4, 64 * 64 * 4);
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 1, on_done, NULL, &e);
     CHECK(OK(r), "C1581K commit：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(1, 5000000000ull, &e);
+    r = nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "C1581K wait：%d %s", r.code, e.why);
     if (OK(r) && !subst) {
         const uint32_t *d = (const uint32_t *)(const void *)buf_cpu(rbd); int bad = -1;
@@ -7197,7 +7198,7 @@ static void c1581o_stencil8(const char *dir) {
     nvn_gpu_copy_tex_buf(c, out, 0, 0, NULL, rb, 0, 64 * 4, 64 * 64 * 4);
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 1, on_done, NULL, &e);   // 自己一个会话（见 main）：围栏号 1
     CHECK(OK(r), "C1581O commit：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(1, 5000000000ull, &e);
+    r = nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "C1581O wait：%d %s", r.code, e.why);
     if (OK(r)) {
         expect_rect(buf_cpu(rb), 0, 0, 32, 64, 0, 255, 0, "C1581O 左半（①写了模板 1，②被 NOTEQUAL 挡住：绿）");
@@ -7247,7 +7248,7 @@ static void c76_vs_only_depth(const char *dir) {
     nvn_gpu_copy_tex_buf(c, t, 0, 0, NULL, rb, 0, 64 * 4, 64 * 64 * 4);
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 118, on_done, NULL, &e);
     CHECK(OK(r), "C76 commit：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(118, 5000000000ull, &e);
+    r = nvn_gpu_fence_wait(118, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "C76 wait：%d %s", r.code, e.why);
     { const float *f = (const float *)buf_cpu(rb); int bad = -1; for (int i = 0; i < 64 * 64; i++) if (f[i] != 0.5f) { bad = i; break; }
       CHECK(bad < 0, "C76 深度读回第 %d 个 = %g，期望 0.5", bad, bad < 0 ? 0.0 : (double)f[bad]); }
@@ -7275,7 +7276,7 @@ static void c197_pass_cache(void) {
     nvn_gpu_pass_begin(c, &p); nvn_gpu_pass_end(c);
     nvn_gpu_pass_begin(c, &p); nvn_gpu_pass_end(c);
     r = nvn_gpu_cmd_commit(c, 197, on_done, NULL, &e); CHECK(OK(r), "C197 commit 1：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(197, 5000000000ull, &e); CHECK(OK(r), "C197 wait 1：%d %s", r.code, e.why);
+    r = nvn_gpu_fence_wait(197, S2A_TEST_FENCE_NS, &e); CHECK(OK(r), "C197 wait 1：%d %s", r.code, e.why);
     CHECK(nvn_vk_dbg_created(0) - rp0 <= 1 && nvn_vk_dbg_created(1) - fb0 == 1, "C197 同一段里同一目标开两次：期望新建渲染通道至多 1（前面的用例建过同样的附件描述就是 0）、帧缓冲 1 → %llu、%llu",
           (unsigned long long)(nvn_vk_dbg_created(0) - rp0), (unsigned long long)(nvn_vk_dbg_created(1) - fb0));
     uint64_t rp1 = nvn_vk_dbg_created(0);
@@ -7283,7 +7284,7 @@ static void c197_pass_cache(void) {
     nvn_gpu_pass_begin(c, &p); nvn_gpu_pass_end(c);
     nvn_gpu_copy_tex_buf(c, out, 0, 0, NULL, rb, 0, 64 * 4, 64 * 64 * 4);
     r = nvn_gpu_cmd_commit(c, 198, on_done, NULL, &e); CHECK(OK(r), "C197 commit 2：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(198, 5000000000ull, &e); CHECK(OK(r), "C197 wait 2：%d %s", r.code, e.why);
+    r = nvn_gpu_fence_wait(198, S2A_TEST_FENCE_NS, &e); CHECK(OK(r), "C197 wait 2：%d %s", r.code, e.why);
     CHECK(nvn_vk_dbg_created(0) == rp1 && nvn_vk_dbg_created(1) - fb0 == 1, "C197 下一段再开同一目标：期望渲染通道不再新建、帧缓冲仍是 1 → %llu、%llu",
           (unsigned long long)(nvn_vk_dbg_created(0) - rp0), (unsigned long long)(nvn_vk_dbg_created(1) - fb0));
     expect_rect(buf_cpu(rb), 0, 0, 64, 64, 255, 0, 0, "C197 沿用缓存的帧缓冲清成红");
@@ -7294,7 +7295,7 @@ static void c197_pass_cache(void) {
     nvn_gpu_pass_begin(c, &p); nvn_gpu_pass_end(c);
     nvn_gpu_copy_tex_buf(c, out, 0, 0, NULL, rb, 0, 64 * 4, 64 * 64 * 4);
     r = nvn_gpu_cmd_commit(c, 199, on_done, NULL, &e); CHECK(OK(r), "C197 commit 3：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(199, 5000000000ull, &e); CHECK(OK(r), "C197 wait 3：%d %s", r.code, e.why);
+    r = nvn_gpu_fence_wait(199, S2A_TEST_FENCE_NS, &e); CHECK(OK(r), "C197 wait 3：%d %s", r.code, e.why);
     CHECK(nvn_vk_dbg_created(0) == rp1 && nvn_vk_dbg_created(1) - fb0 == 2, "C197 旧视图销毁、换新视图再开：期望渲染通道不再新建、帧缓冲 2 → %llu、%llu",
           (unsigned long long)(nvn_vk_dbg_created(0) - rp0), (unsigned long long)(nvn_vk_dbg_created(1) - fb0));
     expect_rect(buf_cpu(rb), 0, 0, 64, 64, 0, 0, 255, "C197 新视图的帧缓冲清成蓝");
@@ -7353,7 +7354,7 @@ static void c201_commit_pass(const nvn_gpu_pass_desc *p) {
     nvn_gpu_cmd c = begin_cmd();
     nvn_gpu_pass_begin(c, p); nvn_gpu_pass_end(c);
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, signal, on_done, NULL, &e); CHECK(OK(r), "C201 commit %llu：%d %s", (unsigned long long)signal, r.code, e.why);
-    r = nvn_gpu_fence_wait(signal, 5000000000ull, &e); CHECK(OK(r), "C201 wait %llu：%d %s", (unsigned long long)signal, r.code, e.why);
+    r = nvn_gpu_fence_wait(signal, S2A_TEST_FENCE_NS, &e); CHECK(OK(r), "C201 wait %llu：%d %s", (unsigned long long)signal, r.code, e.why);
 }
 static void c201_wait_fb(uint64_t want) {   // 视图销毁可能要等完成线程摘掉段里的引用，轮询到帧缓冲数到位（最多 2 秒）
     for (int i = 0; i < 2000 && nvn_vk_dbg_view_stat(2) != want; i++) nanosleep(&(struct timespec){0, 1000000}, NULL);
@@ -7450,7 +7451,7 @@ static void c77_null_color_slot(const char *dir) {
         nvn_gpu_copy_tex_buf(c, out, 0, 0, NULL, rb, 0, 64 * 4, 64 * 64 * 4);
         nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 119, on_done, NULL, &e);
         CHECK(OK(r), "C77 commit：%d %s", r.code, e.why);
-        r = nvn_gpu_fence_wait(119, 5000000000ull, &e);
+        r = nvn_gpu_fence_wait(119, S2A_TEST_FENCE_NS, &e);
         CHECK(OK(r), "C77 wait：%d %s", r.code, e.why);
         expect_rect(buf_cpu(rb), 0, 0, 64, 64, 0, 255, 0, "C77 槽 1（空位在槽 0）整屏绿");
     }
@@ -7478,7 +7479,7 @@ static void c77_null_color_slot(const char *dir) {
         nvn_gpu_copy_tex_buf(c, out, 0, 0, NULL, rb, 0, 64 * 4, 64 * 64 * 4);
         nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 120, on_done, NULL, &e);
         CHECK(OK(r), "C78 commit：%d %s", r.code, e.why);
-        r = nvn_gpu_fence_wait(120, 5000000000ull, &e);
+        r = nvn_gpu_fence_wait(120, S2A_TEST_FENCE_NS, &e);
         CHECK(OK(r), "C78 wait：%d %s", r.code, e.why);
         expect_rect(buf_cpu(rb), 0, 0, 64, 64, 0, 0, 255, "C78 写掩码 0：仍是清屏的蓝");
     }
@@ -7534,7 +7535,7 @@ static void c74_clear_rect(const char *dir) {
     nvn_gpu_copy_tex_buf(c, out, 0, 0, NULL, rb, 0, 64 * 4, 64 * 64 * 4);
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 115, on_done, NULL, &e);
     CHECK(OK(r), "C74 commit：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(115, 5000000000ull, &e);
+    r = nvn_gpu_fence_wait(115, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "C74 wait：%d %s", r.code, e.why);
     expect_rect(buf_cpu(rb), 8, 16, 24, 32, 255, 0, 0, "C74 颜色矩形（红）");
     expect_rect(buf_cpu(rb), 0, 0, 8, 64, 0, 0, 0, "C74 左半、矩形左侧（模板 1 挡住蓝：黑）");
@@ -7593,7 +7594,7 @@ static void c79_masked_clear(const char *dir) {
     nvn_gpu_copy_tex_buf(c, out, 0, 0, NULL, rb, 0, 64 * 4, 64 * 64 * 4);
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 121, on_done, NULL, &e);
     CHECK(OK(r), "C79 commit：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(121, 5000000000ull, &e);
+    r = nvn_gpu_fence_wait(121, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "C79 wait：%d %s", r.code, e.why);
     expect_rect(buf_cpu(rb), 0, 0, 64, 32, 0, 0, 255, "C79 上半（模板 0x3F：蓝画上）");
     expect_rect(buf_cpu(rb), 0, 32, 32, 32, 64, 255, 191, "C79 左下（只写了绿通道）");
@@ -7635,7 +7636,7 @@ static void c80_front_face(const char *dir) {
         uint64_t sig = 122 + (uint64_t)(1 - ll);
         nvn_gpu_rc r = nvn_gpu_cmd_commit(c, sig, on_done, NULL, &e);
         CHECK(OK(r), "C80 commit（原点左下 = %d）：%d %s", ll, r.code, e.why);
-        r = nvn_gpu_fence_wait(sig, 5000000000ull, &e);
+        r = nvn_gpu_fence_wait(sig, S2A_TEST_FENCE_NS, &e);
         CHECK(OK(r), "C80 wait：%d %s", r.code, e.why);
         expect_rect(buf_cpu(rb), 0, 0, 64, 64, 0, 255, 0, ll ? "C80 原点左下：逆时针画上、顺时针被剔（整屏绿）" : "C80 原点左上：逆时针画上、顺时针被剔（整屏绿）");
     }
@@ -7681,7 +7682,7 @@ static void c81_int_sampled(const char *dir) {
         nvn_gpu_copy_tex_buf(c, out, 0, 0, NULL, rb, 0, 8, 16);
         nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 124, on_done, NULL, &e);
         CHECK(OK(r), "C81 commit：%d %s", r.code, e.why);
-        r = nvn_gpu_fence_wait(124, 5000000000ull, &e);
+        r = nvn_gpu_fence_wait(124, S2A_TEST_FENCE_NS, &e);
         CHECK(OK(r), "C81 wait：%d %s", r.code, e.why);
         uint32_t got[4]; memcpy(got, buf_cpu(rb), 16);
         CHECK(!memcmp(got, bits, 16), "C81 整数贴图读回的位：%#x %#x %#x %#x（期望 %#x %#x %#x %#x）", got[0], got[1], got[2], got[3], bits[0], bits[1], bits[2], bits[3]);
@@ -7724,7 +7725,7 @@ static void c82_occlusion(const char *dir) {
         g_c82_n = 0; memset(g_c82_occ, 0xff, sizeof g_c82_occ);
         nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 125, c82_done, NULL, &e);
         CHECK(OK(r), "C82 commit：%d %s", r.code, e.why);
-        r = nvn_gpu_fence_wait(125, 5000000000ull, &e);
+        r = nvn_gpu_fence_wait(125, S2A_TEST_FENCE_NS, &e);
         CHECK(OK(r), "C82 wait：%d %s", r.code, e.why);
         CHECK(g_c82_n == 4 && g_c82_occ[0] == 4096 && g_c82_occ[1] == 256 && g_c82_occ[2] == 0 && g_c82_occ[3] == 0, "C82 各槽样本数：%u 槽 %llu %llu %llu %llu（期望 4 槽 4096 256 0 0）", g_c82_n,
               (unsigned long long)g_c82_occ[0], (unsigned long long)g_c82_occ[1], (unsigned long long)g_c82_occ[2], (unsigned long long)g_c82_occ[3]);
@@ -7761,7 +7762,7 @@ static void c90_no_attachment(const char *dir) {
         g_c90_n = 0; g_c90_occ = ~0ull;
         nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 200, c90_done, NULL, &e);
         CHECK(OK(r), "C90 commit：%d %s", r.code, e.why);
-        r = nvn_gpu_fence_wait(200, 5000000000ull, &e);
+        r = nvn_gpu_fence_wait(200, S2A_TEST_FENCE_NS, &e);
         CHECK(OK(r), "C90 wait：%d %s", r.code, e.why);
         CHECK(g_c90_n == 1 && g_c90_occ == 768, "C90 无附件通道样本数：%u 槽 %llu（期望 1 槽 768）", g_c90_n, (unsigned long long)g_c90_occ);
     }
@@ -7791,7 +7792,7 @@ static void c83_blit(void) {
     nvn_gpu_copy_tex_buf(c, g2, 0, 0, NULL, rb, 64, 8, 16);
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 126, on_done, NULL, &e);
     CHECK(OK(r), "C83 commit：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(126, 5000000000ull, &e);
+    r = nvn_gpu_fence_wait(126, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "C83 wait：%d %s", r.code, e.why);
     const uint8_t *o = buf_cpu(rb); int bad = 0;
     for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) { const uint8_t *p = o + (y * 4 + x) * 4; if (p[0] != (x < 2 ? 255 : 0) || p[1] != 0 || p[2] != (x < 2 ? 0 : 255) || p[3] != 255) bad++; }
@@ -7841,7 +7842,7 @@ static void c84_validation_classes(void) {
     nvn_gpu_copy_tex_buf(c, r16, 0, 0, NULL, rb, 320, 8, 32);
     r = nvn_gpu_cmd_commit(c, 127, on_done, NULL, &e);
     CHECK(OK(r), "C84 commit：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(127, 5000000000ull, &e);
+    r = nvn_gpu_fence_wait(127, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "C84 wait：%d %s", r.code, e.why);
     const uint8_t *o = buf_cpu(rb); int bad = 0;
     for (int i = 0; i < 64; i++) if (o[i * 4] != 0 || o[i * 4 + 1] != 255 || o[i * 4 + 2] != 0 || o[i * 4 + 3] != 255) bad++;
@@ -7885,7 +7886,7 @@ static void c690_native_bc_image_copy(uint32_t fmt, uint32_t block_bytes, uint64
             r = nvn_gpu_cmd_commit(c, signal, on_done, NULL, &e);
             CHECK(OK(r), "C690 原生 BC 格式 %#x 跨 mip 图像拷贝应成功：%d %s", fmt, r.code, e.why);
             if (OK(r)) {
-                r = nvn_gpu_fence_wait(signal, 5000000000ull, &e);
+                r = nvn_gpu_fence_wait(signal, S2A_TEST_FENCE_NS, &e);
                 CHECK(OK(r), "C690 等待：%d %s", r.code, e.why);
                 if (OK(r)) {
                     int same = !memcmp(buf_cpu(rb), blocks, bytes);
@@ -7921,7 +7922,7 @@ static void c690_edge_copy(void) {
             nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 3, on_done, NULL, &e);
             CHECK(OK(r), "C690 不满块的双图边缘应允许：%d %s", r.code, e.why);
             if (OK(r)) {
-                r = nvn_gpu_fence_wait(3, 5000000000ull, &e);
+                r = nvn_gpu_fence_wait(3, S2A_TEST_FENCE_NS, &e);
                 CHECK(OK(r), "C690 边缘等待：%d %s", r.code, e.why);
                 if (OK(r)) {
                     int same = !memcmp(buf_cpu(rb), want, 32);
@@ -7984,7 +7985,7 @@ static void c84b_bc_block_copy(void) {
     nvn_gpu_copy_tex_buf(c, px, 0, 0, NULL, rb, 0, 8, 8);
     r = nvn_gpu_cmd_commit(c, 128, on_done, NULL, &e);
     CHECK(OK(r), "C84b commit：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(128, 5000000000ull, &e);
+    r = nvn_gpu_fence_wait(128, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "C84b wait：%d %s", r.code, e.why);
     const uint8_t *o = buf_cpu(rb);
     CHECK(!memcmp(o, blk, 8), "C84b BC1 → 缓冲 → RG32UI：读回 %02x%02x%02x%02x%02x%02x%02x%02x，期望 123456789abcdef0", o[0], o[1], o[2], o[3], o[4], o[5], o[6], o[7]);
@@ -8064,7 +8065,7 @@ static void c85_descriptor_reuse(const char *dir) {
         nvn_gpu_set_pipe(c,pipe2); before=desc_demand(); nvn_gpu_draw(c,&da);
         CHECK(g_memo_on || desc_demand()-before==2,"C85 有组→无组→有组重建两组");
         nvn_gpu_pass_end(c); nvn_gpu_copy_tex_buf(c,out,0,0,NULL,rb,0,48,192);
-        CHECK(OK(nvn_gpu_cmd_commit(c,130+seg,on_done,NULL,&e)),"C85 commit %s",e.why); CHECK(OK(nvn_gpu_fence_wait(130+seg,5000000000ull,&e)),"C85 wait %s",e.why);
+        CHECK(OK(nvn_gpu_cmd_commit(c,130+seg,on_done,NULL,&e)),"C85 commit %s",e.why); CHECK(OK(nvn_gpu_fence_wait(130+seg,S2A_TEST_FENCE_NS,&e)),"C85 wait %s",e.why);
         const uint8_t *px=buf_cpu(rb); int bad=0; for(int y=0;y<4;y++)for(int x=0;x<12;x++){const uint8_t *v=px+(y*12+x)*4;if(v[0]!=(x<8?255:0)||v[1]||v[2]!=(x<8?0:255)||v[3]!=255)bad++;}
         CHECK(!bad,"C85 段%d 48像素红/红/蓝，不符%d",seg,bad);
     }
@@ -8119,7 +8120,7 @@ static void c87_resolve(const char *dir) {
     nvn_gpu_copy_tex_buf(c, b, 0, 0, NULL, rb, 0, 16, 64);
     nvn_gpu_rc rc = nvn_gpu_cmd_commit(c, 160, on_done, NULL, &e); CHECK(OK(rc), "C87 resolve commit：%d %s", rc.code, e.why);
     if (OK(rc)) {
-        CHECK(OK(nvn_gpu_fence_wait(160, 5000000000ull, &e)), "C87 wait：%s", e.why);
+        CHECK(OK(nvn_gpu_fence_wait(160, S2A_TEST_FENCE_NS, &e)), "C87 wait：%s", e.why);
         const uint8_t *px = buf_cpu(rb); int badpx = 0;
         // vkCmdResolveImage 对 normalized 格式按实现决定的方式合成样本，128 不是规范值：
         // 样本一致的通道判精确值；首列红、蓝各在 [96,159]（2/4 平均 127.5，1/4、3/4 落在外面），且红 + 蓝在 255±2。
@@ -8185,7 +8186,7 @@ static void c977_divisor(const char *dir) {
         nvn_gpu_rc rc = nvn_gpu_cmd_commit(c, 1, on_done, NULL, &e);
         CHECK(OK(rc), "C977b commit：%d %s", rc.code, e.why);
         if (OK(rc)) {
-            CHECK(OK(nvn_gpu_fence_wait(1, 5000000000ull, &e)), "C977b wait：%s", e.why);
+            CHECK(OK(nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &e)), "C977b wait：%s", e.why);
             const uint8_t *px = buf_cpu(rb);
             static const char *nm[4] = {"红", "红", "绿", "绿"};
             static const uint8_t want[4][3] = {{255, 0, 0}, {255, 0, 0}, {0, 255, 0}, {0, 255, 0}};
@@ -8243,7 +8244,7 @@ static void c977_a2c(const char *dir) {
         nvn_gpu_rc rc = nvn_gpu_cmd_commit(c, (uint64_t)(1 + on), on_done, NULL, &e);
         CHECK(OK(rc), "C977a commit a2c=%d：%d %s", on, rc.code, e.why);
         if (!OK(rc)) continue;
-        CHECK(OK(nvn_gpu_fence_wait((uint64_t)(1 + on), 5000000000ull, &e)), "C977a wait：%s", e.why);
+        CHECK(OK(nvn_gpu_fence_wait((uint64_t)(1 + on), S2A_TEST_FENCE_NS, &e)), "C977a wait：%s", e.why);
         const uint8_t *px = buf_cpu(rb); int sum = 0;
         for (int i = 0; i < 16; i++) sum += px[i * 4];
         mean[on] = sum / 16.0;
@@ -8366,7 +8367,7 @@ static void c75_depth_bias(const char *dir) {
     nvn_gpu_copy_tex_buf(c, out, 0, 0, NULL, rb, 0, 64 * 4, 64 * 64 * 4);
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 117, on_done, NULL, &e);
     CHECK(OK(r), "C75 commit：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(117, 5000000000ull, &e);
+    r = nvn_gpu_fence_wait(117, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "C75 wait：%d %s", r.code, e.why);
     expect_rect(buf_cpu(rb), 0, 0, 32, 64, 0, 0, 0, "C75 左半（没开偏移，0.5 < 0.5 不过：黑）");
     expect_rect(buf_cpu(rb), 32, 0, 32, 64, 0, 0, 255, "C75 右半（偏移 −4 个可分辨差：蓝）");
@@ -8425,7 +8426,7 @@ static void c85_redundant_state(const char *dir) {
     nvn_gpu_pass_end(c);
     nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 140, on_done, NULL, &e);
     CHECK(OK(r), "C85 commit（计数段）：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(140, 5000000000ull, &e);
+    r = nvn_gpu_fence_wait(140, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "C85 wait（计数段）：%d %s", r.code, e.why);
     // 读回用的一段：两笔只差裁剪
     p.color[0].load = NVN_GPU_LOAD_CLEAR; full_dyn(&dyn); dyn.st_vmask[0] = dyn.st_vmask[1] = 0xFF; dyn.st_wmask[0] = dyn.st_wmask[1] = 0xFF;
@@ -8438,7 +8439,7 @@ static void c85_redundant_state(const char *dir) {
     nvn_gpu_copy_tex_buf(c, out, 0, 0, NULL, rb, 0, 64 * 4, 64 * 64 * 4);
     r = nvn_gpu_cmd_commit(c, 141, on_done, NULL, &e);
     CHECK(OK(r), "C85 commit（读回段）：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(141, 5000000000ull, &e);
+    r = nvn_gpu_fence_wait(141, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "C85 wait（读回段）：%d %s", r.code, e.why);
     expect_rect(buf_cpu(rb), 0, 0, 32, 64, 0, 255, 0, "C85 第一笔（裁剪 x 0–31：绿）");
     expect_rect(buf_cpu(rb), 32, 0, 16, 64, 0, 0, 0, "C85 两笔都没画到的 x 32–47（黑）");
@@ -8462,7 +8463,7 @@ static void c85_redundant_state(const char *dir) {
         nvn_gpu_pass_end(c);
         r = nvn_gpu_cmd_commit(c, 142, on_done, NULL, &e);
         CHECK(OK(r), "C85 commit（push 段）：%d %s", r.code, e.why);
-        r = nvn_gpu_fence_wait(142, 5000000000ull, &e);
+        r = nvn_gpu_fence_wait(142, S2A_TEST_FENCE_NS, &e);
         CHECK(OK(r), "C85 wait（push 段）：%d %s", r.code, e.why);
         nvn_gpu_shader_release(pvs); nvn_gpu_shader_release(pfs); free(pvm); free(pfm);
       } }
@@ -8505,7 +8506,7 @@ static void c86_polygon_modes(const char *dir) {
         nvn_gpu_pass_begin(c,&p); nvn_gpu_set_pipe(c,pipe); nvn_gpu_set_vbuf(c,0,vb,0);
         nvn_gpu_dyn dyn;full_dyn(&dyn);dyn.vp[0][2]=dyn.vp[0][3]=8;dyn.sc[2]=dyn.sc[3]=8;dyn.po.units=-4;dyn.po.factor=0;
         nvn_gpu_set_dyn(c,&dyn);nvn_gpu_draw_args da={0};da.prim=4;da.count=3;da.instances=1;nvn_gpu_draw(c,&da);nvn_gpu_pass_end(c);
-        nvn_gpu_copy_tex_buf(c,out,0,0,NULL,rb,0,32,256);r=nvn_gpu_cmd_commit(c,140+test,on_done,NULL,&e);CHECK(OK(r),"C86 test%d commit %s",test,e.why);r=nvn_gpu_fence_wait(140+test,5000000000ull,&e);CHECK(OK(r),"C87 wait %s",e.why);
+        nvn_gpu_copy_tex_buf(c,out,0,0,NULL,rb,0,32,256);r=nvn_gpu_cmd_commit(c,140+test,on_done,NULL,&e);CHECK(OK(r),"C86 test%d commit %s",test,e.why);r=nvn_gpu_fence_wait(140+test,S2A_TEST_FENCE_NS,&e);CHECK(OK(r),"C87 wait %s",e.why);
         const uint8_t *px=buf_cpu(rb); int x=mode==2?2:mode==1?3:1,y=mode==2?2:1; int lit=bias<0||bias==2;
         const uint8_t *v=px+(y*8+x)*4;CHECK(v[0]==0&&v[1]==(lit?255:0)&&v[2]==0&&v[3]==255,"C86 test%d mode%d bias%d anchor(%d,%d)=(%u,%u,%u,%u)",test,mode,bias,x,y,v[0],v[1],v[2],v[3]);
         CHECK(px[(7*8+7)*4+1]==0,"C86 外部应黑");
@@ -8559,7 +8560,7 @@ static void c86b_3d_slice_attach(void) {
             for (uint32_t k = 0; k < C86b_D; k++) nvn_gpu_copy_tex_buf(c, t, 0, k, NULL, rb, k * C86b_SLICE, C86b_W * 4, C86b_SLICE);
             r = nvn_gpu_cmd_commit(c, 170 + round, on_done, NULL, &e);
             CHECK(OK(r), "C86b commit %d：%d %s", round, r.code, e.why);
-            r = nvn_gpu_fence_wait(170 + round, 5000000000ull, &e);
+            r = nvn_gpu_fence_wait(170 + round, S2A_TEST_FENCE_NS, &e);
             CHECK(OK(r), "C86b wait %d：%d %s", round, r.code, e.why);
             memcpy(want[round == 0 ? 2 : 0], round == 0 ? gr : bl, 4);
             c86_expect(buf_cpu(rb), want, round == 0 ? "只清第 2 片后" : "再清第 0 片后");
@@ -8623,7 +8624,7 @@ static void c86c_bc_3d_slice_copy(void) {
     nvn_gpu_copy_tex_buf(c, bm, 2, 0, &rm, rb, 48, 8, 8);                   //    读回 → rb[48..56)
     r = nvn_gpu_cmd_commit(c, 191, on_done, NULL, &e);   // 围栏号同一会话里严格递增：取合入时的下一个空号（比前面所有用例的都大）
     CHECK(OK(r), "C86c commit：%d %s", r.code, e.why);
-    r = nvn_gpu_fence_wait(191, 5000000000ull, &e);
+    r = nvn_gpu_fence_wait(191, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(r), "C86c wait：%d %s", r.code, e.why);
     const uint8_t *o = buf_cpu(rb);
     CHECK(!memcmp(o, init + 16, 16), "C86c ① 三维切片 1 经影子读回 %02x%02x%02x%02x…，期望 B0 B1 = 20212223…（读到 10111213 = 取成了切片 0）", o[0], o[1], o[2], o[3]);
@@ -8676,7 +8677,7 @@ static void stg_round(nvn_gpu_buf scratch, int n, uint64_t bytes0, uint64_t step
     if (!empty) return;
     const uint64_t settled = (*fence)++;
     CHECK(OK(nvn_gpu_cmd_commit(empty, settled, on_done, NULL, &e)), "C202 %s 空段提交：%s", what, e.why);
-    CHECK(OK(nvn_gpu_fence_wait(settled, 5000000000ull, &e)), "C202 %s 空段等待：%s", what, e.why);
+    CHECK(OK(nvn_gpu_fence_wait(settled, S2A_TEST_FENCE_NS, &e)), "C202 %s 空段等待：%s", what, e.why);
     struct stg_stats s = stg_read();
     const uint64_t returned = s.kept + s.rej + s.full - s0.kept - s0.rej - s0.full;
     CHECK(returned == (uint64_t)n, "C202 %s 归还块数：期望 %d → %llu", what, n, (unsigned long long)returned);
@@ -8799,7 +8800,7 @@ static void c210_arm(int batch_on) {
         CHECK(OK(rca), "C210 第 %d 轮 commit A：%d %s", r, rca.code, e.why);
         nvn_gpu_rc rcb = nvn_gpu_cmd_commit(cb, fence++, on_done, NULL, &e);
         CHECK(OK(rcb), "C210 第 %d 轮 commit B：%d %s", r, rcb.code, e.why);
-        CHECK(OK(nvn_gpu_fence_wait(fence - 1, 10000000000ull, &e)), "C210 第 %d 轮 wait：%s", r, e.why);
+        CHECK(OK(nvn_gpu_fence_wait(fence - 1, S2A_TEST_FENCE_NS, &e)), "C210 第 %d 轮 wait：%s", r, e.why);
         const uint64_t blocks = 27;   // 这一轮用到的暂存块（见上面的手算），段完成各放回一次
         c210_wait_returned(p.kept + p.rej + p.full + blocks, "每轮");
         struct stg_wr_stats s = stg_wr_read();
@@ -8838,7 +8839,7 @@ static void c210_arm(int batch_on) {
                 nvn_gpu_buf_write(c, big_dst, 0, src, total);
                 nvn_gpu_rc rc = nvn_gpu_cmd_commit(c, fence++, on_done, NULL, &e);
                 CHECK(OK(rc), "C210 表的上限 第 %d 遍 commit：%d %s", pass + 1, rc.code, e.why);
-                CHECK(OK(nvn_gpu_fence_wait(fence - 1, 20000000000ull, &e)), "C210 表的上限 第 %d 遍 wait：%s", pass + 1, e.why);
+                CHECK(OK(nvn_gpu_fence_wait(fence - 1, S2A_TEST_FENCE_NS, &e)), "C210 表的上限 第 %d 遍 wait：%s", pass + 1, e.why);
                 c210_wait_returned(p.kept + p.rej + p.full + NB, "表的上限");
                 struct stg_wr_stats s = stg_wr_read();
                 // 进第 1 遍时表里已有 27 块（前三轮留下的标准块）：要 264 块，27 块命中、237 块新建；放回 264 块，表容量 256 → 留 256、表满没留 8。
@@ -8954,7 +8955,7 @@ static void c206_arm(int on, const char *tag) {   // on = 1：产品行为（缺
         CHECK(on ? (n >= 1 && n <= 2) : n == 20, "C206 %s ④：无关 release 前后各用 10 次，引用表条数期望 %s → %u", tag, on ? "1 ~ 2" : "20", n);
         nvn_gpu_rc r = nvn_gpu_cmd_commit(c, 1, on_done, NULL, &e);
         CHECK(OK(r), "C206 %s ④ commit：%d %s", tag, r.code, e.why);
-        CHECK(OK(nvn_gpu_fence_wait(1, 5000000000ull, &e)), "C206 %s ④ wait：%s", tag, e.why);
+        CHECK(OK(nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &e)), "C206 %s ④ wait：%s", tag, e.why);
         c206_wait_refs0(b, tag, "④ 段完成后");
         // ⑥ 上面那一段（段 A）已完成归还；同一个缓冲在新段 B 里再引用：段 B 的备忘从空开始，不继承段 A 的
         nvn_gpu_cmd c2 = begin_cmd();
@@ -8964,7 +8965,7 @@ static void c206_arm(int on, const char *tag) {   // on = 1：产品行为（缺
         CHECK(h6 == (on ? 4u : 0u), "C206 %s ⑥：新段里备忘命中数期望 %u → %u", tag, on ? 4u : 0u, h6);
         nvn_gpu_rc r2 = nvn_gpu_cmd_commit(c2, 2, on_done, NULL, &e);
         CHECK(OK(r2), "C206 %s ⑥ commit：%d %s", tag, r2.code, e.why);
-        CHECK(OK(nvn_gpu_fence_wait(2, 5000000000ull, &e)), "C206 %s ⑥ wait：%s", tag, e.why);
+        CHECK(OK(nvn_gpu_fence_wait(2, S2A_TEST_FENCE_NS, &e)), "C206 %s ⑥ wait：%s", tag, e.why);
         c206_wait_refs0(b, tag, "⑥ 新段完成后");
         nvn_gpu_buf_release(b, NULL, NULL);
     }
@@ -8987,7 +8988,7 @@ static void c206_arm(int on, const char *tag) {   // on = 1：产品行为（缺
         atomic_store(&th.stop, 1);
         if (started) pthread_join(t, NULL);
         CHECK(bad == 0, "C206 %s ⑤：300 段里 %d 段录 / 提交失败（期望 0）", tag, bad);
-        CHECK(OK(nvn_gpu_fence_wait(fence - 1, 20000000000ull, &e)), "C206 %s ⑤ wait：%s", tag, e.why);
+        CHECK(OK(nvn_gpu_fence_wait(fence - 1, S2A_TEST_FENCE_NS, &e)), "C206 %s ⑤ wait：%s", tag, e.why);
         c206_wait_refs0(a, tag, "⑤ 全部段完成后");
         printf("C206 并发（%s）：录制期间对面建 / release 了 %d 个缓冲\n", tag, atomic_load(&th.made));
         nvn_gpu_buf_release(a, NULL, NULL);
@@ -9975,7 +9976,7 @@ static void c697_bc4_3d(void) {
     nvn_gpu_rc rc = nvn_gpu_cmd_commit(c, 1, c697_bc4_done, NULL, &e);
     CHECK(OK(rc), "C697 BC4 3D commit：%d %s", rc.code, e.why);
     if (!OK(rc)) goto done;
-    rc = nvn_gpu_fence_wait(1, 5000000000ull, &e);
+    rc = nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(rc), "C697 BC4 3D wait：%s", e.why); if (!OK(rc)) goto done;
     // 后片分配失败：前面切片的解码与目标图拷贝都还在待提交段中，abort 不得改旧内容。
     for (int fail_at = 2; fail_at <= 3; fail_at++) {
@@ -9993,7 +9994,7 @@ static void c697_bc4_3d(void) {
     rc = nvn_gpu_cmd_commit(c, 2, c697_bc4_done, NULL, &e);
     CHECK(OK(rc), "C697 BC4 3D abort 后 commit：%d %s", rc.code, e.why);
     if (!OK(rc)) goto done;
-    rc = nvn_gpu_fence_wait(2, 5000000000ull, &e);
+    rc = nvn_gpu_fence_wait(2, S2A_TEST_FENCE_NS, &e);
     CHECK(OK(rc), "C697 BC4 3D abort 后 wait：%s", e.why); if (!OK(rc)) goto done;
     const uint8_t *out = buf_cpu(rb);
     for (int image = 0; image < 3; image++) for (int z = 0; z < 4; z++) for (int y = 0; y < 5; y++) for (int x = 0; x < 7; x++) {
@@ -10018,7 +10019,7 @@ static void c697_bc4_3d(void) {
         nvn_gpu_copy_tex_buf(c, bc, 0, 2, &col1, rb2, 128, 8, 16);               // ④ 0 级切片 2 只读块列 1
         rc = nvn_gpu_cmd_commit(c, 3, c697_bc4_done, NULL, &e);
         CHECK(OK(rc), "C697 BC4 回读 commit：%d %s", rc.code, e.why);
-        if (OK(rc)) rc = nvn_gpu_fence_wait(3, 5000000000ull, &e);
+        if (OK(rc)) rc = nvn_gpu_fence_wait(3, S2A_TEST_FENCE_NS, &e);
         CHECK(OK(rc), "C697 BC4 回读 wait：%s", e.why);
         const uint8_t *rd = buf_cpu(rb2);
         uint8_t want[160]; memcpy(want, init, sizeof want);
@@ -10051,7 +10052,7 @@ static void c697_bc4_3d(void) {
         nvn_gpu_copy_tex_buf(c, bc2, 0, 0, NULL, cmp, 0, 32, 64);                 // 再按压缩字节读回
         rc = nvn_gpu_cmd_commit(c, 4, c697_bc4_done, NULL, &e);
         CHECK(OK(rc), "C697 缓冲→BC commit：%d %s", rc.code, e.why);
-        if (OK(rc)) rc = nvn_gpu_fence_wait(4, 5000000000ull, &e);
+        if (OK(rc)) rc = nvn_gpu_fence_wait(4, S2A_TEST_FENCE_NS, &e);
         CHECK(OK(rc), "C697 缓冲→BC wait：%s", e.why);
         if (OK(rc)) {
             const uint8_t *px = buf_cpu(pix), *cb = buf_cpu(cmp);
@@ -10185,7 +10186,7 @@ static void c658_case(const char *dir,unsigned count,int indexed,int mode) {
         nvn_gpu_cmd drain=begin_cmd();prep=nvn_gpu_cmd_commit(drain,2,on_done,NULL,&err);
         CHECK(OK(prep),"C658 producer drain commit %d %s",prep.code,err.why);
         if(!OK(prep))goto c658_cleanup;
-        prep=nvn_gpu_fence_wait(2,5000000000ull,&err);
+        prep=nvn_gpu_fence_wait(2,S2A_TEST_FENCE_NS,&err);
         CHECK(OK(prep),"C658 producer drain wait %d %s",prep.code,err.why);
         if(!OK(prep))goto c658_cleanup;
         cmd=begin_cmd();signal=3;
@@ -10214,7 +10215,7 @@ static void c658_case(const char *dir,unsigned count,int indexed,int mode) {
     int expected_rc=mode==7?NVN_GPU_E_UNSUPPORTED:(mode>=2&&mode<=6?NVN_GPU_E_ARG:NVN_GPU_OK);
     CHECK(r.code==expected_rc,"C658 count=%u indexed=%d mode=%d commit %d expected=%d %s",count,indexed,mode,r.code,expected_rc,err.why);
     if(OK(r)){
-        r=nvn_gpu_fence_wait(signal,5000000000ull,&err);CHECK(OK(r),"C658 wait %d %s",r.code,err.why);
+        r=nvn_gpu_fence_wait(signal,S2A_TEST_FENCE_NS,&err);CHECK(OK(r),"C658 wait %d %s",r.code,err.why);
         if(OK(r)){
             const uint8_t *pixels=buf_cpu(rb);unsigned expected=mode==1?0:(count<3?count:3);
             for(unsigned region=0;region<4;region++){
@@ -10572,7 +10573,7 @@ static void c207_diag_readers(const char *dir) {
         nvn_gpu_cmd c = begin_cmd(); const uint8_t r4[4] = {255, 0, 0, 255}, b4[4] = {0, 0, 255, 255}; static uint8_t px[64 * 36 * 4]; memset(px, 0x80, sizeof px);
         nvn_gpu_tex_upload(c, red, 0, 0, NULL, r4, 4, 4); nvn_gpu_tex_upload(c, blue, 0, 0, NULL, b4, 4, 4); nvn_gpu_tex_upload(c, shown, 0, 0, NULL, px, 64 * 4, sizeof px);
         CHECK(OK(nvn_gpu_cmd_commit(c, sig, on_done, NULL, &e)), "C207 首段 commit：%s", e.why);
-        CHECK(OK(nvn_gpu_fence_wait(sig, 5000000000ull, &e)), "C207 首段 wait：%s", e.why); sig++;
+        CHECK(OK(nvn_gpu_fence_wait(sig, S2A_TEST_FENCE_NS, &e)), "C207 首段 wait：%s", e.why); sig++;
     }
     g_c207_nwin = g_c207_nlog = g_c207_badlog = 0; g_c207_firstbad[0] = 0;
     atomic_store(&g_c207_cap, 1); atomic_store(&g_c207_gputime, 1);
@@ -10585,7 +10586,7 @@ static void c207_diag_readers(const char *dir) {
         nvn_gpu_pass_begin(c, &pass); nvn_gpu_set_pipe(c, pipe); nvn_gpu_set_vbuf(c, 0, vb, 0); nvn_gpu_set_dyn(c, &dyn);
         for (int d = 0; d < C207_K; d++) { binds[0].u.view = (d & 1) ? bv : rv; nvn_gpu_bind(c, NVN_GPU_SH_FS, binds, 2); nvn_gpu_draw(c, &da); }
         nvn_gpu_pass_end(c);
-        if (!OK(nvn_gpu_cmd_commit(c, sig, on_done, NULL, &e)) || !OK(nvn_gpu_fence_wait(sig, 5000000000ull, &e))) { CHECK(0, "C207 帧 %d commit / wait：%s", frames, e.why); break; }
+        if (!OK(nvn_gpu_cmd_commit(c, sig, on_done, NULL, &e)) || !OK(nvn_gpu_fence_wait(sig, S2A_TEST_FENCE_NS, &e))) { CHECK(0, "C207 帧 %d commit / wait：%s", frames, e.why); break; }
         sig++;
         nvn_gpu_drawable dr; memset(&dr, 0, sizeof dr);
         if (!OK(nvn_gpu_drawable_acquire(sf, 1000000000ull, NULL, &dr, &e)) || !OK(nvn_gpu_present(sf, &dr, &pdsc, 30000 + (uint64_t)frames, NULL, NULL, &e))) { CHECK(0, "C207 帧 %d 呈现：%s", frames, e.why); break; }
@@ -10804,7 +10805,7 @@ static int present_upscale_only(void) {
     nvn_gpu_cmd c = begin_cmd();
     nvn_gpu_tex_upload(c, tex, 0, 0, NULL, px, 192 * 4, sizeof px);
     CHECK(OK(nvn_gpu_cmd_commit(c, 1, on_done, NULL, &e)), "PRESENT_UPSCALE commit：%s", e.why);
-    CHECK(OK(nvn_gpu_fence_wait(1, 5000000000ull, &e)), "PRESENT_UPSCALE wait：%s", e.why);
+    CHECK(OK(nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &e)), "PRESENT_UPSCALE wait：%s", e.why);
     for (int on = 0; on <= 1; on++) {
         g_upscale_flag = on;
         uint64_t hits0 = s2a_vk_easu_hits();
@@ -10827,7 +10828,7 @@ static int present_upscale_only(void) {
         nvn_gpu_cmd bc = begin_cmd();
         nvn_gpu_tex_upload(bc, btex, 0, 0, NULL, px, 192 * 4, sizeof px);
         CHECK(OK(nvn_gpu_cmd_commit(bc, 2, on_done, NULL, &e)), "PRESENT_UPSCALE BGRA commit：%s", e.why);
-        CHECK(OK(nvn_gpu_fence_wait(2, 5000000000ull, &e)), "PRESENT_UPSCALE BGRA wait：%s", e.why);
+        CHECK(OK(nvn_gpu_fence_wait(2, S2A_TEST_FENCE_NS, &e)), "PRESENT_UPSCALE BGRA wait：%s", e.why);
         g_upscale_flag = 1;
         uint64_t h0 = s2a_vk_easu_hits();
         nvn_gpu_drawable bd; memset(&bd, 0, sizeof bd);
@@ -10849,7 +10850,7 @@ static int present_upscale_only(void) {
         nvn_gpu_cmd sc = begin_cmd();
         nvn_gpu_tex_upload(sc, stex, 0, 0, NULL, px, 192 * 4, sizeof px);
         CHECK(OK(nvn_gpu_cmd_commit(sc, 3, on_done, NULL, &e)), "PRESENT_UPSCALE SRGB commit：%s", e.why);
-        CHECK(OK(nvn_gpu_fence_wait(3, 5000000000ull, &e)), "PRESENT_UPSCALE SRGB wait：%s", e.why);
+        CHECK(OK(nvn_gpu_fence_wait(3, S2A_TEST_FENCE_NS, &e)), "PRESENT_UPSCALE SRGB wait：%s", e.why);
         g_upscale_flag = 1;
         uint64_t h0 = s2a_vk_easu_hits();
         nvn_gpu_drawable sd; memset(&sd, 0, sizeof sd);
@@ -10931,7 +10932,7 @@ static void c1072_msaa_red(const char *dir) {
                     nvn_gpu_copy_tex_buf(c, dest, 0, 0, NULL, rb, 0, 16, 64);
                     uint64_t fence = i + 1; nvn_gpu_rc cr = nvn_gpu_cmd_commit(c, fence, on_done, NULL, &err);
                     CHECK(OK(cr), "C1072 %ux draw and resolve/copy commit: %s", want, err.why);
-                    if (OK(cr)) { CHECK(OK(nvn_gpu_fence_wait(fence, 5000000000ull, &err)), "C1072 fence: %s", err.why);
+                    if (OK(cr)) { CHECK(OK(nvn_gpu_fence_wait(fence, S2A_TEST_FENCE_NS, &err)), "C1072 fence: %s", err.why);
                         const uint8_t *px = buf_cpu(rb); int badpx = 0;
                         for (int j = 0; j < 16; j++) if (px[4*j] != 255 || px[4*j+1] || px[4*j+2] || px[4*j+3] != 255) badpx++;
                         CHECK(!badpx, "C1072 %ux resolved pixels expect 16 red, bad=%d", want, badpx); }
@@ -11087,7 +11088,7 @@ static void gpu_deswizzle_basic(void) {
     nvn_gpu_copy_tex_buf(c, t, 0, 0, NULL, rb, 0, 32, sizeof expected);
     r = nvn_gpu_cmd_commit(c, 1, on_done, NULL, &e);
     CHECK(OK(r), "GPU deswizzle upload commit: %d %s", r.code, e.why);
-    if (OK(r)) { r = nvn_gpu_fence_wait(1, 5000000000ull, &e); CHECK(OK(r), "GPU deswizzle fence: %d %s", r.code, e.why);
+    if (OK(r)) { r = nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &e); CHECK(OK(r), "GPU deswizzle fence: %d %s", r.code, e.why);
         if (OK(r)) CHECK(!memcmp(buf_cpu(rb), expected, sizeof expected), "GPU deswizzle RGBA8 GOB readback"); }
     nvn_gpu_tex_release(t); nvn_gpu_buf_release(rb, NULL, NULL);
 }
@@ -11110,7 +11111,7 @@ static void gpu_deswizzle_depth_fallback(void) {
         CHECK(nvn_gpu_vk_test_deswizzle_fallback_count() == before + 1, "depth fallback was selected");
         nvn_gpu_copy_tex_buf(c, t, 0, 0, NULL, rb, 0, 16, sizeof expected);
         rc = nvn_gpu_cmd_commit(c, 2, on_done, NULL, &e); CHECK(OK(rc), "depth fallback commit: %d %s", rc.code, e.why);
-        if (OK(rc)) { rc = nvn_gpu_fence_wait(2, 5000000000ull, &e); CHECK(OK(rc), "depth fallback fence");
+        if (OK(rc)) { rc = nvn_gpu_fence_wait(2, S2A_TEST_FENCE_NS, &e); CHECK(OK(rc), "depth fallback fence");
             if (OK(rc)) CHECK(!memcmp(buf_cpu(rb), expected, sizeof expected), "depth fallback byte readback"); }
         nvn_gpu_buf_release(rb, NULL, NULL); nvn_gpu_tex_release(t);
     }
@@ -11141,7 +11142,7 @@ static void gpu_deswizzle_compute_state(const char *dir) {
         CHECK(nvn_gpu_vk_test_deswizzle_count() == before + 1, "GPU deswizzle compute-state used internal pipeline");
         nvn_gpu_dispatch(c, pipe, 1, 1, 1, NULL, 0);
         rc = nvn_gpu_cmd_commit(c, 1000, on_done, NULL, &e); CHECK(OK(rc), "GPU deswizzle compute-state commit %d %s", rc.code, e.why);
-        if (OK(rc)) { rc = nvn_gpu_fence_wait(1000, 5000000000ull, &e); CHECK(OK(rc), "GPU deswizzle compute-state wait");
+        if (OK(rc)) { rc = nvn_gpu_fence_wait(1000, S2A_TEST_FENCE_NS, &e); CHECK(OK(rc), "GPU deswizzle compute-state wait");
             if (OK(rc)) { const uint32_t *v = (const uint32_t *)buf_cpu(result); unsigned bad = 0; for (unsigned i = 0; i < 64; i++) bad += v[i] != 7 + i;
                 CHECK(!bad, "GPU deswizzle compute-state restored: bad=%u", bad); } }
         nvn_gpu_tex_release(t);
@@ -11189,7 +11190,7 @@ static void gpu_deswizzle_matrix(void) {
                 nvn_gpu_copy_tex_buf(c, t, l, y, &region, rb, 0, row, n);
                 rc = nvn_gpu_cmd_commit(c, ++signal, on_done, NULL, &e);
                 CHECK(OK(rc), "GPU matrix commit %u/%u/%u gob2=%u rc=%d %s", ci, l, y, gob2, rc.code, e.why);
-                if (OK(rc)) { rc = nvn_gpu_fence_wait(signal, 5000000000ull, &e); CHECK(OK(rc), "GPU matrix fence");
+                if (OK(rc)) { rc = nvn_gpu_fence_wait(signal, S2A_TEST_FENCE_NS, &e); CHECK(OK(rc), "GPU matrix fence");
                     if (OK(rc)) CHECK(!memcmp(buf_cpu(rb), expected, n), "GPU matrix byte mismatch %u/%u/%u gob2=%u", ci, l, y, gob2); }
                 nvn_gpu_buf_release(rb, NULL, NULL); free(expected); count++;
             }
@@ -11230,7 +11231,7 @@ static void gpu_deswizzle_matrix(void) {
             nvn_gpu_copy_tex_buf(c, t, 0, 0, NULL, rb, 0, row, n);
             rc = nvn_gpu_cmd_commit(c, ++signal, on_done, NULL, &e);
             CHECK(OK(rc), "GPU format commit 0x%x: %d %s", f, rc.code, e.why);
-            if (OK(rc)) { rc = nvn_gpu_fence_wait(signal, 5000000000ull, &e); CHECK(OK(rc), "GPU format fence 0x%x", f);
+            if (OK(rc)) { rc = nvn_gpu_fence_wait(signal, S2A_TEST_FENCE_NS, &e); CHECK(OK(rc), "GPU format fence 0x%x", f);
                 if (OK(rc)) CHECK(!memcmp(buf_cpu(rb), expected, n), "GPU format byte mismatch 0x%x", f); }
             nvn_gpu_buf_release(rb, NULL, NULL); nvn_gpu_tex_release(t); formats++;
         }
@@ -11306,7 +11307,7 @@ static void test_land_readback(int fail_invalidate, int automatic) {
     CHECK(enabled, "land: no cached readback capability on test ICD");
     if (mirror && enabled) {
         CHECK(OK(nvn_gpu_cmd_commit(begin_cmd(), 1, on_done, NULL, &err)), "land: F-1 submit %s", err.why);
-        CHECK(OK(nvn_gpu_fence_wait(1, 5000000000ull, &err)), "land: F-1 initially completed");
+        CHECK(OK(nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &err)), "land: F-1 initially completed");
 
         nvn_gpu_cmd a = begin_cmd();
         nvn_gpu_fill_buf(a, mirror, 0, 128, 0x11111111u);

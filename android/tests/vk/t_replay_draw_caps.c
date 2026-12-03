@@ -32,7 +32,7 @@ static void check_segment_binding(const p_draw *direct, uint64_t signal) {
     if (first != 1 || same != 0 || next != 1) failures++;
     rp_pass_flush(active);
     GPU(nvn_gpu_cmd_commit(active, signal, done, NULL, &err));
-    GPU(nvn_gpu_fence_wait(signal, 5000000000ull, &err));
+    GPU(nvn_gpu_fence_wait(signal, S2A_TEST_FENCE_NS, &err));
 }
 
 static void draw_case(nvn_gpu_tex tex, const p_draw *direct, const p_draw_idx *indexed, uint64_t signal, uint8_t *pixels) {
@@ -44,7 +44,7 @@ static void draw_case(nvn_gpu_tex tex, const p_draw *direct, const p_draw_idx *i
     rp_pass_flush(active);
     nvn_gpu_copy_tex_buf(active, tex, 0, 0, NULL, rb, 0, TARGET_W * 4, TARGET_BYTES);
     GPU(nvn_gpu_cmd_commit(active, signal, done, NULL, &err));
-    GPU(nvn_gpu_fence_wait(signal, 5000000000ull, &err));
+    GPU(nvn_gpu_fence_wait(signal, S2A_TEST_FENCE_NS, &err));
     memcpy(pixels, nvn_gpu_buf_cpu(rb), TARGET_BYTES);
     nvn_gpu_buf_release(rb, NULL, NULL);
 }

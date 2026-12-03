@@ -145,7 +145,7 @@ static void bc_sample(nvn_gpu_cmd c, nvn_gpu_view view, nvn_gpu_pipe pipe, nvn_g
 static int bc_wait(nvn_gpu_cmd c, uint64_t signal) {
     nvn_gpu_err err = {0};
     nvn_gpu_rc rc = nvn_gpu_cmd_commit(c, signal, on_done, NULL, &err);
-    if (OK(rc)) rc = nvn_gpu_fence_wait(signal, 5000000000ull, &err);
+    if (OK(rc)) rc = nvn_gpu_fence_wait(signal, S2A_TEST_FENCE_NS, &err);
     CHECK(OK(rc), "BC3D submit %llu: %d %s", (unsigned long long)signal, rc.code, err.why);
     return OK(rc);
 }

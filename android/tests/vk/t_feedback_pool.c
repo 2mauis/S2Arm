@@ -99,7 +99,7 @@ static void seg(struct target *ts,unsigned n,unsigned red,int commit){
         NVNcopyRegion r={0,0,0,4,1,1};nvn_gpu_copy_tex_buf(cmd,t->tex,0,0,&r,t->rb,0,16,16);
     }
     if(!commit){nvn_gpu_cmd_abort(cmd);return;}
-    next_signal++;GPU(nvn_gpu_cmd_commit(cmd,next_signal,done,NULL,&err));GPU(nvn_gpu_fence_wait(next_signal,5000000000ull,&err));
+    next_signal++;GPU(nvn_gpu_cmd_commit(cmd,next_signal,done,NULL,&err));GPU(nvn_gpu_fence_wait(next_signal,S2A_TEST_FENCE_NS,&err));
 }
 // 栅栏到了之后完成线程才 finish_cmd（放回池）：等池里张数到 want（最多 2 秒）
 static int settle(uint64_t want){

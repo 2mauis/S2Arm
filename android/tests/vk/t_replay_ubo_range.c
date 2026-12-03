@@ -177,7 +177,7 @@ static void run_case(struct s2a_vk_device *device, const char *dir, uint64_t siz
     nvn_gpu_copy_tex_buf(active, tex, 0, 0, NULL, readback, 0, 256, 16384);
 
     GPU(nvn_gpu_cmd_commit(active, 1, done, NULL, &err));
-    GPU(nvn_gpu_fence_wait(1, 5000000000ull, &err));
+    GPU(nvn_gpu_fence_wait(1, S2A_TEST_FENCE_NS, &err));
     const uint8_t *pixels = nvn_gpu_buf_cpu(readback);
     const uint8_t expected[2][4] = {{17, 34, 51, 255}, {119, 68, 85, 255}};
     unsigned bad = 0;

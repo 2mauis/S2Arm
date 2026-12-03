@@ -100,7 +100,7 @@ static void run_case(const char *name, unsigned src_id, unsigned dst_id, int arr
         printf("SAME-IMAGE %s rc=%d %s\n", name, status.code, error.why);
         return;
     }
-    if (OK(status)) status = nvn_gpu_fence_wait(fence, 5000000000ull, &error);
+    if (OK(status)) status = nvn_gpu_fence_wait(fence, S2A_TEST_FENCE_NS, &error);
     CHECK(OK(status), "%s submit/wait rc=%d %s", name, status.code, error.why);
     if (OK(status)) {
         const uint8_t *sp = buf_cpu(rb_src), *dp = buf_cpu(rb_dst);

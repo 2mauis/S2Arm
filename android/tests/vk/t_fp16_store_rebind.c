@@ -71,7 +71,7 @@ static void test_dispatch(nvn_gpu_pipe pipe, nvn_gpu_buf input, unsigned half_ma
     }
     nvn_gpu_err err = {0};
     nvn_gpu_rc rc = nvn_gpu_cmd_commit(cmd, signal, on_done, NULL, &err);
-    if (OK(rc)) rc = nvn_gpu_fence_wait(signal, 5000000000ull, &err);
+    if (OK(rc)) rc = nvn_gpu_fence_wait(signal, S2A_TEST_FENCE_NS, &err);
     CHECK(OK(rc), "dispatch mask=%u signal=%llu: %d %s", half_mask, (unsigned long long)signal, rc.code, err.why);
     for (unsigned i = 0; i < 2; i++) {
         if (OK(rc)) {

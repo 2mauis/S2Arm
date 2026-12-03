@@ -16,6 +16,7 @@
 #include <time.h>
 
 #include "nvn_backend.h"
+#include "vk_die.h"
 #include "nvn_plat.h"
 #include "nvn_vk_pipe_demand.h"
 #include "rp_shader.h"
@@ -325,7 +326,7 @@ static int draw_format(nvn_gpu_pipe pipe, uint64_t signal, uint8_t rgba_out[BYTE
     NVNcopyRegion reg = {0, 0, 0, W, H, 1};
     nvn_gpu_copy_tex_buf(cmd, tex, 0, 0, &reg, rb, 0, W * 4, BYTES);
     GPU(nvn_gpu_cmd_commit(cmd, signal, NULL, NULL, &err));
-    GPU(nvn_gpu_fence_wait(signal, 5000000000ull, &err));
+    GPU(nvn_gpu_fence_wait(signal, S2A_TEST_FENCE_NS, &err));
     memcpy(rgba_out, nvn_gpu_buf_cpu(rb), BYTES);
 
     nvn_gpu_buf_release(rb, NULL, NULL);
