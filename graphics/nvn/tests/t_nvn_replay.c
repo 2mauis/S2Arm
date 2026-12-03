@@ -4023,7 +4023,9 @@ static void t_gs_dirty_and_topology(void) {
     stream s = {0}; q_env(&s);
     p_bind_program_id *id = put(&s, OP_BIND_PROGRAM, sizeof *id); id->prog = &pg; id->serial = pg.serial; id->stages = 0x1f;
     q_draw(&s);
-    p_bind_buf *ub = put(&s, OP_BIND_UBO, sizeof *ub); ub->stage = 2; ub->index = 0; ub->addr = 0x4000; ub->size = 64;
+    // 换的是 GS 的贴图句柄（不是常量缓冲）：#2460 起常量缓冲另走 rp_args_ubo 标脏，用它触发就测不出 rp_args_dirty[2] 是否生效
+    //   （gs_replay_mutation_test 的 gs-dirty 变异删掉 rp_args_dirty[2] 后本用例必须红）
+    p_bind_handles *gh = put(&s, OP_BIND_TEX, sizeof *gh); gh->stage = 2; gh->first = 0; gh->n = 1; gh->h[0] = 7 | 3 << 20;
     q_draw(&s);
     end(&s); submit1(&s); fake_complete(NVN_GPU_DONE_OK);
     CHECK(g_resolves == 2);
