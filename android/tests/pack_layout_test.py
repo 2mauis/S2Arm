@@ -65,6 +65,25 @@ class PackLayoutTest(unittest.TestCase):
         _, table, _ = self.make()
         self.layout(table, 63, 3284, 1)   # 别名区未测：72 GiB − 固定 2146 MiB − 堆 3284 MiB = 68298 MiB → 66 GiB，封顶 63
 
+    def test_identity_mismatch_is_red_but_pack_completes(self):
+        # 玩家帖：程序（NPDM ACI0）与元数据（NACP 0x3038）来自不同区域的拼装转包。期望手写：打一行【红】写明两个号各来自哪一层，包照常出完
+        import contextlib, io
+        nacp = bytearray((self.root / 'ctl/control.nacp').read_bytes())
+        struct.pack_into('<Q', nacp, 0x3038, 0x0100FE701475A000)
+        (self.root / 'ctl/control.nacp').write_bytes(nacp)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            out, _, artifact = self.make()
+        self.assertEqual(artifact['titleId'], '0100FE701475A000')
+        self.assertIn('【红】程序号对不上：程序本体 exefs/main.npdm（ACI0）是 0100000000ABCDEF，元数据 ctl/control.nacp（0x3038）是 0100FE701475A000', err.getvalue())
+
+    def test_matching_identity_is_quiet(self):
+        import contextlib, io
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.make()
+        self.assertNotIn('程序号对不上', err.getvalue())
+
     def test_allocator_source_line_is_accepted(self):
         # tools/addr_need.py 对静态大区经分配器初始化申请的款多写「大区来源\t分配器初始化」；安卓读表原先当未知字段拒，起局 FATAL
         table = self.base / 'alloc-source.tsv'
