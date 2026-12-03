@@ -1,7 +1,7 @@
 import json, os, subprocess, sys, tempfile, unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from core import display_version, release_version
+from core import display_version, release_version, packed_by
 
 
 class ReleaseVersion(unittest.TestCase):
@@ -95,6 +95,32 @@ class DisplayVersion(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(display_version(d), "")
 
+
+
+class PackedByWithoutGit(unittest.TestCase):
+    """玩家机器上的出包（12-03 维护者核）：没有 .git、可能也没有 git 命令。出包版本取不到就不写这一项、不报错不让出包失败。
+    真进程、不替身 subprocess：①目录不是 Git 库（git 在）②git 不在 PATH ③有发版快照 engine.json——期望手写"""
+    def test_not_a_repo(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(packed_by(d), {})
+
+    def test_git_not_on_path(self):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as empty:
+            old = os.environ.get("PATH", "")
+            os.environ["PATH"] = empty   # 空目录：subprocess 找不到 git → OSError，各处都接住
+            try:
+                self.assertEqual(packed_by(d), {})
+            finally:
+                os.environ["PATH"] = old
+
+    def test_snapshot_without_git(self):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as empty:
+            Path(d, "engine.json").write_text(json.dumps({"version": "0.6.13", "displayVersion": "v0.6.13", "commit": "3f4f117350000"}))
+            old = os.environ.get("PATH", ""); os.environ["PATH"] = empty
+            try:
+                self.assertEqual(packed_by(d), {"packed_by_version": "v0.6.13", "packed_by_build": "3f4f11735"})
+            finally:
+                os.environ["PATH"] = old
 
 if __name__ == "__main__":
     unittest.main()
