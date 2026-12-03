@@ -2457,10 +2457,16 @@ static int pc_in_guest_text(uint64_t pc) {
 // 停稳条件同安卓（审计 P1-49）：只有 paused_ack 置上才算停住、才回 0——目标自己进 pause_park；在系统调用里（出口必再认暂停，svc_leave_check）；
 //   在游戏代码里被 Mach 挂住（平台挂起原语，安卓是 SIGURG 让目标自己停）。后两种由暂停方持 G 代发（pwait），恢复方收回。
 //   原先在系统调用里 / 已退出 / Mach 挂起失败都直接回 0（暂停标志已是 1），Mach 挂住后的 pmach 在 G 外发布、恢复方或停全部线程可能看不到而不放开
+// 目标在切过栈的宿主调用里（xstack.c；只链本文件的单测没有切栈，取弱缺省：键 0 = 不知道，照旧判）
+uint64_t sw_xstack_pause_key(void); int sw_xstack_slot_in_call(uint64_t slotp);
+__attribute__((weak)) uint64_t sw_xstack_pause_key(void) { return 0; }
+__attribute__((weak)) int sw_xstack_slot_in_call(uint64_t slotp) { (void)slotp; return 0; }
+static uint64_t tsd_slot(thr_t *t, pthread_key_t k);
+static int thr_in_host_call(thr_t *t) { uint64_t k = sw_xstack_pause_key(); return k && sw_xstack_slot_in_call(tsd_slot(t, (pthread_key_t)k)); }
 static uint32_t thr_pause(thr_t *t) {
     glock(); int already = atomic_load(&t->pause); if (!already) atomic_store(&t->pause, 1); pthread_mutex_unlock(&G);
     if (already) return R_BAD_STATE;
-    uint64_t t0 = now_ns();
+    uint64_t t0 = now_ns(), said = 0; int in_host = 0;
     for (int k = 0;; k++) {
         glock();
         if (t->exited || !atomic_load(&t->pause)) {   // 已退出（清掉自己置的暂停）/ 暂停已被恢复或停全部线程收走：不算停住
@@ -2480,6 +2486,7 @@ static uint32_t thr_pause(thr_t *t) {
         arm_thread_state64_t st; arm_neon_state64_t ns; mach_msg_type_number_t n = ARM_THREAD_STATE64_COUNT;
         int guest = !atomic_load(&t->in_svc) && thread_get_state(t->mport, ARM_THREAD_STATE64, (thread_state_t)&st, &n) == KERN_SUCCESS && pc_in_guest_text(__darwin_arm_thread_state64_get_pc(st));
         if (guest) { mach_msg_type_number_t nn = ARM_NEON_STATE64_COUNT; thread_get_state(t->mport, ARM_NEON_STATE64, (thread_state_t)&ns, &nn); }
+        else in_host = thr_in_host_call(t);   // 挂住时读目标的切栈槽：在切过栈的宿主调用里 = 回客体前必经钩子
         pthread_mutex_unlock(&g_susp_mu);   // 先放 g_susp_mu 再拿 G（thr_pc_lr 是持 G 再拿 g_susp_mu）
         if (guest) {
 #ifdef S2A_UNIT_TEST
@@ -2498,6 +2505,14 @@ static uint32_t thr_pause(thr_t *t) {
             return R_BAD_STATE;
         }
         pthread_mutex_lock(&g_susp_mu); thread_resume(t->mport); pthread_mutex_unlock(&g_susp_mu);
+        if (now_ns() - t0 > 2000000000ull && in_host && lazy_core()) {
+            // 目标在切过栈的宿主调用里（#2253 D-2Y9H PICO PARK 2：游戏线程睡在宿主 nanosleep 里 2 秒以上）：它回游戏代码前必经 entry.S 钩子
+            //   s2a_guest_return，那里认暂停、自己停进 pause_park（paused_ack），不必也不该在这里判死；接着等它回来，放宽轮询间隔。
+            //   惰性取核关着时钩子不跑（return 在 lazy_core() 之前），照旧判死
+            uint64_t w = (now_ns() - t0) / 10000000000ull;
+            if (!said || w > said) { said = w + 1; LOG("SetThreadActivity：线程 %#x 在宿主函数里 %llu 秒没回游戏代码，等它回来时停（不判死）", t->handle, (unsigned long long)((now_ns() - t0) / 1000000000ull)); }
+            usleep(1000); continue;
+        }
         if (now_ns() - t0 > 2000000000ull) {
             // 取证（D-QJTH）：目标这 2 秒一直在宿主代码里（不在游戏代码、不在系统调用）——记下最后一次挂住时的 pc / lr 落在哪个宿主函数，
             //   定它是在哪种宿主调用里长时间不回（图形 API 等 GPU？），再判该等它回游戏代码还是直接致命

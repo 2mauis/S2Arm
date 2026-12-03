@@ -82,6 +82,10 @@ void sw_xstack_thread_init(uint64_t top, uint64_t gtop) {
     int error = pthread_setspecific((pthread_key_t)g_xs_key, s);
     if (error) { free(s); die("切栈：登记线程槽失败（%d）", error); }
 }
+// 停线程（thread.c thr_pause）问：目标线程此刻是不是在切过栈的宿主调用里（cur ≠ top = 有一层切栈帧没退）。
+//   那条路径回客体代码前必经 entry.S 钩子 s2a_guest_return，暂停在那里自己停；暂停方按本线程键读目标的槽（目标被 Mach 挂住时读，前后一致）
+uint64_t sw_xstack_pause_key(void) { return g_xs_key; }
+int sw_xstack_slot_in_call(uint64_t slotp) { const xs_slot *s = (const xs_slot *)(uintptr_t)slotp; return s && s->cur != s->top; }
 void sw_xstack_thread_fini(void) { xs_slot *s = pthread_getspecific((pthread_key_t)g_xs_key); pthread_setspecific((pthread_key_t)g_xs_key, NULL); free(s); }
 // A signal may leave guest code only if no nested host callback owns frames
 // below it. The ordinary SVC boundary occupies the fixed 832-byte gate frame.
