@@ -1055,6 +1055,7 @@ static void rp_split_walk(const uint8_t *q, unsigned depth) {
                 g_spst.calls++;
                 if (depth + 1 >= 64) { g_sp_stop = 1; return; }
                 rp_split_walk((const uint8_t *)(uintptr_t)t, depth + 1);
+                g_sp_depth = depth;   // 递归返回恢复深度（嵌套层不改切点记录）
                 if (g_sp_stop) return;
             }
         }
