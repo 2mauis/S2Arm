@@ -72,6 +72,9 @@ def load(path=None, c=None):
         if any(not isinstance(v, dict) or not isinstance(v.get("updateVersion"), int)
                or not re.fullmatch(r"[0-9a-fA-F]{32}", str(v.get("mainBuildId", "0" * 32))) for v in (s["needs"].get("versions") or [])):
             raise SchemeError(f"下游方案 {s['id']} 的 needs.versions 每项要写整数 updateVersion，mainBuildId 写 32 位十六进制")  # 非玩家句
+        if any(not isinstance(r, dict) or not re.fullmatch(r"[0-9a-fA-F]{32}", str(r.get("mainBuildId", "")))
+               or not re.fullmatch(r"v\d+(\.\d+)*", str(r.get("before", ""))) for r in (s["bundle"].get("rebuild") or [])):
+            raise SchemeError(f"下游方案 {s['id']} 的 bundle.rebuild 每项要写 32 位十六进制 mainBuildId 和形如 v2.3.8 的 before")  # 非玩家句
         if len(s["bundle"].get("commit", "")) != 40:
             raise SchemeError(f"下游方案 {s['id']} 的提交号要写全 40 位")  # 非玩家句
         for t in s["titleIds"]:
@@ -417,7 +420,7 @@ def build_ios(c, game, scheme):
         raise Failure(f"{scheme['name']} 做包结束了，但没写出安装包或资源包，请查看日志。", code="package_failed")
     info = read(bundle / "bundle.json", {})
     record = dict(scheme=scheme["id"], name=scheme["name"], repo=scheme["repo"], tag=info.get("tag"), commit=info.get("commit"),
-                  product=info.get("product"), ipa=str(ipa), pack=str(pack), ipaSha256=file_sha256(ipa), at=time.time())
+                  product=info.get("product"), mainBuildId=main_build_id(extraction), ipa=str(ipa), pack=str(pack), ipaSha256=file_sha256(ipa), at=time.time())
     atomic(out / "record.json", record)
     return dict(outputPath=str(out), ipa=str(ipa), ipaBytes=ipa.stat().st_size, downstream=record, graphicsMode="downstream")
 
@@ -441,9 +444,30 @@ def need_record(c, gid, scheme):
     #   出包记录里的 product 等于登记表 bundle.product 就是同一套产物，照装不问；记录或登记表没写代号时退回按提交号比
     same = (rec.get("product") == scheme["bundle"]["product"]) if rec.get("product") and scheme["bundle"].get("product") \
         else rec.get("commit") == scheme["bundle"]["commit"]
-    if not same and c.r.get("acceptOldPackage") is not True:
+    if (not same or must_rebuild(rec, scheme)) and c.r.get("acceptOldPackage") is not True:
         raise Failure(f"这个 iPhone 包是 {scheme['name']} {rec.get('tag') or '?'} 出的，新版是 {scheme['bundle']['tag']}，旧包和新版不通用。", code="downstream_old_package")
     return rec
+
+
+def _tag_key(tag):
+    m = re.fullmatch(r"v(\d+(?:\.\d+)*)", str(tag or ""))
+    return tuple(int(x) for x in m.group(1).split(".")) if m else None
+
+
+def must_rebuild(rec, scheme):
+    """产物代号相同、但这个游戏版本上旧包有已知问题要重出（12-03 D2R-Mobile v2.3.8：1.0.35.0 上 12 处地址没换算、玩几分钟会崩，修在宿主里，
+    生成内容逐字节没变、代号仍 r46；升代号会让所有玩家无谓重做导入包）：登记 bundle.rebuild = [{mainBuildId, before}…]，
+    出包记录的游戏构建号命中、且出它的包件版本早于 before → 要重出，走 downstream_old_package 确认页。
+    边界：12-03 前的出包记录没存构建号，命中不了，照旧按「代号相同直接装」；记录里的版本号认不出（不是 vX.Y.Z）当作更早"""
+    bid = str(rec.get("mainBuildId") or "").lower()
+    if not bid:
+        return False
+    for r in scheme["bundle"].get("rebuild") or []:
+        if r["mainBuildId"].lower() == bid:
+            have = _tag_key(rec.get("tag"))
+            if have is None or have < _tag_key(r["before"]):
+                return True
+    return False
 
 
 def bundle_id(scheme, team):

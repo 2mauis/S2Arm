@@ -570,6 +570,46 @@ class OldPackageTest(unittest.TestCase):
                     ds.need_record(FakeContext(d), TITLE, s)
                 self.assertEqual(e.exception.code, "downstream_old_package")
 
+    # 12-03 D2R-Mobile v2.3.8：1.0.35.0（main 构建号 721f…）上 v2.3.7 出的包玩几分钟会崩，修在宿主、生成内容没变、代号仍 r46；
+    #   登记 bundle.rebuild 点名「这个构建号、早于 v2.3.8 出的」要重出，其余照旧按代号相同直接装
+    B34, B35 = "db0507f36b84200ac05f75d76ed5026f", "721f42ea94fe5f6f1af00ba3836032a8"
+    V238 = dict(tag="v2.3.8", commit=COMMIT, product="3.3.94012-r46", urls=[], sha256="", rebuild=[dict(mainBuildId=B35, before="v2.3.8")])
+
+    def rec(self, tag, bid):
+        return dict(tag=tag, commit="a" * 40, product="3.3.94012-r46", mainBuildId=bid)
+
+    def test_rebuild_listed_build_from_older_bundle_asks(self):
+        with tempfile.TemporaryDirectory() as d, self.go(d, self.rec("v2.3.7", self.B35)):
+            with self.assertRaises(Failure) as e:
+                ds.need_record(FakeContext(d), TITLE, scheme(bundle=self.V238))
+            self.assertEqual(e.exception.code, "downstream_old_package")
+
+    def test_rebuild_other_build_installs_without_asking(self):
+        with tempfile.TemporaryDirectory() as d, self.go(d, self.rec("v2.3.7", self.B34)):
+            self.assertEqual(ds.need_record(FakeContext(d), TITLE, scheme(bundle=self.V238))["tag"], "v2.3.7")
+
+    def test_rebuild_listed_build_from_fixed_bundle_installs(self):
+        with tempfile.TemporaryDirectory() as d, self.go(d, self.rec("v2.3.8", self.B35)):
+            self.assertEqual(ds.need_record(FakeContext(d), TITLE, scheme(bundle=self.V238))["tag"], "v2.3.8")
+
+    def test_rebuild_old_record_without_build_id_installs(self):
+        """边界：12-03 前的出包记录没存构建号，命中不了，照旧按代号相同直接装"""
+        r = self.rec("v2.3.7", None); r.pop("mainBuildId")
+        with tempfile.TemporaryDirectory() as d, self.go(d, r):
+            self.assertEqual(ds.need_record(FakeContext(d), TITLE, scheme(bundle=self.V238))["tag"], "v2.3.7")
+
+    def test_rebuild_player_can_still_accept_old(self):
+        with tempfile.TemporaryDirectory() as d, self.go(d, self.rec("v2.3.7", self.B35)):
+            self.assertEqual(ds.need_record(FakeContext(d, dict(acceptOldPackage=True)), TITLE, scheme(bundle=self.V238))["tag"], "v2.3.7")
+
+    def test_rebuild_entries_validated(self):
+        for bad in ([dict(mainBuildId="xyz", before="v2.3.8")], [dict(mainBuildId=self.B35, before="2.3.8")], ["x"]):
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as d:
+                p = Path(d) / "s.json"
+                p.write_text(json.dumps(dict(schema=1, schemes=[scheme(bundle=dict(self.V238, rebuild=bad))])), encoding="utf-8")
+                with self.assertRaises(ds.SchemeError):
+                    ds.load(p)
+
     def test_never_built_says_export_first(self):
         with tempfile.TemporaryDirectory() as d, self.go(d, None):
             with self.assertRaises(Failure) as e:
