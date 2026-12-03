@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import os
 from pathlib import Path
 import plistlib
@@ -68,6 +69,9 @@ def load(path=None, c=None):
         miss = [k for k in REQUIRED if k not in s]
         if miss:
             raise SchemeError(f"下游方案 {s.get('id', '?')} 缺字段：{'、'.join(miss)}")  # 非玩家句
+        if any(not isinstance(v, dict) or not isinstance(v.get("updateVersion"), int)
+               or not re.fullmatch(r"[0-9a-fA-F]{32}", str(v.get("mainBuildId", "0" * 32))) for v in (s["needs"].get("versions") or [])):
+            raise SchemeError(f"下游方案 {s['id']} 的 needs.versions 每项要写整数 updateVersion，mainBuildId 写 32 位十六进制")  # 非玩家句
         if len(s["bundle"].get("commit", "")) != 40:
             raise SchemeError(f"下游方案 {s['id']} 的提交号要写全 40 位")  # 非玩家句
         for t in s["titleIds"]:
@@ -113,6 +117,17 @@ def hosts(scheme):
     return (scheme["targets"].get("ios") or {}).get("hosts") or ["mac"]
 
 
+def versions(scheme):
+    """下游支持的游戏版本：needs.versions = [{updateVersion, updateDisplay, mainBuildId（main 构建号，32 位十六进制）}…]；空 = 不限版本。
+    12-02 D2R-Mobile v2.3.7 起一个包件同时支持 1.0.34.0 / 1.0.35.0（原先 needs 只能写一版）"""
+    return (scheme.get("needs") or {}).get("versions") or []
+
+
+def displays(scheme):
+    """支持的版本按登记顺序连成一句（提示语、导出说明用），如「1.0.34.0 / 1.0.35.0」"""
+    return " / ".join(v.get("updateDisplay") or f"v{v['updateVersion']}" for v in versions(scheme))
+
+
 def eligibility(scheme, game, lang="zh", host=None):
     """(能选, 原因)。① 这台电脑出不了这个方案的包（登记表 hosts 没有本机平台）；② 下游按某一版程序逐字节改写，别的版本做不出来：
     原因写清只支持哪一版、现在是哪一版、怎么办（lang = zh / en）"""
@@ -120,12 +135,12 @@ def eligibility(scheme, game, lang="zh", host=None):
         if lang == "en":
             return False, f"{scheme['name']} can be built on a Mac only for now; use S2Arm on a Mac to choose it"
         return False, f"{scheme['name']} 目前只能在 Mac 上出包：用 Mac 版 S2Arm 才能选它"  # 非玩家句
-    need = scheme["needs"].get("updateVersion")
-    if need is None:
+    vs = versions(scheme)
+    if not vs:
         return True, ""
-    want = scheme["needs"].get("updateDisplay") or f"v{need}"
+    want = displays(scheme)
     up = update_of(game)
-    if up and up["version"] == need:
+    if up and any(up["version"] == v["updateVersion"] for v in vs):
         return True, ""
     have = (up.get("display") or "v%d" % up["version"]) if up else ""
     if lang == "en":
@@ -282,13 +297,24 @@ class BundleFetch:
 
 # ---------- 出 iPhone 包 ----------
 
+def main_build_id(extraction):
+    """解包出的 exefs/main 的构建号：NSO 头 0x40 起 16 字节（同 rewrite_refresh / fn_match 的读法），32 位小写十六进制；没有 main 返回 None"""
+    f = Path(extraction) / "exefs" / "main"
+    if not f.is_file():
+        return None
+    with open(f, "rb") as h:
+        h.seek(0x40)
+        return h.read(16).hex()
+
+
 def _check_exefs(scheme, extraction):
-    for name, want in (scheme["needs"].get("exefsSha256") or {}).items():
-        f = Path(extraction) / "exefs" / name
-        if not f.is_file() or file_sha256(f) != want:
-            disp = scheme["needs"].get("updateDisplay", "")
-            raise Failure(f"解包出的游戏程序 {name} 不是 {scheme['name']} 要的那一版{f'（{disp}）' if disp else ''}，做不出来。"  # 非玩家句
-                          f"导入 {disp or '对应版本的'} 更新后再导出。", code="downstream_ineligible")  # 非玩家句
+    """解包出的 main 构建号要等于登记的某一版（同下游做包工具认版本的口径：它按 main 构建号选平移表、不认的拒收）；一版都对不上才停"""
+    vs = [v for v in versions(scheme) if v.get("mainBuildId")]
+    if not vs or (main_build_id(extraction) or "") in {v["mainBuildId"].lower() for v in vs}:
+        return
+    disp = displays(scheme)
+    raise Failure(f"解包出的游戏程序不是 {scheme['name']} 支持的版本{f'（{disp}）' if disp else ''}，做不出来。"  # 非玩家句
+                  f"导入 {disp or '对应版本的'} 更新后再导出。", code="downstream_ineligible")  # 非玩家句
 
 
 def _downstream_input(c, extraction, work):
@@ -405,13 +431,17 @@ def last_record(c, gid, scheme):
 
 
 def need_record(c, gid, scheme):
-    """装机 / 导出用的出包记录。没出过 → 说先导出；是旧版包件出的（12-01 v2.3.4 → v2.3.6：iOS 壳和导入包新旧不通用）→ 不悄悄拿旧件，
+    """装机 / 导出用的出包记录。没出过 → 说先导出；是产物不同的旧版包件出的（12-01 v2.3.4 → v2.3.6：iOS 壳和导入包新旧不通用）→ 不悄悄拿旧件，
     以 downstream_old_package 停下问玩家：仍装旧版（带 acceptOldPackage 重发，照装这套旧 ipa + 旧资源包，它们是同一次出的、手机上照常能玩）或去导出新版。
     认得出的风险让玩家确认后继续（11-11 原则），不替他拒"""
     rec = last_record(c, gid, scheme)
     if not rec:
         raise Failure(f"这款还没用 {scheme['name']} 出过 iPhone 包：先导出 iPhone 包。", code="job_failed")
-    if rec.get("commit") != scheme["bundle"]["commit"] and c.r.get("acceptOldPackage") is not True:
+    # 按产物代号判新旧（12-02 v2.3.7：包件提交号变了，但 1.0.34 的产物与 v2.3.6 逐字节相同、代号仍是 3.3.94012-r46）：
+    #   出包记录里的 product 等于登记表 bundle.product 就是同一套产物，照装不问；记录或登记表没写代号时退回按提交号比
+    same = (rec.get("product") == scheme["bundle"]["product"]) if rec.get("product") and scheme["bundle"].get("product") \
+        else rec.get("commit") == scheme["bundle"]["commit"]
+    if not same and c.r.get("acceptOldPackage") is not True:
         raise Failure(f"这个 iPhone 包是 {scheme['name']} {rec.get('tag') or '?'} 出的，新版是 {scheme['bundle']['tag']}，旧包和新版不通用。", code="downstream_old_package")
     return rec
 
@@ -624,7 +654,7 @@ def export_ios(c, game, scheme):
     files, size, copied = _link_tree(data, res / "data")
     c.begin("写说明", 3, 3)
     lang = app_folder.lang_of(c.r.get("uiLanguage"))
-    upd = (scheme.get("needs") or {}).get("updateDisplay") or ""
+    upd = displays(scheme)
     kw = dict(app=name, ipa=ipa.name, data=res.name, scheme=scheme["name"], size=_gb(size), upd=upd)
     readme = folder / app_folder.README["zh" if lang == "zh" else "en"]
     readme.write_text(export_readme(lang, **kw), encoding="utf-8-sig" if os.name == "nt" else "utf-8")
