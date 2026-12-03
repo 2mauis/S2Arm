@@ -645,7 +645,7 @@ class Lib:
         if not VK and not (NOMAC and NOIOS) and os.path.isfile(self.TR + '/dsh_batch.py'):
             pcmd = [PY, self.TR + '/dsh_batch.py', '--metal-probe', '--lock', self.TR + '/dmsh_chain.lock'] + (['--no-mac'] if NOMAC else []) + (['--no-ios'] if NOIOS else [])
             prc, pout = run(pcmd, capture=True)
-            if prc != 0: die('🔴 ' + (pout.strip().splitlines() or ['Metal 编译工具试编失败（没有输出）'])[-1].replace('[RED] ', ''))
+            if prc != 0: die('🔴 ' + ((pout.strip() or run.err.strip()).splitlines() or ['Metal 编译工具试编失败（没有输出）'])[-1].replace('[RED] ', ''))   # 起不来（如没 dotnet）的原话在标准错误
         AOCS = self.aocs()
         T0 = secs()
         if os.path.isfile(ROOT + '/extract/ok'):

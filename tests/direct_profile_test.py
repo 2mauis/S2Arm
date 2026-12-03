@@ -916,7 +916,9 @@ class Profiles(unittest.TestCase):
         roots, seed, env = self.versioned()
         bin_dir = self.base / "sentinel-bin"; bin_dir.mkdir()
         stub = bin_dir / "xcrun"   # 同原测试的桩环境：工具链解析只问 SDK / Metal 版本，照常答；其余调用一律失败
-        stub.write_text("#!/bin/sh\ncase \" $* \" in *' --show-sdk-version '*) echo 27.0; exit 0;; *' metal --version '*) echo 'Apple metal version 1'; exit 0;; esac\nexit 1\n")
+        # 抽取前试编（#2491，Build.cs Metal.ProbeOnly）编的是 s2a_probe.*：照「编译器能用」答（写出 -o 指的文件），正式编译仍一律失败
+        stub.write_text("#!/bin/sh\ncase \" $* \" in *' --show-sdk-version '*) echo 27.0; exit 0;; *' metal --version '*) echo 'Apple metal version 1'; exit 0;;\n"
+                        "  *s2a_probe.*) o=; while [ $# -gt 0 ]; do [ \"$1\" = -o ] && o=$2; shift; done; : > \"$o\"; exit 0;; esac\nexit 1\n")
         stub.chmod(0o755)
         env["PATH"] = str(bin_dir) + os.pathsep + env["PATH"]
         # 调用方给了直连翻译库 → 阶段不现编 libdsx（同 tests/stage_direct_test.sh）：这条路夹具里没有着色器、出的是运行时现编空库，用不到它；
@@ -1042,6 +1044,7 @@ class Profiles(unittest.TestCase):
         stub.write_text(
             "import sys\nfrom pathlib import Path\n"
             "a = sys.argv[1:]\n"
+            "if a and a[0] == '--metal-probe': sys.exit(0)\n"   # 抽取前试编（#2491）：合成边界，照「编译器能用」答
             "if not a or a[0] != 'build': sys.exit('dsh_batch stub: only the build mode, got ' + ' '.join(a))\n"
             "o, i = {}, 1\n"
             "while i < len(a):\n"
