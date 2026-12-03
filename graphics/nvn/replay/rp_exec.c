@@ -1032,11 +1032,16 @@ static void rp_split_walk(const uint8_t *q, unsigned depth, int top) {
         c->op = (unsigned char)h.op;
         rp_split_classify(h.op, &c->pass_close, &c->hazard, &c->defer);
         c->toplevel = (unsigned char)top;
-        c->off = top ? (uint32_t)(q - g_sp_base) : 0u;
+        c->ptr = top ? (uint64_t)(uintptr_t)q : 0u;
         if (c->defer) g_sp_defer = 1;
         if (c->hazard && h.op < 64 && !(g_sp_seen >> h.op & 1)) { g_sp_hz[h.op]++; g_sp_seen |= 1ull << h.op; }
         if (h.op == OP_END) return;
-        if (h.op == OP_JUMP) { g_sp_stop = 1; return; }
+        if (h.op == OP_JUMP) {   // 沿跳转链走（同 exec_list）：块不连续但顺序唯一
+            uint64_t t;
+            memcpy(&t, q + 8, 8);
+            q = (const uint8_t *)(uintptr_t)t;
+            continue;
+        }
         if (h.op == OP_CALL) {
             uint64_t t;
             memcpy(&t, q + 8, 8);

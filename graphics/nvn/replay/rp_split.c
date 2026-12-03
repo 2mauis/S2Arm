@@ -17,10 +17,11 @@ void rp_split_classify(unsigned op, unsigned char *pass_close, unsigned char *ha
     // 提交内 GPU 顺序由同队列顺序提交保证，不构成 hazard。
     case OP_COPY_T2B: case OP_RESET_COUNTER:
     case OP_WAIT_SYNC: case OP_SIGNAL_EVENT:
-    case OP_JUMP: case OP_RENDER_COND:
+    case OP_RENDER_COND:
         hz = 1;
         break;
     // OP_CALL 不是 hazard：预扫递归扁平化数通道，切点只落顶层；执行器在 chunk 区间内照旧递归执行被调列表。
+    // OP_JUMP 不是 hazard：命令流是跳转链块（游戏环不连续），预扫与执行器同样沿链走，块内顺序即流顺序。
     // 段栅栏发布：串行回放在走到处发布，平行录制时推迟到提交末（vkQueueSubmit 前）由主线程按序补发；
     // 消费方（游戏线程等栅栏）只会在提交返回后才看到新值，比串行时机更晚，方向安全。
     // 计数器报告：CPU 可见效果本就在提交末回写段按序做（post_report 的回写表），walk 时只发时间戳查询命令

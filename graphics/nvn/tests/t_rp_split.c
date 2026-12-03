@@ -20,7 +20,7 @@ static void put(rp_split_cmd *c, unsigned *n, unsigned op, int top) {
     c[*n].op = (unsigned char)op;
     rp_split_classify(op, &c[*n].pass_close, &c[*n].hazard, &c[*n].defer);
     c[*n].toplevel = (unsigned char)top;
-    c[*n].off = *n * 8u;
+    c[*n].ptr = (uint64_t)(*n * 8u);
     (*n)++;
 }
 // 每 pass = 4 笔绘制 + 一个关通道命令（SET_RT）；npass 个 pass。
@@ -88,6 +88,7 @@ int main(void) {
         rp_split_classify(OP_FENCE_SYNC, &pc, &hz, &df); check(pc == 0 && hz == 0 && df == 1, "T7-classify", "FENCE_SYNC=延迟位、可拆");
         rp_split_classify(OP_REPORT_COUNTER, &pc, &hz, &df); check(pc == 1 && hz == 0 && df == 1, "T7-classify", "REPORT_COUNTER=延迟位+关通道");
         rp_split_classify(OP_CALL, &pc, &hz, &df); check(pc == 0 && hz == 0 && df == 0, "T7-classify", "CALL=递归扁平化、非 hazard");
+        rp_split_classify(OP_JUMP, &pc, &hz, &df); check(pc == 0 && hz == 0 && df == 0, "T7-classify", "JUMP=跳转链、非 hazard");
     }
     // T9：K 由 pass 下限算（P=20、min 8 → K=2），不是 max_chunks
     n = mk_stream(cmds, 19, -1);

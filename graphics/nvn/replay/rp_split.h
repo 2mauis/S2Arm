@@ -17,7 +17,7 @@ typedef struct rp_split_cmd {
     unsigned char hazard;      // 1 = CPU 侧顺序语义命令，整条提交不拆
     unsigned char defer;       // 1 = 可拆，但该命令的 CPU 侧效果要推迟到提交末由主线程按序补做（段栅栏发布 / 计数器回写表）
     unsigned char toplevel;    // 1 = 顶层命令流的命令（切点只许落在这里；OP_CALL 递归进来的记 0）
-    uint32_t off;              // 顶层命令在提交流里的字节偏移（chunk 执行区间用；嵌套项无意义）
+    uint64_t ptr;              // 顶层命令的地址（chunk 执行区间用：执行器沿 JUMP 链走到该地址即 chunk 边界；嵌套项无意义）
 } rp_split_cmd;
 
 typedef struct rp_split_plan {
