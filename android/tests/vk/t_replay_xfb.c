@@ -51,6 +51,19 @@ static alignas(4096) unsigned char guest[GUEST_BYTES];
 static struct rp_prog prog7,prog9,progp,*cur;static p_set_rt target;static tex_t target_tex;
 static nvn_gpu_view target_view;static nvn_gpu_cmd active;
 static uint64_t serial=1;static unsigned emitted;static int pass_open,expect_no_draw;
+// 计数缓冲数组里不许有 VK_NULL_HANDLE：规范允许，但 Adreno 830 原厂驱动读空句柄崩在录制线程（12-03 真机）。lavapipe 照收空句柄、
+//   照常跑抓不住，所以截获驱动入口逐项核：backend 用 vkGetDeviceProcAddr 取 Begin/End 变换反馈，这里换成先核再转给真入口。
+static PFN_vkCmdBeginTransformFeedbackEXT real_begin_tf; static PFN_vkCmdEndTransformFeedbackEXT real_end_tf;
+static unsigned tf_ctr_calls, tf_ctr_null;
+static void tf_ctr_check(uint32_t n,const VkBuffer *b){tf_ctr_calls++;if(!b){if(n)tf_ctr_null++;return;}for(uint32_t i=0;i<n;i++)if(b[i]==VK_NULL_HANDLE)tf_ctr_null++;}
+static VKAPI_ATTR void VKAPI_CALL chk_begin_tf(VkCommandBuffer cb,uint32_t f,uint32_t n,const VkBuffer *b,const VkDeviceSize *o){tf_ctr_check(n,b);real_begin_tf(cb,f,n,b,o);}
+static VKAPI_ATTR void VKAPI_CALL chk_end_tf(VkCommandBuffer cb,uint32_t f,uint32_t n,const VkBuffer *b,const VkDeviceSize *o){tf_ctr_check(n,b);real_end_tf(cb,f,n,b,o);}
+PFN_vkVoidFunction __real_vkGetDeviceProcAddr(VkDevice d,const char *name);
+PFN_vkVoidFunction __wrap_vkGetDeviceProcAddr(VkDevice d,const char *name){
+ PFN_vkVoidFunction f=__real_vkGetDeviceProcAddr(d,name);
+ if(f&&!strcmp(name,"vkCmdBeginTransformFeedbackEXT")){real_begin_tf=(PFN_vkCmdBeginTransformFeedbackEXT)f;return (PFN_vkVoidFunction)chk_begin_tf;}
+ if(f&&!strcmp(name,"vkCmdEndTransformFeedbackEXT")){real_end_tf=(PFN_vkCmdEndTransformFeedbackEXT)f;return (PFN_vkVoidFunction)chk_end_tf;}
+ return f;}
 void __real_nvn_gpu_draw(nvn_gpu_cmd c,const nvn_gpu_draw_args *a);
 void __wrap_nvn_gpu_draw(nvn_gpu_cmd c,const nvn_gpu_draw_args *a){REQUIRE(!expect_no_draw);emitted++;__real_nvn_gpu_draw(c,a);}
 uint64_t nvn_ga2ca(uint64_t a){return a;}
@@ -164,10 +177,11 @@ int main(int argc,char **argv){
  const unsigned tfc_skips=(unsigned)nvn_unimpl_count("draw","transform_feedback_count");
  if(tfc_skips){fprintf(stderr,"FAIL: transform_feedback_count skipped %u\n",tfc_skips);bad++;}
  const unsigned skipped=(unsigned)nvn_unimpl_count("draw","transform_feedback_active");
+ if(!tf_ctr_calls||tf_ctr_null){fprintf(stderr,"FAIL: Begin/End transform feedback calls %u (want > 0), VK_NULL_HANDLE counter buffers %u (want 0; Adreno 830 crashes on them)\n",tf_ctr_calls,tf_ctr_null);bad++;}
  if(emitted!=7||skipped||tf_reg<3){fprintf(stderr,"FAIL: draws emitted %u (want 7), transform_feedback_active skips %u, writeback registrations %u (want >= 3)\n",emitted,skipped,tf_reg);bad++;}
  rp_draw_reset();rp_buf_reset();nvn_gpu_shader_release(prog7.sh[0]);nvn_gpu_shader_release(prog9.sh[0]);nvn_gpu_shader_release(progp.sh[0]);nvn_gpu_buf_release(pb,NULL,NULL);nvn_gpu_shader_release(prog7.sh[1]);nvn_gpu_view_release(target_view);nvn_gpu_tex_release(tex);
  int t=atomic_load(&retired)+1;nvn_gpu_buf_release(rb,retirement,NULL);struct timespec pause={0,1000000};for(int i=0;i<5000&&atomic_load(&retired)<t;i++)nanosleep(&pause,NULL);
  GPU(nvn_gpu_close(5000000000ull,&err));REQUIRE(!s2a_vk_device_destroy(&d,1));
- printf("%s replay transform feedback: %u bad entries, draws %u, writeback registrations %u\n",bad?"FAIL":"PASS",bad,emitted,tf_reg);
+ printf("%s replay transform feedback: %u bad entries, draws %u, writeback registrations %u, Begin/End calls %u with null counter buffers %u\n",bad?"FAIL":"PASS",bad,emitted,tf_reg,tf_ctr_calls,tf_ctr_null);
  return bad?1:0;
 }
