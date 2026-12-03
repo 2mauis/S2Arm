@@ -109,7 +109,24 @@ void rp_pass_want_layered(nvn_gpu_cmd c, int layered) { (void)c; (void)layered; 
 void rp_pass_land_reads(nvn_gpu_cmd c, const rp_pass_read *ts, int n) { (void)c; (void)ts; (void)n; }
 int rp_pass_parked(void) { return 0; }
 static int pass_began;   // 开过几次通道
+static nvn_gpu_cmd pass_cmd;
+static int open_mode;
+void rp_pass_flush(nvn_gpu_cmd c) {
+    if (!pass_cmd) return;
+    CHECK(pass_cmd == c, "flush must use the command buffer that opened the pass");
+    if (pass_cmd != c) return;
+    nvn_gpu_pass_end(c);
+    pass_cmd = NULL;
+}
 int rp_pass_begin(nvn_gpu_cmd c) {
+    if (pass_cmd) {
+        CHECK(pass_cmd == c, "draw changed command buffers with an open pass");
+        if (pass_cmd != c) return 0;
+        if (open_mode == pass_mode) return 1;
+        rp_pass_flush(c);
+    }
+    open_mode = pass_mode;
+    pass_cmd = c;
     pass_began++;
     nvn_gpu_pass_desc pass = {0};
     if (!pass_mode) {
@@ -120,7 +137,6 @@ int rp_pass_begin(nvn_gpu_cmd c) {
     }
     pass.w = pass.h = 4; pass.layers = 1; nvn_gpu_pass_begin(c, &pass); return 1;
 }
-void rp_pass_flush(nvn_gpu_cmd c) { nvn_gpu_pass_end(c); }
 static const char profile_json[] = "{\"schema\":\"s2a-direct-profile-v1\",\"profileHash\":\"sha256-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"capabilities\":{\"storageBufferOffsetAlignment\":16}}";
 int s2a_direct_provider_compile_context(struct s2a_direct_compile_context *c) {
     memset(c, 0, sizeof *c); c->session = 4; c->generation = 6; c->direct_abi = 1;
@@ -212,7 +228,7 @@ static void clip_control_draws(nvn_gpu_tex depth, uint64_t signal, int clamp_onl
         rp_draw(cmd, &draw, NULL, &draw);
         CHECK(pass_began == 1, "%s pass %u opens", tag, i);
         if (pass_began) {
-            nvn_gpu_pass_end(cmd);
+            rp_pass_flush(cmd);
             nvn_gpu_copy_tex_buf(cmd, depth, 0, 0, NULL, readback, i * 64, 16, 64);
         }
     }
@@ -307,10 +323,11 @@ static void test_warm_depth(nvn_gpu_tex depth) {
     CHECK(pass_began == 1, "warm depth: replay drew one depth pass");
     rp_draw(cmd, &draw, NULL, &draw);
     nvn_vk_lane_counts(&post);
+    CHECK(pass_began == 1, "warm depth: both draws share one depth pass");
     CHECK(post.warm_draw_hit - pre.warm_draw_hit == 2u * (unsigned)reuse &&
           post.warm_draw_miss - pre.warm_draw_miss == 2u * (unsigned)!reuse,
           "warm depth: repeated draw uses the same PSO origin");
-    nvn_gpu_pass_end(cmd);
+    rp_pass_flush(cmd);
     nvn_gpu_copy_tex_buf(cmd, depth, 0, 0, NULL, readback, 0, 16, 64);
     nvn_gpu_err e = {0};
     CHECK(OK(nvn_gpu_cmd_commit(cmd, 1, on_done, NULL, &e)), "warm depth: commit %s", e.why);
@@ -460,7 +477,7 @@ int main(int argc, char **argv) {
     pass_mode = 0; pass_began = 0;
     rp_draw(cmd, &draw, NULL, &draw);
     CHECK(pass_began == 1, "vs+fs draw: color pass opened");
-    if (pass_began) { nvn_gpu_pass_end(cmd); nvn_gpu_copy_tex_buf(cmd, ctex, 0, 0, NULL, rbc, 0, 16, 64); }
+    if (pass_began) { rp_pass_flush(cmd); nvn_gpu_copy_tex_buf(cmd, ctex, 0, 0, NULL, rbc, 0, 16, 64); }
     const uint64_t hits1 = s2a_libpack_hits() - h0;
     // 第二笔：解绑片元（绑 NULL 程序到片元阶段位）→ 只有 vs，只有深度附件的通道
     p_bind_program_id unbind = {NULL, 0, 0x2, 0};
@@ -470,7 +487,7 @@ int main(int argc, char **argv) {
     uint64_t d0 = 0, k0 = 0; rp_draw_stats(&d0, &k0);
     rp_draw(cmd, &draw, NULL, &draw);
     uint64_t d1 = 0, k1 = 0; rp_draw_stats(&d1, &k1);
-    if (pass_began) { nvn_gpu_pass_end(cmd); nvn_gpu_copy_tex_buf(cmd, dtex, 0, 0, NULL, rbd, 0, 16, 64); }
+    if (pass_began) { rp_pass_flush(cmd); nvn_gpu_copy_tex_buf(cmd, dtex, 0, 0, NULL, rbd, 0, 16, 64); }
     const uint64_t hits2 = s2a_libpack_hits() - h0 - hits1, rej = s2a_libpack_rejects() - j0;
     nvn_gpu_err e = {0};
     nvn_gpu_rc rc = nvn_gpu_cmd_commit(cmd, 1, on_done, NULL, &e); CHECK(OK(rc), "commit %d %s", rc.code, e.why);
