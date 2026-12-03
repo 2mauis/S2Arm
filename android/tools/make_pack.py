@@ -688,6 +688,24 @@ def fixups_header(path):
     return out
 
 
+def identity_mismatch_red(out, nacp_id):
+    """出包期身份交叉核（玩家帖：程序和元数据来自不同区域的拼装转包，装上后起局被身份校验以 -104 拦下）。
+    exefs/main.npdm 的 ACI0 程序号与 ctl/control.nacp 0x3038 的应用号对不上，只打一行【红】说清哪个号来自哪一层，
+    出包照常（不因校验不过就拒绝：起局那道身份校验照旧拦，这里只是把原因提前、讲明白）。读不出 NPDM 就不比。"""
+    try:
+        npdm = Path(out, 'exefs', 'main.npdm').read_bytes()
+        aci = struct.unpack_from('<I', npdm, 0x70)[0]
+        if npdm[:4] != b'META' or npdm[aci:aci + 4] != b'ACI0':
+            return
+        npdm_id = struct.unpack_from('<Q', npdm, aci + 0x10)[0]
+    except (OSError, struct.error):
+        return
+    if npdm_id != nacp_id:
+        print(f'【红】程序号对不上：程序本体 exefs/main.npdm（ACI0）是 {npdm_id:016X}，元数据 ctl/control.nacp（0x3038）是 {nacp_id:016X}。'
+              '这份源的程序和元数据来自不同区域 / 版本（拼装过的转包），装上后起局会被身份校验拦下（-104）。'
+              '换一份同区域、没拼装过的原件重新出包；本包照常出完。', file=sys.stderr, flush=True)
+
+
 def write_artifact(out, index_sha, files, total, graphics=None):
     """game-build-artifact.json (A0 v1, android/contracts) beside manifest.json: what the
     device installer checks before activating the package, and what BootContract reads at launch.
@@ -696,6 +714,7 @@ def write_artifact(out, index_sha, files, total, graphics=None):
         nacp = f.read()
     if len(nacp) < 0x3040 or not struct.unpack_from('<Q', nacp, 0x3038)[0]:
         sys.exit('ctl/control.nacp has no application id')
+    identity_mismatch_red(out, struct.unpack_from('<Q', nacp, 0x3038)[0])
     # modules 顺序 = 装载顺序（BootContract → load_modules_from_source → loader.c 全局符号解析），按 Horizon 序写：
     # main → subsdk0..N（数字序）→ sdk；字母序会让 subsdk 里和 sdk 重名的符号错绑到 sdk。
     modules = []
