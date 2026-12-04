@@ -19,7 +19,7 @@ int main() {
  long conf=sysconf(_SC_NPROCESSORS_CONF);assert(conf>0 && conf<=CPU_SETSIZE);
  char root[]="/tmp/s2a-audio-affinity-XXXXXX";assert(mkdtemp(root));int top=-1,second=-1;
  for(int i=0;i<conf;++i)if(CPU_ISSET(i,&full)){second=top;top=i;}
- for(int i=0;i<conf;++i)if(CPU_ISSET(i,&full)){
+ for(int i=0;i<conf;++i){
   char dir[512],path[512];std::snprintf(dir,sizeof(dir),"%s/cpu%d",root,i);assert(!mkdir(dir,0700));
   std::snprintf(path,sizeof(path),"%s/cpu%d/cpu_capacity",root,i);FILE *f=std::fopen(path,"w");assert(f);std::fprintf(f,"%d\n",i==top || i==second ? 1024:512);std::fclose(f);
  }

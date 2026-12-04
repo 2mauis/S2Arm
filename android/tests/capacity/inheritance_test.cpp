@@ -10,7 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-static cpu_set_t full, external_mask;
+static cpu_set_t full, external_mask, expected_narrow;
 static void *inspect_external(void *) {
     cpu_set_t actual; CPU_ZERO(&actual); assert(!sched_getaffinity(0,sizeof(actual),&actual));
     return reinterpret_cast<void *>(static_cast<uintptr_t>(CPU_EQUAL(&actual,&external_mask)));
@@ -36,7 +36,7 @@ static void *game_child(void *) {
 static void *inspect(void *arg) {
     cpu_set_t actual; CPU_ZERO(&actual); assert(!sched_getaffinity(0,sizeof(actual),&actual));
     bool expect_full=arg!=nullptr;
-    bool correct=expect_full ? CPU_EQUAL(&actual,&full) : CPU_COUNT(&actual)==1;
+    bool correct=expect_full ? CPU_EQUAL(&actual,&full) : CPU_EQUAL(&actual,&expected_narrow);
     return reinterpret_cast<void *>(static_cast<uintptr_t>(correct));
 }
 int main() {
@@ -45,7 +45,7 @@ int main() {
     long conf=sysconf(_SC_NPROCESSORS_CONF); assert(conf>0 && conf<=CPU_SETSIZE);
     char root[]="/tmp/s2a-inheritance-XXXXXX"; assert(mkdtemp(root));
     int top=-1, second=-1; for(int i=0;i<conf;++i)if(CPU_ISSET(i,&full)){second=top;top=i;}
-    for(int i=0;i<conf;++i) if(CPU_ISSET(i,&full)) {
+    for(int i=0;i<conf;++i) {
         char dir[512],path[512]; std::snprintf(dir,sizeof(dir),"%s/cpu%d",root,i); assert(!mkdir(dir,0700));
         std::snprintf(path,sizeof(path),"%s/cpu%d/cpu_capacity",root,i); FILE *f=std::fopen(path,"w"); assert(f);
         std::fprintf(f,"%d\n",i==top || i==second ? 1024:512); std::fclose(f);
@@ -61,7 +61,10 @@ int main() {
     // Default production split retains the narrowed mask in children and never uses the wide helper.
     for(int role:{0,1}) {
         unsetenv("S2A_TEST_DEBUG_GATE"); unsetenv("S2A_DEBUG_CAPACITY_AFFINITY"); s2a_capacity_test_reset_mode();
-        s2a_capacity_enter(role); cpu_set_t narrow; assert(!sched_getaffinity(0,sizeof(narrow),&narrow)); assert(CPU_COUNT(&narrow)==1);
+        s2a_capacity_enter(role); cpu_set_t narrow; assert(!sched_getaffinity(0,sizeof(narrow),&narrow)); expected_narrow=full;
+        if (role==0) { CPU_ZERO(&expected_narrow); CPU_SET(top,&expected_narrow); }
+        else { CPU_CLR(top,&expected_narrow); CPU_CLR(second,&expected_narrow); }
+        assert(CPU_EQUAL(&narrow,&expected_narrow));
         pthread_t child; assert(!pthread_create(&child,nullptr,inspect,nullptr));
         void *result=nullptr; assert(!pthread_join(child,&result)); assert(result==reinterpret_cast<void *>(1));
         // 但游戏线程（进游戏代码前调 s2a_capacity_child 的那种）放回宽掩码：多线程的游戏不能全挤在角色那一个核上。
@@ -75,7 +78,10 @@ int main() {
     // Explicit split2 in a debug session remains stable if the debug property changes.
     for(int role:{0,1}) {
         setenv("S2A_DEBUG_CAPACITY_AFFINITY","split2",1); setenv("S2A_TEST_DEBUG_GATE","1",1); s2a_capacity_test_reset_mode();
-        s2a_capacity_enter(role); cpu_set_t narrow; assert(!sched_getaffinity(0,sizeof(narrow),&narrow)); assert(CPU_COUNT(&narrow)==1);
+        s2a_capacity_enter(role); cpu_set_t narrow; assert(!sched_getaffinity(0,sizeof(narrow),&narrow)); expected_narrow=full;
+        if (role==0) { CPU_ZERO(&expected_narrow); CPU_SET(top,&expected_narrow); }
+        else { CPU_CLR(top,&expected_narrow); CPU_CLR(second,&expected_narrow); }
+        assert(CPU_EQUAL(&narrow,&expected_narrow));
         pthread_t child; assert(!pthread_create(&child,nullptr,inspect,reinterpret_cast<void *>(1)));
         void *result=nullptr; assert(!pthread_join(child,&result)); assert(result==reinterpret_cast<void *>(1));
         unsetenv("S2A_TEST_DEBUG_GATE"); setenv("S2A_DEBUG_CAPACITY_AFFINITY","0",1);
@@ -86,7 +92,10 @@ int main() {
     setenv("S2A_TEST_DEBUG_GATE","1",1);
     for(const char *mode:{"split","split2"}) for(int role:{0,1}) {
         setenv("S2A_DEBUG_CAPACITY_AFFINITY",mode,1); s2a_capacity_test_reset_mode(); s2a_capacity_enter(role);
-        cpu_set_t narrow; CPU_ZERO(&narrow); assert(!sched_getaffinity(0,sizeof(narrow),&narrow)); assert(CPU_COUNT(&narrow)==1);
+        cpu_set_t narrow; CPU_ZERO(&narrow); assert(!sched_getaffinity(0,sizeof(narrow),&narrow)); expected_narrow=full;
+        if (role==0) { CPU_ZERO(&expected_narrow); CPU_SET(top,&expected_narrow); }
+        else { CPU_CLR(top,&expected_narrow); CPU_CLR(second,&expected_narrow); }
+        assert(CPU_EQUAL(&narrow,&expected_narrow));
         bool want_full=!std::strcmp(mode,"split2"); pthread_t child;
         assert(!pthread_create(&child,nullptr,inspect,want_full?reinterpret_cast<void *>(1):nullptr));
         void *result=nullptr; assert(!pthread_join(child,&result)); assert(result==reinterpret_cast<void *>(1));
