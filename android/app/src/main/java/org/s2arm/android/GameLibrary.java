@@ -42,6 +42,8 @@ final class GameLibrary {
         default void onGameAvailable(String titleId, String name, File art) { onGameAvailable(titleId, name); }
         /** 两件套导入（「放这里导入」文件夹）每个文件的结论，码见 TwoFileImport.Code；界面按码给提示。 */
         default void onImportResult(TwoFileImport.Result result) { }
+        /** 两件套配上一对、开始解开之前（工作线程上）：界面「正在导入 X（大小）…」。名字不同、按游戏号配上的一对也报。 */
+        default void onImportStart(String s2armName, String imgName, long bytes) { }
     }
 
     private final Context context;
@@ -198,11 +200,14 @@ final class GameLibrary {
     private void importTwoFiles() {
         File[] media = context.getExternalMediaDirs();
         if (media == null || media.length == 0 || media[0] == null) return;
-        TwoFileImport.scan(media[0], context.getFilesDir(), this::stageNative, progress(), (result, installed) -> {
-            // 玩家看到的那句由界面按结果码出（ImportNotice），这里只写日志
-            if (installed != null) tell("Game " + outcome(installed) + " from " + TwoFileImport.DROP + "/" + result.file);
-            else tell(result.toString());
-            listener.onImportResult(result);
+        TwoFileImport.scan(media[0], context.getFilesDir(), this::stageNative, progress(), new TwoFileImport.Listener() {
+            @Override public void result(TwoFileImport.Result result, GameInstall.Result installed) {
+                // 玩家看到的那句由界面按结果码出（ImportNotice），这里只写日志
+                if (installed != null) tell("Game " + outcome(installed) + " from " + TwoFileImport.DROP + "/" + result.file);
+                else tell(result.toString());
+                listener.onImportResult(result);
+            }
+            @Override public void onImportStart(String s2armName, String imgName, long bytes) { listener.onImportStart(s2armName, imgName, bytes); }
         });
     }
 

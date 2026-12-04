@@ -19,7 +19,10 @@ final class ImportNotice {
             case TwoFileImport.Code.FORMAT_UNSUPPORTED: return context.getString(R.string.import_format_unsupported, name);
             case TwoFileImport.Code.ABI_MISMATCH: return context.getString(R.string.import_abi_mismatch, name);
             case TwoFileImport.Code.APP_TOO_OLD: return context.getString(R.string.import_app_too_old, name);
-            case TwoFileImport.Code.NO_SPACE: return context.getString(R.string.import_no_space, name);
+            case TwoFileImport.Code.PACK_TOO_OLD: return context.getString(R.string.import_pack_too_old, name);
+            case TwoFileImport.Code.NO_SPACE: return result.needBytes > 0   // 还差多少（原生估的，0 = 不知道）
+                ? context.getString(R.string.import_no_space_need, name, GameMods.size(result.needBytes))
+                : context.getString(R.string.import_no_space, name);
             case TwoFileImport.Code.BAD_FILE: return context.getString(R.string.import_bad_file, name);
             default: return context.getString(R.string.import_failed_other, name);   // 以后新加的码：不露码，给通用的下一步
         }

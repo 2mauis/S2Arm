@@ -528,7 +528,7 @@ s2a_gate_step java -cp "$out/java" org.s2arm.android.GamePackTest
 s2a_gate_step java -cp "$out/java" org.s2arm.android.GameInstallTest
 # 两件套导入（.s2arm + .img）App 侧：扫导入文件夹、配对、.img 同卷改名、版本目录 game.img 链接、起局按头核资源包号
 s2a_gate_step java -cp "$out/java" org.s2arm.android.TwoFileImportTest
-# 游戏库界面看「放这里导入」：位置说法、游戏名、用 S2Arm 打开落下的文件名（对 TwoFileImport.receive 真结果）、没变过的失败不再说「正在导入」
+# 游戏库界面看「放这里导入」：位置说法、游戏名、用 S2Arm 打开落下的文件名（对 TwoFileImport.receive 真结果）
 s2a_gate_step javac -encoding UTF-8 -d "$out/java" -cp "$out/java" \
     "$android_dir/app/src/main/java/org/s2arm/android/ImportFolder.java" \
     "$android_dir/tests/ImportFolderTest.java"

@@ -43,6 +43,8 @@
     <string name="import_format_unsupported">%1$s：格式不认，请用电脑上最新的 S2Arm 重新出包。</string>
     <string name="import_abi_mismatch">%1$s：这是给 iPhone / iPad 出的包，安卓要在电脑 S2Arm 里选「安卓」重新出包。</string>
     <string name="import_app_too_old">%1$s：S2Arm 安卓 App 版本太旧，请更新（从 GitHub 发布页下载最新的 S2Arm-Android 安装包）。</string>
+    <string name="import_pack_too_old">%1$s：这个包是用电脑上旧版的 S2Arm 出的，请把电脑上的 S2Arm 更新到最新再重新出包。</string>
+    <string name="import_no_space_need">%1$s：手机空间不够，还差约 %2$s，先腾出空间再刷新。</string>
     <string name="import_no_space">%1$s：手机空间不够，先腾出空间再刷新。</string>
     <string name="import_bad_file">%1$s：文件坏了或没拷完整，请重新拷一次。</string>
     <string name="import_failed_other">%1$s 没导入成功，请重新拷一次 .s2arm 和 .img 再刷新。</string>

@@ -272,10 +272,12 @@ public final class LibraryActivity extends Activity {
                 shelf.addGame(titleId, name, art);
                 if (titleId.equals(focusTitle)) { focusTitle = null; shelf.select(titleId); }   // 刚导入的新款：上了库就转过去
             }); }
+            @Override public void onImportStart(String s2armName, String imgName, long bytes) { runOnUiThread(() -> {
+                if (isDestroyed()) return;   // 真开始解开这一对时才说「正在导入 X」；结论到了（importResult）就收掉
+                importing = getString(R.string.import_running, ImportFolder.gameName(s2armName), GameMods.size(bytes));
+                showImports();
+            }); }
             @Override public void onImportResult(TwoFileImport.Result result) {
-                java.io.File drop = dropDir();   // 在工作线程上、文件还在原处时记下：没变过的失败下一轮不再说「正在导入」
-                if (drop != null && result.file.toLowerCase(java.util.Locale.ROOT).endsWith(".s2arm"))
-                    ImportFolder.concluded(new java.io.File(drop, result.file), TwoFileImport.Code.OK.equals(result.code));
                 runOnUiThread(() -> { if (!isDestroyed()) importResult(result); });
             }
         });
@@ -295,12 +297,6 @@ public final class LibraryActivity extends Activity {
     }
 
     // ---- 两件套导入（「放这里导入」）----
-
-    /** 「放这里导入」文件夹；外部存储拿不到时为 null（这时 GameLibrary 也不扫）。 */
-    private java.io.File dropDir() {
-        java.io.File[] media = getExternalMediaDirs();
-        return media == null || media.length == 0 || media[0] == null ? null : TwoFileImport.dropDir(media[0]);
-    }
 
     private String folderShown() {
         java.io.File[] media = getExternalMediaDirs();
@@ -326,12 +322,8 @@ public final class LibraryActivity extends Activity {
             .show();
     }
 
-    /** 状态行：这一轮各文件的玩家句，下面跟着「正在导入 X（大小）…」（导入文件夹里还有没导的同名一对时）。都没有就不动状态行。 */
+    /** 状态行：这一轮各文件的玩家句，下面跟着「正在导入 X（大小）…」（原生正在解开的那一对，onImportStart 设、结论到了收）。都没有就不动状态行。 */
     private void showImports() {
-        java.io.File drop = dropDir();
-        java.io.File[] next = drop == null ? null : ImportFolder.next(drop);
-        importing = next == null ? null : getString(R.string.import_running, ImportFolder.gameName(next[0].getName()),
-            GameMods.size(next[0].length() + next[1].length()));
         StringBuilder text = new StringBuilder();
         for (String line : importLines.values()) text.append(text.length() == 0 ? "" : "\n").append(line);
         if (importing != null) text.append(text.length() == 0 ? "" : "\n").append(importing);
@@ -343,6 +335,7 @@ public final class LibraryActivity extends Activity {
         String line = ImportNotice.text(this, result);
         boolean ok = TwoFileImport.Code.OK.equals(result.code);
         importLines.put(result.file, line);
+        importing = null;   // 一对一对按顺序导：结论到了，正在导的那一对就结束了
         if (ok) {
             if (listed.contains(result.titleId)) shelf.select(result.titleId);   // 已在库里（换了新版本）：直接转过去
             else focusTitle = result.titleId;                                     // 新款：上了库（onGameAvailable）再转

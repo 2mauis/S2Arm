@@ -8,7 +8,7 @@
 - 扫描时机：回到前台（onResume）走 GameLibrary.scanImports，扫完旧导入目录后在 finally 里扫「放这里导入」；「刷新」走同一条。
 - 用 S2Arm 打开：清单在 LibraryActivity 上认 VIEW / SEND .s2arm；onResume 先盖上过场「正在导入 X…」再交 GameLibrary.receiveOpened；
   这个文件的结论到了：成功收起过场并转到这款，缺另一半时就地说并给「怎么拷进来」。
-- 导入进行中：状态行「正在导入 X（大小，GB / MB）…」，进度行跟在下面；没变过的失败不再说（ImportFolder.concluded 在结论回调里记）。
+- 导入进行中：原生开始解开这一对（onImportStart）时状态行「正在导入 X（大小，GB / MB）…」，进度行跟在下面，结论到了收掉。
 - 设置里原来的「导入游戏包…」（选资源包文件夹）与「原地使用游戏文件夹…」两件套下没有用处，去掉，不留指向它们的入口。
 负对照：每条各改坏一次，必须红在对应那一条。
 """
@@ -35,9 +35,9 @@ FILES = {
 WANT = {
     'OK': 'library_installed', 'MISSING_IMG': 'import_missing_img', 'MISSING_S2ARM': 'import_missing_s2arm',
     'PAIR_MISMATCH': 'import_pair_mismatch', 'FORMAT_UNSUPPORTED': 'import_format_unsupported', 'ABI_MISMATCH': 'import_abi_mismatch',
-    'APP_TOO_OLD': 'import_app_too_old', 'NO_SPACE': 'import_no_space', 'BAD_FILE': 'import_bad_file',
+    'APP_TOO_OLD': 'import_app_too_old', 'PACK_TOO_OLD': 'import_pack_too_old', 'NO_SPACE': 'import_no_space', 'BAD_FILE': 'import_bad_file',
 }
-CODES = ['ok', 'missing_img', 'missing_s2arm', 'pair_mismatch', 'format_unsupported', 'abi_mismatch', 'app_too_old', 'no_space', 'bad_file']
+CODES = ['ok', 'missing_img', 'missing_s2arm', 'pair_mismatch', 'format_unsupported', 'abi_mismatch', 'app_too_old', 'pack_too_old', 'no_space', 'bad_file']
 
 
 def body(text, start):
@@ -89,6 +89,14 @@ def problems(src):
     need(sorted(codes.values()) == sorted(CODES), 'codes: TwoFileImport.Code is the agreed set: %s' % sorted(codes.values()))
     text = body(notice, 'static String text(Context context, TwoFileImport.Result result)')
     mapped = dict(re.findall(r'case TwoFileImport\.Code\.(\w+): return context\.getString\(R\.string\.(\w+)', text))
+    # no_space 带还差多少（原生估的，0 = 不知道）：有数说「还差约 X」，没数用原句
+    if re.search(r'case TwoFileImport\.Code\.NO_SPACE: return result\.needBytes > 0[^\n]*\n\s*\? context\.getString\(R\.string\.import_no_space_need, name, '
+                 r'GameMods\.size\(result\.needBytes\)\)\s*: context\.getString\(R\.string\.import_no_space, name\);', text):
+        mapped['NO_SPACE'] = 'import_no_space'
+    need('NO_SPACE' in mapped, 'codes: NO_SPACE says how much more is needed when known, else the plain sentence')
+    for lang, table in (('en', en), ('zh', zh)):
+        need('%1$s' in table.get('import_no_space_need', '') and '%2$s' in table.get('import_no_space_need', ''),
+             'sentences: import_no_space_need (%s) has the game and the size' % lang)
     for name in codes:
         need(mapped.get(name) == WANT.get(name), 'codes: %s has its own player sentence (%s): got %s' % (name, WANT.get(name), mapped.get(name)))
     need(len(set(mapped.values())) == len(mapped), 'codes: every code has a different sentence')
@@ -155,16 +163,17 @@ def problems(src):
     need(re.search(r'if \(listed\.contains\(result\.titleId\)\) shelf\.select\(result\.titleId\);[^\n]*\n\s*else focusTitle = result\.titleId;', result) is not None
          and 'if (titleId.equals(focusTitle)) { focusTitle = null; shelf.select(titleId); }' in lib and 'void select(String titleId)' in shelf,
          'open with: success lands on the game')
-    # —— 导入进行中
-    shown = body(lib, 'private void showImports()')
-    need('ImportFolder.next(drop)' in shown and 'getString(R.string.import_running, ImportFolder.gameName(next[0].getName()),' in shown
-         and 'GameMods.size(next[0].length() + next[1].length())' in shown, 'progress: Importing X (GB / MB)…')
+    # —— 导入进行中：原生开始解开这一对时（onImportStart）才说，结论到了收掉；不再按文件名猜
+    starts = body(lib, 'public void onImportStart(String s2armName, String imgName, long bytes)')
+    need('importing = getString(R.string.import_running, ImportFolder.gameName(s2armName), GameMods.size(bytes));' in starts
+         and 'showImports();' in starts, 'progress: Importing X (GB / MB)… from the start event')
+    need(re.search(r'new TwoFileImport\.Listener\(\) \{.*?public void onImportStart\(String s2armName, String imgName, long bytes\) '
+                   r'\{ listener\.onImportStart\(s2armName, imgName, bytes\); \}', gamelib, re.S) is not None,
+         'progress: GameLibrary passes the start event on')
+    need('importing = null;' in result, 'progress: the result ends Importing X')
     need('status.setText(importing == null ? text : importing + "\\n" + text);' in lib, 'progress: progress lines stay under Importing X')
     need('showImports();' in resume, 'progress: shown when coming back')
-    need('ImportFolder.concluded(new java.io.File(drop, result.file), TwoFileImport.Code.OK.equals(result.code));' in on_result,
-         'progress: a result is noted so an unchanged failure is not shown as importing again')
-    need('if (img != null && !stamp(pack, img).equals(failed.get(pack.getPath()))) return new File[] {pack, img};' in folder,
-         'progress: an unchanged failure is skipped')
+    need('ImportFolder.next' not in lib and 'static File[] next(' not in folder, 'progress: no guessing from file names left')
     return bad
 
 
@@ -183,8 +192,8 @@ class ImportUiTest(unittest.TestCase):
         for key, old, new, want in [
             ('notice', 'case TwoFileImport.Code.ABI_MISMATCH: return context.getString(R.string.import_abi_mismatch, name);',
              'case TwoFileImport.Code.ABI_MISMATCH: return context.getString(R.string.import_format_unsupported, name);', 'codes: ABI_MISMATCH has its own'),
-            ('notice', '            case TwoFileImport.Code.NO_SPACE: return context.getString(R.string.import_no_space, name);\n', '',
-             'codes: NO_SPACE has its own'),
+            ('notice', 'case TwoFileImport.Code.NO_SPACE: return result.needBytes > 0', 'case "no_space_x": return result.needBytes > 0',
+             'codes: NO_SPACE says how much more is needed'),
             ('notice', 'default: return context.getString(R.string.import_failed_other, name);', 'default: return result.code;',
              'codes: an unknown code gets the generic sentence'),
             ('notice', 'return context.getString(R.string.import_bad_file, name);', 'return context.getString(R.string.import_bad_file, result.detail);',
@@ -216,12 +225,14 @@ class ImportUiTest(unittest.TestCase):
              'open with: the sheet can always be closed'),
             ('library', 'if (titleId.equals(focusTitle)) { focusTitle = null; shelf.select(titleId); }', 'if (titleId.equals(focusTitle)) { focusTitle = null; }',
              'open with: success lands on the game'),
-            ('library', 'GameMods.size(next[0].length() + next[1].length())', 'next[0].length() + next[1].length() + " bytes"', 'progress: Importing X (GB / MB)'),
+            ('library', 'GameMods.size(bytes));', 'bytes + " bytes");', 'progress: Importing X (GB / MB)'),
+            ('gamelib', '{ listener.onImportStart(s2armName, imgName, bytes); }', '{ }', 'progress: GameLibrary passes the start event on'),
+            ('library', '        importing = null;   // 一对一对按顺序导', '        // 一对一对按顺序导', 'progress: the result ends Importing X'),
             ('library', 'status.setText(importing == null ? text : importing + "\\n" + text);', 'status.setText(text);', 'progress: progress lines stay'),
-            ('library', 'ImportFolder.concluded(new java.io.File(drop, result.file), TwoFileImport.Code.OK.equals(result.code));', '',
-             'progress: a result is noted'),
-            ('folder', 'if (img != null && !stamp(pack, img).equals(failed.get(pack.getPath()))) return new File[] {pack, img};',
-             'if (img != null) return new File[] {pack, img};', 'progress: an unchanged failure is skipped'),
+            ('notice', 'case TwoFileImport.Code.PACK_TOO_OLD: return context.getString(R.string.import_pack_too_old, name);',
+             'case TwoFileImport.Code.PACK_TOO_OLD: return context.getString(R.string.import_app_too_old, name);', 'codes: PACK_TOO_OLD has its own'),
+            ('notice', 'return result.needBytes > 0', 'return false', 'codes: NO_SPACE says how much more'),
+            ('zh', '还差约 %2$s，', '', 'sentences: import_no_space_need (zh)'),
         ]:
             with self.subTest(mutant=key + ': ' + (new or old).strip()[:60]):
                 src = self.sources()

@@ -46,6 +46,8 @@
     <string name="import_format_unsupported">%1$s: this file\'s format isn\'t recognized. Export the game again with the latest S2Arm on your computer.</string>
     <string name="import_abi_mismatch">%1$s: this was exported for iPhone / iPad. In S2Arm on your computer, choose \"Android\" and export it again.</string>
     <string name="import_app_too_old">%1$s: this S2Arm Android app is too old. Update it (download the latest S2Arm-Android installer from the GitHub releases page).</string>
+    <string name="import_pack_too_old">%1$s: this was exported with an older S2Arm on your computer. Update S2Arm on your computer and export it again.</string>
+    <string name="import_no_space_need">%1$s: not enough space on this phone – about %2$s more is needed. Free up some space, then tap Refresh.</string>
     <string name="import_no_space">%1$s: not enough space on this phone. Free up some space, then tap Refresh.</string>
     <string name="import_bad_file">%1$s: the file is damaged or wasn\'t copied completely. Copy it again.</string>
     <string name="import_failed_other">%1$s didn\'t import. Copy its .s2arm and .img in again, then tap Refresh.</string>
