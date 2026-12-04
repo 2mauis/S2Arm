@@ -290,8 +290,10 @@
 "app.lowRam.title" = "这台设备内存可能不够";
 "app.lowRam.body" = "这款游戏约需 %1$@ GB 内存，这台设备只有 %2$@ GB。已自动用存储空间兜底，可以玩，但可能变慢，或玩到一半被系统结束。这个提示只出现这一次。";
 "app.gpuStop.body" = "从后台划掉本 App 再打开，一般能接着玩，存档停在游戏上次保存的地方。想让我们查原因，点「故障报修」把诊断发给我们。";
+"app.gpuStop.body.tv" = "按两下遥控器上的电视 / 控制中心键打开 App 切换器，把本 App 往上划掉再打开，一般能接着玩，存档停在游戏上次保存的地方。想让我们查原因，点「故障报修」把诊断发给我们。";
 "app.dataLost.title" = "游戏所在的位置读不到了，已经安全停下";
 "app.dataLost.body" = "多半是外接硬盘断开了，或游戏文件被挪走了。存档在 App 里，没有受影响。把硬盘插好后，从后台划掉本 App 再打开，接着玩。";
+"app.dataLost.body.tv" = "游戏文件读不到了，可能被挪走或删掉了。存档在 App 里，没有受影响。按两下遥控器上的电视 / 控制中心键打开 App 切换器，把本 App 往上划掉再打开；还是不行的话，在电脑上的 S2Arm 对这款游戏再点一次「装到 Apple TV」。";
 "app.gpuStop.title" = "游戏卡住了，已经安全停下";
 "app.library.broken.title" = "游戏资源不完整";
 "app.library.cantOpen" = "这款游戏打不开";
@@ -319,6 +321,7 @@
 "app.qp.widen.title" = "过去 %d 秒检测到自适应满屏不稳定，是否切换到原生画面比例？";
 "app.qp.widenRestart.message" = "这款游戏的宽画面由游戏自己画，需要从后台划掉本 App 再打开，才会切到 16:9。";
 "app.renderFail.body" = "请从后台划掉本 App，再重新打开。还是不行的话，点下面「导出诊断包」发给我们。";
+"app.renderFail.body.tv" = "请按两下遥控器上的电视 / 控制中心键打开 App 切换器，把本 App 往上划掉再打开。还是不行的话，点下面「故障报修」把诊断发给我们。";
 "app.renderFail.title" = "游戏画面没能启动";
 "app.restart.busy" = "游戏正在重启，请稍候。";
 "app.restart.failed" = "游戏未能重新启动，请查看诊断日志。";
@@ -685,6 +688,7 @@
 "cert.source.pc" = "电脑交来";
 "addrshort.title" = "这台设备的系统能给 App 的地址范围不够这款游戏";
 "addrshort.body" = "这款游戏开局要一大块连续的地址范围，这台设备的系统能给 App 的不够（和存储空间无关，清理空间没有用）：可能会非常卡，或一直停在开头。可以先点「仍要启动」试试；想正常玩，请换一台内存更大的 iPhone / iPad（系统能给 App 的地址范围更大），或等后续版本改进。";
+"addrshort.body.tv" = "这款游戏开局要一大块连续的地址范围，这台设备的系统能给 App 的不够（和存储空间无关，清理空间没有用）：可能会非常卡，或一直停在开头。可以先点「仍要启动」试试；想正常玩，请换一台内存更大的设备（系统能给 App 的地址范围更大），或等后续版本改进。";
 "host.startAnyway" = "仍要启动";
 /* iPad 外接键盘改键页（ios/keyboard_settings.m，#1869）：除菜单项 / 标题 / 说明外，文案同 Mac 启动器（launchers/shared input.*） */
 "kbd.menu" = "键盘与鼠标…";
@@ -802,17 +806,23 @@
 /* 初启失败页（ios/app.m s2a_ios_init_failed；码 id → 原因键见 launchers/shared/experience.v1.json init_fail_page） */
 "initFail.title" = "游戏没能启动";
 "initFail.next" = "请从后台划掉本 App 再打开；仍不行请点「%@」把诊断发给我们。";
+"initFail.next.tv" = "请按两下遥控器上的电视 / 控制中心键打开 App 切换器，把本 App 往上划掉再打开；仍不行请点「%@」把诊断发给我们。";
 "initFail.reason.service" = "游戏需要的系统功能没能准备好。";
 "initFail.reason.runtime" = "本 App 没能准备好运行游戏。";
 "initFail.reason.game" = "游戏程序没能开始运行。";
 "initFail.reason.generic" = "启动过程中出了问题。";
 "initFail.reason.files" = "游戏文件缺失，请重新导入：在电脑上的 S2Arm 里对这款游戏再点一次「推到 iPhone」。";
+"initFail.reason.files.tv" = "游戏文件缺失，请重新导入：在电脑上的 S2Arm 里对这款游戏再点一次「装到 Apple TV」。";
 "initFail.reason.shaders" = "这台设备的图形芯片跑不了 S2Arm（需要 A13 / M1 或更新的芯片）：换一台更新的 iPhone / iPad 再试。";
+"initFail.reason.shaders.tv" = "这台设备的图形芯片跑不了 S2Arm（需要 A13 / M1 或更新的芯片）：换一台更新的设备再试。";
 "initFail.reason.heap" = "这款需要更多内存，已经记下，再点一次开始就能进。";
 "initFail.reason.exec" = "系统不允许运行这款游戏的代码：这款游戏程序的签名不被系统认可。请在电脑上的 S2Arm 对这款游戏点「推到 iPhone」重新安装后再打开。";
+"initFail.reason.exec.tv" = "系统不允许运行这款游戏的代码：这款游戏程序的签名不被系统认可。请在电脑上的 S2Arm 对这款游戏点「装到 Apple TV」重新安装后再打开。";
 "initFail.reason.execLc" = "系统不允许运行这款游戏的代码：没取到可用的 LiveContainer 证书。请在 LiveContainer 的设置里重新导入证书后再打开。";
 "initFail.reason.execCert" = "安装这个 S2Arm 用的证书缺「调试权限（get-task-allow）」，没有它系统不让游戏运行。请找证书发放人要含这项权限的 Apple Development 开发证书和开发描述文件（在电脑上的 S2Arm 导入证书时会列出全部缺项，并给出可直接复制给发放人的话），或在电脑上的 S2Arm 改用 Apple ID 登录后重新安装。";
 "initFail.reason.device" = "这台设备的内存和系统能给 App 的地址范围不够运行这款游戏（和存储空间无关），换一台内存更大的 iPhone / iPad 再试；诊断里有它要多少、这台设备有多少。";
+"initFail.reason.device.tv" = "这台设备的内存和系统能给 App 的地址范围不够运行这款游戏（和存储空间无关），换一台内存更大的设备再试；诊断里有它要多少、这台设备有多少。";
 "initFail.reason.device.numbers" = "这台设备的系统能给 App 的地址范围只有 %1$@ MB，这款游戏要 %2$@ MB（和存储空间无关，清理空间没有用）：换一台内存更大的 iPhone / iPad 再试。";
+"initFail.reason.device.numbers.tv" = "这台设备的系统能给 App 的地址范围只有 %1$@ MB，这款游戏要 %2$@ MB（和存储空间无关，清理空间没有用）：换一台内存更大的设备再试。";
 "initFail.reason.deviceIml" = "这次安装缺少「提高内存上限」权限，系统给 App 的地址范围被压小了，装不下这款游戏。请在电脑上的 S2Arm 点「S2Arm」卡片里的「续签 S2Arm」重装（会自动带上），或用 AltStore Classic 2.2 以上 / Xcode 个人团队重装、用 GetMoreRam 补开。";
 "initFail.reason.deviceIml.numbers" = "这次安装缺少「提高内存上限」权限，系统只给 App %1$@ MB 地址范围，这款要 %2$@ MB。请在电脑上的 S2Arm 点「S2Arm」卡片里的「续签 S2Arm」重装（会自动带上），或用 AltStore Classic 2.2 以上 / Xcode 个人团队重装、用 GetMoreRam 补开。";

@@ -313,21 +313,45 @@ static NSArray *g_note;   // 待显示 / 正显示的提示页参数：@[符号,
 static NSArray *g_note_alt;   // 第二个按钮：@[按钮字, 点了调的块]（GPU 卡住页的「退出」；别的提示页清掉）
 static NSArray *g_note_go;   // 提示页上的「仍要启动」这类继续按钮：@[按钮字, 点了调的块]（s2a_ios_ask_continue 设，别的提示页清掉）
 static UIView *g_note_view;
+#if TARGET_OS_TV
+static __weak UIButton *g_note_focus;   // 提示页上遥控器焦点先落的按钮（主按钮，没有主按钮取第一颗），S2AGameVC preferredFocusEnvironments 读
+#endif
+// 电视（#1758）：提示页上的按钮遥控器按不到，玩家只能强退。tvOS 模拟器实测：缺省首焦点不在页上，按一下落到左上角报修小按钮，
+//   从那里再怎么按方向也走不到页中间的主按钮，确认键也不触发；另外游戏根控制器关着系统接管（controllerUserInteractionEnabled = NO，
+//   B 键不退桌面，见 play_layout.h），Siri 遥控器在系统里也算手柄，实机上方向 / 确认键可能不交给 UIKit（模拟器遥控器不受这个开关影响，实机待证）。
+//   提示页在屏上时打开系统接管、焦点落到主按钮（S2AGameVC preferredFocusEnvironments）；收起时关回去。g_note_view 每次变动（建 / 收）后调；iPhone / iPad 不编
+static void note_focus_sync(void) {
+#if TARGET_OS_TV
+    UIResponder *r = g_root.nextResponder;   // g_root 是游戏根控制器（S2AGameVC）的 view
+    if (![r isKindOfClass:GCEventViewController.class]) return;
+    GCEventViewController *vc = (GCEventViewController *)r;
+    vc.controllerUserInteractionEnabled = g_note_view != nil;
+    [vc setNeedsFocusUpdate]; [vc updateFocusIfNeeded];
+#endif
+}
+static void note_drop(void) { [g_note_view removeFromSuperview]; g_note_view = nil; note_focus_sync(); }
 static UIView *g_help; static NSArray *g_help_args; static void (*g_help_recheck)(void);   // 缺资源包说明页（见 s2a_ios_show_pack_help）
 void s2a_diag_report(void);
 static void note_build(void) {
     [g_note_view removeFromSuperview]; g_note_view = nil;
-    if (!g_root || !g_note) return;
-    NSMutableArray *bs = [NSMutableArray array];
-    if (g_note_go) { void (^go)(void) = g_note_go[1]; [bs addObject:s2a_notice_button(g_note_go[0], YES, ^(UIButton *b) { b.enabled = NO; go(); })]; }
+    if (!g_root || !g_note) { note_focus_sync(); return; }
+    NSMutableArray *bs = [NSMutableArray array]; UIButton *lead = nil;   // lead：主按钮（电视上焦点先落它）
+    if (g_note_go) { void (^go)(void) = g_note_go[1]; [bs addObject:lead = s2a_notice_button(g_note_go[0], YES, ^(UIButton *b) { b.enabled = NO; go(); })]; }
     if (g_note_alt) { void (^alt)(void) = g_note_alt[1]; [bs addObject:s2a_notice_button(g_note_alt[0], NO, ^(UIButton *b) { b.enabled = NO; alt(); })]; }
     // 「故障报修」（诊断一键上传，11-13：取代原「复制诊断」「导出诊断包」两个按钮；上传失败时弹窗里退回导出）。
     //   初启失败页（g_note[6] 为真）它是主按钮：那页的诊断文字 host_main.c 已写进 host.log，随诊断包一起传
     if ([g_note[5] boolValue]) { BOOL primary = g_note.count > 6 && [g_note[6] boolValue];
-        [bs addObject:s2a_notice_button(S2AL(@"diag.report.title"), primary, ^(UIButton *b) { (void)b; s2a_diag_report(); })]; }
+        UIButton *r = s2a_notice_button(S2AL(@"diag.report.title"), primary, ^(UIButton *b) { (void)b; s2a_diag_report(); });
+        [bs addObject:r]; if (primary && !lead) lead = r; }
     g_note_view = s2a_notice_page(g_root.bounds, g_note[0], g_note[1], g_note[2], [g_note[3] floatValue], [g_note[4] length] ? g_note[4] : nil, bs);
     [g_root addSubview:g_note_view];
     { void s2a_report_gear_attach(UIView *); s2a_report_gear_attach(g_note_view); }   // 左上角「故障报修」按钮
+#if TARGET_OS_TV   // 焦点先落主按钮，没有主按钮取第一颗：缺省会落到最靠左上的那颗（上面的左上角按钮），不是这页该按的
+    g_note_focus = lead ?: bs.firstObject;
+#else
+    (void)lead;
+#endif
+    note_focus_sync();
 }
 // C 层递来的规格文案（起局自检提示页 host_main.c → s2a_selfcheck_page）是 runtime/include 里的中文原宏；
 //   英文 App 按逐字相等换成同名 <宏>_EN（#316）。不在表里的原样显示
@@ -373,7 +397,7 @@ int s2a_ios_ask_continue(const char *symbol, const char *title, const char *body
     NSArray *n = @[sy, t, b, @(-1.0f), @"", @YES];
     dispatch_async(dispatch_get_main_queue(), ^{ after_diag_prompt(^{
         g_msg = key; g_note = n; g_note_alt = nil; [g_help removeFromSuperview]; g_help = nil; g_help_args = nil;
-        g_note_go = @[label, ^{ g_note_go = nil; g_note = nil; g_msg = nil; [g_note_view removeFromSuperview]; g_note_view = nil; dispatch_semaphore_signal(done); }];
+        g_note_go = @[label, ^{ g_note_go = nil; g_note = nil; g_msg = nil; note_drop(); dispatch_semaphore_signal(done); }];
         note_build();
     }); });
     dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
@@ -383,7 +407,7 @@ int s2a_ios_ask_continue(const char *symbol, const char *title, const char *body
 int s2a_ios_ask_continue_l10n(const char *key) {
     if (!key) return 0;
     if ([@(key) isEqualToString:@"addrshort"])
-        return s2a_ios_ask_continue("exclamationmark.triangle.fill", S2AL(@"addrshort.title").UTF8String, S2AL(@"addrshort.body").UTF8String, S2AL(@"host.startAnyway").UTF8String);
+        return s2a_ios_ask_continue("exclamationmark.triangle.fill", S2AL(@"addrshort.title").UTF8String, S2AL_TV(@"addrshort.body").UTF8String, S2AL(@"host.startAnyway").UTF8String);
     return 0;
 }
 // 老入口（停帧看门 ap_host.c 经 dlsym 调）：第一段当标题、其余当正文
@@ -430,7 +454,7 @@ void s2a_ios_clear_message(const char *m) {
     void (^clear)(void) = ^{
         NSString *cur = [g_msg stringByReplacingOccurrencesOfString:@"\n\n" withString:@""], *want = [s stringByReplacingOccurrencesOfString:@"\n" withString:@""];
         if (![cur isEqualToString:want]) return;
-        g_msg = nil; g_note = nil; [g_note_view removeFromSuperview]; g_note_view = nil;
+        g_msg = nil; g_note = nil; note_drop();
     };
     if (NSThread.isMainThread) clear(); else dispatch_async(dispatch_get_main_queue(), clear);
 }
@@ -454,7 +478,7 @@ static void help_build(NSString *title, NSString *detail, NSString *app) {
 }
 void s2a_ios_show_pack_help(const char *title, const char *detail, const char *app, void (*recheck)(void)) {
     NSString *t = [NSString stringWithUTF8String:title], *d = [NSString stringWithUTF8String:detail], *a = [NSString stringWithUTF8String:app];
-    void (^show)(void) = ^{ g_help_recheck = recheck; g_help_args = @[t, d, a]; [g_note_view removeFromSuperview]; g_note_view = nil; g_note = nil; g_msg = nil; help_build(t, d, a); };
+    void (^show)(void) = ^{ g_help_recheck = recheck; g_help_args = @[t, d, a]; note_drop(); g_note = nil; g_msg = nil; help_build(t, d, a); };
     if (NSThread.isMainThread) show(); else dispatch_async(dispatch_get_main_queue(), show);
 }
 void s2a_ios_hide_pack_help(void) {
@@ -463,7 +487,7 @@ void s2a_ios_hide_pack_help(void) {
 // 收掉提示页（任意线程）：资源导入就绪、当场接着起游戏时调（pack_apply.c gate_thread）。导入进度 / 「还在传」那几页是提示页不是说明页，
 //   只收说明页的话提示页留在出图层上面盖住游戏（提示页 zPosition 2000，出图层在最底层）
 void s2a_ios_hide_notice(void) {
-    dispatch_async(dispatch_get_main_queue(), ^{ g_msg = nil; g_note = nil; [g_note_view removeFromSuperview]; g_note_view = nil; });
+    dispatch_async(dispatch_get_main_queue(), ^{ g_msg = nil; g_note = nil; note_drop(); });
 }
 // Called on the render thread only for attach failure, before GPU emulation.
 // Leave UIKit and diagnostic export alive instead of throwing across NativeAOT.
@@ -505,7 +529,7 @@ void s2a_ios_render_init_failed(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         atomic_store(&g_render_failed, 1);
         s2a_controller_set_foreground(0); s2a_guest_freeze(1);
-        s2a_ios_show_notice("exclamationmark.triangle.fill", S2AL(@"app.renderFail.title").UTF8String, S2AL(@"app.renderFail.body").UTF8String, 0, 0, 1);
+        s2a_ios_show_notice("exclamationmark.triangle.fill", S2AL(@"app.renderFail.title").UTF8String, S2AL_TV(@"app.renderFail.body").UTF8String, 0, 0, 1);
     });
     { int s2a_dump_threads(const char *why); s2a_dump_threads("iOS 出图层挂接失败"); }
     s2a_logcon_flush();
@@ -522,7 +546,7 @@ void s2a_ios_gpu_stuck(const char *why) {
         NSString *t = S2APICK(S2A_GPU_STUCK_TITLE), *b = S2APICK(S2A_GPU_STUCK_BODY);
         g_msg = [NSString stringWithFormat:@"%@\n\n%@", t, b]; g_note = @[@"hourglass", t, b, @(-1.0f), @"", @YES];
         g_note_go = @[S2APICK(S2A_GPU_STUCK_GO), ^{
-            g_note_go = nil; g_note_alt = nil; g_note = nil; g_msg = nil; [g_note_view removeFromSuperview]; g_note_view = nil;
+            g_note_go = nil; g_note_alt = nil; g_note = nil; g_msg = nil; note_drop();
             void (*resume)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "s2a_gpu_stuck_resume"); if (resume) resume();
             atomic_store(&g_gpu_stuck_page, 0); s2a_guest_freeze(0);
             if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive) s2a_controller_set_foreground(1);
@@ -549,7 +573,7 @@ void s2a_ios_gpu_stopped(const char *why) {
     dispatch_async(dispatch_get_main_queue(), ^{
         atomic_store(&g_render_failed, 1);
         s2a_controller_set_foreground(0); s2a_guest_freeze(1);
-        NSString *t = S2AL(@"app.gpuStop.title"), *b = S2AL(@"app.gpuStop.body");
+        NSString *t = S2AL(@"app.gpuStop.title"), *b = S2AL_TV(@"app.gpuStop.body");
         g_msg = [NSString stringWithFormat:@"%@\n\n%@", t, b]; g_note = @[@"exclamationmark.triangle.fill", t, b, @(-1.0f), @"", @YES];
         g_note_go = nil; g_note_alt = nil; atomic_store(&g_gpu_stuck_page, 0);   // 终局页盖过卡住页：不留「继续玩」
         [g_help removeFromSuperview]; g_help = nil; g_help_args = nil; note_build();
@@ -567,7 +591,7 @@ void s2a_ios_game_data_lost(const char *why) {
     dispatch_async(dispatch_get_main_queue(), ^{
         atomic_store(&g_render_failed, 1);
         s2a_controller_set_foreground(0); s2a_guest_freeze(1);
-        NSString *t = S2AL(@"app.dataLost.title"), *b = S2AL(@"app.dataLost.body");
+        NSString *t = S2AL(@"app.dataLost.title"), *b = S2AL_TV(@"app.dataLost.body");
         g_msg = [NSString stringWithFormat:@"%@\n\n%@", t, b]; g_note = @[@"externaldrive.badge.xmark", t, b, @(-1.0f), @"", @YES];
         g_note_go = nil; g_note_alt = nil; atomic_store(&g_gpu_stuck_page, 0);
         [g_help removeFromSuperview]; g_help = nil; g_help_args = nil; note_build();
@@ -585,14 +609,14 @@ static NSString *init_fail_reason(NSString *cid, unsigned long long need_mb, uns
     if ([cid isEqualToString:@"device_address_space_iml"])
         return nums ? [NSString stringWithFormat:S2AL(@"initFail.reason.deviceIml.numbers"), have, need] : S2AL(@"initFail.reason.deviceIml");
     if ([cid isEqualToString:@"device_address_space"])
-        return nums ? [NSString stringWithFormat:S2AL(@"initFail.reason.device.numbers"), have, need] : S2AL(@"initFail.reason.device");
+        return nums ? [NSString stringWithFormat:S2AL_TV(@"initFail.reason.device.numbers"), have, need] : S2AL_TV(@"initFail.reason.device");
     if ([cid isEqualToString:@"session_ctrl"]) return S2AL(@"initFail.reason.runtime");
     if ([cid isEqualToString:@"service_init"] || [cid isEqualToString:@"service_early"]) return S2AL(@"initFail.reason.service");
     if ([cid isEqualToString:@"game_thread"]) return S2AL(@"initFail.reason.game");
-    if ([cid isEqualToString:@"game_files_missing"]) return S2AL(@"initFail.reason.files");
-    if ([cid isEqualToString:@"direct_lib_missing"]) return S2AL(@"initFail.reason.shaders");
+    if ([cid isEqualToString:@"game_files_missing"]) return S2AL_TV(@"initFail.reason.files");
+    if ([cid isEqualToString:@"direct_lib_missing"]) return S2AL_TV(@"initFail.reason.shaders");
     if ([cid isEqualToString:@"heap_learned"]) return S2AL(@"initFail.reason.heap");
-    if ([cid isEqualToString:@"image_exec_denied"]) return S2AL(@"initFail.reason.exec");
+    if ([cid isEqualToString:@"image_exec_denied"]) return S2AL_TV(@"initFail.reason.exec");
     if ([cid isEqualToString:@"image_exec_cert"]) return S2AL(@"initFail.reason.execCert");
     if ([cid isEqualToString:@"image_exec_lc"]) return S2AL(@"initFail.reason.execLc");
     return S2AL(@"initFail.reason.generic");   // dguard_limit、unknown 与码表外
@@ -604,7 +628,7 @@ static NSString *init_fail_reason(NSString *cid, unsigned long long need_mb, uns
 void s2a_ios_init_failed(const char *code_id, unsigned long long need_mb, unsigned long long have_mb) {
     NSString *t = S2AL(@"initFail.title");
     NSString *b = [NSString stringWithFormat:@"%@\n%@", init_fail_reason(@(code_id ?: "unknown"), need_mb, have_mb),
-                   [NSString stringWithFormat:S2AL(@"initFail.next"), S2AL(@"diag.report.title")]];
+                   [NSString stringWithFormat:S2AL_TV(@"initFail.next"), S2AL(@"diag.report.title")]];
     NSString *key = [NSString stringWithFormat:@"%@\n\n%@", t, b];
     dispatch_async(dispatch_get_main_queue(), ^{
         atomic_store(&g_render_failed, 1);
@@ -729,6 +753,13 @@ int s2a_ios_mouse_lock_wanted(void);   // ios/mouse.m
 - (BOOL)prefersStatusBarHidden { return YES; }
 // 触控板 / 鼠标「转动视角」（ios/mouse.m，#1869 PR 2）：点左键后要系统锁定指针，Esc / 切后台 / 虚拟按键回来就放
 - (BOOL)prefersPointerLocked { return s2a_ios_mouse_lock_wanted(); }
+#if TARGET_OS_TV   // 提示页在屏上：遥控器焦点先落它的主按钮（#1758，切换时机见 note_focus_sync）
+- (NSArray<id<UIFocusEnvironment>> *)preferredFocusEnvironments {
+    UIButton *b = g_note_focus;
+    if (b && g_note_view.superview == self.view && [b isDescendantOfView:g_note_view]) return @[b];
+    return [super preferredFocusEnvironments];
+}
+#endif
 - (void)viewDidLayoutSubviews {   // 屏幕尺寸变了（10-27 Duo 合上切外屏、展开回内屏）：记下当前屏的比例；直连出图层按新尺寸重摆（graphics/nvn/host_adapt.m；通用模式没有这个符号）
     [super viewDidLayoutSubviews];
     void s2a_dprompt_layout(void) __attribute__((weak_import));   // ios/dprompt.m：屏幕尺寸变了，触屏提示条按新宽度重排（只链前端的单测没有它）

@@ -5,7 +5,7 @@ iOS「设置」App 的 S2Arm 页 Root.plist 原文英文、zh-Hans.lproj/Root.st
 期望按规则手写，不跑被测代码：
   ① SRCS 里的 .m，除注释与日志调用（NSLog / LOG / s2a_log / fprintf / printf）外，不再有含中文的 @"…" 字面量；
      不上屏的串（与别的代码比对的标识串、只进诊断包 / 日志 / 崩溃原因的串、真实路径名）列在 IDENT 里，逐条写明理由，且必须真的还在
-  ② 代码里每个 S2AL 的参数都是 @"键" 字面量；每个键在各语言表都有；每种语言与 en 键集合相同（任何一种缺键即红）、无重复键；表里没有代码不用的孤儿键
+  ② 代码里每个 S2AL / S2AL_TV 的参数都是 @"键" 字面量（S2AL_TV 记作键与 <键>.tv 都用到）；每个键在各语言表都有；每种语言与 en 键集合相同（任何一种缺键即红）、无重复键；表里没有代码不用的孤儿键
   ③ 同一个键两表的格式占位符（%@ %d %.1f %1$@ …，按位置归一）一致
   ④ Root.plist 显示文字（Title / FooterText / Titles）无中文；含字母的每条在 Root.strings 里都有翻译，Root.strings 没有多余键
   ⑤ 两张 S2ArmHost.strings、两张 InfoPlist.strings 与 Root.strings（连同 Root.plist）过 plutil -lint
@@ -201,8 +201,8 @@ ck(f'① 标识串清单 {sum(map(len, IDENT.values()))} 条都还在代码里�
 used, nonlit = set(), []
 for rel in SRCS:
     t = (H / rel).read_text(encoding='utf-8')
-    for m in re.finditer(r'\bS2AL\(\s*(@"([^"\\]+)")?', t):
-        if m.group(2): used.add(m.group(2))
+    for m in re.finditer(r'\bS2AL(_TV)?\(\s*(@"([^"\\]+)")?', t):   # S2AL_TV(@"键")：iPhone / iPad 取键、电视取 <键>.tv（#1758），两个都算用到
+        if m.group(3): used.update([m.group(3)] + ([m.group(3) + '.tv'] if m.group(1) else []))
         else: nonlit.append(f'{rel}:{t.count(chr(10), 0, m.start()) + 1}')
 # Mac 宿主的金手指面板（#534，AppKit）也在同一张表里取文案，函数名 s2a_mac_cheat_text(@"键", 英文兜底)
 mac_used = set()
