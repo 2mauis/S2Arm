@@ -84,23 +84,23 @@ class Affected(unittest.TestCase):
         self.assertEqual(self.count([K1, K2], dict(old, xlateFp="X3")), 0, "包已是最新翻译器出的 → 不标")
         self.assertEqual(self.count([K1, K2], dict(old, xlateFp="X2")), 1, "包是第一步改后出的 → 只算第二步的 k2")
         self.assertEqual(self.count([K1, K2], dict(builtBy=dict(version="0.6.10"), xlateFp="DEV")), 2, "指纹认不出（开发版）→ 按发版号 0.6.10")
-        self.assertEqual(self.count([K1, K2], {}), 2, "兼容记录里两样都没有 → 认不出位置，按受影响标（包里 2 个键全算，12-04 #2513）")
+        self.assertEqual(self.count([K1, K2], {}), 1, "兼容记录里两样都没有 → 认不出位置，按受影响标（全受影响只回 1、不读键，12-04 #2513）")
 
     def test_unknown_position_is_flagged(self):
-        """12-04 #2513：位置认不出的包按受影响标，期望手写——清单从 0.6.10 起，0.6.7 / 0.6.6 出的包、认不出的开发版指纹都标（数 = 包里的键数）；
+        """12-04 #2513：位置认不出的包按受影响标，期望手写——清单从 0.6.10 起，0.6.7 / 0.6.6 出的包、认不出的开发版指纹都标（全受影响只回 1，不读键）；
         认得出且已是最新（X3）不标；包里没有键不标。反证：把 affected 的兜底退回「认不出 → 0」，前三条红"""
-        self.assertEqual(self.count([K3, "00000000000000d4"], dict(builtBy=dict(version="0.6.7"))), 2, "0.6.7 出的包（清单开始之前）→ 标")
+        self.assertEqual(self.count([K3, "00000000000000d4"], dict(builtBy=dict(version="0.6.7"))), 1, "0.6.7 出的包（清单开始之前）→ 标")
         self.assertEqual(self.count([K3], dict(builtBy=dict(version="0.6.6"))), 1, "0.6.6 出的包 → 标")
-        self.assertEqual(self.count([K1, K3], dict(xlateFp="DEVONLY")), 2, "只有认不出的指纹、没有发版号 → 标")
+        self.assertEqual(self.count([K1, K3], dict(xlateFp="DEVONLY")), 1, "只有认不出的指纹、没有发版号 → 标")
         self.assertEqual(self.count([K1, K2, K3], dict(builtBy=dict(version="0.6.7"), xlateFp="X3")), 0, "指纹认得出且是最新 → 不标（不按发版号兜底）")
         self.assertEqual(self.count([], dict(builtBy=dict(version="0.6.7"))), 0, "包里没有键 → 不标")
 
     def test_all_keys_step(self):
-        """key 行写 *（这一步改了几乎所有片元）：期望手写——这一步之前出的包，包里不管有哪些键都标（标的数 = 包里的键数）；
+        """key 行写 *（这一步改了几乎所有片元）：期望手写——这一步之前出的包，包里不管有哪些键都标（只回 1，不读键）；
         这一步改后出的包不标；包里没有键（不是直连库）不标；只有普通键的步照旧取交集（反证）"""
         (self.root / "engine" / xa.LIST).write_text(LIST + "step\tX3\tX4\t2\t全受影响\nkey\tX4\t*\n", encoding="utf-8")
         old = dict(builtBy=dict(version="0.6.10"))
-        self.assertEqual(self.count([K3, "00000000000000d4"], old), 2, "清单里没有包的键，但有 * 步在之后 → 标")
+        self.assertEqual(self.count([K3, "00000000000000d4"], old), 1, "清单里没有包的键，但有 * 步在之后 → 标")
         self.assertEqual(self.count([K3], dict(old, xlateFp="X3")), 1, "第二步改后、* 步之前出的 → 标")
         self.assertEqual(self.count([K1, K2, K3], dict(old, xlateFp="X4")), 0, "* 步改后出的 → 不标")
         self.assertEqual(self.count([], old), 0, "包里没有键 → 不标")

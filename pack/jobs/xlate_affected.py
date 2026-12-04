@@ -91,7 +91,7 @@ def lib_xfp(direct):
 
 
 def affected(engine, ios, direct):
-    """这款 iPhone 包里被翻译器修复影响的键数（0 = 不受影响 / 判不了）。
+    """这款 iPhone 包里被翻译器修复影响的键数（0 = 不受影响 / 判不了；有「全受影响」步时只回 0 / 1，不读包里的键）。
     先只看兼容记录（几 KB）定位置：位置认不出、或之后没有带键的修复步 → 0，不打开资源包；有才读这款的 keys.tsv（一行一个键的文本）"""
     rows, keys = load(engine)
     if not rows:
@@ -105,8 +105,12 @@ def affected(engine, ios, direct):
         after = {ALL}
     if not after:
         return 0
-    have = pack_keys(direct)
-    return len(have) if ALL in after else len(after & have)
+    if ALL in after:   # 全受影响：不必知道包里有哪些键，也不打开游戏文件（判更新要秒判，test_update_hints）；包里有键（keys.tsv 非空）就标 1
+        try:
+            return 1 if (Path(direct) / "keys.tsv").stat().st_size > 0 else 0
+        except OSError:
+            return 0
+    return len(after & pack_keys(direct))
 
 
 def release_ok(rows, version, xfp):
