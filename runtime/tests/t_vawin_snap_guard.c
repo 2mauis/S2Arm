@@ -9,12 +9,15 @@
 //     GC 上限在 main 开头按护栏占着时的低区选（D-6QWZ：只量到 1447 MB、落「不设」），放掉护栏后要重选一次
 //     GC 选档（gclimit.c，12-04 D-8NEJ 组）看护栏放掉后的低区：把 4 GB 到护栏底的空洞全占上（只占地址），放掉后最大一块 = 护栏 [0x7000000000, 0x7180000000)
 //     6144 MB（下面占满、上面是窗口，两侧没有空洞），此刻最大一块 < 6144 MB（占满后进程里别的分配还可能放出零头）；核完放回
+//   模式 P（有快照、普通局，12-04 D-8NEJ 组）：游戏库点开始时就放护栏（s2a_snap_guard_release_for_play）、重选 GC 上限一次；之后起宿主前不再重选（护栏已放）
+//     A 模式里同一调用回 0、护栏两端照旧占着（恢复局要按原址占）
 //   模式 C（反证：没有快照 = 改前行为）：构造后 0x70c0000000 空着，模拟 GC 落进去；恢复 → 原址占不到，窗口退回 0x7180000000
 #include "../src/native.h"
 #include <sys/mman.h>
 #include <mach/mach.h>
 __attribute__((constructor(100))) static void need(void) { setenv("S2A_WIN_NEED_MB", "81920", 1); setenv("S2A_IPHONE_VA", "0", 1); }   // 先于 vawin.c 的构造函数（101）
 int s2a_window_reserve_late(void);
+int s2a_snap_guard_release_for_play(void);
 void s2a_snap_arena_get(uint64_t *base, uint64_t *used, uint64_t *vused);
 uint64_t s2a_snap_arena_len(void);
 #define MB (1ull << 20)
@@ -58,6 +61,14 @@ int main(void) {
       else { fill_low(SCB); s2a_low_holes(&t, &now); s2a_low_holes_unguarded(&later); unfill_low();
           eq((uint64_t)(now < 6144 * MB), 1, "低区占满、护栏占着：此刻最大一块 < 护栏 6144 MB");
           eq(later, 6144 * MB, "护栏放掉后最大一块 = 护栏 6144 MB（GC 选档按它算余量）"); } }
+    if (m == 'P') { int r0 = g_reapply; int n = s2a_snap_guard_release_for_play();
+        eq((uint64_t)(n > 0), 1, "普通局点开始：放了护栏"); eq((uint64_t)(g_reapply - r0), 1, "普通局点开始：GC 上限按放掉后的低区重选一次");
+        eq((uint64_t)taken(SCB), 0, "普通局点开始：护栏底已放"); eq((uint64_t)taken(0x7180000000ull - 16384), 0, "普通局点开始：护栏顶已放");
+        r0 = g_reapply; s2a_window_reserve_late(); eq((uint64_t)(g_reapply - r0), 0, "普通局起宿主前：护栏已放，不再重选");
+        eq((uint64_t)s2a_snap_guard_release_for_play(), 0, "再点一次开始：没有护栏可放");
+        printf("%s t_vawin_snap_guard [%c]：%d 处不符\n", bad ? "✗" : "✓", m, bad); return bad != 0; }
+    if (m == 'A') { g_restoring = 1; eq((uint64_t)s2a_snap_guard_release_for_play(), 0, "恢复局点开始：不放护栏");
+        eq((uint64_t)taken(SCB), 1, "恢复局点开始后：护栏底照旧占着"); }
     if (m != 'B') { g_restoring = 1; s2a_window_reserve_late(); s2a_window_get(&wb, &ws); s2a_snap_arena_get(&cb, &cu, &cv);
         if (m == 'A') { eq(wb, SWB, "恢复：窗口基址 = 快照"); eq(ws, SWS, "恢复：窗口长度 = 快照"); eq(cb, SCB, "恢复：命令记录区 = 快照"); eq(s2a_snap_arena_len(), SCL, "恢复：命令记录区 + 虚拟池区长"); }
         else { eq(wb, 0x7180000000ull, "反证：原址占不到，窗口退回"); eq(ws, 59392 * MB, "反证：窗口长度退回"); } }

@@ -1955,6 +1955,18 @@ static void snap_guard_drop(void) {
     for (int i = 0; i < g_sg_n; i++) munmap((void *)g_sg[i].b, g_sg[i].e - g_sg[i].b);
     g_sg_n = 0;
 }
+// 普通开局（不是回到那一刻）在游戏库点开始、进任何 C# 之前放护栏并按放掉后的低区重选 GC 上限（ios/app.m bootFromScene 调）。
+//   12-04 D-8NEJ 组真机定因：点开始后、起宿主前，上一份存档提示调服务层（S2A_SaveTransfer）就把 C# 运行时拉起来了，GC 按护栏占着时选的档一次保留
+//   （调用栈：s2a_ios_previous_save_prompt → S2A_SaveTransfer → GC 保留 512 / 256 / 64 MB），起宿主前再放护栏、重选已不生效；小窗口机护栏占着时
+//   低区最大一块 0.8–1.4 GB，选成不设上限，播视频托管 OOM。护栏只为「回到那一刻」按原址占：玩家点的是普通开局，那一刻护栏就没用了。
+//   回到那一刻（S2A_SNAP_RESTORE）照旧留到起宿主前。回放掉的段数（0 = 没有护栏 / 恢复局）
+int s2a_snap_guard_release_for_play(void) {
+    int n = g_sg_n; if (!n || s2a_snap_restoring()) return 0;
+    snap_guard_drop();
+    LOG("即时存档：普通开局，点开始时就放快照落点护栏（%d 段），GC 上限按放掉后的低区重选（之后进服务层会拉起 C# 运行时，GC 按那时的档定死）", n);
+    void (*gc)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "s2a_gc_limit_reapply"); if (gc) gc();
+    return n;
+}
 // 即时存档恢复：命令记录区 / 虚拟池区的地址写在游戏内存里（命令句柄、贴图 / 缓冲地址），必须与存档时同址。按快照清单里记的基址与长度直接占，
 //   不靠两次进程「最高空洞」碰巧相同（跨版本时宿主的库与堆布局会变）。占到返回 1；清单里没有 / 占不到返回 0（走原来的选址，图形恢复核基址时会拒绝）
 static int cmd_arena_at_snapshot(void) {
