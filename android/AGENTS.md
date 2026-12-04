@@ -1,10 +1,10 @@
-# 给 AI 代理的说明：安卓线（android/）
+# 给 AI 代理的说明：安卓（android/）
 
-先读仓库根目录的 [AGENTS.md](../AGENTS.md)，那里的规矩在这里全部适用。本文件只补安卓线特有的说明，方向是：**安卓只做直连，不与 iOS 各写一套**。安卓直连追平 iOS 的任务总表在 #48。
+先读仓库根目录的 [AGENTS.md](../AGENTS.md)，那里的规矩在这里全部适用。本文件只补安卓特有的说明，方向是：**安卓只做直连，不与 iOS 各写一套**。安卓直连追平 iOS 的任务总表在 #48。
 
 ## 1. 安卓只做直连
 
-- 安卓线只做直连：NVN 款走 `android/native/nvn/`，Vulkan 类游戏走 `android/native/direct*`。
+- 安卓只做直连：NVN 款走 `android/native/nvn/`，Vulkan 类游戏走 `android/native/direct*`。
 - 通用路径（`graphics/vulkan/` 的 Ryujinx 后端）不再为安卓修：安卓的问题不在通用后端里修，也不新增 `s2arm.graphics_mode=generic` 专用的逻辑。
 
 ## 2. 先分清你改的是哪一层
