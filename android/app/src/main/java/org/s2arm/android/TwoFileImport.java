@@ -84,6 +84,7 @@ final class TwoFileImport {
     static final long QUIET_MS = 3000;
     /** 现在的时刻（毫秒）：宿主单测换成固定的钟，不用真等 */
     static java.util.function.LongSupplier clock = System::currentTimeMillis;
+    private static final Map<String, String> framesDone = java.util.Collections.synchronizedMap(new HashMap<>());   // 路径 → 判定帧完整时的大小:修改时间
 
     private TwoFileImport() { }
 
@@ -226,7 +227,14 @@ final class TwoFileImport {
      */
     static boolean copying(File f) {
         String name = f.getName().toLowerCase(Locale.ROOT);
-        if (name.endsWith(".s2arm")) return !frameComplete(f);
+        if (name.endsWith(".s2arm")) {
+            // 走过一遍块头判定拷完的，大小 / 修改时间没变就不再走（前台轮询每 2 秒看一次，失败留着的 .s2arm 不反复读几千个块头）
+            String stamp = stamp(f);
+            if (stamp.equals(framesDone.get(f.getPath()))) return false;
+            if (!frameComplete(f)) return true;
+            framesDone.put(f.getPath(), stamp);
+            return false;
+        }
         return !imageComplete(f, clock.getAsLong());
     }
 

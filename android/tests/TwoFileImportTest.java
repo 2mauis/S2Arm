@@ -368,6 +368,11 @@ public final class TwoFileImportTest {
         writeImgWithToc(img, 20000, false);
         scan(media, priv, count);
         check(calls[0] == 1 && results.isEmpty(), "⑪ .s2arm 还在拷：原生一步没被调、不报（" + codes() + "）");
+        // 判过拷完的 .s2arm 记住（大小 / 修改时间没变不再走块头）；变了照样重判——同一路径先完整、再换成拷了一半的（负对照：记住不能盖过真变化）
+        Files.write(z.toPath(), whole);
+        check(!TwoFileImport.copying(z), "⑪ 完整的帧：拷完（记住）");
+        Files.write(z.toPath(), java.util.Arrays.copyOf(whole, 70_000));
+        check(TwoFileImport.copying(z), "⑪ 同一路径换成拷了一半的：大小变了、重判为还在拷");
         // 不是 S2Arm 的 .img（够长、没有魔数）不挡轮询
         Files.delete(z.toPath()); Files.delete(img.toPath());
         Files.write(new File(drop, "holiday.img").toPath(), new byte[4096]);
