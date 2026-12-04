@@ -42,7 +42,7 @@ static void run(NvShader *vs, const uint16_t *idx, int n_idx, int base_vertex, i
     enc_r_pso(en, g_ps);
     p_draw dw = {.prim = 0, .first = first, .count = count, .instances = 1};
     p_draw_idx di = {.prim = 0, .itype = 1, .count = n_idx, .base_vertex = base_vertex, .instances = 1, .ibuf = (uint64_t)(uintptr_t)idx};
-    bind_vbufs(en, vs, n_idx ? NULL : &dw, n_idx ? &di : NULL);
+    vc_range vr = VC_RANGE_INIT; bind_vbufs(en, vs, n_idx ? NULL : &dw, n_idx ? &di : NULL, &vr);
     void *ob; uint64_t oo, og; REQUIRE(mtl_gpu_addr((uint64_t)(uintptr_t)g_out, OUT_RECS * REC_WORDS * 4, &ob, &oo, &og));
     enc_r_vbuf(en, TF_SLOT, og);
     if (n_idx) { void *ib; uint64_t io, ig; REQUIRE(mtl_gpu_addr((uint64_t)(uintptr_t)idx, (uint64_t)n_idx * 2, &ib, &io, &ig));
@@ -126,7 +126,7 @@ static int child(int metal3) {
       MTL4RenderPassDescriptor *pass = pass_desc(); pass.renderTargetWidth = 1; pass.renderTargetHeight = 1; pass.defaultRasterSampleCount = 1;
       id<MTL4RenderCommandEncoder> en = enc_r_begin(pass); REQUIRE(en); enc_r_pso(en, g_ps);
       p_draw dw = {.prim = 0, .first = 0, .count = NBIG, .instances = 1}; uint64_t n1 = g_vlim_n;
-      bind_vbufs(en, vs, &dw, NULL);
+      vc_range vr = VC_RANGE_INIT; bind_vbufs(en, vs, &dw, NULL, &vr);
       void *ob; uint64_t oo, og; REQUIRE(mtl_gpu_addr((uint64_t)(uintptr_t)bout, bb, &ob, &oo, &og)); enc_r_vbuf(en, TF_SLOT, og);
       enc_r_draw(en, MTLPrimitiveTypePoint, 0, NBIG); enc_r_end(en);
       REQUIRE(nvn_be_wait(nvn_be_sub_commit(), 10000000000ull));

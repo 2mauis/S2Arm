@@ -18,3 +18,27 @@ static inline uint32_t nvn_vbuf_read_streams(const uint8_t *attr_nvn, int nv, co
     }
     return m;
 }
+
+// 顶点布局缓存（#2303 提交路径 CPU：0.6.10 起 bind_vbufs 每笔绘制对每个取数的流再扫一遍全部属性、逐个查格式字节数算「属性读到的最远字节」，
+//   格式字节数本身又是 16 项线性查表；属性状态在一帧几千笔绘制里很少变）。只由属性状态决定的两样按布局算一次，布局变了才重算：
+//   reach[s] = 流 s 上各属性「偏移 + 一个元素的字节数」的最大值（没有属性 = 0；格式 0 的属性照样算，与原逐笔扫描同口径）；
+//   abit[a] = 属性 a 取数的流位（属性号 ≥ nattr、格式 0、流号 ≥ 16 = 0），nvn_vbuf_read_streams 的逐属性那一步。
+// attr_stream / attr_fmt / attr_off / attr_esz[0..nattr)：属性的流号、格式、偏移、一个元素的字节数（nvn_mtl.m vconv_size）；nattr 超过 16 按 16 算
+typedef struct { uint32_t reach[16]; uint32_t abit[16]; } nvn_vlayout;
+static inline void nvn_vlayout_build(nvn_vlayout *L, const uint8_t *attr_stream, const uint8_t *attr_fmt, const uint32_t *attr_off, const uint8_t *attr_esz, int nattr) {
+    for (int i = 0; i < 16; i++) L->reach[i] = L->abit[i] = 0;
+    int na = nattr < 16 ? nattr : 16;
+    for (int a = 0; a < na; a++) {
+        int s = attr_stream[a]; if (s >= 16) continue;
+        uint32_t e = attr_off[a] + attr_esz[a]; if (e > L->reach[s]) L->reach[s] = e;
+        if (attr_fmt[a]) L->abit[a] = 1u << s;
+    }
+}
+// 与 nvn_vbuf_read_streams(attr_nvn, nv, …, nattr) 逐位相同：属性号 ≥ 16 不算，其余查 abit
+static inline uint32_t nvn_vlayout_want(const nvn_vlayout *L, const uint8_t *attr_nvn, int nv) {
+    uint32_t m = 0;
+    for (int v = 0; v < nv; v++) { int a = attr_nvn[v]; if (a < 16) m |= L->abit[a]; }
+    return m;
+}
+// 流 s 一个顶点起点之后任一属性读到的最远字节（bind_vbufs 的 ext）：步长与 reach 取大
+static inline uint64_t nvn_vlayout_ext(const nvn_vlayout *L, int s, uint32_t stride) { return L->reach[s] > stride ? L->reach[s] : stride; }

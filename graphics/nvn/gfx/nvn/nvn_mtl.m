@@ -11554,6 +11554,21 @@ static void vbuf_zero(id en, int s) {   // en: the render encoder (plain id: MTL
 //   could pass the limit are the indices' smallest and largest read (ix_range, kept while their pages stay unwritten). Indirect and multi-draws (the GPU reads the counts) are bound
 //   as before. The copy is taken on the CPU at replay: a stream with a GPU write queued in this submission is bound as before and said once (RED 210)
 static int vc_draw_range(const p_draw *dw, const p_draw_idx *di, int64_t *lo, int64_t *hi); static int vconv_size(int f);
+// 一笔绘制读的顶点范围，bind_vbufs 与 vconv_bind 共用一份（#2303：原先两处各调一次 vc_draw_range，索引绘制各做一遍 ix_range）。rk -1 = 还没查（用到才查）
+typedef struct { int rk; int64_t lo, hi; } vc_range;
+#define VC_RANGE_INIT {-1, 0, -1}
+static int vc_range_get(vc_range *r, const p_draw *dw, const p_draw_idx *di) { if (r->rk < 0) r->rk = vc_draw_range(dw, di, &r->lo, &r->hi); return r->rk; }
+// 当前顶点属性状态的布局缓存（nvn_vbuf_read.h nvn_vlayout，#2303）：按 S.attr 全 16 项 + S.nattr 的内容比对，变了才重算；只在提交线程上用（同 bind_vbufs 的地址缓存）
+static const nvn_vlayout *vlayout_cur(void) {
+    static nvn_vlayout L; static va_st key[16]; static int kn = -1;
+    if (kn != S.nattr || memcmp(key, S.attr, sizeof key)) {
+        uint8_t st[16], fm[16], es[16]; uint32_t off[16]; int na = S.nattr < 16 ? S.nattr : 16;
+        for (int a = 0; a < na; a++) { st[a] = (uint8_t)S.attr[a].stream; fm[a] = (uint8_t)S.attr[a].fmt; off[a] = S.attr[a].offset; es[a] = (uint8_t)vconv_size(S.attr[a].fmt); }
+        nvn_vlayout_build(&L, st, fm, off, es, na);
+        memcpy(key, S.attr, sizeof key); kn = S.nattr;
+    }
+    return &L;
+}
 static struct { uint64_t addr, size, serial, gpu; int64_t lo, hi; uint32_t stride; } g_vlim[16]; static int g_vlim_next; static uint64_t g_vlim_n;
 // The GPU address to bind stream s at for vertices [lo, hi] (vertex id v reads at the returned address + v × stride); 0 = bind the stream as it is
 static uint64_t vbuf_limit(int s, uint64_t ext, int64_t lo, int64_t hi, NvShader *vs) {
@@ -11578,14 +11593,18 @@ static uint64_t vbuf_limit(int s, uint64_t ext, int64_t lo, int64_t hi, NvShader
 }
 // vs: the draw's vertex shader. Only the streams its inputs fetch are resolved (nvn_vbuf_read.h, #618: a slot left bound to memory no pool holds was looked up, and reported as
 //   reading zeros, at every draw although no attribute used it); vs nil (no reflection) resolves every bound slot as before. dw / di: the draw (vertex fetch limit, vbuf_limit); both nil: not limited
-static void bind_vbufs(id<MTL4RenderCommandEncoder> en, NvShader *vs, const p_draw *dw, const p_draw_idx *di) {
+//   vr: the draw's vertex range, shared with vconv_bind (looked up at most once per draw)
+static void bind_vbufs(id<MTL4RenderCommandEncoder> en, NvShader *vs, const p_draw *dw, const p_draw_idx *di, vc_range *vr) {
     static struct { uint64_t addr, gpu, gen; } cache[16];
     uint64_t gen = atomic_load_explicit(&g_pool_gen, memory_order_acquire);
-    uint32_t want = 0xffff; int rk = -1; int64_t rlo = 0, rhi = -1;   // rk: the draw's vertex range is known (-1 = not looked up yet, vbuf_limit)
-    if (vs) { uint8_t an[NVN_REFL_MAXV], ast[16], afm[16]; int nv = vs->rf.nv < NVN_REFL_MAXV ? vs->rf.nv : NVN_REFL_MAXV, na = S.nattr < 16 ? S.nattr : 16;
+    const nvn_vlayout *L = vlayout_cur();   // per-stream reach and per-attribute stream bits: recomputed only when the attribute state changes (#2303)
+    uint32_t want = 0xffff;
+    if (vs) { uint8_t an[NVN_REFL_MAXV]; int nv = vs->rf.nv < NVN_REFL_MAXV ? vs->rf.nv : NVN_REFL_MAXV;
         for (int v = 0; v < nv; v++) an[v] = vs->rf.v[v].nvn;
-        for (int a = 0; a < na; a++) { ast[a] = (uint8_t)S.attr[a].stream; afm[a] = (uint8_t)S.attr[a].fmt; }
-        want = nvn_vbuf_read_streams(an, nv, ast, afm, na); }
+        want = nvn_vlayout_want(L, an, nv); }   // = nvn_vbuf_read_streams over the current attributes
+    // The draw's last vertex by its own parameters (direct: first + count - 1; indexed: the index type's largest value + base vertex); -1 = indirect / multi-draw / empty: not limited
+    int64_t top = !dw && !di ? -1 : dw ? (dw->ind || dw->mdi_cnt || dw->count <= 0 ? -1 : (int64_t)dw->first + dw->count - 1)
+                                     : (di->ind || di->mdi_cnt || di->count <= 0 ? -1 : (int64_t)(di->itype == 0 ? 0xff : di->itype == 1 ? 0xffff : 0xffffffffu) + di->base_vertex);
     for (int s = 0; s < 16; s++) {
         uint64_t addr = S.vbuf[s].address, gpu;
         if (!addr || !(want >> s & 1)) continue;   // a stream no input fetches: the pipeline's vertex descriptor has no layout for it
@@ -11603,15 +11622,11 @@ static void bind_vbufs(id<MTL4RenderCommandEncoder> en, NvShader *vs, const p_dr
             cache[s].addr = addr; cache[s].gpu = gpu; cache[s].gen = gen;
         }
         uint32_t stride = S.stream[s].stride;
-        if ((dw || di) && stride && !S.stream[s].divisor && rk) {   // vertex fetch limit (vbuf_limit): ext = the furthest byte past a vertex's start any attribute on this stream reads
-            uint64_t ext = stride, size = S.vbuf[s].size;
-            for (int a = 0; a < S.nattr && a < 16; a++) if (S.attr[a].stream == s) { uint64_t e = S.attr[a].offset + (uint64_t)vconv_size(S.attr[a].fmt); if (e > ext) ext = e; }
+        if (top >= 0 && stride && !S.stream[s].divisor && vr->rk) {   // vertex fetch limit (vbuf_limit): ext = the furthest byte past a vertex's start any attribute on this stream reads
+            uint64_t ext = nvn_vlayout_ext(L, s, stride), size = S.vbuf[s].size;
             uint64_t last = size >= ext ? (size - ext) / stride : 0; int none = size < ext;   // the last vertex wholly inside the range (none: not even vertex 0)
-            int64_t top = dw ? (dw->ind || dw->mdi_cnt || dw->count <= 0 ? -1 : (int64_t)dw->first + dw->count - 1)
-                             : (di->ind || di->mdi_cnt || di->count <= 0 ? -1 : (int64_t)(di->itype == 0 ? 0xff : di->itype == 1 ? 0xffff : 0xffffffffu) + di->base_vertex);
-            if (top >= 0 && (none || (uint64_t)top > last)) {
-                if (rk < 0) rk = vc_draw_range(dw, di, &rlo, &rhi);
-                uint64_t lg; if (rk && rhi >= 0 && (none || (uint64_t)rhi > last) && (lg = vbuf_limit(s, ext, rlo, rhi, vs))) gpu = lg;
+            if (none || (uint64_t)top > last) {
+                uint64_t lg; if (vc_range_get(vr, dw, di) && vr->hi >= 0 && (none || (uint64_t)vr->hi > last) && (lg = vbuf_limit(s, ext, vr->lo, vr->hi, vs))) gpu = lg;
             }
         }
         enc_r_vbuf(en, VB_SLOT(s), gpu);
@@ -12073,8 +12088,8 @@ static void vc_stat(void) {   // every 3600 submissions
 }
 // Per submission, one conversion per (range, format, layout): KTGL draws the same mesh several times a frame (depth, shadow, G-buffer)
 static struct { uint64_t addr, size, serial, v0, nv; uint32_t fmt, off, stride; uint64_t gpu; } g_vconv[64]; static int g_vconv_next;
-static void vconv_bind(id<MTL4RenderCommandEncoder> en, NvShader *vs, int tf, const p_draw *dw, const p_draw_idx *di) {   // tf: a transform feedback capture (no shadow inputs)
-    const nvn_refl *rf = &vs->rf; int slot = VCONV_SLOT0, vc = vc_on(), rk = -1, on = vin_on(vs, NULL, tf); int64_t rlo = 0, rhi = 0;   // rk: the draw's vertex range is known (-1 = not looked up yet)
+static void vconv_bind(id<MTL4RenderCommandEncoder> en, NvShader *vs, int tf, const p_draw *dw, const p_draw_idx *di, vc_range *vr) {   // tf: a transform feedback capture (no shadow inputs); vr: the draw's vertex range, shared with bind_vbufs
+    const nvn_refl *rf = &vs->rf; int slot = VCONV_SLOT0, vc = vc_on(), on = vin_on(vs, NULL, tf);
     vc_stat();
     for (int v = 0; v < rf->nv && slot < VCONV_SLOT0 + VCONV_MAX; v++) {
         if (!vconv_wanted(rf, v, NULL, on) || rf->v[v].nvn >= S.nattr) continue;
@@ -12082,8 +12097,8 @@ static void vconv_bind(id<MTL4RenderCommandEncoder> en, NvShader *vs, int tf, co
         uint64_t addr = st < 16 ? S.vbuf[st].address : 0, size = st < 16 ? S.vbuf[st].size : 0, gpu = 0;
         uint64_t es = (uint64_t)vconv_size(f), v0 = 0, nv = stride == 0 ? 1 : size >= off + es ? (size - off - es) / stride + 1 : 0, whole = nv;
         if (vc && nv && stride && !S.stream[st].divisor) {   // per-vertex stream: only the vertices the draw reads
-            if (rk < 0) rk = vc_draw_range(dw, di, &rlo, &rhi);
-            int64_t a0 = rlo < 0 ? 0 : rlo, a1 = rhi < (int64_t)nv - 1 ? rhi : (int64_t)nv - 1;
+            int rk = vc_range_get(vr, dw, di);
+            int64_t a0 = vr->lo < 0 ? 0 : vr->lo, a1 = vr->hi < (int64_t)nv - 1 ? vr->hi : (int64_t)nv - 1;
             if (rk && a0 <= a1) { v0 = (uint64_t)a0; nv = (uint64_t)(a1 - a0 + 1); }
         }
         for (int i = 0; i < 64 && !gpu; i++) if (g_vconv[i].serial == g_arena_gen && g_vconv[i].addr == addr && g_vconv[i].size == size && g_vconv[i].v0 == v0 && g_vconv[i].nv == nv && g_vconv[i].fmt == (uint32_t)f && g_vconv[i].off == off && g_vconv[i].stride == stride) gpu = g_vconv[i].gpu;
@@ -19995,8 +20010,8 @@ static void tf_draw(NvProg *pr, const p_draw *dw, const p_draw_idx *di) {
     id<MTL4RenderCommandEncoder> en = enc_r_begin(d);
     enc_r_pso(en, ps);
     p_draw range = {.prim = prim, .first = (int32_t)first, .count = (int32_t)span, .instances = (int32_t)inst, .base_instance = (int32_t)base_inst};
-    bind_vbufs(en, vs, &range, NULL);
-    vconv_bind(en, vs, 1, &range, NULL);
+    vc_range vr = VC_RANGE_INIT; bind_vbufs(en, vs, &range, NULL, &vr);
+    vconv_bind(en, vs, 1, &range, NULL, &vr);
     wd_drop(); args_dirty_all(); encode_args_own(en, vs, 0, 1);   // 宽屏不改写只产出数据的绘制（widen_glue.inc wd_drop）
     for (uint32_t j = 0; j < inst; j++) {
         for (int b = 0; b < 4; b++) if (vs->tf_stride[b]) {   // vertex v of instance j stores at v × stride: the pointer starts first × stride before instance j's records
@@ -20371,8 +20386,8 @@ static void tess_draw(NvProg *pr, const p_draw *dw0, const p_draw_idx *di0) {
     if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
     id rd = pass_desc(); ((MTLRenderPassDescriptor *)rd).renderTargetWidth = ((MTLRenderPassDescriptor *)rd).renderTargetHeight = ((MTLRenderPassDescriptor *)rd).defaultRasterSampleCount = 1;   // 两个描述符类同名同义（pass_desc）；按老类型写不新增未守卫的 Metal 4 符号（tools/avail_count.sh）
     p_draw vertex_range = {.first = (int32_t)first, .count = (int32_t)span, .instances = instances, .base_instance = (int32_t)first_instance};
-    id re = enc_r_begin(rd); enc_r_pso(re, capture); bind_vbufs(re, vs, &vertex_range, NULL);   // id: only the enc_* wrappers touch it (Metal 3 hands back a Metal 3 encoder)
-    vconv_bind(re, vs, 1, &vertex_range, NULL);
+    id re = enc_r_begin(rd); enc_r_pso(re, capture); vc_range vr = VC_RANGE_INIT; bind_vbufs(re, vs, &vertex_range, NULL, &vr);   // id: only the enc_* wrappers touch it (Metal 3 hands back a Metal 3 encoder)
+    vconv_bind(re, vs, 1, &vertex_range, NULL, &vr);
     args_dirty_all(); encode_args_own(re, vs, 0, 1); enc_r_vbuf(re, 13, ci_gpu);
     if (di0) enc_r_draw_indexed(re, MTLPrimitiveTypePoint, nu, MTLIndexTypeUInt32, ix_gpu, (NSUInteger)nu * 4, instances, di.base_vertex, first_instance);
     else enc_r_draw_instanced(re, MTLPrimitiveTypePoint, dw.first, Vp, instances, first_instance);
@@ -20807,9 +20822,10 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
     enc_r_slot27(en, cur_ps_round, cur_ps_pb, cur_ps_pbst);
     if (!draw_pass_state(en, pr->sh[1])) return;   // depth-stencil / viewport / scissor / cull / ... (shared with tess_draw ④): 0 = this draw draws nothing
     alpha_ref_bind(en, pr->sh[1]);   // gap family 34
-    if (!g_mtk.on) bind_vbufs(en, pr->sh[0], dw, di);   // a task / mesh draw fetches no vertices
+    vc_range vr = VC_RANGE_INIT;   // the draw's vertex range: looked up at most once, by whichever of the two below needs it first
+    if (!g_mtk.on) bind_vbufs(en, pr->sh[0], dw, di, &vr);   // a task / mesh draw fetches no vertices
     if (cur_pull && !g_mtk.on) { pull_bind(en, pr->sh[0]); g_hy_draws++; }   // 拉取管线自己按布局块读顶点流：不做 CPU 转换（它按格式解码）
-    else if (pr->sh[0]) vconv_bind(en, pr->sh[0], 0, dw, di);   // integer inputs fed float-type formats or 8 / 16-bit integers of the other sign (see vconv_ncomp, vconv_int)
+    else if (pr->sh[0]) vconv_bind(en, pr->sh[0], 0, dw, di, &vr);   // integer inputs fed float-type formats or 8 / 16-bit integers of the other sign (see vconv_ncomp, vconv_int)
     g_kd_force = kd_draw(pr, dw, di);
     if (g_mtk.on && !g_mtk.emu) mtk_bind(en);   // task / mesh stage arguments in place of a vertex stage's; they may call blit() and end the pass (cbuf_pad_alloc GPU copy, tex_upgrade): the retry below covers it
     else if (pr->sh[0]) encode_args(en, pr->sh[0], 0, 1);
