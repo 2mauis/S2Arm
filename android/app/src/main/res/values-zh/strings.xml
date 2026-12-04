@@ -47,6 +47,7 @@
     <string name="import_no_space_need">%1$s：手机空间不够，还差约 %2$s，先腾出空间再刷新。</string>
     <string name="import_no_space">%1$s：手机空间不够，先腾出空间再刷新。</string>
     <string name="import_bad_file">%1$s：文件坏了或没拷完整，请重新拷一次。</string>
+    <string name="import_game_running">%1$s 正在运行，退出游戏回到这里会自动导入。</string>
     <string name="import_failed_other">%1$s 没导入成功，请重新拷一次 .s2arm 和 .img 再刷新。</string>
     <string name="player_err_all_files">App 没有「所有文件访问」权限，读不到原地的游戏文件。</string>
     <string name="player_err_all_files_next">在系统设置里给本 App 打开「允许访问所有文件」，再试一次。</string>

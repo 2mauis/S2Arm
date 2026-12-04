@@ -213,7 +213,7 @@ final class GameLibrary {
 
     private String[] stageNative(File s2arm, File img, File stage) throws IOException {
         try { loadNative(context); }
-        catch (RuntimeLibrary.Rejected rejected) { throw new IOException("native library unavailable: " + rejected.getMessage(), rejected); }
+        catch (RuntimeLibrary.Rejected rejected) { throw new TwoFileImport.Retry("native library unavailable: " + rejected.getMessage(), rejected); }   // 不是文件的错：不进失败记录
         byte[] out = NativeBridge.stageS2arm(bytes(s2arm), img == null ? null : bytes(img), bytes(stage),
             TwoFileImport.HOST_ABI, BootContract.REWRITE_ABI);
         String[] r = new String(out, java.nio.charset.StandardCharsets.UTF_8).split("\t", 4);   // 码、游戏号、原因、还差字节（no_space）

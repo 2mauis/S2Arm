@@ -50,6 +50,7 @@
     <string name="import_no_space_need">%1$s: not enough space on this phone – about %2$s more is needed. Free up some space, then tap Refresh.</string>
     <string name="import_no_space">%1$s: not enough space on this phone. Free up some space, then tap Refresh.</string>
     <string name="import_bad_file">%1$s: the file is damaged or wasn\'t copied completely. Copy it again.</string>
+    <string name="import_game_running">%1$s is running right now. Quit the game and come back here; it imports automatically.</string>
     <string name="import_failed_other">%1$s didn\'t import. Copy its .s2arm and .img in again, then tap Refresh.</string>
     <string name="player_err_all_files">The app has no \"All files access\", so it can\'t read the game files in place.</string>
     <string name="player_err_all_files_next">Turn on \"Allow access to manage all files\" for this app in the system settings, then try again.</string>

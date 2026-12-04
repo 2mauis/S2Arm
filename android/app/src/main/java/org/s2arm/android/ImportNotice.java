@@ -24,6 +24,7 @@ final class ImportNotice {
                 ? context.getString(R.string.import_no_space_need, name, GameMods.size(result.needBytes))
                 : context.getString(R.string.import_no_space, name);
             case TwoFileImport.Code.BAD_FILE: return context.getString(R.string.import_bad_file, name);
+            case TwoFileImport.Code.GAME_RUNNING: return context.getString(R.string.import_game_running, name);
             default: return context.getString(R.string.import_failed_other, name);   // 以后新加的码：不露码，给通用的下一步
         }
     }

@@ -286,6 +286,42 @@ public final class TwoFileImportTest {
             cs.delete(); ci.delete();
         }
 
+        // ⑨ 失败记录只记看文件就能下结论的码（12-04 走查 P4）：期望按约定手写
+        //   no_space / 运行库没载上（Retry）/ 游戏在跑（存储锁忙 → game_running）不记：文件没变再扫照样再试、再报；
+        //   pair_mismatch 记：没变再扫不重试；clearFailures()（界面「刷新」）后照常再试
+        {
+            File cs = new File(drop, "Again.s2arm"), ci = new File(drop, "Again.img");
+            Files.writeString(cs.toPath(), "x"); writeImg(ci, GID, PID_B, 20000);   // 同 ④ 装好的那一版的资源包号：后面 ⑦ 拿 A 当「别的一份」
+            int[] calls = {0};
+            TwoFileImport.Stager full = (a, b, st) -> { calls[0]++; return new String[] {TwoFileImport.Code.NO_SPACE, GID, "fake", "1000"}; };
+            scan(media, priv, full); scan(media, priv, full);
+            check(calls[0] == 2 && codes().equals("no_space:Again.s2arm"), "⑨ no_space 不记：没变再扫又试了一次、又报（调用 " + calls[0] + " 次，第二遍 " + codes() + "）");
+            calls[0] = 0;
+            TwoFileImport.Stager noRuntime = (a, b, st) -> { calls[0]++; throw new TwoFileImport.Retry("native library unavailable: fake", null); };
+            scan(media, priv, noRuntime); scan(media, priv, noRuntime);
+            check(calls[0] == 2 && codes().equals("bad_file:Again.s2arm"), "⑨ 运行库没载上（Retry）不记：又试了一次（调用 " + calls[0] + " 次，第二遍 " + codes() + "）");
+            calls[0] = 0;
+            TwoFileImport.Stager mismatch = (a, b, st) -> { calls[0]++; return new String[] {TwoFileImport.Code.PAIR_MISMATCH, GID, "fake"}; };
+            scan(media, priv, mismatch); scan(media, priv, mismatch);
+            check(calls[0] == 1 && results.isEmpty(), "⑨ pair_mismatch 记：没变再扫不重试、不重报（调用 " + calls[0] + " 次）");
+            TwoFileImport.clearFailures();
+            scan(media, priv, mismatch);
+            check(calls[0] == 2 && codes().equals("pair_mismatch:Again.s2arm"), "⑨ clearFailures() 之后照常再试、再报（调用 " + calls[0] + " 次，" + codes() + "）");
+            // 游戏在跑：这一款的存储锁被占着（:game 进程拿着到退出）→ game_running、两件原样回导入文件夹；占着时再扫照样再试；放开后导入成功
+            Files.writeString(cs.toPath(), "ok " + PID_B + " 20000 busy");
+            String was = BootContract.readCurrent(new File(games, GID)).contentRoot;
+            try (GameStorage held = GameStorage.acquire(priv, GID)) {
+                scan(media, priv);
+                check(codes().equals("game_running:Again.s2arm") && cs.isFile() && ci.isFile()
+                    && BootContract.readCurrent(new File(games, GID)).contentRoot.equals(was), "⑨ 锁忙 → " + codes() + "，两件留在导入文件夹、当前版本没动");
+                staged.clear();
+                scan(media, priv);
+                check(staged.size() == 1 && codes().equals("game_running:Again.s2arm"), "⑨ 锁忙不记：还占着时再扫又试了一次（" + staged + "）");
+            }
+            scan(media, priv);
+            check(codes().equals("ok:Again.s2arm") && boots(games), "⑨ 游戏退出（锁放开）后再扫：导入成功、照常起局（" + codes() + "）");
+        }
+
         // ⑥ .img 的资源包号不是包里钉住的那个：安装事务拒，什么都换回去
         String before = BootContract.readCurrent(new File(games, GID)).contentRoot;
         Files.writeString(new File(drop, "Mixed.s2arm").toPath(), "ok " + PID_A + " 20000 three");

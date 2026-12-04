@@ -32,8 +32,22 @@ final class TwoFileImport {
         static final String OK = "ok", MISSING_IMG = "missing_img", MISSING_S2ARM = "missing_s2arm", PAIR_MISMATCH = "pair_mismatch",
             FORMAT_UNSUPPORTED = "format_unsupported", ABI_MISMATCH = "abi_mismatch", APP_TOO_OLD = "app_too_old",
             PACK_TOO_OLD = "pack_too_old",   // 包的改写约定比 App 旧：回电脑端用新版重出（更新 App 没用）
-            NO_SPACE = "no_space", BAD_FILE = "bad_file";
+            NO_SPACE = "no_space", BAD_FILE = "bad_file",
+            GAME_RUNNING = "game_running";   // 这款正在 :game 进程里跑（存储锁忙）：退出游戏回到库页自动再导（不进失败记录）
         private Code() { }
+    }
+
+    /**
+     * 进失败记录的码：只记看这次的文件（及一起试的 .img 身份）就能下结论的——文件不变，再试结论也一样，不再整份解压 / 重报。
+     * no_space（腾出空间后再试）、game_running（退出游戏后再试）、运行库没载上（{@link Retry}）都不记：条件变了就要能再试。
+     * missing_img / missing_s2arm 也记：记录键带着导入文件夹里 .img 的身份，另一半放进来键就变了。
+     */
+    static final Set<String> REMEMBERED = Set.of(Code.PAIR_MISMATCH, Code.ABI_MISMATCH, Code.FORMAT_UNSUPPORTED, Code.BAD_FILE,
+        Code.MISSING_IMG, Code.MISSING_S2ARM, Code.APP_TOO_OLD, Code.PACK_TOO_OLD);
+
+    /** Stager 抛它 = 这次没做成、原因不在文件（如原生库没载上）：照报 bad_file，但不进失败记录，下次扫照常再试。 */
+    static final class Retry extends IOException {
+        Retry(String message, Throwable cause) { super(message, cause); }
     }
 
     static final class Result {
@@ -56,8 +70,12 @@ final class TwoFileImport {
         default void onImportStart(String s2armName, String imgName, long bytes) { }
     }
 
-    // 失败过的文件（路径 → 大小:修改时间）：没变就不再整份解压 / 再报一次（同 iOS pack_apply.c scan_failed_*）；换了文件或还在拷而变大照常再试
-    private static final Map<String, String> failed = new HashMap<>();
+    // 失败过的文件（路径 → 大小:修改时间）：没变就不再整份解压 / 再报一次（同 iOS pack_apply.c scan_failed_*）；换了文件或还在拷而变大照常再试。
+    //   只记 REMEMBERED 里的码；界面「刷新」先 clearFailures() 再扫（玩家点刷新就是要再试一次）
+    private static final Map<String, String> failed = java.util.Collections.synchronizedMap(new HashMap<>());
+
+    /** 清空失败记录：界面「刷新」调，之后的扫描每一对都重新试。 */
+    static void clearFailures() { failed.clear(); }
 
     private TwoFileImport() { }
 
@@ -98,11 +116,11 @@ final class TwoFileImport {
                     }
                 }
                 if (img != null) claimed.add(img);
-                if (!Code.OK.equals(r[0])) { fail(listener, pack, with, r[0], r[1], r[2], r.length > 3 ? parseBytes(r[3]) : 0); continue; }
+                if (!Code.OK.equals(r[0])) { fail(listener, pack, with, r[0], r[1], r[2], r.length > 3 ? parseBytes(r[3]) : 0, true); continue; }
                 install(media, privateFiles, pack, img, with, stage, r[1], progress, listener);
             } catch (IOException | RuntimeException error) {
                 if (img != null) claimed.add(img);
-                fail(listener, pack, with, Code.BAD_FILE, "", String.valueOf(error.getMessage()));
+                fail(listener, pack, with, busy(error) ? Code.GAME_RUNNING : Code.BAD_FILE, "", String.valueOf(error.getMessage()), 0, !(error instanceof Retry));
             } finally {
                 GameInstall.deleteTree(stage);
                 new File(stage.getPath() + ".tar").delete();
@@ -139,8 +157,16 @@ final class TwoFileImport {
             boolean full = noSpace(error);
             // 装进游戏库这步写满：要的是暂存目录这么多，减去现在的可用空间；估算说够（别的进程同时在写）给 64 MiB
             long need = full ? treeBytes(stage) - new File(privateFiles, "games").getUsableSpace() : 0;
-            fail(listener, pack, with, full ? Code.NO_SPACE : Code.BAD_FILE, titleId, message, full ? Math.max(need, 64L << 20) : 0);
+            String code = full ? Code.NO_SPACE : busy(error) ? Code.GAME_RUNNING : Code.BAD_FILE;
+            fail(listener, pack, with, code, titleId, message, full ? Math.max(need, 64L << 20) : 0, !(error instanceof Retry));
         }
+    }
+
+    /** 这款的存储锁被占着（正在 :game 进程里跑，或本进程正在装 / 清这一款）：GameStorage.Busy，含包在 cause 里的 */
+    private static boolean busy(Throwable error) {
+        for (Throwable e = error; e != null; e = e.getCause())
+            if (e instanceof GameStorage.Busy) return true;
+        return false;
     }
 
     private static boolean noSpace(Throwable error) {
@@ -151,11 +177,13 @@ final class TwoFileImport {
 
     // with：这次和它一起试的 .img 的身份（同名那份；没有同名的 = 导入文件夹里全部 .img）
     private static void fail(Listener listener, File file, String with, String code, String titleId, String detail) {
-        fail(listener, file, with, code, titleId, detail, 0);
+        fail(listener, file, with, code, titleId, detail, 0, true);
     }
 
-    private static void fail(Listener listener, File file, String with, String code, String titleId, String detail, long needBytes) {
-        failed.put(file.getPath(), stamp(file) + "|" + with);
+    // remember = false：原因不在文件（Retry），即使码在 REMEMBERED 里也不记
+    private static void fail(Listener listener, File file, String with, String code, String titleId, String detail, long needBytes, boolean remember) {
+        if (remember && REMEMBERED.contains(code)) failed.put(file.getPath(), stamp(file) + "|" + with);
+        else failed.remove(file.getPath());
         listener.result(new Result(code, titleId, file.getName(), detail, Code.NO_SPACE.equals(code) ? needBytes : 0), null);
     }
 
