@@ -3123,6 +3123,15 @@ def _same_app(m, ph):
     return not getattr(ph, "standalone", False)
 
 
+def save_backup_wanted(c):
+    """推游戏 / 装壳开头要不要把手机存档拉回电脑：玩家路径一律要（存档安全）；内部真机测试链（S2A_TEST_CHAIN=1，测试链部署脚本设）不要——
+    测试用的 iPhone 上没有玩家的存档（维护者 11-30），逐款拉回一次装壳就是好几分钟（12-03 一局 7 分钟）。还原存档的流程不经这里，照旧先留底"""
+    if os.environ.get("S2A_TEST_CHAIN") == "1":
+        trace(c, "测试链：不备份手机存档（测试用的 iPhone 上没有玩家存档）")  # 非玩家句
+        return False
+    return True
+
+
 def snapshot_phone_saves(c, ph, games):
     """0.6.0 通用壳（11-17 维护者定，《文件与程序管理体系》）：推游戏、装壳都不再覆盖手机上的存档，所以在它们开头顺手把这几款的手机存档拉回电脑
     （ph.backup，同覆盖装前那份 games/<号>/save_backup/<时刻>/），和这台手机这款的上一份比内容：一样就删掉刚拉的、不新建；变了留下并记上记号，
@@ -3698,7 +3707,7 @@ def push_game(c, gid, ph, steps=True):
             raise Failure(SHELL_INSTALL_FIRST, code="shell_install_required")
         if rec["shellId"] != packer.current_shell_id(c):
             raise Failure(SHELL_UPDATE_FIRST, code="shell_update_required")
-    snapshot_phone_saves(c, ph, [gid])   # 0.6.0：推游戏不再覆盖存档，开头顺手把手机上这款的存档拉回电脑（内容变了才新建、每台每款留 10 份）
+    if save_backup_wanted(c): snapshot_phone_saves(c, ph, [gid])   # 0.6.0：推游戏不再覆盖存档，开头顺手把手机上这款的存档拉回电脑（内容变了才新建、每台每款留 10 份）
     team, bid, signer = (None, ph.bid, None) if ext else phone_signing(c, ph)
     if steps: c.begin("把这款的程序推进 iPhone", 2, 3)
     from rewrite_refresh import refresh_ios
@@ -4110,9 +4119,10 @@ def install_shell(c, ph, steps=True):
         win_cert_gate(c, ph.W, exe)
     games = list(rec.get("games") or {})
     stages = 4 if games else 3
-    if games and steps:
+    backup = save_backup_wanted(c)
+    if games and steps and backup:
         c.begin("备份手机上各款的存档", 2, stages, key="phone_save_backup")
-    snapshot_phone_saves(c, ph, games)
+    if backup: snapshot_phone_saves(c, ph, games)
     if steps: c.begin("组 S2Arm（不带游戏）", stages - 1, stages)
     ipa, _, sid = packer.assemble_shell(c)
     if steps: c.begin("签名并装到 iPhone", stages, stages)

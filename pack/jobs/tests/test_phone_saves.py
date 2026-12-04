@@ -164,6 +164,35 @@ class PhoneSaves(unittest.TestCase):
                 install.install_shell(self.c, ph)
         self.assertEqual(seen, [("PHONE-1", [G]), ("PHONE-1", sorted([G, B]))])
 
+    def test_test_chain_skips_backup_player_path_still_backs_up(self):
+        # 12-03：内部真机测试链（S2A_TEST_CHAIN=1）推游戏 / 装壳开头不拉手机存档（测试用的 iPhone 上没有玩家存档，一次装壳就要好几分钟）；
+        #   对照：不带这个标志（玩家路径）照旧先备份、再组壳签名（上面那条 test_push_game_and_install_shell_snapshot_first 同口径）
+        import os
+        import ipa as packer
+        B = "0100000000020000"
+        layout.save_device(self.c, "PHONE-1", dict(shellId="SNOW", bundleId="io.example.one", games={G: {}, B: {}}))
+        ph = FakePhone(self.c); ph.bid = "io.example.one"
+        class Stop(Exception):
+            pass
+        calls = []
+        def backup(c, p, games):
+            calls.append(sorted(games)); return {}
+        def stop(*a, **k):
+            raise Stop
+        with patch.object(install, "snapshot_phone_saves", backup), patch.object(install, "phone_signing", stop), \
+                patch.object(install, "ios_pack", lambda c, g: None), patch.object(packer, "current_shell_id", lambda c: "SNOW"), \
+                patch.object(packer, "assemble_shell", stop):
+            with patch.dict(os.environ, {"S2A_TEST_CHAIN": "1"}):
+                with self.assertRaises(Stop):
+                    install.push_game(self.c, G.lower(), ph)
+                with self.assertRaises(Stop):
+                    install.install_shell(self.c, ph)
+            self.assertEqual(calls, [], "测试链不该拉手机存档")
+            os.environ.pop("S2A_TEST_CHAIN", None)
+            with self.assertRaises(Stop):
+                install.install_shell(self.c, ph)
+            self.assertEqual(calls, [sorted([G, B])], "玩家路径照旧先备份手机存档")
+
 
 if __name__ == "__main__":
     unittest.main()
