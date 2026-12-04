@@ -20,6 +20,7 @@
 
 #define _POSIX_C_SOURCE 200809L
 
+#include <assert.h>
 #include <errno.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -279,6 +280,7 @@ struct nvn_gpu_shader_s {
     uint8_t xfb;                 // 模块声明了 OpExecutionMode Xfb（变换反馈输出）：只有这样的顶点前末阶段才能在捕获开着时画（xfb_resume）
     struct s2a_write_bound *write_bounds;  // immutable, indexed by the shader layout entry
     VkShaderModule dirty_module;
+    uint32_t dirty_set_index;   // SPIR-V 改写写入的附加组号
     uint8_t *dirty_covered;
     uint8_t stage_key[8], spirv_digest[32];  // 库阶段键与实际交给 Vulkan 的模块摘要
     uint8_t src_key[8];          // 装载时调用方给的阶段键（现编 / 出库都有，只作日志；stage_key 只在出库件上填）

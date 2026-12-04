@@ -2,7 +2,7 @@
 // Copyright 2026 S2Arm contributors
 
 static VkShaderModule dirty_shader_module(const struct nvn_gpu_shader_s *sh, const uint32_t *code,
-                                          size_t words, uint8_t covered[DP_MAX_BINDINGS]) {
+                                          size_t words, uint8_t covered[DP_MAX_BINDINGS], uint32_t *set_index) {
     const VkPhysicalDeviceLimits *lim = &g.dev->properties.limits;
     uint32_t set = 0, bindings = 0, storage = 0;
     for (uint32_t i = 0; i < sh->nent; i++) {
@@ -24,20 +24,24 @@ static VkShaderModule dirty_shader_module(const struct nvn_gpu_shader_s *sh, con
         .codeSize = rewritten_words * sizeof *rewritten, .pCode = rewritten,
     };
     if (vkCreateShaderModule(g.d, &ci, NULL, &mod) != VK_SUCCESS) mod = VK_NULL_HANDLE;
+    if (mod) *set_index = set;
     free(rewritten);
     return mod;
 }
 
 static void dirty_shader_prepare(struct nvn_gpu_shader_s *sh, const VkShaderModuleCreateInfo *ci) {
     uint8_t covered[DP_MAX_BINDINGS] = {0};
-    sh->dirty_module = dirty_shader_module(sh, ci->pCode, ci->codeSize / 4, covered);
+    sh->dirty_module = dirty_shader_module(sh, ci->pCode, ci->codeSize / 4, covered, &sh->dirty_set_index);
     if (!sh->dirty_module) return;
     sh->dirty_covered = malloc(sh->nent);
     if (sh->dirty_covered) memcpy(sh->dirty_covered, covered, sh->nent);
 }
 
-static VkPipeline dirty_make_pipeline(struct nvn_gpu_pipe_s *p, VkShaderModule module) {
+static VkPipeline dirty_make_pipeline(struct nvn_gpu_pipe_s *p, VkShaderModule module, uint32_t set_index) {
     if (!module) return VK_NULL_HANDLE;
+    // 附加布局与绑定的组号必须和该模块实际写入的 DescriptorSet 一致。
+    assert(set_index == p->nset);
+    if (set_index != p->nset) return VK_NULL_HANDLE;
     if (!p->dirty_layout) {
         p->dirty_dsl = dirty_set_layout(1);
         if (!p->dirty_dsl) return VK_NULL_HANDLE;
@@ -74,11 +78,12 @@ static VkPipeline dirty_make_pipeline(struct nvn_gpu_pipe_s *p, VkShaderModule m
 static VkPipeline dirty_half_variant(struct nvn_gpu_pipe_s *p, const uint32_t *code, size_t words) {
     if (!p->cshader->dirty_covered) return VK_NULL_HANDLE;
     uint8_t covered[DP_MAX_BINDINGS] = {0};
-    VkShaderModule mod = dirty_shader_module(p->cshader, code, words, covered);
+    uint32_t set_index = 0;
+    VkShaderModule mod = dirty_shader_module(p->cshader, code, words, covered, &set_index);
     if (!mod) return VK_NULL_HANDLE;
     VkPipeline result = VK_NULL_HANDLE;
     if (!memcmp(covered, p->cshader->dirty_covered, p->cshader->nent))
-        result = dirty_make_pipeline(p, mod);
+        result = dirty_make_pipeline(p, mod, set_index);
     vkDestroyShaderModule(g.d, mod, NULL);
     return result;
 }
@@ -163,7 +168,7 @@ static void dirty_select_writers(struct nvn_gpu_cmd_s *c, struct nvn_gpu_pipe_s 
     VkPipeline variant = half ? half->dirty_pipeline : p->dirty_pipeline;
     if (!half && !p->dirty_attempted) {
         p->dirty_attempted = 1;
-        variant = p->dirty_pipeline = dirty_make_pipeline(p, sh->dirty_module);
+        variant = p->dirty_pipeline = dirty_make_pipeline(p, sh->dirty_module, sh->dirty_set_index);
     }
     if (!variant) return;
     VkDescriptorSet ds = dirty_set_take(c, p->dirty_dsl);
@@ -183,6 +188,7 @@ static void dirty_select_writers(struct nvn_gpu_cmd_s *c, struct nvn_gpu_pipe_s 
     VkDescriptorBufferInfo buffer = {d->slot->buf->buffer, word * 4, words * 4};
     dirty_update_set(ds, &buffer, 1);
     // 游戏的描述符前缀与 push ranges 和原布局完全相同。
+    assert(sh->dirty_set_index == p->nset);
     vkCmdBindDescriptorSets(c->cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->dirty_layout, p->nset, 1, &ds, 0, NULL);
     *pipeline = variant;
     c->dirty_instrumented += measured;

@@ -16,9 +16,11 @@
 // 时刻原子快照并清零——仍在飞的等待记进下一帧。
 //
 // 存储与转储：每帧一条 40B 记录进定长环形缓冲（131072 帧 × 40B = 5 MiB 静态，
-// 60fps 约 36.4 分钟；写满覆盖最旧的、丢弃数可见）；会话收尾同时写应用内部私有文件与 logcat 分片。文件按进程号命名，
-// 使用 Context 注入的 filesDir；debuggable 包可经 run-as 只读取回。direct 在 adapter shutdown 转储，generic 在
-// AndroidGameRuntime.Cleanup 的 StopGpu 后转储。宿主解析：android/direct_framelog.py。
+// 60fps 约 36.4 分钟；写满覆盖最旧的、丢弃数可见）。会话收尾写私有文件和 logcat 分片。
+// 帧环装满时，logcat 自己的环形缓冲会截断前部的分片。全量记录只从应用私有文件取回。
+// 文件在 Context 注入的 filesDir 中按进程号命名，debuggable 包可经 run-as 只读取回。
+// direct 在 adapter shutdown 转储，generic 在 AndroidGameRuntime.Cleanup 的 StopGpu 后转储。
+// 宿主解析：android/direct_framelog.py。
 //
 // 开销：每帧一次 clock_gettime + 一条 40B 写；每次 fence 等待多两次 clock_gettime +
 // 短临界区更新；开关默认关，关态每帧/每等只读一次已缓存标志（fence 点先判标志，不再计时）。

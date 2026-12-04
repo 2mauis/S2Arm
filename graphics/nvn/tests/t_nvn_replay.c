@@ -6222,6 +6222,62 @@ static void t_land_noresync(void) {
         g_log_fake_on = g_buf_cpu_auto = 0; pass_fresh();
     }
 }
+static void t_land_masked_mirrors(int tracked, int log) {
+    pass_fresh();
+    g_buf_cpu_auto = 1; g_pg_tracked = tracked; g_flag_buf_dirtylog = log;
+    ++g_dirty_map;
+    memset(g_pmem, 0x5c, sizeof g_pmem);
+    g_pg_gen[0] = g_pg_gen[1] = ++g_dirty_now;
+    const uint64_t base = (uintptr_t)g_pmem, unwritten = base + PG;
+    const size_t prefix = 128;
+    nvn_be_pool_add(g_pmem, sizeof g_pmem);
+    nvn_be_sub_begin();
+    nvn_gpu_buf writer = NULL, other = NULL, resolved = NULL;
+    CHECK(rp_buf_resolve(&g_fake_cmd, base, PG, &writer, NULL) && writer && writer->cpu);
+    if (!writer || !writer->cpu) goto done;
+
+    uint64_t key = 0;
+    const uint64_t id = rp_buf_gpu_write_note_ssbo(base, PG + prefix, PG + prefix, &key, NULL, writer, 0);
+    CHECK(id && key == base);
+    memset(writer->cpu, 0xd4, PG);  // GPU 只写第 0 页
+
+    CHECK(rp_buf_resolve(&g_fake_cmd, unwritten, prefix, &resolved, NULL) && resolved == writer);
+    rp_buf_frame_flip();
+    // 相邻字节选另一份镜像。按页同步时命中在途登记，跳过第 1 页前 128 字节。
+    CHECK(rp_buf_resolve(&g_fake_cmd, unwritten + prefix, 1, &other, NULL) && other && other != writer && other->cpu);
+    if (!other || !other->cpu || other == writer) goto done;
+    CHECK(other->cpu[PG + prefix] == 0x5c && other->cpu[PG] == 0);
+    CHECK(writer->cpu[PG + prefix] == 0x5c && writer->cpu[PG] == 0);
+
+    const uint32_t written = 1;
+    const nvn_gpu_readback_mask mask = {.bits = &written};
+    rp_buf_gpu_write_land_masked(key, id, 1, NULL, &mask);
+    g_pg_gen[0] = ++g_dirty_now;  // 替身模拟第 0 页 memcpy 的脏页事件，第 1 页代号保持原值。
+    CHECK(g_pmem[0] == 0xd4 && g_pmem[PG] == 0x5c);
+    CHECK(rp_buf_gpu_write_pending(base, PG + prefix) == 0);
+    g_order_active = 1; g_order_seg = g_order_n = g_order_overflow = 0;
+    CHECK(rp_buf_resolve(&g_fake_cmd, unwritten, prefix, &resolved, NULL) && resolved == other);
+    rp_buf_frame_flip();
+    CHECK(rp_buf_resolve(&g_fake_cmd, unwritten, prefix, &resolved, NULL) && resolved == writer);
+    // 本次提交已用过的页按序走 GPU 拷贝。替身执行录好的传输，再取镜像内容。
+    g_order_active = 0;
+    CHECK(g_order_overflow == 0);
+    for (int i = 0; i < g_order_n; i++) {
+        nvn_gpu_buf b = g_order_ev[i].buf;
+        int valid = (b == writer || b == other) && g_order_ev[i].off == PG && g_order_ev[i].len == PG;
+        CHECK(valid);
+        if (valid) memcpy(b->cpu + PG, g_order_ev[i].data, PG);
+    }
+    printf("masked landing %s: other=%02x writer=%02x expected=5c/5c\n",
+           tracked ? (log ? "MP_LOG" : "MP_PLAIN") : "untracked", other->cpu[PG], writer->cpu[PG]);
+    CHECK(!memcmp(other->cpu + PG, g_pmem + PG, PG));
+    CHECK(!memcmp(writer->cpu + PG, g_pmem + PG, PG));
+done:
+    nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK); nvn_be_pool_del(g_pmem);
+    g_pg_tracked = 1; g_buf_cpu_auto = 0; g_flag_buf_dirtylog = g_dirtylog_dflt;
+    pass_fresh();
+}
+
 extern int rp_test_gw_live(void);
 static void t_gpu_land_count_cleanup(void) {
     pass_fresh(); g_buf_cpu_auto = 1; g_pg_tracked = 0;
@@ -9603,6 +9659,9 @@ int main(int argc, char **argv) {
 #ifdef S2A_GPU_LAND_TEST
     if (argc == 2 && !strcmp(argv[1], "--land-missing-write")) {
         for (int i = 0; i < 2; i++) for (int split = 0; split < 2; split++) t_missing_mixed_write(i, split);
+        t_land_masked_mirrors(1, 0);
+        t_land_masked_mirrors(1, 1);
+        t_land_masked_mirrors(0, 0);
         printf("L1 mixed write: %d checks, %d failures\n", g_checks, g_fail);
         return g_fail != 0;
     }

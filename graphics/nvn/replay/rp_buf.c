@@ -260,8 +260,8 @@ static inline int page_fresh(const struct shadow *s, const struct mirror *m, uin
     if (tracked) return gens[i - p] <= m->synced[i];
     return s->untracked && m->sub[i] == sub0;
 }
-// 回放自己改了游戏内存池内偏移 [off, off + len)：两份镜像里（skip_mi 那份除外）这几页作废，下次使用必须重新同步。
-// 只清 synced，不动 sub：sub 还记着「这页本次提交里用过」，重新同步时 sync_run 据此录成 GPU 上有序的拷贝，不会直接写进显卡可能正在读的镜像。
+// 将池内偏移 [off, off + len) 覆盖的页置旧，skip_mi 那份除外。日志位图和逐页代号都要作废。
+// 保留 sub 记录的提交顺序，重新同步仍由 sync_run 决定是否录成 GPU 上有序的拷贝。
 static void pages_invalidate_locked(struct shadow *s, uint64_t off, uint64_t len, int skip_mi) {
     if (!len || off >= s->size) return;
     if (len > s->size - off) len = s->size - off;
@@ -270,7 +270,8 @@ static void pages_invalidate_locked(struct shadow *s, uint64_t off, uint64_t len
     for (int i = 0; i < 2; i++) {
         struct mirror *m = &s->m[i];
         if (i == skip_mi || !m->synced) continue;
-        for (uint64_t k = p; k <= q && k < s->npages; k++) m->synced[k] = 0;
+        if (m->path == MP_LOG) stale_set(m, p, q);
+        memset(m->synced + p, 0, (q - p + 1) * sizeof *m->synced);
     }
 }
 #include "rp_buf_alias.inc"
@@ -587,9 +588,20 @@ void rp_buf_gpu_write_land_masked(uint64_t pool_key, uint64_t id, int ok, const 
     pthread_mutex_lock(&g_bmu);
     for (int i = 0; i < s->ngw; i++) if (s->gw[i].id == id) { s->gw[i] = s->gw[--s->ngw]; break; }
     for (int i = s->nlr - 1; i >= 0; i--) if (s->lr[i].off == off && s->lr[i].len == len) { s->lr[i] = s->lr[--s->nlr]; break; }
-    // 登记撤掉之后同一段改用当前那份镜像：不受写跟踪的池里，那份镜像此前同步这些页时按登记跳过了这段字节，落地的内容它没有——作废这几页，下次使用重新同步。
-    // 写它的那一份镜像里本来就是新的，不动（受跟踪的池里落地的 memcpy 自己会让页变脏）。
+    // 在途同步按登记范围跳过字节，可能把不完整的页记成已同步。撤登记时，把实际未回写区间覆盖的页在两份镜像里都置旧。
+    // 没有写跟踪的池还要显式作废另一份镜像中的已回写页；有跟踪的池由这些页自己的写事件更新代号。
     if (ok && s->untracked) pages_invalidate_locked(s, off, len, wmi);
+    if (copied < len) {
+        uint64_t pos = 0;
+        if (copied) {
+            cursor = 0;
+            while (nvn_gpu_readback_next(mask, copy_len, &cursor, &begin, &end)) {
+                if (begin > pos) pages_invalidate_locked(s, off + pos, begin - pos, -1);
+                pos = end;
+            }
+        }
+        if (pos < len) pages_invalidate_locked(s, off + pos, len - pos, -1);
+    }
     land_restale(s, wmi, off, len);
     s->landing--;
     __atomic_sub_fetch(&g_gw_live, 1, __ATOMIC_RELEASE);   // 锁内撤登记与计数保持一致
