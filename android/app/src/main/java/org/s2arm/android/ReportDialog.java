@@ -25,7 +25,6 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import java.io.IOException;
 import java.nio.file.Path;
-import java.util.Locale;
 
 /**
  * The library's "Report a problem" page (as iOS s2a_diag_report / upload_zip): one required line about what happened,
@@ -160,17 +159,19 @@ final class ReportDialog {
         dialog.show();
     }
 
-    /** The failure sentence; the wording follows ios/diag.m post_zip (Android has no cellular-data prompt clause; the raw network error goes to the log only). */
+    /**
+     * The failure sentence: what happened + what to do next. Wording follows ios/diag.m post_zip, except that Android
+     * shows no codes: the raw network error, the service's error code / message and the HTTP status go to the log line
+     * above only (player-sentence rule; iOS still shows "(too_large)" / "HTTP 503").
+     */
     static String failText(Activity activity, DiagReport.Outcome o) {
         switch (o.kind) {
-            case NETWORK: return activity.getString(R.string.report_fail_network);   // 异常原文只进日志
+            case NETWORK: return activity.getString(R.string.report_fail_network);
             case TIMEOUT: return activity.getString(R.string.report_fail_timeout, (int) (DiagReport.TOTAL_MS / 1000));
             case BUSY: return activity.getString(R.string.report_fail_busy);
             case CANCELLED: return activity.getString(R.string.report_cancelled);
-            case REJECTED:   // 服务端 message 是给玩家看的中文一句：中文界面直接用它
-                return Locale.getDefault().getLanguage().equals("zh") && !o.message.isEmpty() ? o.message
-                    : activity.getString(R.string.report_fail_rejected, o.error);
-            default: return activity.getString(R.string.report_fail_server, o.status);
+            case REJECTED: return activity.getString(R.string.report_fail_rejected);
+            default: return activity.getString(R.string.report_fail_server);
         }
     }
 

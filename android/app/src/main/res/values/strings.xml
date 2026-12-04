@@ -72,7 +72,7 @@
     <string name="save_diagnostics">Save diagnostics to file…</string>
     <string name="save_diagnostics_done">Diagnostics saved: %1$s</string>
     <string name="save_diagnostics_failed">Couldn\'t save the diagnostics file there. Choose another place, then try again.</string>
-    <!-- Report a problem (DiagReport / ReportDialog): wording from iOS diag.report.* / diag.upload.* -->
+    <!-- Report a problem (DiagReport / ReportDialog): wording from iOS diag.report.* / diag.upload.*; rejected / server error are player sentences without the error code or HTTP status (log only), so they differ from iOS -->
     <string name="report_problem">Report a Problem…</string>
     <string name="report_title">Report a Problem</string>
     <string name="report_message">We’ll upload this device’s logs and device info to help find the cause, then give you a short code. Please tell us which game, what you did and what you saw.</string>
@@ -90,8 +90,8 @@
     <string name="report_fail_network">Couldn’t reach the diagnostics server. Check your network and tap Try again, or save the diagnostics bundle to a file and send it to us yourself.</string>
     <string name="report_fail_timeout">The upload didn\'t finish within %1$d seconds (the network is slow or the connection stalled), so it was stopped. You can try again or export the diagnostics package instead.</string>
     <string name="report_fail_busy">Too many uploads just now. Wait a minute and try again, or export the diagnostics bundle and send it to us yourself.</string>
-    <string name="report_fail_rejected">The server didn’t accept the diagnostics bundle (%1$s). You can export it and send it to us yourself instead.</string>
-    <string name="report_fail_server">The diagnostics server had an error (HTTP %1$d). You can export the diagnostics bundle and send it to us yourself instead.</string>
+    <string name="report_fail_rejected">The diagnostics server didn’t accept this diagnostics bundle. Export it or save it to a file instead, and send it to us yourself.</string>
+    <string name="report_fail_server">The diagnostics server ran into a problem. Try again in a few minutes, or export the diagnostics bundle and send it to us yourself.</string>
     <string name="report_cancelled">Upload cancelled. You can export the diagnostics package and send it to us yourself.</string>
     <!-- #528 item 15: last game session died in the foreground (LastSession); shown once in the library's status area -->
     <string name="last_session_abnormal">The last game session ended abnormally. A diagnostics bundle helps us find out why.</string>

@@ -47,8 +47,8 @@ SAME_AS_IOS = {
     'report_retry': 'diag.upload.retry',
     'report_fail_title': 'diag.upload.fail.title',
     'report_fail_busy': 'diag.upload.fail.busy',
-    'report_fail_rejected': 'diag.upload.fail.rejected',
-    'report_fail_server': 'diag.upload.fail.server',
+    # report_fail_rejected / report_fail_server 不在此表：安卓按玩家句规则，不露服务端错误码与 HTTP 状态码（只进日志），
+    #   iOS 的 diag.upload.fail.rejected / .server 仍带「（too_large）」「（HTTP 503）」，两端有意不逐字相同
     'report_fail_timeout': 'diag.upload.fail.timeout',
     'report_cancelled': 'diag.upload.cancelled',
 }
@@ -100,6 +100,7 @@ def problems(src):
         if not ok:
             bad.append(what)
 
+    en_all, zh_all = android_strings(src['en']), android_strings(src['zh'])
     # 入口
     lib = src['library']
     need('Button exportButton = new Button(this); exportButton.setText(R.string.report_problem);' in lib,
@@ -141,6 +142,12 @@ def problems(src):
     need(re.search(r'https?://', d) is None, 'dialog: no address of its own (only DiagReport talks to the service)')
     need(re.search(r'getString\(R\.string\.\w+, (failure|o\.detail)\)', d) is None and 'R.string.report_fail_network)' in d,
          'dialog: no raw exception text on screen (log only)')
+    fail = body(d, 'static String failText(Activity activity, DiagReport.Outcome o)')
+    need(not re.search(r'o\.(error|status|message)', fail) and 'R.string.report_fail_rejected)' in fail and 'R.string.report_fail_server)' in fail,
+         'dialog: rejected / server error show no error code, HTTP status or server text (log only)')
+    for lang, table in (('en', en_all), ('zh', zh_all)):
+        for key in ('report_fail_rejected', 'report_fail_server', 'report_fail_network'):
+            need(key in table and '%' not in table[key], f'strings: {lang} {key} is a player sentence without a code slot')
 
     # 协议常量对 iOS
     r, h, m = src['report'], src['ios_upload'], src['ios_diag']
@@ -195,6 +202,12 @@ class ReportDialogTest(unittest.TestCase):
              '        appSection.addView(exportButton);\n        Button saveButton = new Button(this); saveButton.setText(R.string.save_diagnostics);\n'
              '        appSection.addView(saveButton);\n', 'library: no separate Save diagnostics button in the panel'),
             ('library', 'appSection.addView(exportButton);', 'gameSection.addView(exportButton);', 'library: Report a Problem sits in the App settings section'),
+            ('dialog', 'case REJECTED: return activity.getString(R.string.report_fail_rejected);',
+             'case REJECTED: return activity.getString(R.string.report_fail_rejected, o.error);',
+             'dialog: rejected / server error show no error code'),
+            ('dialog', 'default: return activity.getString(R.string.report_fail_server);',
+             'default: return activity.getString(R.string.report_fail_server, o.status);', 'dialog: rejected / server error show no error code'),
+            ('zh', '诊断服务器暂时出了问题。', '诊断服务器出错（HTTP %1$d）。', 'strings: zh report_fail_server is a player sentence'),
             ('dialog', 'case NETWORK: return activity.getString(R.string.report_fail_network);',
              'case NETWORK: return activity.getString(R.string.report_fail_network, o.detail);', 'dialog: no raw exception text on screen'),
             ('dialog', 'upload.setEnabled(false);   // 必填', 'upload.setEnabled(true);   // 必填', 'dialog: Upload starts disabled'),
