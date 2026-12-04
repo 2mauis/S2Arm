@@ -83,6 +83,13 @@ def xci(path, good):
     head = bytearray(0xf000); head[0x100:0x104] = b"HEAD"; struct.pack_into("<QQ", head, 0x130, 0xf000, 0x200)
     open(path, "wb").write(bytes(head) + root)
 xci(os.path.join(T, "goodhash.xci"), True); xci(os.path.join(T, "badhash.xci"), False)
+# 10b) 内容很多的容器（12-04 普查：补丁 + 99 个 DLC 的整合 xci 导入检查崩在 Too many open files）：300 份内容号命名的垃圾 .nca，xci 与 nsp 各一份
+many = [("%032x.nca" % (i + 1), bytes([i % 251]) * 0x400) for i in range(300)]
+sec = hfs0([(n, b, hashlib.sha256(b[:0x200]).digest()) for n, b in many])
+root = hfs0([("secure", sec, hashlib.sha256(sec[:0x200]).digest())])
+head = bytearray(0xf000); head[0x100:0x104] = b"HEAD"; struct.pack_into("<QQ", head, 0x130, 0xf000, 0x200)
+open(os.path.join(T, "many.xci"), "wb").write(bytes(head) + root)
+pfs0(os.path.join(T, "many.nsp"), many)
 # 8) 显式 --title-keys 指一个不存在的路径
 # 11) 稀疏本体 NCA（带板载更新的修订版卡带：本体程序段 0 为 SparseInfo Generation=1、MetaSize=0 空稀疏段，须叠上更新才能读）：
 #     用最小纯 Python AES-128（无外部依赖）和全假测试密钥合成 3 份真 LibHac 可读容器：
@@ -234,6 +241,18 @@ run "$T/l9" "$K" "$T/o9" "$T/badhash.xci"
 ck "xci 前段哈希不符：黄字点名 HFS0 前段哈希不符、rc=1、红字带跳过的坏源文件（修前：整份分区读不了）" '[ "$(cat "$T/l9.rc")" = 1 ] && grep -q "HFS0 前段哈希不符" "$T/l9" && grep -q "跳过的坏源文件：badhash.xci 安全分区 1 个内容" "$T/l9" && ! grep -q "Unhandled exception" "$T/l9"'
 run "$T/l10" "$K" "$T/o10" "$T/goodhash.xci"
 ck "xci 前段哈希对得上：不走 NCA 兜底核对（不出 HFS0 前段哈希不符）、rc=1（没有本体）" '[ "$(cat "$T/l10.rc")" = 1 ] && ! grep -q "HFS0 前段哈希不符" "$T/l10" && ! grep -q "Unhandled exception" "$T/l10"'
+
+# ---- 用例：内容很多的容器在低句柄上限下（句柄只随源文件个数涨，与内容个数无关）----
+#   上限 128 < 内容 300：修前每份内容各开一个句柄不关，索引阶段就撞 Too many open files（rc=134 或报红）；对照：同上限下 1 份内容的 goodhash.xci 照常
+lowfd() { log=$1; shift; ( ulimit -n 128; timeout 180 dotnet "$B" "$@" ) > "$log" 2>&1; echo $? > "$log.rc"; }
+lowfd "$T/f0" "$K" --inspect "$T/goodhash.xci"
+ck "对照：句柄上限 128 下 1 份内容的 xci --inspect 照常走完（rc=3 解不开垃圾内容，不是句柄问题）" '[ "$(cat "$T/f0.rc")" = 3 ] && ! grep -qi "too many open files" "$T/f0"'
+for c in many.xci many.nsp; do
+  lowfd "$T/f-$c" "$K" --inspect "$T/$c"
+  ck "句柄上限 128、$c 300 份内容 --inspect：不撞 Too many open files、不抛到 CLR、rc=3" '[ "$(cat "$T/f-$c.rc")" = 3 ] && ! grep -qi "too many open files" "$T/f-$c" && ! grep -q "Unhandled exception" "$T/f-$c"'
+  lowfd "$T/u-$c" "$K" "$T/ou-$c" "$T/$c"
+  ck "句柄上限 128、$c 300 份内容解包：不撞 Too many open files、不抛到 CLR、rc=1（没有本体）" '[ "$(cat "$T/u-$c.rc")" = 1 ] && ! grep -qi "too many open files" "$T/u-$c" && ! grep -q "Unhandled exception" "$T/u-$c"'
+done
 
 # ---- 用例：--inspect 路径（普查用的入口，退出码 3 是调用方契约，原因必须另外有一行）----
 run "$T/i1" "$K" --inspect "$T/junk.bin"
