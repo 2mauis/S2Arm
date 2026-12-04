@@ -53,7 +53,8 @@ for f in graphics/tools/direct/dsh/DshVk.cs graphics/tools/direct/dsh/batch/PkgR
   ne "⑦ 改 ${f#graphics/} → 指纹变" "$F0" "$(fp "$C")"
 done
 copy; echo '// x' > "$V/Extra.cs"; ne "⑦ vklib/ 里新加一份源码 → 指纹变" "$F0" "$(fp "$C")"
-copy; mkdir -p "$V/bin" "$V/obj" && echo x > "$V/bin/x" && echo x > "$V/obj/x" && echo x > "$V/.x" || red "写不进 $V"; ck "⑦ 往 bin/ obj/ 与点文件里加东西 → 指纹不变" "$F0" "$(fp "$C")"
+copy; mkdir -p "$V/bin" "$V/obj" "$V/__pycache__" && echo x > "$V/bin/x" && echo x > "$V/obj/x" && echo x > "$V/.x" && echo x > "$V/__pycache__/dsh_vklib.cpython-312.pyc" || red "写不进 $V"
+ck "⑦ 往 bin/ obj/ __pycache__/ 与点文件里加东西 → 指纹不变（12-04：import dsh_vklib.py 生成的 .pyc 曾改指纹、发版自检停）" "$F0" "$(fp "$C")"
 # ⑨ 翻译器本体：在 S2A.Dsh 的最小副本上跑它自己的 DshChainConst（只算 Xfp、不编），改一字节 dsh/Dsh.cs 前后各一次；完整指纹按 VkLib.Fp 的公式重算
 fpf() { python3 -c 'import hashlib, sys; print(hashlib.sha256(("vkfp 1\0" + sys.argv[1] + "\0" + sys.argv[2]).encode()).hexdigest()[:16])' "$1" "$2"; }
 ck "⑨ 完整指纹 = 公式（源码部分 ${F0}，翻译器指纹 $(sed -n 's/^XFP=//p' "$T/test.out")）" "$(fpf "$F0" "$(sed -n 's/^XFP=//p' "$T/test.out")")" "$(sed -n 's/^VKFP=//p' "$T/test.out")"
