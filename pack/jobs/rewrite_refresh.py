@@ -450,7 +450,14 @@ def sgrade_off(c, gid):
     return layout.game_info(c, gid).get("sgradeOff") is True
 
 
-def sgrade_rewrite(c, game, base, exefs, target, work):
+def plain_reusable(side, rid, tid, base):
+    """base（kit）里的改写产物就是「不带补丁的一轮」能直接用的那份吗：同一改写器、同一逐款表改写，且没打过补丁 / 没编过金手指（没有补丁表与金手指原文）"""
+    base = Path(base)
+    return (side.get("rewriterId") == rid and side.get("tablesId", "") == tid and (base / "main.patched.bin").is_file()
+            and not any((base / t).is_file() for t in SGRADE_TABLES) and not any(base.glob("cheat-src.*")))
+
+
+def sgrade_rewrite(c, game, base, exefs, target, work, plain=False):
     """按出包同一套带社区补丁改写（见文件头）→ (产物目录, 全部模块, 随包表文件列表)。base = kit / Mac 运行版本（取 fps.tsv、widen_sites.tsv 等逐款表）"""
     import cheats
     import patches
@@ -478,7 +485,13 @@ def sgrade_rewrite(c, game, base, exefs, target, work):
     if cd.is_dir() and any(f.name not in cheats.SKIP for f in cd.glob("*.txt")):
         env["S2A_CHEATS_DIRS"] = str(cd)
     binary, widen = rewriter_bin(c), root / "widen_sites.tsv"
-    rewrite_modules(binary, env, exefs, root, widen)   # 不带补丁的一轮：出表按它的改写点预筛（同 stage_rewrite.sh rw_all 0）
+    if plain:   # base 里的产物就是这一轮的输出（plain_reusable）：照搬，不再把整个程序过一遍改写器（12-03 一款没有要打的补丁也整份重改 523 秒）
+        for m in modules_of(exefs):
+            for ext in OUTPUTS:
+                if (Path(base) / f"{m}.{ext}").is_file():
+                    shutil.copyfile(Path(base) / f"{m}.{ext}", root / f"{m}.{ext}")
+    else:
+        rewrite_modules(binary, env, exefs, root, widen)   # 不带补丁的一轮：出表按它的改写点预筛（同 stage_rewrite.sh rw_all 0）
     py = [os.sys.executable, "-X", "utf8", str(Path(c.engine) / "pack/cpatch.py")]
     for _ in range(6):
         r = subprocess.run(py + ["plan", str(root), ""] + [str(d) for d in dirs], cwd=c.engine, env=env, capture_output=True,
@@ -504,12 +517,12 @@ def sgrade_rewrite(c, game, base, exefs, target, work):
 SGRADE_CACHE_KEEP = 6   # S 级改写产物缓存留几份（按最近用到排，多的删最旧的）
 
 
-def sgrade_cached(c, game, base, exefs, target, work, key, tid):
+def sgrade_cached(c, game, base, exefs, target, work, key, tid, plain=False):
     """sgrade_rewrite 加按输入缓存 → (产物目录, 全部模块, 随包表文件列表)。12-03：真机测试链每局收产物后 game.json 的 ios 记录被整份换掉、补丁记号丢了，
     同一程序、同一改写器、同一补丁库每局都整份重改（负载高时 8 分钟）。键 = 补丁记号（含改写器指纹 / 出表代码 / 补丁库版本 / 金手指 / mod）+ 逐款表指纹 + 目标
     + 原件程序模块内容 + base 里会拷进改写根的逐款表内容（改写产物本身不算，否则改一次 base 就变）+ 我方帧率表放不放行；输入一样就直接取上次的产物"""
     import json
-    h = hashlib.sha256(f"{key}\0{tid}\0{target}\0{own_table_ok(c.env())}\0".encode())
+    h = hashlib.sha256(f"{key}\0{tid}\0{target}\0{own_table_ok(c.env())}\0{plain}\0".encode())
     for p in sorted(Path(exefs).iterdir()):
         if p.is_file():
             h.update(b"x/" + p.name.encode() + b"\0" + p.read_bytes() + b"\0")
@@ -524,7 +537,7 @@ def sgrade_cached(c, game, base, exefs, target, work, key, tid):
         os.utime(d)   # 最近用到：淘汰按它排
         c.emit("message", f"{game['id'].upper()}：S 级改写输入与上次相同，直接用上次的产物（{d.name}）")  # 非玩家句
         return out, m["modules"], [out / n for n in m["tables"]]
-    out, mods, tables = sgrade_rewrite(c, game, base, exefs, target, work)
+    out, mods, tables = sgrade_rewrite(c, game, base, exefs, target, work, **({"plain": True} if plain else {}))
     tmp = top / f".{d.name}.{os.getpid()}"
     try:
         shutil.rmtree(tmp, ignore_errors=True); make_dirs(tmp)
@@ -708,7 +721,7 @@ def check_and_update(c, gid, kit, target, rid, ignore_rewriter=False):
         bid = (Path(exefs) / "main").read_bytes()[0x40:0x48].hex().upper()
         tid = tables_id(c, bid, gid)
         if key is not None:   # S 级优化补到老游戏：按出包同一套带社区补丁改写，全部模块与补丁表换进 kit
-            out, mods, tables = sgrade_cached(c, game, kit, exefs, target, work, key, tid)
+            out, mods, tables = sgrade_cached(c, game, kit, exefs, target, work, key, tid, plain_reusable(side, rid, tid, kit))
             names = apply_sgrade(out, kit, mods, tables)
             import patches
             patches.remember(c, gid.upper(), patches.record(c, gid, "ios", out))   # 哪些打上 / 没打上（结果页列，11-14）

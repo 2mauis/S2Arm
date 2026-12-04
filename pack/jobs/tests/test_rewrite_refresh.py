@@ -45,7 +45,7 @@ class RewriteRefreshTests(unittest.TestCase):
         #   ④ kit 里的逐款表（widen_sites.tsv）变了 → 再改写 ⑤ 补丁记号变了 → 再改写 ⑥ 留 2 份时存了 4 份 → 只剩最近 2 份
         kit = self.tmp / "kit"; kit.mkdir(); (kit / "main.patched.bin").write_bytes(b"old"); (kit / "widen_sites.tsv").write_text("w1")
         calls = []
-        def fake(c, game, base, exefs, target, work):
+        def fake(c, game, base, exefs, target, work, **k):
             calls.append(1); root = Path(work) / "root"; root.mkdir(); (root / "main.patched.bin").write_bytes(b"new" + bytes([len(calls)]))
             (root / "cpatch_rows.tsv").write_text("t"); return root, ["main"], [root / "cpatch_rows.tsv"]
         game = {"id": "0100A"}
@@ -88,7 +88,7 @@ class RewriteRefreshTests(unittest.TestCase):
 
     def fake_sgrade(self, mods=("main", "sdk", "subsdk0")):
         """假的「带社区补丁改写」：产物目录里每个模块 sg-<模块>、补丁表与一份金手指原文"""
-        def run(c, game, base, exefs, target, work):
+        def run(c, game, base, exefs, target, work, **k):
             if game["id"] in getattr(self, "sg_fail", ()):
                 raise Failure("fixture rewriter crashed on this game")
             root = Path(work) / "root"; root.mkdir()
@@ -170,6 +170,39 @@ class RewriteRefreshTests(unittest.TestCase):
         (d / "addr_need.tsv").write_text(rr.addr_table(c, d, self.exefs)); self.assertIsNone(rr.addr_table(c, d, self.exefs), "与旧表相同")
         (self.exefs / "main").write_bytes(b"bad"); self.assertIsNone(rr.addr_table(c, d, self.exefs), "读不了 main")
         rr.write_table(d / "addr_need.tsv", "甲\n"); self.assertEqual(((d / "addr_need.tsv").read_bytes(), sorted(p.name for p in d.iterdir())), ("甲\n".encode(), ["addr_need.tsv"]))
+
+    def test_plain_round_reuses_kit_and_plan_decides_before_rewriting(self):
+        # 12-03：没有要打的补丁 / 金手指也把整个程序过一遍改写器（一款 523 秒）。kit 里的产物就是同一改写器、同一逐款表的「不带补丁」版本时，
+        #   这一轮直接照搬 kit 的产物，只跑出表；出表没有行 → 改写器一次都不跑；出表有行 → 只跑带补丁那一轮（1 次）。
+        #   期望手写：① plain_reusable 四个条件（改写器、逐款表、有产物、没补丁表 / 金手指原文）缺一不可 ② 无行：改写 0 次、产物等于 kit 的 ③ 有行：改写 1 次
+        import patches, cheats, subprocess as sp
+        kit = self.tmp / "kitp"; kit.mkdir()
+        for m in ("main", "sdk", "subsdk0", "rtld"):
+            (kit / f"{m}.patched.bin").write_bytes(b"K" + m.encode()); (kit / f"{m}.sites.tsv").write_text(m)
+        side = {"rewriterId": "r1", "tablesId": "t1"}
+        self.assertTrue(rr.plain_reusable(side, "r1", "t1", kit))
+        self.assertFalse(rr.plain_reusable(side, "r2", "t1", kit), "改写器变了")
+        self.assertFalse(rr.plain_reusable(side, "r1", "t2", kit), "逐款表变了")
+        (kit / "cpatch.tsv").write_text("x"); self.assertFalse(rr.plain_reusable(side, "r1", "t1", kit), "打过补丁"); (kit / "cpatch.tsv").unlink()
+        (kit / "cheat-src.a").write_text("x"); self.assertFalse(rr.plain_reusable(side, "r1", "t1", kit), "编过金手指"); (kit / "cheat-src.a").unlink()
+        calls = []
+        def fake_rw(binary, env, exefs, out, widen, **k):
+            calls.append(env.get("S2A_CPATCH_TSV")); return []
+        def plan(rows):
+            def run(args, **k):
+                if "plan" in args:
+                    root = Path(args[args.index("plan") + 1]); (root / "cpatch_rows.tsv").write_text(rows)
+                return sp.CompletedProcess(args, 0, "", "")
+            return run
+        for rows, want in (("", 0), ("行\n", 1)):
+            calls.clear(); work = self.tmp / f"w{want}"; work.mkdir()
+            with patch.object(patches, "fetch", return_value=[]), patch.object(cheats, "fetch"), patch.object(rr, "rewrite_modules", fake_rw), \
+                 patch.object(rr, "rewriter_bin", return_value="rw"), patch.object(rr, "rewrite_env", return_value={}), patch.object(rr, "step_changes", return_value={}), \
+                 patch.object(rr.subprocess, "run", side_effect=plan(rows)):
+                out, mods, tables = rr.sgrade_rewrite(self.c, {"id": "0100a"}, kit, self.exefs, "ios", work, plain=True)
+            self.assertEqual(len(calls), want, f"出表{'有' if want else '无'}行：改写器应跑 {want} 次，实际 {len(calls)}")
+            if not want:
+                self.assertEqual((out / "main.patched.bin").read_bytes(), b"Kmain", "② 无行：产物就是 kit 的")
 
     def test_sgrade_rewrite_needs_no_symlink_privilege(self):
         # #1153：Windows 没开开发者模式建目录软链 WinError 1314，每款都「补丁打入失败」；改写根里的 exefs 要是真目录、内容同原件
