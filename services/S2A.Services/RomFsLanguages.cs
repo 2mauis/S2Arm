@@ -100,7 +100,8 @@ namespace S2A.Services
         //   「[S2A 语言] 游戏第一次读 <码> 的语言资源：<路径>（起局后 N ms）」。只记首读，之后每次读只做一次二分查找；RomFS 里没有语言资源的款原对象返回
         internal static LibHac.Fs.IStorage ReadProbe(LibHac.Fs.IStorage s)
         {
-            if (s == null) return s;
+            // 只在诊断码开了 DM_LANG_PROBE=1 时记：起局要先列一遍 RomFS（王国之泪 30 万个文件、Mac 上 156 ms），不让每个玩家每局为一个诊断付开局时间
+            if (s == null || Environment.GetEnvironmentVariable("DM_LANG_PROBE") != "1") return s;
             System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
             List<(long Start, long Len, string Path, string Code)> spans = new();
             int total = 0;

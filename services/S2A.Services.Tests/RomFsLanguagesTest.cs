@@ -74,6 +74,9 @@ namespace S2A.Services.Tests
                         fs.OpenFile(ref f.Ref, LibHac.Common.U8StringHelpers.ToU8Span(path), LibHac.Fs.OpenMode.Read).ThrowIfFailure();
                         f.Get.GetSize(out long n).ThrowIfFailure(); byte[] b = new byte[n]; f.Get.Read(out _, 0, b).ThrowIfFailure();
                     }
+                    LibHac.Fs.IStorage off = S2A.Services.Application.RomFsFromDirectory(rom);
+                    check("语言资源首读：没开诊断码 DM_LANG_PROBE → 原对象（不列 RomFS）", "True", ReferenceEquals(off, RomFsLanguages.ReadProbe(off)).ToString());
+                    Environment.SetEnvironmentVariable("DM_LANG_PROBE", "1");
                     check("语言资源首读：读 USen 两个 + 无语言文件 + Swkbd/JPja → 只记 USen 一行", "USen 的语言资源：LocalizedData/USen/a.szs",
                         Lines(p => { Rd(p, "/LocalizedData/USen/a.szs"); Rd(p, "/LocalizedData/USen/b.szs"); Rd(p, "/ObjectData/x.szs"); Rd(p, "/Swkbd/JPja/k.bin"); }, S2A.Services.Application.RomFsFromDirectory(rom)));
                     check("语言资源首读：再读 JPja → 各记一行", "USen 的语言资源：LocalizedData/USen/b.szs | JPja 的语言资源：LocalizedData/JPja/a.szs",
@@ -82,7 +85,7 @@ namespace S2A.Services.Tests
                     LibHac.Fs.IStorage plain = S2A.Services.Application.RomFsFromDirectory(rom);
                     check("语言资源首读：RomFS 里没有语言资源 → 原对象", "True", ReferenceEquals(plain, RomFsLanguages.ReadProbe(plain)).ToString());
                 }
-                finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+                finally { Environment.SetEnvironmentVariable("DM_LANG_PROBE", null); if (Directory.Exists(root)) Directory.Delete(root, true); }
             }
         }
     }
