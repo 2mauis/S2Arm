@@ -45,7 +45,8 @@ static id<MTLTexture> rs_rescale_to(id<MTLTexture> base, double s, const char *w
         RED_ONCE(189, "内部分辨率：%lux%lu 格式 %lu 的存储换成 %lux%lu 超过贴图上限 %lu，不换（%s）", (unsigned long)base.width, (unsigned long)base.height, (unsigned long)base.pixelFormat, (unsigned long)w, (unsigned long)h, (unsigned long)(s > 1.0 ? rs_tex_max() : rs_dev_max()),
                  to_scaled ? "放大" : "超上限缩建的存储退不回原尺寸");
         rs_rescale_failed(base, i); return nil; }
-    id<MTLTexture> n = g_rs_fail_test ? nil : [g_dev newTextureWithDescriptor:d];   // 单测开关
+    // 新存储先进回收内存（rh_place）：游戏每帧在新对象上重建、每张都放大时，1 倍与放大的存储都复用放掉的堆，不再每次向系统要新内存（D-BFH9）
+    id<MTLTexture> n = g_rs_fail_test ? nil : rh_place(d); if (!n && !g_rs_fail_test) n = [g_dev newTextureWithDescriptor:d];   // 单测开关
     if (!n) { RED_ONCE(114, "内部分辨率：%lux%lu 格式 %lu 的存储换成 %lux%lu 失败（建不出），不缩", (unsigned long)base.width, (unsigned long)base.height, (unsigned long)base.pixelFormat, (unsigned long)w, (unsigned long)h);
         rs_rescale_failed(base, i); return nil; }   // 原为 g_rs_fail++ 加 rs_set_info(base, RS_BLACK, 0, 0)
     res_add(n);

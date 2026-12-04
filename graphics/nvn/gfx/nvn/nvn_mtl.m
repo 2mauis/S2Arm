@@ -505,14 +505,18 @@ static void res_remove_body(id<MTLResource> r) {
 // 贴图放掉时（延迟释放：用过它的提交都做完之后，defer_drain）堆进等待表、仍常驻，留给下一张装得下的贴图。新堆比第一张贴图大八分之一，等待的堆给不小于自己三分之二的贴图用
 // （取装得下的最小那个），所以长大一档尺寸（2 MB 附近约 10%）的目标能放进它前一帧放掉的堆。新贴图照新分配一样填（tex_init_fill 或清零），读到什么与复用无关；
 // 堆里那段内存只在旧贴图最后一次使用做完之前属于它，与 Metal 自己放掉再分出去的内存同理，不加别名冲刷。等了 RH_IDLE_NS 的堆、以及等待总量超过 RH_CAP 时最老的堆，
-// 在提交开头出驻留集并放掉（rh_trim）。块压缩格式（游戏拷进来的素材，不带渲染目标用途）不进堆、照旧精确分配。只在 Metal 4：放置堆里的贴图没有自动冒险跟踪，Metal 3 路靠它。
+// 在提交开头出驻留集并放掉（rh_trim）。块压缩格式（游戏拷进来的素材，不带渲染目标用途）不进堆、照旧精确分配。
+// 两个后端同一套：Metal 4 用放置堆（贴图放在堆开头，冒险自己管）；Metal 3 路靠 Metal 的自动冒险跟踪，放置堆里的贴图没有这个跟踪（11-19 原版因此只开 Metal 4），
+//   所以 Metal 3 改用自动堆、堆带冒险跟踪（hazardTrackingMode = Tracked），堆里分出的贴图照样被跟踪。D-BFH9（iPad 8 GB 档，iOS 18 走 Metal 3，2 倍内部分辨率）：
+//   一款游戏每帧在新对象上重建临时渲染目标、每张都放大，开场 1200 帧约 3700 次「新建 1 倍 + 新建 2 倍」全新分配，GPU 已分配冲到 4.8 GB、低区地址耗尽，
+//   32 MB 上传暂存块建不出、abort；同款 Mac 两个后端都不涨（放掉的内存当场还回），iOS 上要等内存吃紧才成批还。根修：不再反复向系统要新内存，同尺寸档复用。
 // DM_NVN_RT_RECYCLE=0 回每张贴图自己一次分配（对照）
 enum { RH_CAP = 256u << 20 }; static const uint64_t RH_IDLE_NS = 3000000000ull;
 typedef struct { void *heap; uint64_t size, t; } rh_ent;   // heap：持有（CFBridgingRetain）；t：开始等待的时刻
 static os_unfair_lock g_rh_lk = OS_UNFAIR_LOCK_INIT; static rh_ent *g_rh; static unsigned g_rh_n, g_rh_cap; static uint64_t g_rh_bytes;
 static _Atomic uint64_t g_rh_made, g_rh_reused, g_rh_trimmed;   // 内存读数行
 static _Atomic uint64_t g_rh_heap_bytes;   // 活着的回收堆合计（在用 + 等待；建堆进驻留集时加、出驻留集放掉时减；显存拆账，堆里的贴图不进按行账）
-static int rh_on(void) { static int m = -1; if (m < 0) { const char *e = getenv("DM_NVN_RT_RECYCLE"); m = !(e && *e == '0'); } return m && !g_m3; }
+static int rh_on(void) { static int m = -1; if (m < 0) { const char *e = getenv("DM_NVN_RT_RECYCLE"); m = !(e && *e == '0'); } return m; }
 static void rh_res(id<MTLHeap> h, int add) {   // 堆进 / 出驻留集（排队，下一次 res_commit 生效；出集的堆由队列持有到那次 commit）
     pthread_mutex_lock(&g_res_mu); res_q_put((id<MTLAllocation>)h, add); g_res_dirty = 1;
     if (add) { g_stl_radd_b[0] += h.size; g_stl_radd_n[0]++; atomic_fetch_add(&g_rh_heap_bytes, h.size); } else { g_stl_rm_n++; atomic_fetch_sub(&g_rh_heap_bytes, h.size); }
@@ -547,8 +551,8 @@ static id<MTLHeap> rh_heap(uint64_t size, MTLStorageMode sm, MTLCPUCacheMode cm,
     if (best < g_rh_n) { got = g_rh[best].heap; g_rh_bytes -= g_rh[best].size; g_rh[best] = g_rh[--g_rh_n]; }
     os_unfair_lock_unlock(&g_rh_lk);
     if (got) { *reused = 1; atomic_fetch_add(&g_rh_reused, 1); return CFBridgingRelease(got); }
-    MTLHeapDescriptor *hd = [MTLHeapDescriptor new]; hd.type = MTLHeapTypePlacement; hd.size = size + size / 8;
-    hd.storageMode = sm; hd.cpuCacheMode = cm; hd.hazardTrackingMode = hm;
+    MTLHeapDescriptor *hd = [MTLHeapDescriptor new]; hd.type = g_m3 ? MTLHeapTypeAutomatic : MTLHeapTypePlacement; hd.size = size + size / 8;
+    hd.storageMode = sm; hd.cpuCacheMode = cm; hd.hazardTrackingMode = g_m3 ? MTLHazardTrackingModeTracked : hm;   // Metal 3：自动堆带冒险跟踪（见上）
     id<MTLHeap> h = [g_dev newHeapWithDescriptor:hd];
     if (h) { atomic_fetch_add(&g_rh_made, 1); rh_res(h, 1); }
     return h;
@@ -558,7 +562,8 @@ static id<MTLTexture> rh_place(MTLTextureDescriptor *d) {
     if (!rh_on() || d.storageMode != MTLStorageModePrivate || d.textureType == MTLTextureTypeTextureBuffer) return nil;
     MTLSizeAndAlign need = [g_dev heapTextureSizeAndAlignWithDescriptor:d];
     int reused = 0; id<MTLHeap> heap = rh_heap(need.size, d.storageMode, d.cpuCacheMode, d.hazardTrackingMode, &reused);
-    id<MTLTexture> mt = heap ? [heap newTextureWithDescriptor:d offset:0] : nil;
+    if (g_m3) d.hazardTrackingMode = MTLHazardTrackingModeTracked;   // 与堆一致：Metal 3 路的贴图都要自动冒险跟踪
+    id<MTLTexture> mt = !heap ? nil : g_m3 ? [heap newTextureWithDescriptor:d] : [heap newTextureWithDescriptor:d offset:0];
     if (!mt) { if (heap) { if (reused) rh_wait(heap); else rh_res(heap, 0); } return nil; }
     NvRecycledHeap *owner = [NvRecycledHeap new]; owner->heap = heap;
     objc_setAssociatedObject(mt, &g_rh_owner_key, owner, OBJC_ASSOCIATION_RETAIN_NONATOMIC);

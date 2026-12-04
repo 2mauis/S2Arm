@@ -8,7 +8,10 @@
 //   ⑤ 面积 ×4 的 2960×1664：等着的堆装不下 → 新建第 2 个，旧堆继续等
 //   ⑥ 等待超时：rh_trim 全放掉（等待 0），commit 后堆不在驻留集
 //   ⑦ 经 tex_mtl 整条建贴图路径：GPU 专用池目标建在堆里
-//   Metal 3 / DM_NVN_RT_RECYCLE=0：一律不进堆（rh_texture nil，tex_mtl 的贴图没有堆）
+//   ⑧ 内部分辨率换存储（rs_rescale_to ×2）：新存储也建在回收堆里（D-BFH9：放大的存储原先每次自己一次分配）
+//   两个后端都跑 ①–⑧（D-BFH9 起 Metal 3 也回收）：Metal 4 放置堆；Metal 3 自动堆、堆与贴图都带冒险跟踪（Metal 3 路靠它）
+//   DM_NVN_RT_RECYCLE=0：一律不进堆（rh_texture nil，tex_mtl 的贴图没有堆）
+//   反证：rh_on 恢复「Metal 3 不进堆」→ Metal 3 遍 ① 红；rs_rescale_to 不经 rh_place → ⑧ 红
 //   反证：新堆不留 1/8 余量（hd.size = size）→ ③ 红（长大一档放不进旧堆）
 #include "../gfx/nvn/nvn_mtl.m"
 
@@ -33,9 +36,9 @@ int main(void) { @autoreleasepool {
     *cpu = (pool_t){.magic = MAGIC('P','O','O','L'), .flags = NVN_MEMORY_POOL_FLAGS_CPU_UNCACHED | NVN_MEMORY_POOL_FLAGS_GPU_CACHED, .mem = mem, .size = psz};
     nvn_be_pool_add(mem, psz);
     nvn_be_sub_begin();
-    if (g_m3 || off) {
+    if (off) {
         tex_t a; make(&a, gpu, 0, 1480, 832, NVN_FORMAT_RGBA8);
-        CHECK(rh_texture(&a, tex_desc(&a, 0)) == nil, "Metal 3 / 开关关：rh_texture 不进堆");
+        CHECK(rh_texture(&a, tex_desc(&a, 0)) == nil, "开关关：rh_texture 不进堆");
         id<MTLTexture> m = tex_mtl(&a); CHECK(m && !m.heap && g_rh_made == 0, "经 tex_mtl 建的目标自己一次分配（有贴图 %d、没有堆 %d、新建堆 %llu）", m != nil, m && !m.heap, (unsigned long long)g_rh_made);
         printf("%s t_nvn_rt_recycle: %u checks %u failures\n", failures ? "✗" : "✓", checks, failures); return failures != 0;
     }
@@ -47,6 +50,9 @@ int main(void) { @autoreleasepool {
         first = (__bridge void *)m.heap; hsz0 = m.heap.size;
         res_add(m); res_commit();
         CHECK(g_rh_made == 1 && hsz0 >= need0 + need0 / 8, "① 1480×832 进自己的堆：新建 %llu（期望 1），堆 %llu B ≥ 所需 %llu + 1/8", (unsigned long long)g_rh_made, (unsigned long long)hsz0, (unsigned long long)need0);
+        CHECK(g_m3 ? (m.heap.type == MTLHeapTypeAutomatic && m.heap.hazardTrackingMode == MTLHazardTrackingModeTracked && m.hazardTrackingMode == MTLHazardTrackingModeTracked)
+                   : m.heap.type == MTLHeapTypePlacement,
+              "① 堆的种类按后端（%s：堆类型 %ld、堆冒险跟踪 %ld、贴图冒险跟踪 %ld）", g_m3 ? "Metal 3 要自动堆 + 跟踪" : "Metal 4 要放置堆", (long)m.heap.type, (long)m.heap.hazardTrackingMode, (long)m.hazardTrackingMode);
         CHECK([g_res containsAllocation:m.heap] && !tracked(m), "① 驻留集收堆、不收贴图（堆在集里 %d、贴图登记 %d）", (int)[g_res containsAllocation:m.heap], tracked(m));
         res_remove(m); m = nil;
     }
@@ -80,6 +86,10 @@ int main(void) { @autoreleasepool {
         tex_t h; make(&h, gpu, 48u << 20, 640, 360, NVN_FORMAT_RGBA8);
         id<MTLTexture> m = tex_mtl(&h);
         CHECK(m && m.heap && g_rh_made == 3, "⑦ 经 tex_mtl：GPU 专用池目标建在堆里（有堆 %d、新建 %llu，期望 1、3）", m && m.heap, (unsigned long long)g_rh_made);
+        // ⑧ 放大 2 倍换存储：新存储 1280×720 也在回收堆里（新建第 4 个堆：等待表空、装不下）
+        id<MTLTexture> n = rs_rescale_to(m, 2.0, "单测");
+        CHECK(n && n != m && n.width == 1280 && n.height == 720 && n.heap && g_rh_made == 4,
+              "⑧ 内部分辨率换存储：新存储 %lux%lu（期望 1280x720）建在回收堆里 %d、新建堆 %llu（期望 4）", (unsigned long)n.width, (unsigned long)n.height, n && n.heap, (unsigned long long)g_rh_made);
     }
     printf("%s t_nvn_rt_recycle: %u checks %u failures\n", failures ? "✗" : "✓", checks, failures);
     return failures != 0;
