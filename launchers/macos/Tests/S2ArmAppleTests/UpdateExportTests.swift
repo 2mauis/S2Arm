@@ -98,38 +98,78 @@ import TestPixels
         XCTAssertFalse(UpdateGameResult(outcome: [:], diagnostics: [["code": "update_incomplete", "summary": "没装工具"]]).relinkSource, "没 action 的黄字不给按钮")
     }
 
-    // #1961：作业说「原件在、要整款重出」（诊断 facts.action = repack）→ 不等玩家自己去找出包页，当场把这款排进整款重出：
-    //   走的就是「更新并重新出这几款」那条（openBatch → createBatch），清单里只有这款、只出 iPhone 一份，不连手机
-    func testRepackActionQueuesWholeRebuildOfThisGame() async throws {
-        let g = try game("0100A")
-        runner.updateDiagnostics = [["severity": "warning", "code": "update_incomplete", "summary": "要整款重新出包", "facts": ["action": "repack"]]]
-        model.updateGame(g)
-        for _ in 0..<300 where model.gameUpdate(g)?.running != false { try? await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertEqual(model.gameUpdate(g)?.repack, true, "结果带 action = repack")
+    /// 整款重出要几小时：玩家没点就不许排。等满 waitRequests 的时限（约 4 秒）看有没有 batch.create
+    private func assertNoBatchQueued(_ why: String) async {
+        let queued = await waitRequests("batch.create", count: 1)
+        XCTAssertEqual(queued.count, 0, why)
+    }
+
+    private func assertWholeRebuildQueued(_ why: String) async {
         let reqs = await waitRequests("batch.create", count: 1)
-        XCTAssertEqual(reqs.count, 1, "排进了一次整款重出")
+        XCTAssertEqual(reqs.count, 1, why)
         let items = reqs.first?["items"] as? [[String: Any]] ?? []
         XCTAssertEqual(items.compactMap { $0["gameId"] as? String }, ["0100A"], "排进的正是这款")
         XCTAssertEqual(items.first?["platforms"] as? [String], ["iphone"], "整款重出只出 iPhone 一份")
         XCTAssertFalse(runner.requests.contains { $0["operation"] as? String == "install" }, "整款重出不连手机")
     }
 
-    // #1961：找回原件成功 → 同样自动排这款整款重出（不再让玩家自己去出包页）；没找回之前不排
-    func testRelinkSuccessQueuesWholeRebuildOfThisGame() async throws {
+    // #1961：作业说「原件在、要整款重出」（诊断 facts.action = repack）→ 只在按钮下建议 + 给「重新出包」，不自动排（整款重出要几小时，玩家会崩溃）
+    func testRepackActionOnlySuggestsAndDoesNotQueue() async throws {
         let g = try game("0100A")
+        model.updateHints = [:]
+        runner.updateDiagnostics = [["severity": "warning", "code": "update_incomplete", "summary": "要整款重新出包", "facts": ["action": "repack"]]]
+        model.updateGame(g)
+        for _ in 0..<300 where model.gameUpdate(g)?.running != false { try? await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.gameUpdate(g)?.repack, true, "结果带 action = repack")
+        XCTAssertTrue(model.repackNoteNeeded(g), "按钮下给建议 +「重新出包」")
+        await assertNoBatchQueued("作业回了 repack：不自动排整款重出")
+    }
+
+    // #1961：玩家点「重新出包」（按钮回调就是 repackWholeGame，接线见 testRepackButtonIsTheOnlyCaller）→ 才排进整款重出：
+    //   走的就是「更新并重新出这几款」那条（openBatch → createBatch），清单里只有这款、只出 iPhone 一份，不连手机
+    func testRepackButtonQueuesWholeRebuildOfThisGame() async throws {
+        let g = try game("0100A")
+        runner.updateDiagnostics = [["severity": "warning", "code": "update_incomplete", "summary": "要整款重新出包", "facts": ["action": "repack"]]]
+        model.updateGame(g)
+        for _ in 0..<300 where model.gameUpdate(g)?.running != false { try? await Task.sleep(for: .milliseconds(10)) }
+        model.repackWholeGame(g)
+        await assertWholeRebuildQueued("点了「重新出包」：排进一次整款重出")
+    }
+
+    // #1961：找回原件成功 → 同样只建议 + 给「重新出包」，不自动排；玩家点了才排这款整款重出
+    func testRelinkSuccessOnlySuggestsThenButtonQueues() async throws {
+        let g = try game("0100A")
+        model.updateHints = [:]
         runner.updateDiagnostics = [["severity": "warning", "code": "update_incomplete", "summary": "原件也不在", "facts": ["action": "relinkSource"]]]
         model.updateGame(g)
         for _ in 0..<300 where model.gameUpdate(g)?.running != false { try? await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual(model.gameUpdate(g)?.relinkSource, true)
-        XCTAssertFalse(runner.requests.contains { $0["operation"] as? String == "batch.create" }, "原件还没找回：不排重出")
+        XCTAssertFalse(model.repackNoteNeeded(g), "原件还没找回：不给「重新出包」")
         model.relinkSource(g, source: FileManager.default.temporaryDirectory.appendingPathComponent("甲.nsp"))
-        let reqs = await waitRequests("batch.create", count: 1)
+        _ = await waitRequests("import", count: 1)
+        for _ in 0..<300 where model.gameUpdate(g)?.relinking != false { try? await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual(model.gameUpdate(g)?.relinked, true)
-        XCTAssertEqual((reqs.first?["items"] as? [[String: Any]] ?? []).compactMap { $0["gameId"] as? String }, ["0100A"], "找回原件后自动排这款整款重出")
-        XCTAssertFalse(runner.requests.contains { $0["operation"] as? String == "install" }, "整款重出不连手机")
+        XCTAssertTrue(model.repackNoteNeeded(g), "找回原件：按钮下给建议 +「重新出包」")
+        await assertNoBatchQueued("找回原件：不自动排整款重出")
+        model.repackWholeGame(g)
+        await assertWholeRebuildQueued("找回后点了「重新出包」：排进一次整款重出")
     }
 
-    // #1961：按钮下要不要写「要整款重新出包」：原因里有 hostAbi 就写；只缺着色器链不写；上一次 updateGame 回了 action = repack 同样写
+    // #1961：「重新出包」按钮的回调是 repackWholeGame，且整个前端只有这一处调它（更新 / 找回原件的收尾都不调）。期望手写：1 处，在按钮里
+    func testRepackButtonIsTheOnlyCaller() throws {
+        let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("frontend/Sources/NX2Apple")
+        let view = try String(contentsOf: dir.appendingPathComponent("LauncherView+Library.swift"), encoding: .utf8)
+        XCTAssertTrue(view.contains("Button(txt(\"update.repackButton\")) { model.repackWholeGame(game) }"), "建议下的「重新出包」按钮调整款重出")
+        var calls = 0
+        for name in try FileManager.default.contentsOfDirectory(atPath: dir.path) where name.hasSuffix(".swift") {
+            let src = try String(contentsOf: dir.appendingPathComponent(name), encoding: .utf8)
+            calls += src.components(separatedBy: "repackWholeGame(").count - 1 - src.components(separatedBy: "func repackWholeGame(").count + 1
+        }
+        XCTAssertEqual(calls, 1, "整款重出只由「重新出包」按钮触发，别处不许自动调")
+    }
+
+    // #1961：按钮下要不要写建议 +「重新出包」：原因里有 hostAbi 就写；只缺着色器链不写；上一次 updateGame 回了 action = repack、或刚找回原件同样写
     func testRepackNoteNeededForHostAbiOrLastRepackAction() async throws {
         let g = try game("0100A")
         model.updateHints = ["0100A": ["shader"]]
@@ -143,6 +183,8 @@ import TestPixels
         model.updateGame(g)
         for _ in 0..<300 where model.gameUpdate(g)?.running != false { try? await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(model.repackNoteNeeded(g), "上一次 updateGame 回了 action = repack：同样写")
+        model.gameUpdates["0100A"] = GameUpdateRun(running: false, relinked: true)
+        XCTAssertTrue(model.repackNoteNeeded(g), "刚找回原件：同样写")
     }
 
     // ---- 导出确认页：设备行 ----
@@ -422,6 +464,8 @@ import TestPixels
         model.updateHints = [:]
         model.gameUpdates["0100A"] = GameUpdateRun(running: false, incomplete: ["缺原件，这一项没更新：重新添加这款的游戏文件"])
         try shot(detail(try game("0100A")), "1e_详情区_更新完成带黄字", width: 720, height: 260)
+        model.gameUpdates["0100A"] = GameUpdateRun(running: false, incomplete: ["这款要整款重新出包才能更新完"], repack: true)
+        try shot(detail(try game("0100A")), "1f_详情区_建议重新出包_带按钮", width: 720, height: 320)
     }
 
     private func phone(_ device: String, name: String, kind: String?, by: PhoneOverview.InstalledBy?, installed: Bool = true, cert: Bool? = nil,

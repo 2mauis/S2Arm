@@ -31,7 +31,7 @@ public sealed partial class EnvironmentWindow
     private bool GameUpdating(string? gameId) => gameId is not null && gameUpdating.ContainsKey(gameId);
     /// <summary>黄字带「重新添加原件…」的款（#1961，诊断 facts.action = relinkSource）：offer = 给按钮；checking = 正在核对；done = 已找回；其余 = 核对没过的原句</summary>
     private readonly Dictionary<string, string> gameRelink = new(StringComparer.OrdinalIgnoreCase);
-    /// <summary>上一次「更新这款」回了要整款重出、原件在（#1961，诊断 facts.action = repack）：按钮下写小字，且已排进整款重出</summary>
+    /// <summary>上一次「更新这款」回了要整款重出、原件在（#1961，诊断 facts.action = repack）：按钮下写建议 +「重新出包」按钮，不自动排（玩家点了才排）</summary>
     private readonly Dictionary<string, bool> gameRepack = new(StringComparer.OrdinalIgnoreCase);
 
     private ExportChoice.Update UpdateStateOf(LibraryGame game) => ExportChoice.UpdateState(game.IphoneReady, UpdateReasons(game));
@@ -68,7 +68,7 @@ public sealed partial class EnvironmentWindow
                 if (gameUpdating.ContainsKey(game.Id)) gameUpdating[game.Id] = (fraction ?? was.Fraction, message.Length > 0 ? message : was.Message);
                 RefreshLive();   // 只换按钮那一格（大卡按钮放在活格子里）
             }), front.Token, front.Next());
-            await AcceptUpdateReportAsync(game, job.Report);
+            AcceptUpdateReport(game, job.Report);
         }
         catch (Exception error) when (error is LibraryProtocolException or IOException or UnauthorizedAccessException or ArgumentException or
             InvalidOperationException or OperationCanceledException or PlatformNotSupportedException or System.ComponentModel.Win32Exception)
@@ -78,8 +78,8 @@ public sealed partial class EnvironmentWindow
     }
 
     /// <summary>收下 updateGame 的结局：黄字（诊断 update_incomplete 的玩家句）、原件不在给「重新添加原件…」、
-    /// 要整款重出（#1961，facts.action = repack）就当场把这款排进整款重出；成没成、结果里还剩的原因照旧。</summary>
-    private async Task AcceptUpdateReportAsync(LibraryGame game, LibraryJobResult report)
+    /// 要整款重出（#1961，facts.action = repack）只记下、按钮下给建议 +「重新出包」，不自动排；成没成、结果里还剩的原因照旧。</summary>
+    private void AcceptUpdateReport(LibraryGame game, LibraryJobResult report)
     {
         var warnings = new List<string>();
         if (report.Diagnostics.ValueKind == System.Text.Json.JsonValueKind.Array)
@@ -94,14 +94,11 @@ public sealed partial class EnvironmentWindow
             if (left.Length > 0) updateHints[game.Id] = left; else updateHints.Remove(game.Id);
         }
         gameUpdated[game.Id] = (report.Succeeded, report.Succeeded ? "" : report.Message.Length > 0 ? report.Message : report.State, warnings);
-        var repack = UpdateRepack.Requested(report.Diagnostics);
-        gameRepack[game.Id] = repack;
+        gameRepack[game.Id] = UpdateRepack.Requested(report.Diagnostics);
         Render();
-        // #1961：工件形态变了、原件还在 → 不等玩家自己去找出包页，接着从原件整款重出
-        if (repack) await RepackWholeGameAsync(game);
     }
 
-    /// <summary>把这款排进从原件整款重出（#1961）：复用「更新并重新出这几款」那条（OpenBatch → 只出 iPhone → StartBatchAsync），
+    /// <summary>把这款排进从原件整款重出（#1961，只由玩家点「重新出包」触发）：复用「更新并重新出这几款」那条（OpenBatch → 只出 iPhone → StartBatchAsync），
     /// 不新造出包流程、不连手机：出完不装设备。弄不成（正在出别的批、建批次失败）把原因照实写在按钮下，不静默。</summary>
     private async Task RepackWholeGameAsync(LibraryGame game)
     {
@@ -186,15 +183,20 @@ public sealed partial class EnvironmentWindow
         return box;
     }
 
-    /// <summary>按钮下的一行小字（#1961）：要整款重新出包（原因含 hostAbi，或上一次更新回了 repack）→ T("update.repackNote")。
-    /// 不只在「建议更新」时写：做完整款重出的那次更新后原因可能已清空、按钮变「无需更新」，这句照样要在。样式同 update.hint.tail 的说明小字</summary>
+    /// <summary>按钮下的建议重新出包（#1961）：原因含 hostAbi、上一次更新回了 repack、或刚找回原件 → T("update.repackNote") + 「重新出包」按钮。
+    /// 只建议、不自动排（整款重出要几小时）：玩家点了才走 RepackWholeGameAsync，不点旧包照旧能玩。
+    /// 不只在「建议更新」时写：那次更新后原因可能已清空、按钮变「无需更新」，这句照样要在。样式同 update.hint.tail 的说明小字</summary>
     private Control? UpdateRepackNote(LibraryGame game)
     {
         if (!game.IphoneReady || GameUpdating(game.Id)) return null;
-        if (!UpdateRepack.NoteNeeded(UpdateReasons(game), gameRepack.GetValueOrDefault(game.Id))) return null;
+        if (!UpdateRepack.NoteNeeded(UpdateReasons(game), gameRepack.GetValueOrDefault(game.Id),
+                gameRelink.TryGetValue(game.Id, out var relink) && relink == "done")) return null;
         var line = new TextBlock { Text = T("update.repackNote"), Foreground = Brush.Parse("#A0A0A8"), FontSize = 12, TextWrapping = TextWrapping.Wrap };
         AutomationId(line, "update.repackNote");
-        return line;
+        var box = new StackPanel { Spacing = 4, MaxWidth = 720, HorizontalAlignment = HorizontalAlignment.Left };
+        box.Children.Add(line);
+        box.Children.Add(InlineButton("update.repackButton", () => _ = RepackWholeGameAsync(game), "update.repackButton"));
+        return box;
     }
 
     /// <summary>按钮下方：上次更新做不齐的黄字（不当失败）、没做成的原因</summary>
@@ -225,7 +227,7 @@ public sealed partial class EnvironmentWindow
     }
 
     /// <summary>「重新添加原件…」（#1961）：选这款的原件 → import 作业只认这一款（expectGameId）→ 记下新位置（不动已有出包）；
-    /// 选错了作业层拒（input_wrong_game）、不记进库。找回后接着从原件整款重出（整款重出要几分钟到几十分钟）</summary>
+    /// 选错了作业层拒（input_wrong_game）、不记进库。找回后按钮下给建议 +「重新出包」，不自动重出</summary>
     private async Task RelinkSourceAsync(LibraryGame game)
     {
         if (connectedFolder is null || libraryId is null) return;
@@ -237,7 +239,7 @@ public sealed partial class EnvironmentWindow
         {
             var job = await LibraryJobClient.RunAsync(paths, privateRoot, connectedFolder, libraryId, "import", [path], CancellationToken.None,
                 fields: new Dictionary<string, object?> { ["expectGameId"] = game.Id });
-            await AcceptRelinkReportAsync(game, job.Report);
+            AcceptRelinkReport(game, job.Report);
         }
         catch (Exception error) when (error is LibraryProtocolException or IOException or UnauthorizedAccessException or ArgumentException or
             InvalidOperationException or OperationCanceledException or PlatformNotSupportedException or System.ComponentModel.Win32Exception)
@@ -245,12 +247,11 @@ public sealed partial class EnvironmentWindow
         Render();
     }
 
-    /// <summary>收下「重新添加原件…」的结局：成功（done）就接着把这款排进整款重出；没成功写作业层原句，不排</summary>
-    private async Task AcceptRelinkReportAsync(LibraryGame game, LibraryJobResult report)
+    /// <summary>收下「重新添加原件…」的结局：成功记 done（按钮下给建议 +「重新出包」，不自动排）；没成功写作业层原句</summary>
+    private void AcceptRelinkReport(LibraryGame game, LibraryJobResult report)
     {
         gameRelink[game.Id] = report.Succeeded ? "done" : report.Message.Length > 0 ? report.Message : report.State;
         Render();
-        if (report.Succeeded) await RepackWholeGameAsync(game);   // #1961：原件找回来了 → 接着从原件整款重出
     }
 
     // ---- 导出（导出确认页 → 逐台结果）----
