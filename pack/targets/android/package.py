@@ -206,6 +206,8 @@ BUILD_ENV_ALLOWED = frozenset({
     'S2A_ANDROID_DOTNET', 'S2A_JAVAC', 'S2A_REWRITER_DEPS', 'S2A_RUN_ROOT',
     'S2A_BUILD_CACHE', 'S2ARM_ANDROID_IMAGE', 'S2ARM_ANDROID_CACHE',
     'S2A_VULKAN_PROFILE', 'S2A_VULKAN_REFS',
+    # 启动器交来的游戏库商店横图（pack/jobs/android_export.py → make_pack 收进包里的 banner.jpg）
+    'S2A_ANDROID_BANNER',
     # Windows 启动器随发版预编的工具（改写器等，pack/rewriter.py prebuilt_path）；开发机现编改写器用的 C 编译器 / CMake 生成器
     'S2A_PREBUILT_TOOLS', 'CC', 'CMAKE_GENERATOR',
     # Windows 子进程的系统基本变量（缺 SYSTEMROOT / TEMP 时 clang、cmake、Python 自己的 random / socket 都起不来）；macOS / Linux 上没有这些名字
