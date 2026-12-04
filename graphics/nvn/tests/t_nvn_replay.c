@@ -5928,6 +5928,26 @@ static void t_occlusion(void) {
     pass_fresh();
 }
 
+// #2486：游戏从不复位、只报告（真机计数器开机起一直累加，游戏取两次报告之差）。期望按 NVN 语义手算：
+//   第一次报告开始计数、报 0；之后那笔画在槽 0（样本 6）→ 第二次报告 6；下一次提交再画一笔（样本 4）再报告 → 跨段累计 10。
+//   第一次报告在没声明槽的段里：就地交段（同第一次复位），后半段带槽。旧实现从不开始计数：槽 0 不开、三次报告全是 0（r1 = 0，红）。
+static void t_occl_report_without_reset(void) {
+    pass_fresh(); g_rcond = 0; g_gdraws = 0; g_nocc_log = 0; g_tick = 5;
+    uint64_t r0[2] = {~0ull, ~0ull}, r1[2] = {~0ull, ~0ull}, r2[2] = {~0ull, ~0ull}; int mc0 = g_main_commits;
+    stream s1 = {0}; q_env(&s1); q_draw(&s1); q_counter(&s1, OP_REPORT_COUNTER, NVN_COUNTER_TYPE_SAMPLES_PASSED, r0); q_draw(&s1);
+    q_counter(&s1, OP_REPORT_COUNTER, NVN_COUNTER_TYPE_SAMPLES_PASSED, r1); end(&s1);
+    submit1(&s1);
+    CHECK(g_occ_slots_decl > 0 && g_main_commits == mc0 + 2 && g_gdraws == 2);
+    { static const int want[2] = {0, -1}; CHECK(g_nocc_log == 2 && !memcmp(g_occ_log, want, sizeof want)); }
+    { static const uint64_t occ[1] = {6}; g_fake_occ = occ; g_fake_nocc = 1; fake_complete(NVN_GPU_DONE_OK); }
+    CHECK(r0[0] == 0 && r1[0] == 6);
+    stream s2 = {0}; q_draw(&s2); q_counter(&s2, OP_REPORT_COUNTER, NVN_COUNTER_TYPE_SAMPLES_PASSED, r2); end(&s2);
+    submit1(&s2);
+    { static const uint64_t occ[1] = {4}; g_fake_occ = occ; g_fake_nocc = 1; fake_complete(NVN_GPU_DONE_OK); }
+    CHECK(r2[0] == 10 && nvn_unimpl_kinds() == 0);
+    pass_fresh();
+}
+
 // #1015：第一次复位要就地交段，但这次提交的中间值已经用完（每段 1 笔、换 61 次渲染目标先交满）：交不了，具名记 first_reset_not_counted，不静默。
 static void t_occl_first_reset_cap(void) {
     pass_fresh(); g_gdraws = 0; g_npend = 0; int keep = rp_split_draws; rp_split_draws = 1;
@@ -9798,6 +9818,7 @@ int main(int argc, char **argv) {
     t_report_counter();
     t_report_position();
     t_occlusion();
+    t_occl_report_without_reset();
     t_occl_first_reset_cap();
     t_msoff();
     t_render_cond();
