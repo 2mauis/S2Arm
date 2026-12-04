@@ -105,7 +105,7 @@ public sealed partial class EnvironmentWindow
         var plan = UpdateRepack.Plan(game.Id);
         if (batchRunning || PackBusy)
         {
-            AddUpdateWarning(game.Id, "正在出别的批次，这款的整款重出还没排上：等这一批出完，再点一次「更新这款」。");
+            AddUpdateWarning(game.Id, "正在出别的批次，这款的整款重出还没排上：等这一批出完，再点一次「重新出包」。");
             Render(); return;
         }
         OpenBatch(plan.GameIds, []);
