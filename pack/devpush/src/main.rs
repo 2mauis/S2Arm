@@ -303,7 +303,9 @@ async fn write_range<W: AsyncWrite + Unpin>(w: W, lay: &Layout, list: &[String],
                 let (at, Part::File(i, n)) = &lay.parts[next] else { unreachable!() };
                 let (a, z) = cut(*at, *n);
                 let (rel, path) = (list[*i].clone(), std::path::Path::new(root).join(&list[*i]));
+                let permit = OPENS.clone().acquire_owned().await.map_err(|e| e.to_string())?;
                 ahead.push_back(tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
+                    let _permit = permit;
                     use std::io::{Read, Seek};
                     let mut f = std::fs::File::open(&path).map_err(|e| format!("读不了 {}：{e}", path.display()))?;
                     if a > 0 { f.seek(std::io::SeekFrom::Start(a)).map_err(|e| format!("读 {rel} 定位失败：{e}"))?; }
@@ -341,6 +343,8 @@ async fn write_range<W: AsyncWrite + Unpin>(w: W, lay: &Layout, list: &[String],
     Ok(hi - lo)
 }
 
+/// 预读同时打开的文件数（全进程、各段连接共用）：macOS 缺省每进程只能开 256 个文件（ulimit -n），12-03 每段 128 个、2 段同开撞了 os error 24
+static OPENS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> = std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(64)));
 const STAT_THREADS: usize = 16;
 const SMALL: u64 = 4 << 20;            // 不超过它的文件整个预读进内存
 const AHEAD_FILES: usize = 128;
