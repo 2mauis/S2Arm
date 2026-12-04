@@ -12,6 +12,7 @@
 #include "rp_exec.h"
 #include "rp_cpu_peek.h"
 #include "rp_res.h"
+#include "rp_gw_cover.h"
 #include "nvn_unimpl.h"
 #include "nvn_plat.h"
 #include "nvn_hmap.h"
@@ -34,8 +35,6 @@ static int clear_xfer_buf(uint64_t addr, uint64_t len) {
 #pragma weak rp_tex_clear_active
 #pragma weak rp_pass_tex_clear_before_buf
 
-// off/len 是镜像持有的完整区间；copy_len 是从 off 起需要回写到客体的字节数。只在同次提交、同一镜像内合并。
-struct gpu_write { uint64_t off, len, id; uint8_t mi, landing, sources, compute_only; uint64_t sub, copy_len; };
 // 一份镜像。synced[i]：第 i 页上次同步取的脏页代号，0 = 从没同步；sub[i]：那次同步所在的提交序号；
 // checked[i]：第 i 页上次逐页核对时的全局写代号（代号没动 = 那之后游戏没写过任何被跟踪的页，这一页不用再核）。
 // use_sub / use_fence 记最近一次用到这份镜像的提交；prev_fence 记再前一次的栅栏值——
@@ -299,25 +298,13 @@ static void buf_invalidate_written(uint64_t addr, uint64_t n) {
 }
 
 // 当前镜像的在途登记可以首尾相接；另一份镜像里的字节不能证明本页完整。
-static int gw_covers(const struct shadow *s, int mi, uint64_t a, uint64_t b) {
-    while (a < b) {
-        uint64_t end = a;
-        for (int i = 0; i < s->ngw; i++) {
-            const struct gpu_write *w = &s->gw[i];
-            if (w->mi == mi && w->off <= a && w->off + w->len > end) end = w->off + w->len;
-        }
-        if (end == a) return 0;
-        a = end;
-    }
-    return 1;
-}
-static int gw_covers_page(const struct shadow *s, int mi, uint64_t k, size_t ps, uint64_t *bytes) {
+static int gw_covers_page(struct gw_cursor *cursor, const struct shadow *s, int mi, uint64_t k, size_t ps, uint64_t *bytes) {
     const uintptr_t base = (uintptr_t)s->mem;
     const uintptr_t page = s->page0 + (uintptr_t)(k * ps);
     const uintptr_t a = page > base ? page : base;
     const uintptr_t end = page + ps < base + s->size ? page + ps : base + s->size;
     *bytes = end - a;
-    return gw_covers(s, mi, a - base, end - base);
+    return gw_covers(cursor, s->gw, s->ngw, mi, a - base, end - base);
 }
 
 // 把游戏内存的 [a, b)（池内偏移）传进镜像，绕开 GPU 写过、还没回写落地的那些段：
@@ -674,7 +661,7 @@ static inline void sync_cpu_run(struct shadow *s, struct mirror *m, const uint8_
         for (uint64_t k = i; k <= j; k++) { m->synced[k] = st; m->sub[k] = last; }
         g_sync_bytes += b - a; g_sync_runs++; rp_perf_add(RP_PERF_BUF_SYNC_KB, (b - a) / 1024);
 }
-static inline void sync_run(struct shadow *s, struct mirror *m, const uint8_t *mem, uint64_t size, uint64_t i, uint64_t j) {
+static inline void sync_run(struct gw_cursor *cursor, struct shadow *s, struct mirror *m, const uint8_t *mem, uint64_t size, uint64_t i, uint64_t j) {
     if (!s->ngw || !land_noresync_on()) {
         sync_cpu_run(s, m, mem, size, i, j);
         return;
@@ -684,7 +671,7 @@ static inline void sync_run(struct shadow *s, struct mirror *m, const uint8_t *m
     uint64_t skipped = 0;
     for (uint64_t k = i; k <= j;) {
         uint64_t bytes;
-        if (gw_covers_page(s, mi, k, ps, &bytes)) {
+        if (gw_covers_page(cursor, s, mi, k, ps, &bytes)) {
             // 没有 CPU 字节要搬，避免布防、取传输段和切通道。撤登记后恢复同步。
             if (m->path == MP_LOG) stale_clear(m, k);
             else m->synced[k] = 0;   // 逐页快路不能把此页当成已同步
@@ -693,7 +680,7 @@ static inline void sync_run(struct shadow *s, struct mirror *m, const uint8_t *m
             continue;
         }
         const uint64_t first = k++;
-        while (k <= j && !gw_covers_page(s, mi, k, ps, &bytes)) k++;
+        while (k <= j && !gw_covers_page(cursor, s, mi, k, ps, &bytes)) k++;
         sync_cpu_run(s, m, mem, size, first, k - 1);
     }
     if (skipped) rp_perf_add(RP_PERF_BUF_SYNC_GW_KB, skipped / 1024);
@@ -709,6 +696,7 @@ static int resolve_log(uint64_t addr, uint64_t len, const uint8_t *mem, uint64_t
     } else rp_perf_add(RP_PERF_BUF_LOG_EV, f.n);
     const size_t ps = nvn_dirty_page_size();
     const uint64_t p = ((uintptr_t)addr - s->page0) / ps, q = ((uintptr_t)addr + len - 1 - s->page0) / ps;
+    struct gw_cursor cursor = {0};
     uint64_t words = 0, pages = 0;
     for (uint64_t w = p >> 6; w <= q >> 6;) {   // 每次跳到下一个非零字：汇总字为 0 的整 4096 页一步跨过
         const uint64_t sw = w >> 6, sbits = m->stale_sum[sw] >> (w & 63);
@@ -722,7 +710,7 @@ static int resolve_log(uint64_t addr, uint64_t len, const uint8_t *mem, uint64_t
         while (bits) {   // 字内连续的旧页成一串同步
             const uint64_t i = (w << 6) + (uint64_t)__builtin_ctzll(bits);
             uint64_t j = i; while (j + 1 <= q && j + 1 < ((w + 1) << 6) && (bits >> ((j + 1) & 63) & 1)) j++;
-            sync_run(s, m, mem, size, i, j);
+            sync_run(&cursor, s, m, mem, size, i, j);
             pages += j - i + 1;
             for (uint64_t k = i; k <= j; k++) {   // 此刻只读的页才清：之后的写必然进日志；被并发解保护挡住的页留着，下次再同步
                 bits &= ~(1ull << (k & 63));
@@ -760,11 +748,12 @@ static int resolve_part_locked(uint64_t addr, uint64_t len, const uint8_t *mem, 
     long got = gens ? nvn_dirty_page_gens(nvn_dirty_span((const void *)(uintptr_t)addr, (size_t)len), (const void *)(uintptr_t)addr, (size_t)len, gens, (size_t)n) : -1;
     int tracked = got == (long)n;   // 没被写跟踪的池：见 page_fresh
     if (tracked) { rp_perf_add(RP_PERF_BUF_SLOW_N, 1); rp_perf_add(RP_PERF_BUF_PAGES_N, n); } else rp_perf_add(RP_PERF_BUF_NOSPAN_N, 1);
+    struct gw_cursor cursor = {0};
     const uint64_t sub0 = rp_sub_serial(); uint64_t synced_pages = 0;
     for (uint64_t i = p; i <= q;) {
         if (page_fresh(s, m, i, tracked, gens, p, sub0)) { i++; continue; }
         uint64_t j = i; while (j + 1 <= q && !page_fresh(s, m, j + 1, tracked, gens, p, sub0)) j++;
-        sync_run(s, m, mem, size, i, j);
+        sync_run(&cursor, s, m, mem, size, i, j);
         synced_pages += j - i + 1;
         i = j + 1;
     }
@@ -779,10 +768,10 @@ static int resolve_inner(uint64_t addr, uint64_t len, const uint8_t *mem, uint64
     if (m->path == MP_LOG) return resolve_log(addr, len, mem, size, s, m);
     return resolve_part_locked(addr, len, mem, size, s, m, 1);   // 日志不可用（不受写跟踪 / 重叠池 / 跟踪不可靠 / 开关关）
 }
-static int resolve_locked(uint64_t addr, uint64_t len, const uint8_t *mem, uint64_t size) {
+static struct mirror *resolve_locked(uint64_t addr, uint64_t len, const uint8_t *mem, uint64_t size) {
     struct shadow *s = shadow_get(mem, size);
-    if (!s) return 0;
-    // 整段先选一次镜像：未落地的 GPU 写可能只覆盖其中一个摘要块。
+    if (!s) return NULL;
+    // 整段只选一次，调用方绑定这次同步的镜像。第二份分配失败时已回退，重新选择可能拿到尚未同步的新镜像。
     struct mirror *m = mirror_pick(s, addr - (uint64_t)(uintptr_t)mem, len, NULL);
     // 虚拟地址上的 CPU 写不经过物理地址的页保护。提交内首次访问这份镜像时
     // 将对应物理页置旧，按实际绑定范围按需同步，其余页沿用物理池的脏页日志。
@@ -799,7 +788,7 @@ static int resolve_locked(uint64_t addr, uint64_t len, const uint8_t *mem, uint6
         uint64_t lo = ((uintptr_t)addr - s->page0) / ps, hi = ((uintptr_t)addr + len - 1 - s->page0) / ps;
         mirror_note_read(m, lo, hi);   // 按整个绑定范围记读，着色器实际用了其中哪些字节不用猜
     }
-    return ok;
+    return ok ? m : NULL;
 }
 // 宿主用例的替身钩子（弱符号，生产里没有实现）：返回非 0 时解析一律失败，
 // 用来构造「准备阶段给不出镜像」这条只能靠故障注入覆盖的路径。
@@ -816,17 +805,14 @@ int rp_buf_resolve(nvn_gpu_cmd c, uint64_t addr, uint64_t len, nvn_gpu_buf *buf,
         return 0;
     }
     pthread_mutex_lock(&g_bmu);
-    int r = resolve_locked(addr, len, mem, size);
-    if (r) {
-        struct shadow *s = shadow_get(mem, size);
-        if (s) {
-            struct mirror *m = mirror_pick(s, addr - (uint64_t)(uintptr_t)mem, len, NULL);
-            if (buf) *buf = m->buf;
-            if (off) *off = addr - (uint64_t)(uintptr_t)mem;
-        } else r = 0;
+    struct mirror *m = resolve_locked(addr, len, mem, size);
+    const int ok = m != NULL;
+    if (ok) {
+        if (buf) *buf = m->buf;
+        if (off) *off = addr - (uint64_t)(uintptr_t)mem;
     }
     pthread_mutex_unlock(&g_bmu);
-    return r;
+    return ok;
 }
 // 批量：一次抢锁解析多段（顶点流 / 存储缓冲），成功写 1、失败写 0。
 static void resolve_multi_chunk(int n, const uint64_t *guest, const uint64_t *len, nvn_gpu_buf *buf, uint64_t *off, unsigned char *ok) {
@@ -842,10 +828,8 @@ static void resolve_multi_chunk(int n, const uint64_t *guest, const uint64_t *le
     if (w0) rp_perf_add(RP_PERF_RES_LW_NS, res_now() - w0);
     for (int i = 0; i < n; i++) {
         if (!mem[i]) continue;
-        struct shadow *s = shadow_get(mem[i], size[i]);
-        if (!s) continue;
-        if (!resolve_locked(addr[i], len[i], mem[i], size[i])) continue;
-        struct mirror *m = mirror_pick(s, addr[i] - (uint64_t)(uintptr_t)mem[i], len[i], NULL);
+        struct mirror *m = resolve_locked(addr[i], len[i], mem[i], size[i]);
+        if (!m) continue;
         buf[i] = m->buf; off[i] = addr[i] - (uint64_t)(uintptr_t)mem[i]; ok[i] = 1;
     }
     pthread_mutex_unlock(&g_bmu);
