@@ -8,7 +8,7 @@ public enum ExportPlatform: String, CaseIterable, Identifiable {
 
     public var id: String { rawValue }
 
-    /// 安卓出包开没开：作业层 androidDevices 回报的 enabled（开关只在后端读一处：S2A_ANDROID_EXPORT，pack/jobs/android_export.py，缺省关）。
+    /// 安卓出包开没开：作业层 androidDevices 回报的 enabled（开关只在后端读一处：S2A_ANDROID_EXPORT，pack/jobs/android_export.py，缺省开、=0 关）。
     nonisolated(unsafe) public static var androidEnabled = false
 
     /// 对玩家开放的平台（安卓在开关后：出包是作业层 android，不走 EngineTarget）。

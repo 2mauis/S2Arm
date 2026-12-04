@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 S2Arm contributors
-"""启动器出安卓包 + 装到已连接的手机（缺省关，S2A_ANDROID_EXPORT=1 打开；参照 0.6.0 通用壳 program_pack.enabled 的做法）。
+"""启动器出安卓包 + 装到已连接的手机（缺省开：12-04 维护者定 0.7.0 开放（Beta）；S2A_ANDROID_EXPORT=0 仍可关，只读这一处；参照 0.6.0 通用壳 program_pack.enabled 的做法）。
 
 开关只在这里读一处：前端不自己读，靠 androidDevices 作业回报的 enabled 决定安卓卡开不开（关着时两端照旧「即将推出」）。
 
@@ -27,7 +27,7 @@ import zipfile
 from errors import Failure
 import filelock
 
-ON_BY_DEFAULT = False
+ON_BY_DEFAULT = True   # 12-04 维护者定 0.7.0 开放（Beta）；S2A_ANDROID_EXPORT=0 仍可关，只读这一处
 PLATFORM_TOOLS_URL = "https://dl.google.com/android/repository/platform-tools-latest-{os}.zip"
 ADB_EXE = "adb.exe" if os.name == "nt" else "adb"
 

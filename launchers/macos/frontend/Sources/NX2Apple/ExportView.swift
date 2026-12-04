@@ -76,7 +76,7 @@ struct ExportView: View {
                 ForEach(ExportPlatform.allCases) { platform in tile(platform) }
             }
             .fixedSize(horizontal: false, vertical: true)
-            .onAppear { model.loadAndroidPhones() }   // 安卓卡开不开由作业层回报（开关缺省关：关着照旧「即将推出」）
+            .onAppear { model.loadAndroidPhones() }   // 安卓卡开不开由作业层回报（开关缺省开，S2A_ANDROID_EXPORT=0 关：关着照旧「即将推出」）
         }
     }
 
