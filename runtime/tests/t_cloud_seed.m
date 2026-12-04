@@ -97,6 +97,19 @@ int main(void) { @autoreleasepool {
     s2a_cloud_seed_fetch(docs.UTF8String, G.UTF8String, 1); usleep(800000);
     CHECK([rd(seed) isEqual:bs]);
 
+    // ⑨ 同一款连发两次取（起局时「开这一款」与「游戏库出现」各取一次，D-467Y / D-782R 写不进）：第二次跳过（只取一份）；表 = 新包；wire 目录不留 .part 残文件
+    NSString *body2 = @"S\tcafe0000beef1111_b\t1\n";
+    CHECK([gz(u8(body2)) writeToFile:site_g atomically:YES]);
+    int sk0 = s2a_cloud_seed_skipped();
+    s2a_cloud_seed_fetch(docs.UTF8String, G.UTF8String, 1); s2a_cloud_seed_fetch(docs.UTF8String, G.UTF8String, 1);
+    CHECK(s2a_cloud_seed_skipped() == sk0 + 1);
+    CHECK([wait_file(seed, bs) isEqual:[head stringByAppendingString:body2]]);
+    usleep(300000);
+    NSArray *left = [[fm contentsOfDirectoryAtPath:seed.stringByDeletingLastPathComponent error:nil] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"SELF CONTAINS '.part'"]];
+    CHECK(left.count == 0);
+    s2a_cloud_seed_fetch(docs.UTF8String, G.UTF8String, 1); usleep(800000);   // 上一份取完已移出集合：再取不算跳过
+    CHECK(s2a_cloud_seed_skipped() == sk0 + 1);
+
     [fm removeItemAtPath:root error:nil];
     printf("✓ t_cloud_seed：流式解压（etag 行、补行尾、截断 / 非 gzip 不留输出）、写进各款 wire 目录、开局比对 / 导入重取、相同不改写、5 MB 包照收、单款不取、坏包不覆盖（联网 304 / 404 由真下载站实测）\n");
     return 0;

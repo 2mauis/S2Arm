@@ -17,6 +17,9 @@
 #include <unistd.h>
 #include "cloud_seed.h"
 #include <dlfcn.h>
+#include <os/lock.h>
+#include <errno.h>
+#include <string.h>
 
 #ifndef S2A_UNIT_TEST
 #include "../runtime/src/native.h"
@@ -93,6 +96,18 @@ static NSString *seed_path(const char *docs, NSString *g) {
     return [NSString stringWithFormat:@"%s/games/%@/wire/%@/pso_cloud.tsv", docs, g, g];
 }
 
+// 同一款同时只取一份（D-467Y / D-782R「收 N 字节 【红】写不进」：起局时「开这一款」与「游戏库出现、按需补取」两处各取一次，
+//   两份下载共用一个 .part、先完成的改名挪走了它，后完成的改名失败）。已有一份在取就跳过；回调无论从哪条路返回都移出集合
+static NSMutableSet<NSString *> *g_inflight; static os_unfair_lock g_inflight_lk = OS_UNFAIR_LOCK_INIT; static int g_skipped;
+static int inflight_take(NSString *g) {
+    os_unfair_lock_lock(&g_inflight_lk);
+    if (!g_inflight) g_inflight = [NSMutableSet set];
+    int got = ![g_inflight containsObject:g]; if (got) [g_inflight addObject:g]; else g_skipped++;
+    os_unfair_lock_unlock(&g_inflight_lk); return got;
+}
+static void inflight_drop(NSString *g) { os_unfair_lock_lock(&g_inflight_lk); [g_inflight removeObject:g]; os_unfair_lock_unlock(&g_inflight_lk); }
+int s2a_cloud_seed_skipped(void) { os_unfair_lock_lock(&g_inflight_lk); int n = g_skipped; os_unfair_lock_unlock(&g_inflight_lk); return n; }   // 单测：跳过的次数
+
 void s2a_cloud_seed_fetch(const char *docs, const char *gid, int force) {
     if (!docs || !*docs || !gid || strlen(gid) != 16) return;
     NSString *g = @(gid).uppercaseString, *path = seed_path(docs, g);
@@ -105,6 +120,7 @@ void s2a_cloud_seed_fetch(const char *docs, const char *gid, int force) {
     NSString *base = b && *b ? @(b) : kBase;
     NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"%@/g/%@.pso.tsv.gz", base, g]];
     if (!url) return;
+    if (!inflight_take(g)) { LOG("云端管线种子：%s 已有一份在取，这次不重复取", g.UTF8String); return; }
     NSURLSessionConfiguration *cfg = NSURLSessionConfiguration.ephemeralSessionConfiguration;
     cfg.timeoutIntervalForRequest = 10; cfg.timeoutIntervalForResource = 120;   // 包到几 MB：慢网下完要几十秒
     cfg.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;   // 比对只认下载站：不用本机 HTTP 缓存
@@ -113,11 +129,12 @@ void s2a_cloud_seed_fetch(const char *docs, const char *gid, int force) {
     if (etag) [rq setValue:etag forHTTPHeaderField:@"If-None-Match"];
     NSString *gs = g;
     [[s downloadTaskWithRequest:rq completionHandler:^(NSURL *loc, NSURLResponse *resp, NSError *e) {   // 直接落盘：包不进内存
+      @try {
         NSHTTPURLResponse *hr = [resp isKindOfClass:NSHTTPURLResponse.class] ? (NSHTTPURLResponse *)resp : nil;
         NSInteger st = hr ? hr.statusCode : (loc ? 200 : 0);
         if (st == 304) { LOG("云端管线种子：%s 下载站没变（ETag 同本机），不重取", gs.UTF8String); return; }
         [NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
-        NSString *tmp = [path stringByAppendingString:@".part"];
+        NSString *tmp = [path stringByAppendingFormat:@".part.%d.%u", getpid(), arc4random()];   // 每次取一个名字（同款两份下载不再写同一个临时文件）
         if (st == 404) {   // 下载站没有这款的种子（原先有、后来撤掉的，本机那张也换成空表）
             NSData *none = [[NSString stringWithFormat:@"# Cloud pipeline seed for %@: the download site has none\n", gs] dataUsingEncoding:NSUTF8StringEncoding];
             if (![none writeToFile:tmp atomically:NO]) { LOG("【红】云端管线种子：%s 空表写不进", gs.UTF8String); return; }
@@ -134,9 +151,12 @@ void s2a_cloud_seed_fetch(const char *docs, const char *gid, int force) {
         }
         if (had && same_file(tmp.fileSystemRepresentation, path.fileSystemRepresentation)) { unlink(tmp.fileSystemRepresentation); LOG("云端管线种子：%s 内容同本机，不改写", gs.UTF8String); return; }
         BOOL ok = !rename(tmp.fileSystemRepresentation, path.fileSystemRepresentation);   // 改名：宿主读到的要么是整张旧表、要么是整张新表
-        LOG("云端管线种子：%s 收 %lld 字节 %s %s%s", gs.UTF8String, n, ok ? "→" : "【红】写不进", path.UTF8String, had ? "（替换本机旧表：下载站有更新）" : "");
+        int er = ok ? 0 : errno; if (!ok) unlink(tmp.fileSystemRepresentation);
+        LOG("云端管线种子：%s 收 %lld 字节 %s %s%s%s%s", gs.UTF8String, n, ok ? "→" : "【红】写不进", path.UTF8String, had ? "（替换本机旧表：下载站有更新）" : "",
+            ok ? "" : "：", ok ? "" : strerror(er));
         // 本局已在跑时种子才到（首装：起局后十几秒）：交给直连层另起一批后台预热（graphics/nvn nvn_mtl.m s2a_warm_cloud_arrived；没链直连层 / 本局没起 = 不做，下次起局清单自然带上）
         if (ok) { void (*arrived)(const char *) = (void (*)(const char *))dlsym(RTLD_DEFAULT, "s2a_warm_cloud_arrived"); if (arrived) arrived(path.fileSystemRepresentation); }
+      } @finally { inflight_drop(gs); }
     }] resume];
     [s finishTasksAndInvalidate];
 }
