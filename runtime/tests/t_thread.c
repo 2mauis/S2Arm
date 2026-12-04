@@ -984,9 +984,10 @@ static void lz_freeze_worker(uint64_t arg) { (void)arg;    // ㉚：冻结期间
 enum { SC_N = 200000 };
 #include <sys/resource.h>
 static uint64_t cpu_ns(void) { struct rusage u; getrusage(RUSAGE_SELF, &u); return (uint64_t)(u.ru_utime.tv_sec + u.ru_stime.tv_sec) * 1000000000ull + (uint64_t)(u.ru_utime.tv_usec + u.ru_stime.tv_usec) * 1000ull; }
-static long g_sc_cnt; static _Atomic int g_sc_done, g_sc_go;   // spawn_mask 不带参数：圈数用常量 SC_N
+static long g_sc_cnt; static _Atomic int g_sc_done, g_sc_go, g_sc_ready;   // spawn_mask 不带参数：圈数用常量 SC_N；g_sc_ready = 已取到核、在等开跑的工作线程条数
 static void sc_loop(uint64_t arg) {
     uint64_t r[31] = {0}; svc_thread(0x25, r);   // 系统调用出口取到核 0
+    atomic_fetch_add(&g_sc_ready, 1);
     while (!atomic_load(&g_sc_go)) usleep(100);
     s2a_core_block_begin(); s2a_core_block_end();
     (void)arg;
@@ -1432,9 +1433,12 @@ int main(void) {
         g_lazy_core = 1; uint64_t k0, s0, k1, s1, k2, s2;
         double ns_off = 0, ns_on = 0;
         for (int pass = 0; pass < 2; pass++) {   // 0：关（每次进 g_cmu）、1：开；单线程，同一循环
-            g_vcore_soft = pass; g_sc_cnt = 0; atomic_store(&g_sc_done, 0); atomic_store(&g_sc_go, 0);
+            g_vcore_soft = pass; g_sc_cnt = 0; atomic_store(&g_sc_done, 0); atomic_store(&g_sc_go, 0); atomic_store(&g_sc_ready, 0);
             spawn_mask(sc_loop, 1); s2a_core_leave();
-            usleep(20000); s2a_test_soft_counts(&k0, &s0);   // 计数窗从「工作线程已取到核、等开跑」起：不含主线程放核 / 工作线程首次取核
+            // 计数窗从「工作线程已取到核、等开跑」起：不含主线程放核 / 工作线程首次取核（首次取核在开着可借时就是从主线程手里「取走」核 0、记一次被取走）。
+            //   按工作线程打的就位标记等，不按时间睡（12-04 门禁偶发：原先睡 20 ms，负载 65 时工作线程还没取到核，首次取核落进计数窗 → 「被取走 1」）
+            CHECK(wait_flag(&g_sc_ready, WAIT_LONG), "㉛ 工作线程没取到核 0（%s）", pass ? "开" : "关");
+            s2a_test_soft_counts(&k0, &s0);
             uint64_t t0 = now_ns(); atomic_store(&g_sc_go, 1);
             CHECK(wait_flag(&g_sc_done, WAIT_LONG), "㉛ 单线程循环没走完（%s）", pass ? "开" : "关");
             double ns = (double)(now_ns() - t0) / SC_N; if (pass) ns_on = ns; else ns_off = ns;
