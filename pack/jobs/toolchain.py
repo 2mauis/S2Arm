@@ -216,8 +216,12 @@ def prepare(c):
     from embedded import artifact
     if artifact(c, "Reader"):
         return {"reader": str(reader(c))}
-    c.begin("编译 S2Arm 内容读取工具", 1, 1)
     folder = c.private / "tools" / reader_key(c)
+    path = folder / "nx_unpack"
+    # 同一份源码已编过且产物完整（键 = 源码内容 + 配方号）：直接用，不再重编（12-03 真机测试链每局部署都白编一遍，约 90 秒）
+    if path.is_file() and read(folder / "ready.json", {}).get("sha256") == digest(path):
+        return {"reader": str(path)}
+    c.begin("编译 S2Arm 内容读取工具", 1, 1)
     make_dirs(folder)
     # NativeAOT 单文件（同发版件 Binaries/Reader 的形态，-r 按本机架构）：读取器在玩家机 / 源码树都是自包含可执行文件，作业环境不再需要 .NET 运行时
     rid = "osx-arm64" if platform.machine() == "arm64" else "osx-x64"
@@ -239,7 +243,6 @@ def prepare(c):
         ],
         c.logs / (c.task + "-reader.log"),
     )
-    path = folder / "nx_unpack"
     if not path.is_file():
         raise Failure("读取工具未生成完整产物。")
     atomic(folder / "ready.json", dict(schema=1, sha256=digest(path)))
