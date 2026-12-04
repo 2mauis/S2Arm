@@ -1302,8 +1302,11 @@ static void pk_canon(prog_keys_t *k) {
     if (!nvn_be_shader_key_canon) return;
     for (int st = 0; st < 6; st++) if (k->ok >> st & 1) nvn_be_shader_key_canon(k->key[st]);
 }
+int prog_key_live(const prog_t *p, unsigned st, uint8_t key[8]);
+static _Atomic int g_pk_restored;   // 本进程的键表是从快照 / 录像载回的（s2a_hle_pk_load）：首用时补登记首遇现编，见 prog_key
 int s2a_hle_pk_load(FILE *f) {
     uint64_t n = 0, ns = 0; if (fread(&n, 8, 1, f) != 1) return -1;
+    atomic_store(&g_pk_restored, 1);
     for (uint64_t i = 0; i < n; i++) { pk_rec r; if (fread(&r, sizeof r, 1, f) != 1) return -1; pk_canon(&r.k); prog_keys_t *k = pk_get((const void *)(uintptr_t)r.p, 1); *k = r.k; }
     if (fread(&ns, 8, 1, f) != 1) return -1;   // 11-01 前的录像没有快照表（它的 OP_BIND_PROGRAM 也是旧格式）：重录
     for (uint64_t i = 0; i < ns; i++) { prog_t snap; prog_keys_t k; if (snap_fread(&snap, sizeof snap, 1, f, "nvn.prog") != 1 || fread(&k, sizeof k, 1, f) != 1) return -1; pk_canon(&k); prog_snap_put(&snap, k.key, k.ok, k.stage); }
@@ -1463,6 +1466,35 @@ static int seen_add(uint64_t v) {   // 开放寻址；0 留作空位（真有全
     if (g_seen_n >= SEEN_CAP / 2) return 0;
     g_seen_tab[i] = h; g_seen_n++; return 1;
 }
+// 本进程交给首遇现编登记过的键（不进快照、不写文件）：同一个键只交 dm_shader_miss 一次（它每次都查映射表 / 补料 / 导出，重复调不白给）。
+//   #2316（12-03，D-48G4 一款离线只抽到 7 支着色器的游戏）：快照恢复的局键表原样载回（k->ok 已置），prog_key 不再走「首用补登记」，
+//   宿主的待编表却不在快照里——恢复后用到的、库里没有的着色器整支画不出（恢复局 118 / 248 条 not in the shader map，正常局 0 条、首遇现编 89 次）
+static pthread_mutex_t g_reg_mu = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t *g_reg_tab; static uint32_t g_reg_n;
+static int reg_once(uint64_t v) {   // 1 = 第一次见；0 = 登记过；-1 = 表满 / 建不了表（调用方照样登记，宁可重复不漏）
+    uint64_t h = v ? v : 1; int r = -1;
+    pthread_mutex_lock(&g_reg_mu);
+    if (!g_reg_tab) g_reg_tab = calloc(SEEN_CAP, sizeof *g_reg_tab);
+    if (g_reg_tab) {
+        uint32_t i = (uint32_t)(h * 0x9E3779B97F4A7C15ull >> 47) & (SEEN_CAP - 1);
+        while (g_reg_tab[i] && g_reg_tab[i] != h) i = (i + 1) & (SEEN_CAP - 1);
+        if (g_reg_tab[i] == h) r = 0;
+        else if (g_reg_n < SEEN_CAP / 2) { g_reg_tab[i] = h; g_reg_n++; r = 1; }
+    }
+    pthread_mutex_unlock(&g_reg_mu);
+    return r;
+}
+static int reg_seen(uint64_t v) {   // 登记过了吗（只查不加）
+    uint64_t h = v ? v : 1; int r = 0;
+    pthread_mutex_lock(&g_reg_mu);
+    if (g_reg_tab) { uint32_t i = (uint32_t)(h * 0x9E3779B97F4A7C15ull >> 47) & (SEEN_CAP - 1); while (g_reg_tab[i] && g_reg_tab[i] != h) i = (i + 1) & (SEEN_CAP - 1); r = g_reg_tab[i] == h; }
+    pthread_mutex_unlock(&g_reg_mu);
+    return r;
+}
+static void miss_once(const uint8_t key[8], uint64_t code, const void *control) {
+    uint64_t v = 0; for (int i = 0; i < 8; i++) v = v << 8 | key[i];
+    if (reg_once(v)) dm_shader_miss(key, code, control);
+}
 static void seen_open_locked(void) {
     g_seen_state = -1;
     const char *u = getenv("DM_PSO_USER"), *save = getenv("DM_SAVE"), *base = u && *u ? u : save && *save ? save : NULL;
@@ -1502,7 +1534,24 @@ int prog_key(const prog_t *p, unsigned st, uint8_t key[8]) {
         if (got && !(nvn2_on() && nvn2_ctl(p->sd[st].control))) {
             static _Atomic uint64_t n; uint64_t c = atomic_fetch_add(&n, 1) + 1;
             if (!(c & (c - 1))) LOG("[nvn] shaders keyed at first use (code not in a registered memory pool at SetShaders): %llu so far; handed to the first-use compile like SetShaders' keys", (unsigned long long)c);
-            dm_shader_miss(k->key[st], p->sd[st].data, p->sd[st].control);
+            miss_once(k->key[st], p->sd[st].data, p->sd[st].control);
+        }
+    } else if (atomic_load_explicit(&g_pk_restored, memory_order_relaxed)) {
+        // 键表是快照 / 录像载回的：这一阶段本进程里还没交过首遇现编就补交。顺序：先查登记过没有（每次绘制都走到这里，登记过的直接过）→
+        //   再核控制段 / 代码区整段可读（读不了不碰，不读失效指针）→ 才看是不是 NVN2（它照旧走 dm_shader_miss_late 自己的首用登记）
+        static const uint8_t zero[8];
+        uint64_t v = 0; for (int i = 0; i < 8; i++) v = v << 8 | k->key[st][i];
+        uint64_t a = (uint64_t)(uintptr_t)p->sd[st].control;
+        //   可读还不够：首用才算键的阶段控制段是自持副本，指针可能落在新进程里恰好映射着的别处——拿当下的字节重算一次键（prog_key_live），等于载回的键才交；
+        //   不等就记为处理过、不交（之后每次绘制不再重算）
+        uint8_t live[8];
+        if (memcmp(k->key[st], zero, 8) && !reg_seen(v)) {
+            int ok = a && a < (1ull << 47) && shader_bytes_readable(a, 0x880) && p->sd[st].data && shader_bytes_readable(p->sd[st].data, 0x34)
+                     && !(nvn2_on() && nvn2_ctl(p->sd[st].control)) && prog_key_live(p, st, live) && !memcmp(live, k->key[st], 8);
+            static _Atomic uint64_t n_ok, n_skip; uint64_t c = atomic_fetch_add(ok ? &n_ok : &n_skip, 1) + 1;
+            if (!(c & (c - 1))) LOG("[nvn] 快照恢复后首用补登记首遇现编：补交 %llu 支、字节对不上不交 %llu 支", (unsigned long long)atomic_load(&n_ok), (unsigned long long)atomic_load(&n_skip));
+            if (ok) miss_once(k->key[st], p->sd[st].data, p->sd[st].control);
+            else reg_once(v);
         }
     }
     // 记局内用到的着色器：画 / 派发用到这一阶段时（键可能早在 SetShaders 时就算好了），按键去重（seen_note）；没算出键（全零）不记。
@@ -1591,7 +1640,7 @@ NVN(nvnProgramSetShaders, NVNboolean, NVNprogram *p, int n, const NVNshaderData 
 #endif
     uint8_t pre_keys[6][8]; memset(pre_keys, 0, sizeof pre_keys); (void)pre_keys;   // 各阶段的键（SetShaders 算出的或首用才定的早键），给 nvn_be_pair_prefetch
     for (int i = 0; i < n; i++) {
-        if (keys_hash(&sd[i], 1, k->key[i])) { k->ok |= (uint8_t)(1u << i); dm_shader_miss(k->key[i], sd[i].data, sd[i].control); nvn_be_shader_prefetch(k->key[i]); memcpy(pre_keys[i], k->key[i], 8); }   // S2Arm: a key missing from the map is translated on the device now (graphics/nvn/host_adapt.m)
+        if (keys_hash(&sd[i], 1, k->key[i])) { k->ok |= (uint8_t)(1u << i); miss_once(k->key[i], sd[i].data, sd[i].control); nvn_be_shader_prefetch(k->key[i]); memcpy(pre_keys[i], k->key[i], 8); }   // S2Arm: a key missing from the map is translated on the device now (graphics/nvn/host_adapt.m)
         else { uint8_t early[8]; if (keys_hash_early(&sd[i], early)) { nvn_be_shader_prefetch(early); memcpy(pre_keys[i], early, 8); } }   // S2Arm #674: stages keyed at first use
 #if !defined(__ANDROID__) && !defined(__OHOS__)
         // 首用才算键的阶段（Switch 2 一律；Switch 1 代码区还不在已登记内存池时），控制段先自持一份（ctl_intern）
