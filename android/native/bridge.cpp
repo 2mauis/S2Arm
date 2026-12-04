@@ -111,6 +111,7 @@ static void s2a_redirect_stderr_once() {
 #include <string>
 #include <unordered_map>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 // This library's file as the dynamic linker recorded it: an entry of the APK (base.apk!/lib/...)
@@ -572,7 +573,9 @@ static bool safe_asset_path(const std::string &path) {
 }
 
 // Runs on the loader worker. Hash the exact stable memory offered to the existing loader.
-static bool verify_game_bytes(const std::string &path, const void *bytes, size_t length) {
+// stamp：读这份时 fd 上的身份 {大小, dev, inode, 修改时间秒, 纳秒}（读前读后 fstat 一样才给，否则 nullptr）：私有版本目录里身份等于准入时核过的，
+//   Java 侧不再整份算 SHA-256（GameSession.verifyNativeBytes；原地来源照旧整份核）
+static bool verify_game_bytes(const std::string &path, const void *bytes, size_t length, const int64_t *stamp = nullptr) {
     if (!g_vm || !g_bridge || length > static_cast<size_t>(INT64_MAX)) return false;
     JNIEnv *env = nullptr;
     bool attached = false;
@@ -580,12 +583,18 @@ static bool verify_game_bytes(const std::string &path, const void *bytes, size_t
         if (g_vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return false;
         attached = true;
     }
-    jmethodID method = env->GetStaticMethodID(g_bridge, "verifyGameBytes", "(Ljava/lang/String;Ljava/nio/ByteBuffer;)Z");
+    jmethodID method = env->GetStaticMethodID(g_bridge, "verifyGameBytes", "(Ljava/lang/String;Ljava/nio/ByteBuffer;[J)Z");
     jstring name = env->NewStringUTF(path.c_str());
     jobject buffer = env->NewDirectByteBuffer(const_cast<void *>(bytes), static_cast<jlong>(length));
-    bool ok = method && name && buffer && !env->ExceptionCheck()
-        && env->CallStaticBooleanMethod(g_bridge, method, name, buffer) == JNI_TRUE;
+    jlongArray identity = nullptr;
+    if (stamp && (identity = env->NewLongArray(5))) {
+        jlong values[5] = {stamp[0], stamp[1], stamp[2], stamp[3], stamp[4]};
+        env->SetLongArrayRegion(identity, 0, 5, values);
+    }
+    bool ok = method && name && buffer && (!stamp || identity) && !env->ExceptionCheck()
+        && env->CallStaticBooleanMethod(g_bridge, method, name, buffer, identity) == JNI_TRUE;
     if (env->ExceptionCheck()) { env->ExceptionClear(); ok = false; }
+    if (identity) env->DeleteLocalRef(identity);
     if (buffer) env->DeleteLocalRef(buffer);
     if (name) env->DeleteLocalRef(name);
     if (attached) g_vm->DetachCurrentThread();
@@ -655,9 +664,24 @@ static int read_game_asset(void *context, const char *filename, s2a_loader_blob 
         }
         void *bytes = malloc(length ? static_cast<size_t>(length) : 1);
         if (!bytes) { fclose(file); return ENOMEM; }
+        // 读前读后 fd 上的身份一样，才把身份交给准入核对（读的过程中被改写 / 截短就整份算 SHA-256）
+        struct stat before{}, after{};
+        bool still = fstat(fileno(file), &before) == 0;
+        auto t0 = std::chrono::steady_clock::now();
         bool ok = fread(bytes, 1, static_cast<size_t>(length), file) == static_cast<size_t>(length) && !ferror(file);
+        still = still && fstat(fileno(file), &after) == 0 && before.st_dev == after.st_dev && before.st_ino == after.st_ino
+            && before.st_size == after.st_size && before.st_mtim.tv_sec == after.st_mtim.tv_sec && before.st_mtim.tv_nsec == after.st_mtim.tv_nsec
+            && after.st_size == length;
         fclose(file);
-        if (!ok || !verify_game_bytes(path, bytes, static_cast<size_t>(length))) { free(bytes); return EIO; }
+        const int64_t stamp[5] = {static_cast<int64_t>(after.st_size), static_cast<int64_t>(after.st_dev), static_cast<int64_t>(after.st_ino),
+                                  static_cast<int64_t>(after.st_mtim.tv_sec), static_cast<int64_t>(after.st_mtim.tv_nsec)};
+        auto t1 = std::chrono::steady_clock::now();
+        ok = ok && verify_game_bytes(path, bytes, static_cast<size_t>(length), still ? stamp : nullptr);
+        auto t2 = std::chrono::steady_clock::now();
+        __android_log_print(ANDROID_LOG_INFO, "S2Arm", "Game source admitted: %s %lld bytes read %.1f ms verify %.1f ms%s", filename,
+                            static_cast<long long>(length), std::chrono::duration<double, std::milli>(t1 - t0).count(),
+                            std::chrono::duration<double, std::milli>(t2 - t1).count(), ok ? "" : " (refused)");
+        if (!ok) { free(bytes); return EIO; }
         out->bytes = bytes; out->length = static_cast<size_t>(length); out->lease = bytes;
         return 0;
     }

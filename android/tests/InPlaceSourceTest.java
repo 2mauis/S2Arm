@@ -125,6 +125,13 @@ public final class InPlaceSourceTest {
                 "module image admitted under the in-place root");
             check(GameSession.nativeFileAdmission(game.resolve(boot.revisionDir).resolve("modules/main.patched.bin").toString()) == 0,
                 "nothing admitted under the private revision");
+            // 12-04：原地来源不按身份放行原生读面——给它真身份，照样整份算 SHA-256（身份命中次数不动）
+            Path image = root.toRealPath().resolve("modules/main.patched.bin");
+            GameFingerprint.Stamp real = GameFingerprint.stat(image.toFile());
+            long hits = GameSession.nativeStampHits.get();
+            check(real != null && GameSession.verifyNativeBytes(image.toString(), java.nio.ByteBuffer.wrap(Files.readAllBytes(image)),
+                    new long[] {real.size, real.dev, real.ino, real.seconds, real.nanos}) && GameSession.nativeStampHits.get() == hits,
+                "in-place module bytes are hashed even with the admitted identity");
         }
         // 碰一下修改时间：只重算这 1 个，表更新后下次又全命中
         Path readme = root.resolve("romfs/readme");

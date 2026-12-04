@@ -40,11 +40,18 @@ def main():
 #include <string>
 #include <unordered_map>
 #include <sys/types.h>
+#include <sys/stat.h>
+#include <chrono>
+#include <unistd.h>
+#ifdef __APPLE__
+#define st_mtim st_mtimespec   // 宿主 macOS 的 stat 字段名（安卓 / Linux 是 st_mtim）
+#endif
 using off64_t = off_t;
 struct AAsset {};
 struct AAssetManager {};
 #define AASSET_MODE_BUFFER 0
 #define ANDROID_LOG_ERROR 0
+#define ANDROID_LOG_INFO 0
 static int __android_log_print(int, const char *, const char *, ...) { return 0; }
 static AAsset *AAssetManager_open(AAssetManager *, const char *, int) { return nullptr; }
 static off_t AAsset_getLength64(AAsset *) { return -1; }

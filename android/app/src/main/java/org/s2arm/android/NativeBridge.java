@@ -118,7 +118,8 @@ final class NativeBridge {
     /** 返回 0 表示启动 worker 已接收冻结输入，不代表 guest 已运行。 */
     /** assetRoot=game/modules: exact APK assets; empty: admitted revision paths relative to revisionDir. No mixed sources. */
     /** Native loader checks stable copied bytes against admission; never reopens a path here. */
-    static boolean verifyGameBytes(String path, java.nio.ByteBuffer bytes) { return GameSession.verifyNativeBytes(path, bytes); }
+    /** stamp：原生读这份时 fd 上的身份 {大小, dev, inode, 修改时间秒, 纳秒}（读前读后一样才给），没有为 null；见 GameSession.verifyNativeBytes */
+    static boolean verifyGameBytes(String path, java.nio.ByteBuffer bytes, long[] stamp) { return GameSession.verifyNativeBytes(path, bytes, stamp); }
     static int gameFileAdmission(String path) { return GameSession.nativeFileAdmission(path); }
 
     static native int startGame(long host, android.content.res.AssetManager assets, String assetRoot,
