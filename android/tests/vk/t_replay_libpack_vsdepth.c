@@ -261,20 +261,15 @@ static int warm_paths(void) {
         if (n < 0 || (size_t)n >= sizeof warm_cache) return -1;
         return mkdir(warm_cache, 0700) && errno != EEXIST ? -1 : 0;
     }
-    uint8_t digest[32];
-    char closure[65], profile[65], parent[768], cohort[900];
-    s2a_sha256 h;
-    s2a_sha256_init(&h); s2a_sha256_update(&h, translator_closure, strlen(translator_closure)); s2a_sha256_final(&h, digest);
-    s2a_sha256_hex(digest, closure);
-    s2a_sha256_init(&h); s2a_sha256_update(&h, profile_json, sizeof profile_json - 1); s2a_sha256_final(&h, digest);
-    s2a_sha256_hex(digest, profile);
+    // 种子目录固定为 warm-vk/seed（每款一份，nvn_vk_prog_warm.c NVK_PROG_WARM_SEED_DIR）
+    char parent[768], cohort[900];
     const char *root = getenv("S2A_SHADER_REVISION_ROOT");
     if (!root) return -1;
     int n = snprintf(parent, sizeof parent, "%s/shaders/direct/warm-vk", root);
     if (n < 0 || (size_t)n >= sizeof parent) return -1;
-    snprintf(cohort, sizeof cohort, "%s/%.16s-%.16s", parent, closure, profile);
+    snprintf(cohort, sizeof cohort, "%s/seed", parent);
     snprintf(warm_cache, sizeof warm_cache, "%s/nowindow", cohort);
-    snprintf(warm_manifest, sizeof warm_manifest, "%s/programs-v1-%.16s.bin", cohort, closure);
+    snprintf(warm_manifest, sizeof warm_manifest, "%s/programs-v5.bin", cohort);
     return mkdir(parent, 0700) || mkdir(cohort, 0700) || mkdir(warm_cache, 0700) ||
         setenv("S2A_DIRECT_CACHE_DIR", warm_cache, 1) ? -1 : 0;
 }

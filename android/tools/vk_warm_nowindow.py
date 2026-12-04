@@ -52,13 +52,13 @@ def recording(path, seed_header, decoder):
 
 
 def manifests(folder):
-    names = list(folder.glob('programs-v1-*.bin'))
-    if len(names) != 1:
+    path = folder / seed.PROG_NAME
+    if not path.is_file():
         raise ValueError(f'{folder}: 需要单一来源的程序清单')
-    name = names[0].name
-    program = names[0].read_bytes()
+    name = path.name
+    program = path.read_bytes()
     records = {}
-    seed.prog_check(name, program, records)
+    seed.prog_check(program, records)
     pipes = seed.pipe_check((folder / seed.PIPE_NAME).read_bytes())
     return name, program, records, [e for e in pipes if e[:32] in records]
 
@@ -78,7 +78,7 @@ def stage_companion(source, destination, name, original, original_pipes):
             or receipt['programSeed'] != digest(original).hex()
             or receipt['pipeSeed'] != digest(original_pipes).hex()):
         raise ValueError('非窗口补件与原种子不配对')
-    _, _, ids = seed.prog_check(name, original)
+    _, ids = seed.prog_check(original)
     files = receipt['files']
     if not isinstance(files, dict) or seed.PIPE_NAME not in files or len(files) < 2:
         raise ValueError('非窗口补件缺程序或管线')

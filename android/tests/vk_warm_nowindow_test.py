@@ -55,7 +55,7 @@ class WarmNowindowTest(unittest.TestCase):
             subprocess.run([sys.executable, native, '--nowindow-arms', *args, compiled / 'program.json'],
                            env=env_arms, check=True)
             (capsule,) = (capture / 'warm-nowindow-capture').glob('*.request')
-            (manifest,) = capture.glob('programs-v1-*.bin')
+            (manifest,) = capture.glob(seed.PROG_NAME)
             original = manifest.read_bytes()
             ident = bytes.fromhex(capsule.stem)
             self.assertEqual(original[seed.PROG_HDR:seed.PROG_HDR+32], ident)

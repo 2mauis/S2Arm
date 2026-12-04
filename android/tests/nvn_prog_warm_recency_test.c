@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include "prog_warm_input_fixture.h"
 
 static const char *cache_dir;
 static unsigned clock_calls, checks, failures;
@@ -31,10 +32,18 @@ int nvk_recency_test_clock_gettime(clockid_t clock_id, struct timespec *value) {
     value->tv_nsec = 0;
     return 0;
 }
+// 编号 id 的程序：身份 = SHA-256(规范输入)（清单只收这样的 note），原文随记录带上。
+static const unsigned char *ident(unsigned char id) {
+    static unsigned char tab[256][32]; static unsigned char have[256];
+    if (!have[id]) { fx_identity(id, 1, NULL, "recency-fixture", "recency-fixture", 7, tab[id]); have[id] = 1; }
+    return tab[id];
+}
 static void note(unsigned char id, unsigned uses) {
     struct nvk_prog_rec rec = { .stage_mask = 1, .uses = uses };
-    rec.identity[0] = id;
+    memcpy(rec.identity, ident(id), 32);
+    rec.input = fx_input_dup(id, 1, NULL, "recency-fixture", "recency-fixture", 7, &rec.input_len);
     nvk_prog_warm_note(&rec);
+    free((void *)rec.input);
 }
 static void seed(void) {
     note(1, 1); note(2, 1); note(9, 9);
@@ -43,7 +52,7 @@ static void seed(void) {
 static void expect_plan(const unsigned char *ids, unsigned n) {
     struct nvk_prog_rec got;
     for (unsigned i = 0; i < n; ++i)
-        CHECK(nvk_prog_warm_take(&got) == 1 && got.identity[0] == ids[i] &&
+        CHECK(nvk_prog_warm_take(&got) == 1 && !memcmp(got.identity, ident(ids[i]), 32) &&
               got.uses == (ids[i] == 9 ? 9u : 1u));
     CHECK(nvk_prog_warm_take(&got) == 0);
 }
@@ -78,8 +87,8 @@ int main(int argc, char **argv) {
     } else if (!strcmp(argv[1], "legacy-preload")) {
         note(3, 1); note(4, 1);
         CHECK(nvk_prog_warm_load() == 3);
-        CHECK(nvk_prog_warm_contains((const unsigned char[32]){3}));
-        CHECK(nvk_prog_warm_contains((const unsigned char[32]){4}));
+        CHECK(nvk_prog_warm_contains(ident(3)));
+        CHECK(nvk_prog_warm_contains(ident(4)));
         expect_plan(old, sizeof old);
         nvk_prog_warm_save();
         expect_reload(preload, sizeof preload);

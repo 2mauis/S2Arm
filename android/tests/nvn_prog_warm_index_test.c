@@ -2,13 +2,15 @@
 // 预热清单的身份索引（nvn_vk_prog_warm.c find_locked / ix_*）：与参照模型逐步对拍。
 // 参照模型按清单的规则手写（不调被测实现）：已有身份 uses+1、刷新最近使用；新身份在满额时淘汰 uses 最低、
 //   同 uses 里最久没用的那一条（同分取下标最小），换成新身份（uses=1）；没满就追加。每次 note 之后，
-//   池里每个身份的 contains 都要与模型的「在不在」一致。身份前 4 字节（索引的家位）只取 4 种值，逼出长冲突链与回移。
+//   池里每个身份的 contains 都要与模型的「在不在」一致。身份首字节（表长 ≤ 256 时的家位）只取 4 种值，逼出长冲突链与回移。
+//   清单只收「身份 = SHA-256(规范输入)」的 note：池里每个身份都由夹具编码真算，挑首字节落在那 4 种值上的输入。
 #include "nvn_vk_prog_warm.h"
 #include "nvn_plat.h"
 #include "direct/compile_request.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "prog_warm_input_fixture.h"
 
 enum { LIMIT = 64, POOL = 300, OPS = 20000 };
 const char *nvn_plat_dir(int which) { (void)which; return NULL; }
@@ -17,6 +19,7 @@ void nvn_plat_log(int level, const char *category, const char *message) { (void)
 int s2a_direct_provider_compile_context(struct s2a_direct_compile_context *out) { memset(out, 0, sizeof *out); return -1; }
 
 static uint8_t pool[POOL][32];
+static const uint8_t *pool_in[POOL]; static uint32_t pool_len[POOL];
 static struct { int id; uint32_t uses; uint64_t last; } m[LIMIT];
 static int mn; static uint64_t mrank;
 static void model_note(int id) {
@@ -35,11 +38,11 @@ static int model_has(int id) { for (int i = 0; i < mn; i++) if (m[i].id == id) r
 
 int main(void) {
     uint64_t x = 0x243f6a8885a308d3ull;
+    uint32_t n = 0;
     for (int i = 0; i < POOL; i++) {
-        for (int b = 0; b < 32; b++) { x ^= x << 13; x ^= x >> 7; x ^= x << 17; pool[i][b] = (uint8_t)x; }
-        const uint32_t home = (uint32_t)(i % 4) * 0x40u;   // 家位只有 4 种，在表里彼此隔开（挨着的话四条链连成一串，下一次插入总会补上删出的洞，回移写错也看不出）
-        memcpy(pool[i], &home, 4);
-        pool[i][31] |= 1;   // 不全零
+        const uint8_t home = (uint8_t)((i % 4) * 0x40);   // 家位只有 4 种，在表里彼此隔开（挨着的话四条链连成一串，下一次插入总会补上删出的洞，回移写错也看不出）
+        do { n++; fx_identity(n, 3, NULL, "closure-ix", "profile-ix", 1, pool[i]); } while (pool[i][0] != home);
+        pool_in[i] = fx_input_dup(n, 3, NULL, "closure-ix", "profile-ix", 1, &pool_len[i]);
     }
     nvk_prog_warm_reset();   // 上限按 flag（LIMIT）重读
     unsigned bad = 0, checks = 0;
@@ -47,7 +50,7 @@ int main(void) {
         x ^= x << 13; x ^= x >> 7; x ^= x << 17;
         const int id = (int)(x % 1000u) < 700 ? (int)(x % 40u) : (int)(x % POOL);   // 七成落在 40 个热点身份上，余下全池
         struct nvk_prog_rec r; memset(&r, 0, sizeof r);
-        memcpy(r.identity, pool[id], 32); r.stage_mask = 3;
+        memcpy(r.identity, pool[id], 32); r.stage_mask = 3; r.input = pool_in[id]; r.input_len = pool_len[id];
         nvk_prog_warm_note(&r);
         model_note(id);
         for (int i = 0; i < POOL; i++) {

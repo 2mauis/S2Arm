@@ -1977,7 +1977,7 @@ static void check_warm_capture(const char *dir, const uint8_t identity[32], cons
     if (f) fclose(f);
 }
 // 种子补件各臂：同一份完整身份，关 / 开 / 别的 profile / 内部身份被改 / 摘要被改 / 文件缺失。只有「开且补件完好」一臂免前台翻译。
-//   donor = 一次真实冷局落下的程序清单（nvk_prog_warm_save）；捐出来放进「闭包-profile」种子目录，补件放在它的 nowindow/ 子目录。
+//   donor = 一次真实冷局落下的程序清单（nvk_prog_warm_save）；捐出来放进固定种子目录 warm-vk/seed，补件放在它的 nowindow/ 子目录。
 static void test_nowindow_seed(const char *root, const char *manifest, const struct rp_shader_req *q) {
     DIR *dir = opendir(manifest);
     CHECK(dir != NULL, "open donor program manifest");
@@ -1985,25 +1985,20 @@ static void test_nowindow_seed(const char *root, const char *manifest, const str
     char name[80] = "";
     struct dirent *de;
     while ((de = readdir(dir))) {
-        if (strncmp(de->d_name, "programs-v1-", 12) == 0 && strlen(de->d_name) < sizeof name)
+        if (strcmp(de->d_name, "programs-v5.bin") == 0)
             strcpy(name, de->d_name);
     }
     closedir(dir);
     char donor[560], parent[640], cohort[680], shipped[780], companion[720];
     snprintf(donor, sizeof donor, "%s/%s", manifest, name);
     FILE *f = fopen(donor, "rb");
-    uint8_t header[60];
+    uint8_t header[92];
     int valid = f && fread(header, 1, sizeof header, f) == sizeof header;
     if (f) fclose(f);
     CHECK(valid, "read donor seed header");
     if (!valid) return;
-    char profile[17], closure[17];
-    for (int i = 0; i < 8; i++) {
-        snprintf(profile + 2*i, 3, "%02x", header[16+i]);
-        snprintf(closure + 2*i, 3, "%02x", header[52+i]);
-    }
     snprintf(parent, sizeof parent, "%s/shaders/direct/warm-vk", root);
-    snprintf(cohort, sizeof cohort, "%s/%s-%s", parent, closure, profile);
+    snprintf(cohort, sizeof cohort, "%s/seed", parent);   // 每款一份、固定目录名（nvn_vk_prog_warm.c NVK_PROG_WARM_SEED_DIR）
     snprintf(shipped, sizeof shipped, "%s/%s", cohort, name);
     snprintf(companion, sizeof companion, "%s/nowindow", cohort);
     CHECK(!mkdir(parent, 0700) && !mkdir(cohort, 0700) && !mkdir(companion, 0700) &&
@@ -2927,7 +2922,7 @@ int main(int argc, char **argv) {
             snprintf(sh, sizeof sh, "%s/shaders", root); snprintf(direct, sizeof direct, "%s/direct", sh);
             if (mkdir(root, 0700) || mkdir(sh, 0700) || mkdir(direct, 0700) || mkdir(manifest, 0700) || mkdir(cache, 0700)) return 1;
             setenv("S2A_PW_TEST_DIR", manifest, 1);
-            setenv("S2A_SHADER_REVISION_ROOT", root, 1);   // 随包种子目录 = <这个根>/shaders/direct/warm-vk/<闭包>-<profile>（nvk_prog_warm 的 seed_dir_of）
+            setenv("S2A_SHADER_REVISION_ROOT", root, 1);   // 随包种子目录 = <这个根>/shaders/direct/warm-vk/seed（nvk_prog_warm 的 seed_dir_of）
             arms_root = root; arms_manifest = manifest;
         }
         return emit_real_request(argv[2], argv[3], argv[4], argv[5], 0);

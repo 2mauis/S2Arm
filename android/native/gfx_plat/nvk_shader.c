@@ -2749,8 +2749,11 @@ static struct entry *alias_try_fg(const uint8_t sha[32], const struct s2a_input_
 // 清单里这条就永远 c1_ok=0；下一局预热按它建出来的程序也 c1_ok=0，而 rp_draw 对带 C1 绑定的绘制
 // （火把/粒子等用 BRX 跳表的着色器）直接跳过 → 光消失、画面发黑。程序对象里就有 c1，直接抄过来即可。
 // 「已发布命中」与「结果合并命中」（#1355）共用这一份。
-static void prog_note_use(const uint8_t sha[32], uint32_t stages, int nst, const struct s2a_input_identity *id, const struct rp_prog *prog) {
+// input / input_len：sha 的规范输入原文（清单第一次收这个身份时存它，下一局按当时的翻译器重算身份）。
+static void prog_note_use(const uint8_t sha[32], uint32_t stages, int nst, const struct s2a_input_identity *id,
+                          const uint8_t *input, size_t input_len, const struct rp_prog *prog) {
     struct nvk_prog_rec rec; memset(&rec, 0, sizeof rec); memcpy(rec.identity, sha, 32); rec.stage_mask = stages;
+    rec.input = input; rec.input_len = (uint32_t)input_len;
     libpack_note_state(&rec, libpack_state_for_gate(libpack_gate_mask(id->gfx)), prog);
     for (int st = 0; st < nst; st++)
         if (stages & (1u << st)) memcpy(rec.keys[st], id->keys[identity_stage_index(stages, st)], 8);
@@ -2790,16 +2793,17 @@ static int nowindow_c1_matches(const struct rp_prog *prog, const struct s2a_inpu
 
 // 槽证明只改了一个编译事实。随包 nowindow 程序及管线仍按旧的保守身份预建，
 // 用同一快照恢复该位即可定位整份旧身份。前台先遇、旧种尚未就绪时，照旧走归一身份。
-static const struct rp_prog *nowindow_for_unused_ssbo(const struct s2a_input_identity *id, const uint8_t sha[32],
-        int nst, uint8_t idbuf[S2A_INPUT_IDENTITY_MAX]) {
+//   旧身份的原文编在自己的缓冲里：调用方的 idbuf 还要留着当前身份的原文（清单记它、采集局记它），不能被这里改写。
+static const struct rp_prog *nowindow_for_unused_ssbo(const struct s2a_input_identity *id, const uint8_t sha[32], int nst) {
     struct s2a_compile_graphics_src gfx = *id->gfx;
     gfx.unaligned_ssbo = 1;
     struct s2a_input_identity old = *id;
     old.gfx = &gfx;
+    static uint8_t oldbuf[S2A_INPUT_IDENTITY_MAX];   // 提交线程独占（同 resolve_candidate 的 idbuf）
     size_t len;
     uint8_t old_sha[32];
-    if (s2a_input_identity_encode(&old, idbuf, S2A_INPUT_IDENTITY_MAX, &len)) return NULL;
-    sha256(idbuf, len, old_sha);
+    if (s2a_input_identity_encode(&old, oldbuf, sizeof oldbuf, &len)) return NULL;
+    sha256(oldbuf, len, old_sha);
 
     // 真对齐的请求仍可单独发布归一身份。这个槽情形一旦采用旧种，就保留该选择，避免后来另一次描述命中而换管线。
     const struct rp_prog *alias = nvn_hm_get(&g_fact_aliases, sha);
@@ -2818,7 +2822,7 @@ static const struct rp_prog *nowindow_for_unused_ssbo(const struct s2a_input_ide
     (void)progs_get_adopted_locked(old_sha, NULL, &adopted);
     pthread_mutex_unlock(&g_progs_mu);
     if (adopted) note_warm_adoption(seed, old_sha);
-    prog_note_use(old_sha, old.stage_mask, nst, &old, &seed->prog);
+    prog_note_use(old_sha, old.stage_mask, nst, &old, oldbuf, len, &seed->prog);
     return &seed->prog;
 }
 
@@ -2855,7 +2859,7 @@ static int resolve_candidate(const struct rp_shader_req *q, const struct rp_prog
 #endif
 
     if (f->unused_unaligned_ssbo) {
-        *out = nowindow_for_unused_ssbo(&id, sha, nst, idbuf);
+        *out = nowindow_for_unused_ssbo(&id, sha, nst);
         if (*out) return 0;
     }
 
@@ -2869,7 +2873,7 @@ static int resolve_candidate(const struct rp_shader_req *q, const struct rp_prog
     if (e) {
         if (e_failed) return -1;
         *out = &e->prog;
-        prog_note_use(sha, stages, nst, &id, &e->prog);
+        prog_note_use(sha, stages, nst, &id, idbuf, idlen, &e->prog);
         return 0;
     }
     // 1b) 事实复用（#1187）：编译器只读了一部分绑定事实，事实相同的另一份身份可以直接用同一个程序。
@@ -2894,7 +2898,7 @@ static int resolve_candidate(const struct rp_shader_req *q, const struct rp_prog
             // 与下面「正常发布后」同一处登记：合并命中的身份也进事实复用表。否则只靠前台建过的程序登记事实，合并之后前台几乎不建了，
             // 「只差编译器没读的贴图事实」的新身份（盘上没有它的文件）就失去复用、退回现场编（真机一局 3 → 198 次）。
             if (reusable && ae->fact_ok) fact_cache_keep_mask(&id, fact_base, ae->fact_mask, &ae->prog);
-            prog_note_use(sha, stages, nst, &id, &ae->prog);
+            prog_note_use(sha, stages, nst, &id, idbuf, idlen, &ae->prog);
             prog_tally_log();
             return 0;
         }
@@ -2908,6 +2912,7 @@ static int resolve_candidate(const struct rp_shader_req *q, const struct rp_prog
         *out = &win->prog;   // 预建对象的采用计数在 await_inflight 的锁内记（每份一次）
         // 同一处的 c1 记账（原因见 prog_note_use）：预建对象里有 c1 就记进清单。
         { struct nvk_prog_rec rec; memset(&rec, 0, sizeof rec); memcpy(rec.identity, sha, 32); rec.stage_mask = stages;
+          rec.input = idbuf; rec.input_len = (uint32_t)idlen;
           libpack_note_state(&rec, libpack_state_for_gate(libpack_gate_mask(&f->gfx)), &win->prog);
           for (int st = 0; st < nst; st++)
               if (stages & (1u << st)) memcpy(rec.keys[st], id.keys[identity_stage_index(stages, st)], 8);
@@ -2949,6 +2954,7 @@ static int resolve_candidate(const struct rp_shader_req *q, const struct rp_prog
     memset(&rec, 0, sizeof rec);
     memcpy(rec.identity, sha, 32);
     rec.stage_mask = stages;
+    rec.input = idbuf; rec.input_len = (uint32_t)idlen;
     for (int st = 0; st < nst; st++)
         if (stages & (1u << st)) memcpy(rec.keys[st], id.keys[identity_stage_index(stages, st)], 8);
     struct entry *ne = NULL;
@@ -3134,11 +3140,15 @@ static uint64_t compute_input_sig(const struct s2a_direct_compile_context *pc) {
     return h;
 }
 static int resolve_compute_slow(const struct rp_prog **out, const struct s2a_direct_compile_context *pcp);
-// 记录实际计算程序；按与 libpack 同一口径保留存储缓冲对齐事实。
-static void compute_warm_note(const struct rp_prog *p, const struct s2a_direct_compile_context *pc) {
+// 慢路最近一次成功取到的计算程序的规范输入原文（请求结构在慢路末尾就释放了；提交线程独占）。快路不带原文：那份程序慢路时已记进清单。
+static uint8_t g_cs_input[S2A_INPUT_IDENTITY_MAX];
+static size_t g_cs_input_len;
+// 记录实际计算程序；按与 libpack 同一口径保留存储缓冲对齐事实。input：规范输入原文（快路 NULL）。
+static void compute_warm_note(const struct rp_prog *p, const struct s2a_direct_compile_context *pc, const uint8_t *input, size_t input_len) {
     if (!nvn_plat_flag("nvk_compute_warm", 1)) return;
     struct nvk_prog_rec rec = {0};
     memcpy(rec.identity, p->identity, 32); rec.stage_mask = 32;
+    rec.input = input; rec.input_len = (uint32_t)input_len;
     memcpy(rec.keys[0], rp_S.skey[5], 8);
     if (p->c1_ok & 1) (void)rec_c1_put(&rec, 0, p->c1[0], p->c1_len[0]);
     int unaligned = 0;
@@ -3163,7 +3173,7 @@ static int shader_resolve_compute(const struct rp_prog **out) {   // 快路在�
     if (le && le->prog->lib_bad) le = NULL;   // 绑定核对拒收的出库版：快路不落命中，走慢路取现编
     if (le) {   // 不清任何状态：调用方只用 *out
         *out = le->prog;
-        compute_warm_note(*out, &pc);
+        compute_warm_note(*out, &pc, NULL, 0);
         if (check) { const struct rp_prog *chk = NULL; int rc = resolve_compute_slow(&chk, &pc); if (rc || chk != le->prog) red1("resolve_fast_path_mismatch", "快路径给的程序与慢路径不一致"); }
         g_cs_hits++;
         if (logging) { g_cs_hit_ns += now_ns() - t0; if (!((g_cs_hits + g_cs_misses) & 255)) cs_cache_log(); }
@@ -3171,7 +3181,7 @@ static int shader_resolve_compute(const struct rp_prog **out) {   // 快路在�
     }
     int rc = resolve_compute_slow(out, &pc);
     if (!rc && fast) last_put(key, pc.session, pc.generation, *out);
-    if (!rc && *out) compute_warm_note(*out, &pc);
+    if (!rc && *out) compute_warm_note(*out, &pc, g_cs_input, g_cs_input_len);
     g_cs_misses++;
     if (logging) { g_cs_miss_ns += now_ns() - t0; if (!((g_cs_hits + g_cs_misses) & 255)) cs_cache_log(); }
     return rc;
@@ -3310,6 +3320,7 @@ static int resolve_compute_slow(const struct rp_prog **out, const struct s2a_dir
         if (have) { entry_free(e); e = have; }
     }
     if (!e) { nvk_compute_request_release(&rq); return -1; }
+    memcpy(g_cs_input, rq.canonical, rq.canonical_bytes); g_cs_input_len = rq.canonical_bytes;   // 释放前留一份原文给清单（compute_warm_note）
     nvk_compute_request_release(&rq);
     if (e->failed) return -1;
     *out = &e->prog;

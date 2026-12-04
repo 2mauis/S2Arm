@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "prog_warm_input_fixture.h"
 
 static const char *directory;
 static int checks, failures;
@@ -30,8 +31,9 @@ int s2a_direct_provider_compile_context(struct s2a_direct_compile_context *out) 
     return 0;
 }
 static struct nvk_prog_rec rec(unsigned id, unsigned uses, unsigned mark) {
-    struct nvk_prog_rec v = {0};
-    v.identity[0] = (uint8_t)id;
+    struct nvk_prog_rec v = {0};   // 身份 = SHA-256(规范输入)（清单只收这样的 note），原文随记录带上
+    fx_identity(id, 1, NULL, "synthetic", "session-isolation", 7, v.identity);
+    v.input = fx_input_dup(id, 1, NULL, "synthetic", "session-isolation", 7, &v.input_len);
     static uint8_t c1buf[256][NVK_PROG_REC_C1_MIN];   // c1 整段：记录只带指针，按 mark 各用一块
     v.uses = uses; v.stage_mask = 1; v.c1_ok = 1;
     memset(c1buf[mark & 255], (int)mark, NVK_PROG_REC_C1_MIN); v.c1[0] = c1buf[mark & 255]; v.c1_len[0] = NVK_PROG_REC_C1_MIN;

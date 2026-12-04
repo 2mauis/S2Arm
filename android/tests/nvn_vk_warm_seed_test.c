@@ -1,17 +1,19 @@
 // 首局预热随包种子的宿主回归：链生产 nvn_vk_prog_warm.c + nvn_vk_pipe_warm.c（两个进程单例，每个用例 fork 一个子进程跑，模块状态干净）。
 // 覆盖（合同见 nvn_vk_prog_warm.h / nvn_vk_pipe_warm.h「随包种子」）：
-//   seed_used     本机清单为空 → 程序清单读 <revision>/shaders/direct/warm-vk/<闭包>-<profile>/ 的种子、管线清单读同目录种子并预建；
+//   seed_used     本机清单为空 → 程序清单读 <revision>/shaders/direct/warm-vk/seed/ 的种子、管线清单读同目录种子并预建；
 //                 种子里程序身份不在程序清单里的管线条目不收；建出的管线描述与手写字节逐字段对上；落盘写本机路径、种子文件不动
 //   local_first   本机有程序清单与管线清单 → 两边都用本机的，种子不读
 //   local_prog    本机只有程序清单（没有管线清单）→ 管线也不读种子（种子只跟着程序种子走）
 //   bad_seed      程序种子校验和坏 → 打黄一行、本局不用种子、管线不读种子；坏条目（阶段掩码非法）逐条跳过不崩
 //   bad_pipe      程序种子好、管线种子校验和坏 → 程序照用、管线打黄一行不用
 //   undecided     程序清单还没载入时管线 load 返回 -1（稍后重试），程序载入后再 load 收下种子
-//   other_profile 种子目录名对得上但文件头是另一台设备 profile 记的 → 打黄不用
-//   seed 查无精确件 → 区分其他 profile、其他闭包、精确目录缺件和无随包种子，始终不读其他种子
+//   other_profile 种子是另一台设备记的（文件头设备键不同）→ 照用：只作标注，身份按本机 profile 重算
+//   seed_other_closure 种子是另一版翻译器（闭包 B）记的 → 照用：程序身份按本局闭包改算，管线种子的引用跟着换，预建照常
+//   种子只在固定目录 warm-vk/seed/：目录在缺程序清单打一行黄；别的名字的目录、目录别名、整个 warm-vk 不在都不读
 // 另有 --emit / --installed / --installed-nowindow 三个模式，由 nvk_warm_modules_test.sh 先跑真实安装器再读：--installed-nowindow 读安装后修订里 nowindow/ 的补件（替换管线清单 + 程序结果走受控读取），
 //   库外 / 环 / 绝对链接、桶号不符与目录别名由脚本换进去，期望被拒。
-// 期望值不来自被测实现：种子文件按格式手写（程序 60 + n*624 + 8：112 字节条目头 + 两段 0x100 字节 c1、管线 32 + n*388），种子目录名由测试自己算 SHA-256，
+// 期望值不来自被测实现：种子文件按格式手写（程序 92 + Σ(112 字节条目头 + 两段 0x100 字节 c1 + 4 + 存盘形式规范输入) + 8、管线 32 + n*(32 + NVK_PW_DESC_BYTES + 4)），
+// 程序身份与存盘形式由夹具用编码器算（prog_warm_input_fixture.h），种子目录是固定名 seed，
 // 管线紧凑配方的字段偏移按 nvn_vk_pipe_warm.c pw_desc_write 的顺序手算（smask 0、cfmt 1..32、dfmt 33、sfmt 37、samples 41、
 // lmap 45..52、prim 53、patch 57、restart 61、blend 62..125、color 126、chmask 130、ms 134..143、attr 144..207、stream 208..335、
 // ds 336、poly 344、rast_discard 348、clip_neg1 349、origin_ll 350、depth_clamp 351）。
@@ -32,6 +34,7 @@
 #include "direct/compile_request.h"
 #include "direct/program_cache.h"
 #include "direct/sha256.h"
+#include "prog_warm_input_fixture.h"
 
 static int checks, failures;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { failures++; fprintf(stderr, "FAIL: "); fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } } while (0)
@@ -52,7 +55,7 @@ void nvn_plat_log(int level, const char *cls, const char *text) {
         g_warnings++;
         if (strlen(g_warn) + strlen(text) + 2 < sizeof g_warn) { strcat(g_warn, text); strcat(g_warn, "\n"); }
     }
-    if (level == NVN_PLAT_LOG_INFO && strstr(text, "程序清单：目录里还没有这一版翻译器的清单"))
+    if (level == NVN_PLAT_LOG_INFO && strstr(text, "程序清单：目录里还没有本机清单"))
         g_no_local_info++;
 }
 int s2a_direct_provider_compile_context(struct s2a_direct_compile_context *out) {
@@ -100,36 +103,58 @@ static void w32(uint8_t *p, uint32_t v) { for (int i = 0; i < 4; i++) p[i] = (ui
 static void w64(uint8_t *p, uint64_t v) { for (int i = 0; i < 8; i++) p[i] = (uint8_t)(v >> (8 * i)); }
 static uint64_t fnv(const uint8_t *b, size_t n) { uint64_t h = 1469598103934665603ull; for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ull; } return h; }
 static void sha(const char *s, uint8_t out[32]) { s2a_sha256 h; s2a_sha256_init(&h); s2a_sha256_update(&h, s, strlen(s)); s2a_sha256_final(&h, out); }
-static void hex8(const uint8_t d[32], char out[17]) { for (int i = 0; i < 8; i++) snprintf(out + 2 * i, 3, "%02x", d[i]); }
-static void ident(int n, uint8_t id[32]) { for (int i = 0; i < 32; i++) id[i] = (uint8_t)(n * 31 + i + 1); }
+// 程序 n 的阶段键与身份：身份 = SHA-256(按闭包 / profile 编码的规范输入)，同生产（夹具）
+static void keys_of(int n, uint8_t keys[3][8]) { memset(keys, 0, 24); for (int k = 0; k < 24; k++) keys[k / 8][k % 8] = (uint8_t)(n + k); }
+static void ident_as(int n, const char *closure, const char *profile, uint8_t id[32]) {
+    uint8_t keys[3][8]; keys_of(n, keys);
+    fx_identity((uint32_t)n, 3, (const uint8_t (*)[8])keys, closure, profile, g_abi, id);
+}
+static void ident(int n, uint8_t id[32]) { ident_as(n, g_closure, g_profile, id); }
 static int write_file(const char *path, const uint8_t *b, size_t n) {
     FILE *f = fopen(path, "wb"); if (!f) return -1;
     int ok = fwrite(b, 1, n, f) == n; fclose(f); return ok ? 0 : -1;
 }
 static long file_size(const char *path) { struct stat st; return stat(path, &st) ? -1 : (long)st.st_size; }
-// 程序清单文件：ids[i] 的身份 + masks[i]（3 = 顶点 + 片元；5 是非法掩码，用来造坏条目），uses = 10 - i
-static void write_prog(const char *path, const int *ids, const uint32_t *masks, int n, const char *profile, int corrupt) {
-    size_t len = 60 + (size_t)n * 624 + 8;   // 条目 = 112 字节头 + 顶点 / 片元两段 c1 各 0x100
+// 程序清单文件（版本 5）：ids[i] 的身份 + masks[i]（3 = 顶点 + 片元；5 是非法掩码，用来造坏条目），uses = 10 - i；
+//   身份按 closure / profile 算（写入方那一局的），文件头记写入方 profile 摘要、闭包摘要与设备键，每条带存盘形式的规范输入。
+static void write_prog_as(const char *path, const int *ids, const uint32_t *masks, int n, const char *closure, const char *profile, int corrupt) {
+    uint8_t blanks[8][S2A_INPUT_IDENTITY_MAX]; size_t bl[8]; size_t len = 92 + 8;
+    for (int i = 0; i < n && i < 8; i++) {
+        uint8_t keys[3][8]; keys_of(ids[i], keys);
+        bl[i] = fx_encode((uint32_t)ids[i], masks[i], (const uint8_t (*)[8])keys, NULL, NULL, g_abi, blanks[i], sizeof blanks[i]);   // 掩码 5 也编得出：坏条目只由结构检查挡
+        len += 112 + 0x200 + 4 + ((bl[i] + 3) & ~(size_t)3);
+    }
     uint8_t *b = calloc(1, len);
-    uint8_t ps[32], cs[32]; sha(profile, ps); sha(g_closure, cs);
-    w32(b, 0x31575053u); w32(b + 4, 4); w32(b + 8, 112); w32(b + 12, (uint32_t)n);
-    memcpy(b + 16, ps, 32); w32(b + 48, (uint32_t)g_abi); memcpy(b + 52, cs, 8);
+    uint8_t ps[32], cs[32], dk[32]; sha(profile, ps); sha(closure, cs); fx_device_key(profile, dk);
+    w32(b, 0x31575053u); w32(b + 4, 5); w32(b + 8, 112); w32(b + 12, (uint32_t)n);
+    memcpy(b + 16, ps, 32); w32(b + 48, (uint32_t)g_abi); memcpy(b + 52, cs, 8); memcpy(b + 60, dk, 32);
+    size_t off = 92;
     for (int i = 0; i < n; i++) {
-        uint8_t *e = b + 60 + (size_t)i * 624;
-        ident(ids[i], e); w32(e + 32, masks[i]);
+        uint8_t *e = b + off;
+        ident_as(ids[i], closure, profile, e); w32(e + 32, masks[i]);
         for (int k = 0; k < 40; k++) e[36 + k] = (uint8_t)(ids[i] + k);
         e[76] = 3; e[77] = 2;
         w32(e + 80, 0x100); w32(e + 84, 0x100);
         w32(e + 100, (uint32_t)(10 - i)); w64(e + 104, (uint64_t)(n - i));
         memset(e + 112, ids[i], 0x200);
+        off += 112 + 0x200;
+        w32(b + off, (uint32_t)bl[i]); memcpy(b + off + 4, blanks[i], bl[i]); off += 4 + ((bl[i] + 3) & ~(size_t)3);
     }
     w64(b + len - 8, fnv(b, len - 8) ^ (corrupt ? 1u : 0u));
     CHECK(write_file(path, b, len) == 0, "write %s", path);
     free(b);
 }
+static void write_prog(const char *path, const int *ids, const uint32_t *masks, int n, const char *profile, int corrupt) {
+    write_prog_as(path, ids, masks, n, g_closure, profile, corrupt);
+}
+static long prog_len(int n) {   // 掩码 3 的 n 条（夹具输入长度彼此相同）
+    uint8_t keys[3][8], b[S2A_INPUT_IDENTITY_MAX]; keys_of(1, keys);
+    size_t bl = fx_encode(1, 3, (const uint8_t (*)[8])keys, NULL, NULL, g_abi, b, sizeof b);
+    return 92 + (long)n * (long)(112 + 0x200 + 4 + ((bl + 3) & ~(size_t)3)) + 8;
+}
 // 一条手写紧凑配方：每条只填几样，值随 tag 变（tag 1 / 2 / 9 三条互不相同）
-static void mkdesc(uint8_t d[352], int tag) {
-    memset(d, 0, 352);
+static void mkdesc(uint8_t d[NVK_PW_DESC_BYTES], int tag) {
+    memset(d, 0, NVK_PW_DESC_BYTES);
     d[0] = 0x3;                                       // smask：顶点 + 片元
     w32(d + 1, 0x25u + (uint32_t)tag);                // cfmt[0]
     w32(d + 33, 0x3eu);                               // dfmt
@@ -145,18 +170,19 @@ static void mkdesc(uint8_t d[352], int tag) {
     d[350] = 1;                                       // origin_ll
     d[351] = (uint8_t)(tag & 1);                      // depth_clamp
 }
-static void write_pipe(const char *path, const int *ids, int n, int corrupt) {
-    size_t len = 32 + (size_t)n * 388;
+static void write_pipe_as(const char *path, const int *ids, int n, int corrupt, const char *closure, const char *profile) {
+    size_t len = 32 + (size_t)n * (32 + NVK_PW_DESC_BYTES + 4);
     uint8_t *b = calloc(1, len);
-    memcpy(b, "S2APW1\0\0", 8); w32(b + 8, 2); w32(b + 12, 352); w32(b + 16, 388); w32(b + 20, (uint32_t)n);
+    memcpy(b, "S2APW1\0\0", 8); w32(b + 8, 2); w32(b + 12, NVK_PW_DESC_BYTES); w32(b + 16, 32 + NVK_PW_DESC_BYTES + 4); w32(b + 20, (uint32_t)n);
     for (int i = 0; i < n; i++) {
-        uint8_t *e = b + 32 + (size_t)i * 388;
-        ident(ids[i], e); mkdesc(e + 32, ids[i]); w32(e + 384, (uint32_t)(5 - i));
+        uint8_t *e = b + 32 + (size_t)i * (32 + NVK_PW_DESC_BYTES + 4);
+        ident_as(ids[i], closure, profile, e); mkdesc(e + 32, ids[i]); w32(e + 32 + NVK_PW_DESC_BYTES, (uint32_t)(5 - i));
     }
     w64(b + 24, fnv(b + 32, len - 32) ^ (corrupt ? 1u : 0u));
     CHECK(write_file(path, b, len) == 0, "write %s", path);
     free(b);
 }
+static void write_pipe(const char *path, const int *ids, int n, int corrupt) { write_pipe_as(path, ids, n, corrupt, g_closure, g_profile); }
 
 static char g_root[512], g_seed[700], g_seed_prog[800], g_seed_pipe[800], g_local_prog[800], g_local_pipe[800];
 static void setup(const char *base, const char *name) {
@@ -168,13 +194,11 @@ static void setup(const char *base, const char *name) {
     snprintf(d, sizeof d, "%s/shaders", g_root); mkdir(d, 0700);
     snprintf(d, sizeof d, "%s/shaders/direct", g_root); mkdir(d, 0700);
     snprintf(d, sizeof d, "%s/shaders/direct/warm-vk", g_root); mkdir(d, 0700);
-    uint8_t cs[32], ps[32]; sha(g_closure, cs); sha(g_profile, ps);
-    char c16[17], p16[17]; hex8(cs, c16); hex8(ps, p16);
-    snprintf(g_seed, sizeof g_seed, "%s/shaders/direct/warm-vk/%s-%s", g_root, c16, p16); mkdir(g_seed, 0700);
-    snprintf(g_seed_prog, sizeof g_seed_prog, "%s/programs-v1-%s.bin", g_seed, c16);
-    snprintf(g_seed_pipe, sizeof g_seed_pipe, "%s/pipes-v2-352.bin", g_seed);
-    snprintf(g_local_prog, sizeof g_local_prog, "%s/programs-v1-%s.bin", g_cache, c16);
-    snprintf(g_local_pipe, sizeof g_local_pipe, "%s/pipes-v2-352.bin", g_cache);
+    snprintf(g_seed, sizeof g_seed, "%s/shaders/direct/warm-vk/seed", g_root); mkdir(g_seed, 0700);   // 每款一份、固定目录名
+    snprintf(g_seed_prog, sizeof g_seed_prog, "%s/programs-v5.bin", g_seed);
+    snprintf(g_seed_pipe, sizeof g_seed_pipe, "%s/pipes-v2-%d.bin", g_seed, NVK_PW_DESC_BYTES);
+    snprintf(g_local_prog, sizeof g_local_prog, "%s/programs-v5.bin", g_cache);
+    snprintf(g_local_pipe, sizeof g_local_pipe, "%s/pipes-v2-%d.bin", g_cache, NVK_PW_DESC_BYTES);
     setenv("S2A_SHADER_REVISION_ROOT", g_root, 1);
     ident(1, g_progs[0].identity); g_progs[0].sh[0] = (nvn_gpu_shader)(uintptr_t)0x101; g_progs[0].sh[1] = (nvn_gpu_shader)(uintptr_t)0x102;
     ident(2, g_progs[1].identity); g_progs[1].sh[0] = (nvn_gpu_shader)(uintptr_t)0x201; g_progs[1].sh[1] = (nvn_gpu_shader)(uintptr_t)0x202;
@@ -190,7 +214,7 @@ static void case_seed_used(void) {
     long seed_prog_len = file_size(g_seed_prog), seed_pipe_len = file_size(g_seed_pipe);
     CHECK(nvk_prog_warm_load() == 2, "程序清单从种子收下 2 条");
     char sd[800]; int s = nvk_prog_warm_seed_dir(sd, sizeof sd);
-    CHECK(s == 1 && !strcmp(sd, g_seed), "种子目录 = 手算的 <闭包>-<profile>（得 %d %s）", s, sd);
+    CHECK(s == 1 && !strcmp(sd, g_seed), "种子目录 = 固定的 warm-vk/seed（得 %d %s）", s, sd);
     CHECK(nvk_pipe_warm_load() == 2, "管线清单从种子收下 2 条（身份 9 的程序不在程序清单里，不收）");
     CHECK(!g_warnings, "matching installed seeds emit no warnings (%s)", g_warn);
     struct nvk_pipe_warm_stats qs; nvk_pipe_warm_stats(&qs);
@@ -219,10 +243,12 @@ static void case_seed_used(void) {
     CHECK(n == 2 && saw1 && g_pipe_get_calls == 2, "预热集 2 条、都建了（取 %d、建 %d）", n, g_pipe_get_calls);
     // 本局记一条新程序 → 落盘写本机路径；种子文件不动
     static uint8_t c1b[0x100]; struct nvk_prog_rec pr; memset(&pr, 0, sizeof pr); ident(3, pr.identity); pr.stage_mask = 3; pr.c1_ok = 3; pr.uses = 1;
+    keys_of(3, pr.keys);
+    pr.input = fx_input_dup(3, 3, (const uint8_t (*)[8])pr.keys, g_closure, g_profile, g_abi, &pr.input_len);
     pr.c1[0] = pr.c1[1] = c1b; pr.c1_len[0] = pr.c1_len[1] = 0x100;
     nvk_prog_warm_note(&pr);
     nvk_prog_warm_save();
-    CHECK(file_size(g_local_prog) == 60 + 3 * 624 + 8, "落盘写本机路径：种子 2 条 + 本局 1 条（得 %ld 字节）", file_size(g_local_prog));
+    CHECK(file_size(g_local_prog) == prog_len(3), "落盘写本机路径：种子 2 条 + 本局 1 条（得 %ld 字节，应 %ld）", file_size(g_local_prog), prog_len(3));
     CHECK(file_size(g_seed_prog) == seed_prog_len && file_size(g_seed_pipe) == seed_pipe_len, "种子文件不动");
 }
 static void case_local_first(void) {
@@ -270,82 +296,66 @@ static void case_undecided(void) {
     CHECK(nvk_prog_warm_load() == 2, "程序种子 2 条");
     CHECK(nvk_pipe_warm_load() == 2, "重试时收下管线种子 2 条");
 }
+// 种子是另一台设备记的（文件头设备键不同 = supportLayout 等 profile 内容不同）：照收，身份按本机 profile 重算，只作标注、不打黄
 static void case_other_profile(void) {
-    write_prog(g_seed_prog, k_seed_prog, k_masks, 2, "profile-X", 0);   // 目录名对得上，文件头是别的设备记的
-    write_pipe(g_seed_pipe, k_seed_pipe, 3, 0);
-    CHECK(nvk_prog_warm_load() == 0, "别的 profile 记的种子不用");
-    CHECK(strstr(g_warn, "随包种子不用") && strstr(g_warn, "profile"), "黄行写明 profile 不同（%s）", g_warn);
-    CHECK(nvk_pipe_warm_load() == 0, "管线也不读种子");
-}
-
-static void write_other_seed(const char *closure, const char *profile, char key[34]) {
-    uint8_t cs[32], ps[32];
-    char c16[17], p16[17], dir[700], program[800], pipe[800];
-    sha(closure, cs); sha(profile, ps); hex8(cs, c16); hex8(ps, p16);
-    snprintf(key, 34, "%s-%s", c16, p16);
-    snprintf(dir, sizeof dir, "%s/shaders/direct/warm-vk/%s", g_root, key);
-    CHECK(mkdir(dir, 0700) == 0, "create a different seed directory");
-    snprintf(program, sizeof program, "%s/programs-v1-%s.bin", dir, c16);
-    snprintf(pipe, sizeof pipe, "%s/pipes-v2-352.bin", dir);
-    const char *expected_closure = g_closure;
-    g_closure = closure;
-    write_prog(program, k_seed_prog, k_masks, 2, profile, 0);
-    g_closure = expected_closure;
-    write_pipe(pipe, k_seed_pipe, 3, 0);
+    write_prog(g_seed_prog, k_seed_prog, k_masks, 2, "profile-X", 0);
+    write_pipe_as(g_seed_pipe, k_seed_pipe, 3, 0, g_closure, "profile-X");
+    CHECK(nvk_prog_warm_load() == 2, "别的设备记的种子照收 2 条");
+    struct nvk_prog_warm_stats ps; nvk_prog_warm_stats(&ps);
+    CHECK(ps.other_device == 1 && ps.remapped == 2, "文件头设备键不同只作标注、两条身份按本机重算（other=%llu remapped=%llu）",
+          (unsigned long long)ps.other_device, (unsigned long long)ps.remapped);
+    uint8_t now1[32]; ident(1, now1);
+    CHECK(nvk_prog_warm_contains(now1), "表里是本机 profile 下的身份");
+    CHECK(nvk_pipe_warm_load() == 2, "管线种子按换过的身份收下 2 条");
+    CHECK(!g_warnings, "别的设备不打黄（%s）", g_warn);
 }
 
 static void check_seed_not_loaded(void) {
-    CHECK(nvk_prog_warm_load() == 0, "no program seed adopted for the live key");
-    CHECK(nvk_prog_warm_seed_dir(NULL, 0) == 0, "no seed directory published for the live key");
-    CHECK(nvk_pipe_warm_load() == 0, "no pipeline seed adopted for the live key");
+    CHECK(nvk_prog_warm_load() == 0, "no program seed adopted");
+    CHECK(nvk_prog_warm_seed_dir(NULL, 0) == 0, "no seed directory published");
+    CHECK(nvk_pipe_warm_load() == 0, "no pipeline seed adopted");
 }
 
-static void case_seed_profile_mismatch(void) {
-    char sibling[34], other_closure[34];
-    CHECK(rmdir(g_seed) == 0, "remove exact cohort");
-    write_other_seed("closure-B", "profile-B", other_closure);
-    write_other_seed(g_closure, "profile-B", sibling);
-    check_seed_not_loaded();
-    CHECK(nvk_prog_warm_load() == 0, "same session repeated load still adopts no seed");
-    const char *live_key = strrchr(g_seed, '/') + 1;
-    CHECK(g_warnings == 1 && strstr(g_warn, "warm_seed_profile_mismatch") &&
-          strstr(g_warn, live_key) && strstr(g_warn, sibling),
-          "missing exact seed emits one profile mismatch with live and sibling keys (%s)", g_warn);
-}
-
-static void case_seed_closure_mismatch(void) {
-    char sibling[34];
-    CHECK(rmdir(g_seed) == 0, "remove exact cohort");
-    write_other_seed("closure-B", g_profile, sibling);
-    check_seed_not_loaded();
-    CHECK(g_warnings == 1 && strstr(g_warn, "warm_seed_closure_mismatch") && strstr(g_warn, sibling),
-          "only another closure emits one closure mismatch (%s)", g_warn);
+// 种子是另一版翻译器（闭包 B）记的、同一台设备：照用。程序身份按本局闭包改算（逐字节 = 本局闭包直接编码的 SHA-256），
+//   管线种子按闭包 B 的身份引用程序，载入时换成本局身份，预建照常（P1 / P2 两条）。
+static void case_seed_other_closure(void) {
+    write_prog_as(g_seed_prog, k_seed_prog, k_masks, 2, "closure-B", g_profile, 0);
+    write_pipe_as(g_seed_pipe, k_seed_pipe, 3, 0, "closure-B", g_profile);
+    CHECK(nvk_prog_warm_load() == 2, "闭包 B 记的程序种子照收 2 条");
+    struct nvk_prog_warm_stats ps; nvk_prog_warm_stats(&ps);
+    CHECK(ps.remapped == 2 && nvk_prog_warm_seed_dir(NULL, 0) == 1, "两条身份按本局闭包改算（%llu）、种子照用", (unsigned long long)ps.remapped);
+    uint8_t now1[32], old1[32]; ident(1, now1); ident_as(1, "closure-B", g_profile, old1);
+    CHECK(memcmp(now1, old1, 32) && nvk_prog_warm_contains(now1) && !nvk_prog_warm_contains(old1), "表里是本局闭包的身份");
+    CHECK(nvk_pipe_warm_load() == 2, "管线种子按换过的身份收下 2 条（程序 9 不在程序清单里，不收）");
+    struct nvk_pipe_rec r; int n = 0, built = 0;
+    while (nvk_pipe_warm_take(&r)) { n++; if (nvk_pipe_warm_build(&r) == 0) built++; }
+    CHECK(n == 2 && built == 2 && g_pipe_get_calls == 2, "两条都按本局身份借到程序并预建（取 %d、建 %d）", n, built);
+    CHECK(!g_warnings, "换闭包不打黄（%s）", g_warn);
 }
 
 static void case_seed_program_missing(void) {
-    char sibling[34];
-    write_other_seed(g_closure, "profile-B", sibling);
-    write_pipe(g_seed_pipe, k_seed_pipe, 3, 0);
+    write_pipe(g_seed_pipe, k_seed_pipe, 3, 0);   // 种子目录在，只有管线清单
     check_seed_not_loaded();
     CHECK(g_warnings == 1 && strstr(g_warn, "warm_seed_program_missing"),
-          "exact cohort without the program file emits one missing-program warning (%s)", g_warn);
+          "seed directory without the program file emits one missing-program warning (%s)", g_warn);
 }
 
+// 固定目录以外的东西一律不读：别的名字的目录里放好种子、seed 本身是指向包外的目录别名 → 都不收、不打黄
 static void case_no_seed_candidates(void) {
-    char warm_root[700], candidate[800], path[900], alias_target[700], alias_key[34];
-    CHECK(rmdir(g_seed) == 0, "remove exact cohort");
+    char warm_root[700], other[800], alias_target[700];
+    CHECK(rmdir(g_seed) == 0, "remove the seed directory");
     snprintf(warm_root, sizeof warm_root, "%s/shaders/direct/warm-vk", g_root);
-    snprintf(candidate, sizeof candidate, "%s/1111111111111111-2222222222222222", warm_root);
-    CHECK(mkdir(candidate, 0700) == 0, "create an empty unrelated directory");
-    snprintf(path, sizeof path, "%s/pipes-v2-352.bin", candidate);
-    write_pipe(path, k_seed_pipe, 3, 0);
-    write_other_seed("closure-B", "profile-B", alias_key);
-    snprintf(candidate, sizeof candidate, "%s/%s", warm_root, alias_key);
-    snprintf(alias_target, sizeof alias_target, "%s/aliased-cohort", g_cache);
-    CHECK(rename(candidate, alias_target) == 0, "move valid seeds out of the package");
-    CHECK(symlink(alias_target, candidate) == 0, "create a cohort directory alias with usable seed bytes");
+    snprintf(other, sizeof other, "%s/1111111111111111", warm_root);
+    CHECK(mkdir(other, 0700) == 0, "create a differently named directory");
+    char path[900]; snprintf(path, sizeof path, "%s/programs-v5.bin", other);
+    write_prog(path, k_seed_prog, k_masks, 2, g_profile, 0);
+    snprintf(alias_target, sizeof alias_target, "%s/aliased-seed", g_cache);
+    CHECK(mkdir(alias_target, 0700) == 0, "create an out-of-package directory");
+    snprintf(path, sizeof path, "%s/programs-v5.bin", alias_target);
+    write_prog(path, k_seed_prog, k_masks, 2, g_profile, 0);
+    CHECK(symlink(alias_target, g_seed) == 0, "make seed a directory alias with usable seed bytes");
     check_seed_not_loaded();
-    CHECK(!g_warnings && g_no_local_info == 1, "an empty or aliased cohort never triggers a mismatch warning (%s)", g_warn);
+    CHECK(!strstr(g_warn, "warm_seed_program_missing"), "a directory alias is not reported as a missing program (%s)", g_warn);
 }
 
 static void case_no_seed_root(void) {
@@ -360,7 +370,7 @@ static void case_no_seed_root(void) {
 static const struct { const char *name; void (*fn)(void); } k_cases[] = {
     {"seed_used", case_seed_used}, {"local_first", case_local_first}, {"local_prog", case_local_prog},
     {"bad_seed", case_bad_seed}, {"bad_pipe", case_bad_pipe}, {"undecided", case_undecided}, {"other_profile", case_other_profile},
-    {"seed_profile_mismatch", case_seed_profile_mismatch}, {"seed_closure_mismatch", case_seed_closure_mismatch},
+    {"seed_other_closure", case_seed_other_closure},
     {"seed_program_missing", case_seed_program_missing}, {"no_seed_candidates", case_no_seed_candidates}, {"no_seed_root", case_no_seed_root},
 };
 
@@ -374,7 +384,7 @@ int main(int argc, char **argv) {
         uint8_t id[32]; ident(k_nowindow_ident, id);
         char why[128] = "";
         CHECK(s2a_program_cache_store(nw, id, k_nowindow_result, sizeof k_nowindow_result, why, sizeof why) == 0, "store nowindow result (%s)", why);
-        char np[900]; snprintf(np, sizeof np, "%s/pipes-v2-352.bin", nw);
+        char np[900]; snprintf(np, sizeof np, "%s/pipes-v2-%d.bin", nw, NVK_PW_DESC_BYTES);
         static const int one[] = {2};
         write_pipe(np, one, 1, 0);
         return failures != 0;
