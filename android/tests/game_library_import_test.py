@@ -131,6 +131,9 @@ STUBS = {
  static final java.util.List<String> added=new java.util.ArrayList<>();
  LibraryShelf(Context c,Listener l){} void addGame(String titleId,String name,File art){added.add(titleId);} void setReady(String titleId,boolean ready){} String selectedId(){return null;} void refreshPlaytime(){}
  void select(String titleId){} }''',
+# 首次进入游戏库的引导（Dialog + Canvas，另有 first_run_guide_test）：这里当作已看过，不弹
+'org/s2arm/android/FirstRunGuide.java': '''package org.s2arm.android; final class FirstRunGuide {
+ static FirstRunGuide showIfFirst(android.app.Activity a){return null;} void dismiss(){} }''',
 'android/widget/ScrollView.java': '''package android.widget; import android.content.Context; import android.view.View; public class ScrollView extends View {
  public ScrollView(Context c){} public void addView(View v){} }''',
 'android/app/Activity.java': '''package android.app; import android.content.*; import android.os.Bundle; import android.content.res.Resources; import android.view.View; import java.io.File;

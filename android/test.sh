@@ -577,6 +577,9 @@ s2a_gate_step "$PY" "$android_dir/tests/app_ui_wiring_test.py"
 # 游戏内菜单入口按 iOS 补齐（读源码 / 资源核，含负对照）：左上角齿轮开 showTouchMenu、右边报修钮开 ReportDialog（导出 / 保存与游戏库共用 DiagnosticExportFlow）、
 #   同一套样式与安全区、淡出 0.9 → 3 s → 0.4 s → 0.35、手柄长按「+」1.5 s 开菜单且抬起前取消、编辑按键位置时收起
 s2a_gate_step "$PY" "$android_dir/tests/ingame_gear_test.py"
+# 首次进入游戏库的引导（同 iOS S2ArmGuideView，读源码 / 资源核，含负对照）：三页键六语齐、iOS 译文逐字、看过不再弹（guide_seen_v1）、
+#   跳过 / 开始玩 / 返回键 / 手柄 B 记看过、onCreate 首次弹、手柄左右 / A / B、高度不到 520 dp 左图右文
+s2a_gate_step "$PY" "$android_dir/tests/first_run_guide_test.py"
 # 两件套导入的游戏库界面：结果码 → 玩家句、空库导入说明与刷新、回前台扫描、用 S2Arm 打开的过场、导入中状态行
 s2a_gate_step "$PY" "$android_dir/tests/import_ui_test.py"
 # 故障报修（ReportDialog / DiagReport，同 iOS 上传换短码）：入口接线、必填、后台线程、日志不记说明原文、协议常量 / 文案对 iOS；

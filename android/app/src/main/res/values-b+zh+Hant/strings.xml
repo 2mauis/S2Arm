@@ -333,4 +333,24 @@
     <string name="library_image_missing_title">需要遊戲資料</string>
     <string name="library_image_missing_text">%1$s 的遊戲資料（.img）不見了，可能被移走或刪掉了。把電腦上匯出的 %1$s.s2arm 和 %1$s.img 一起放回「%2$s」資料夾，回到這裡會重新匯入。</string>
     <string name="ingame_settings">設定</string>
+    <!-- 首次进入游戏库的引导（FirstRunGuide，同 iOS S2ArmGuideView 三页） -->
+    <string name="guide_kicker_settings">設定</string>
+    <string name="guide_kicker_cheats">金手指</string>
+    <string name="guide_kicker_report">故障報修</string>
+    <string name="guide_title_settings">設定在哪</string>
+    <string name="guide_title_cheats">金手指，進遊戲逐條開啟</string>
+    <string name="guide_title_report">遇到問題，一鍵報修</string>
+    <string name="guide_settings_app">**右上角齒輪**：整個 App 的設定，畫質、連線、故障報修都在這裡。</string>
+    <string name="guide_settings_game">**選中一款遊戲，點頂欄的調節圖示（遊戲設定）**：這款的存檔、社群補丁、語言和 mod。</string>
+    <string name="guide_settings_ingame">**遊戲裡左上角的齒輪**，隨時開啟遊戲內選單：按鍵位置、金手指等。</string>
+    <string name="guide_cheats_import">在金手指面板點**「匯入 txt」**放進金手指檔案，**預設是關的**。</string>
+    <string name="guide_cheats_ingame">遊戲裡：**左上角齒輪 → 金手指**，想用哪條就開啟哪條，約 1 秒生效。</string>
+    <string name="guide_report_where">**右上角齒輪 → 最下面的「故障報修」**。</string>
+    <string name="guide_report_code">寫一句發生了什麼（必填），點上傳，會拿到一個 **D-** 開頭的短碼，貼到群裡或 GitHub 帖子就行。</string>
+    <string name="guide_report_ingame">遊戲裡：**左上角齒輪右邊的報修鈕**。</string>
+    <string name="guide_skip">跳過</string>
+    <string name="guide_back">返回</string>
+    <string name="guide_next">下一步</string>
+    <string name="guide_start">開始玩</string>
+    <string name="guide_art_code_hint">把這個碼貼到群裡或 GitHub 帖子</string>
 </resources>

@@ -333,4 +333,24 @@
     <string name="library_image_missing_title">Faltan datos del juego</string>
     <string name="library_image_missing_text">Los datos de %1$s (su .img) ya no están: puede que se hayan movido o borrado. Vuelve a poner %1$s.s2arm y %1$s.img de tu ordenador en la carpeta \"%2$s\"; se importarán de nuevo cuando vuelvas aquí.</string>
     <string name="ingame_settings">Ajustes</string>
+    <!-- 首次进入游戏库的引导（FirstRunGuide，同 iOS S2ArmGuideView 三页） -->
+    <string name="guide_kicker_settings">Ajustes</string>
+    <string name="guide_kicker_cheats">Trucos</string>
+    <string name="guide_kicker_report">Informar de un problema</string>
+    <string name="guide_title_settings">Dónde encontrar los ajustes</string>
+    <string name="guide_title_cheats">Activa los trucos uno por uno</string>
+    <string name="guide_title_report">¿Problemas? Envíanos un informe</string>
+    <string name="guide_settings_app">**Engranaje arriba a la derecha**: ajustes de toda la app, como calidad de imagen, conexión inalámbrica local e informar de un problema.</string>
+    <string name="guide_settings_game">**Selecciona un juego y luego el botón de controles deslizantes arriba (Ajustes del juego)**: partidas guardadas, parches de la comunidad, idioma y mods de este juego.</string>
+    <string name="guide_settings_ingame">**En un juego, el engranaje arriba a la izquierda** abre el menú del juego en cualquier momento: posición de los botones, trucos y más.</string>
+    <string name="guide_cheats_import">Añade archivos de trucos con **Importar .txt** en el panel de trucos; están **desactivados** por defecto.</string>
+    <string name="guide_cheats_ingame">En un juego: **engranaje arriba a la izquierda → Trucos**, luego activa los que quieras. Cada uno surte efecto en aproximadamente un segundo.</string>
+    <string name="guide_report_where">**Engranaje arriba a la derecha → Informar de un problema** al final.</string>
+    <string name="guide_report_code">Añade una frase sobre lo que ocurrió (obligatorio) y sube. Obtendrás un código corto que empieza con **D-**; pégalo en el chat del grupo o en un issue de GitHub.</string>
+    <string name="guide_report_ingame">En un juego: **el botón de informe a la derecha del engranaje arriba a la izquierda**.</string>
+    <string name="guide_skip">Omitir</string>
+    <string name="guide_back">Atrás</string>
+    <string name="guide_next">Siguiente</string>
+    <string name="guide_start">Empezar a jugar</string>
+    <string name="guide_art_code_hint">Pega este código en el chat del grupo o en un issue de GitHub</string>
 </resources>

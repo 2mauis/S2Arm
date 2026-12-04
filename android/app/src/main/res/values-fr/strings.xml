@@ -333,4 +333,24 @@
     <string name="library_image_missing_title">Données du jeu manquantes</string>
     <string name="library_image_missing_text">Les données de %1$s (son .img) ont disparu : elles ont peut-être été déplacées ou supprimées. Remettez %1$s.s2arm et %1$s.img depuis votre ordinateur dans le dossier \"%2$s\" ; l\'importation recommencera à votre retour ici.</string>
     <string name="ingame_settings">Réglages</string>
+    <!-- 首次进入游戏库的引导（FirstRunGuide，同 iOS S2ArmGuideView 三页） -->
+    <string name="guide_kicker_settings">Réglages</string>
+    <string name="guide_kicker_cheats">Codes de triche</string>
+    <string name="guide_kicker_report">Signaler un problème</string>
+    <string name="guide_title_settings">Où trouver les réglages</string>
+    <string name="guide_title_cheats">Activer les codes de triche un par un</string>
+    <string name="guide_title_report">Bloqué ? Envoyez-nous un rapport</string>
+    <string name="guide_settings_app">**Roue dentée en haut à droite** : réglages de l\'ensemble de l\'app, comme la qualité d\'image, le sans fil local et signaler un problème.</string>
+    <string name="guide_settings_game">**Sélectionnez un jeu, puis le bouton curseurs en haut (Réglages du jeu)** : les sauvegardes de ce jeu, les correctifs de la communauté, la langue et les mods.</string>
+    <string name="guide_settings_ingame">**Dans un jeu, la roue dentée en haut à gauche** ouvre le menu du jeu à tout moment : position des boutons, codes de triche, etc.</string>
+    <string name="guide_cheats_import">Ajoutez des fichiers de codes de triche avec **Importer .txt** dans le panneau des codes de triche ; ils sont **désactivés** par défaut.</string>
+    <string name="guide_cheats_ingame">Dans un jeu : **roue dentée en haut à gauche → Codes de triche**, puis activez ceux que vous voulez. Chacun prend effet en environ une seconde.</string>
+    <string name="guide_report_where">**Roue dentée en haut à droite → Signaler un problème** en bas.</string>
+    <string name="guide_report_code">Ajoutez une phrase sur ce qui s\'est passé (obligatoire) et téléversez. Vous obtenez un code court commençant par **D-** ; collez-le dans le groupe de discussion ou une issue GitHub.</string>
+    <string name="guide_report_ingame">Dans un jeu : **le bouton de signalement à droite de la roue dentée en haut à gauche**.</string>
+    <string name="guide_skip">Passer</string>
+    <string name="guide_back">Retour</string>
+    <string name="guide_next">Suivant</string>
+    <string name="guide_start">Commencer à jouer</string>
+    <string name="guide_art_code_hint">Collez ce code dans le groupe de discussion ou une issue GitHub</string>
 </resources>

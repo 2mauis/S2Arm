@@ -39,6 +39,7 @@ public final class LibraryActivity extends Activity {
     private LinearLayout appSection, gameSection;
     private int panelShown = -1;   // 开着的那一节；-1 = 面板收着
     private LibraryShelf shelf;
+    private FirstRunGuide guide;   // 首次进入游戏库的引导（同 iOS S2ArmGuideView）：看过就是 null
     private CheckBox fpsOverlay;
     private final Set<String> listed = new HashSet<>();
     private final Set<String> imageMissing = new HashSet<>();   // 装过、但 game.img 不见了的款：照常列着，点开说怎么放回
@@ -261,6 +262,7 @@ public final class LibraryActivity extends Activity {
         opening.addView(openingActions);
         root.addView(opening, new android.widget.FrameLayout.LayoutParams(Math.round(420 * density), -2, android.view.Gravity.CENTER));
         setContentView(root);
+        guide = FirstRunGuide.showIfFirst(this);   // 第一次显示库页：三页引导（设置 / 金手指 / 故障报修在哪），看过不再弹
         library = new GameLibrary(getApplicationContext(), new GameLibrary.Listener() {
             @Override public void onStatus(String text) { runOnUiThread(() -> {
                 if (isDestroyed()) return;   // 库清单只进日志（GameLibrary.logLibrary），这里收到的都是给玩家看的状态
@@ -1109,5 +1111,9 @@ public final class LibraryActivity extends Activity {
         }
     }
 
-    @Override protected void onDestroy() { if (library != null) library.close(); super.onDestroy(); }
+    @Override protected void onDestroy() {
+        if (guide != null) guide.dismiss();   // 只收窗口，不算看过
+        if (library != null) library.close();
+        super.onDestroy();
+    }
 }

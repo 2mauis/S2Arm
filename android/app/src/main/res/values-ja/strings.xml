@@ -333,4 +333,24 @@
     <string name="library_image_missing_title">ゲームデータが必要です</string>
     <string name="library_image_missing_text">%1$s のゲームデータ（.img）が見つかりません。移動または削除された可能性があります。パソコンで書き出した %1$s.s2arm と %1$s.img を「%2$s」フォルダに戻すと、ここに戻ったときに再インポートされます。</string>
     <string name="ingame_settings">設定</string>
+    <!-- 首次进入游戏库的引导（FirstRunGuide，同 iOS S2ArmGuideView 三页） -->
+    <string name="guide_kicker_settings">設定</string>
+    <string name="guide_kicker_cheats">チート</string>
+    <string name="guide_kicker_report">問題を報告</string>
+    <string name="guide_title_settings">設定の場所</string>
+    <string name="guide_title_cheats">チートは 1 つずつオンにする</string>
+    <string name="guide_title_report">困ったら問題を報告</string>
+    <string name="guide_settings_app">**右上の歯車**：アプリ全体の設定。画質、ローカル通信、問題報告など。</string>
+    <string name="guide_settings_game">**ゲームを選択 → 上部のスライダーボタン（ゲーム設定）**：このゲームのセーブデータ、コミュニティパッチ、言語、Mod。</string>
+    <string name="guide_settings_ingame">**ゲーム中、左上の歯車**でいつでもゲーム内メニューを開けます。ボタン位置、チートなど。</string>
+    <string name="guide_cheats_import">チート画面の**「txt をインポート」**でチートファイルを追加します。デフォルトでは**オフ**です。</string>
+    <string name="guide_cheats_ingame">ゲーム中：**左上の歯車 → チート**で、使いたいものをオンに。各チートは約 1 秒で有効になります。</string>
+    <string name="guide_report_where">**右上の歯車 → 一番下の「問題を報告」**。</string>
+    <string name="guide_report_code">何が起きたかを一言書いて（必須）アップロード。**D-** で始まる短いコードが発行されるので、グループチャットや GitHub の Issue に貼り付けてください。</string>
+    <string name="guide_report_ingame">ゲーム中：**左上の歯車の右にある報告ボタン**。</string>
+    <string name="guide_skip">スキップ</string>
+    <string name="guide_back">戻る</string>
+    <string name="guide_next">次へ</string>
+    <string name="guide_start">プレイを開始</string>
+    <string name="guide_art_code_hint">このコードをグループチャットまたは GitHub の Issue に貼り付けてください</string>
 </resources>
