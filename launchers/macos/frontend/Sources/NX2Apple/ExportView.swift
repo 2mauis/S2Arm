@@ -83,7 +83,7 @@ struct ExportView: View {
     private var optionsSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             locationRow
-            if model.exportTargets.contains(.tvos) || game.appleTvReady {
+            if Self.showsAppleTVRows(targets: model.exportTargets, appleTvReady: game.appleTvReady) {
                 appleTVRow
                 AppleTVXcodeTeam(model: model).padding(.leading, 2)   // Apple TV 装机仍用 Xcode 团队（tvos.install_tv）：引导项目 / 手填团队号只在这里
             }
@@ -95,6 +95,13 @@ struct ExportView: View {
     }
 
     private func x(_ id: String) -> String { BackendText.launcherText("export." + id, language: loc.lang.sharedCode) }
+
+    /// Apple TV 设备行和 Xcode 团队行出不出：勾了 Apple TV 要选装到哪台；没勾但这款出过 Apple TV 包（appleTvReady）时，
+    /// 右上角「装到 Apple TV」按钮也用这两行选的电视和团队号，所以照出。只勾了安卓时不出（这页是出安卓包，团队号存在设置里、
+    /// 设备没选时作业层只连着一台就用它，多台报出名字让玩家选，右上角按钮照样能用）
+    static func showsAppleTVRows(targets: [ExportPlatform], appleTvReady: Bool) -> Bool {
+        targets.contains(.tvos) || (appleTvReady && targets != [.android])
+    }
 
     /// 装到哪台安卓手机：adb 列出的手机成下拉（androidDevices 作业），加一项「不装，只出 APK」；没连时说怎么连，装的那一步再报真原因
     private var androidRow: some View {
