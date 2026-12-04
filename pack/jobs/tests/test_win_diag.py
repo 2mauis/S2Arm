@@ -59,7 +59,7 @@ class Events(unittest.TestCase):
         self.assertIn("读不了：退出码 5", text)
         self.assertNotIn("chrome.exe", text)
 
-    def test_gbk_output(self):   # 中文 Windows：wevtutil 按 GBK 输出（joe-win 实测），中文不能成乱码
+    def test_gbk_output(self):   # 中文 Windows：wevtutil 按 GBK 输出（中文 Windows 出包机实测），中文不能成乱码
         gbk = "Event[0]\n  Source: Application Error\n  Description:\n错误应用程序名称: dsh_batch.exe\n".encode("gbk")
         def run(args, capture_output, timeout):
             return types.SimpleNamespace(returncode=0, stdout=gbk if args[2] == "Application" else b"", stderr=b"")
