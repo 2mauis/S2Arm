@@ -14,7 +14,20 @@ using System.Threading.Tasks;
 
 static class DshBatch
 {
+    // D-K8NM（Windows 0.6.4–0.6.13：出库退出码 -1、build.log 一字不留）：程序自己走到的退出都记一行，分得清「自己退的」和「被结束 / 本机代码直接退的」：
+    //   未捕获异常记类型与消息（.NET 缺省也打异常栈，这行保证有一句中文原因、先刷出去）；出库（build）返回非 0 时记返回码（--metal-probe 等探测本来就会返回非 0，不加行）。-1 却没有这两行 = 不是本程序自己退的
     static int Main(string[] argv)
+    {
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+        {
+            try { Console.Error.WriteLine($"[RED] dsh_batch 未捕获异常（进程将结束）：{(e.ExceptionObject as Exception)?.GetType().FullName}：{(e.ExceptionObject as Exception)?.Message}"); Console.Error.Flush(); } catch { }
+        };
+        int rc = MainCore(argv);
+        if (rc != 0 && argv.Length >= 1 && argv[0] == "build") { try { Console.Error.WriteLine($"[dsh_batch] 程序自己返回退出码 {rc}"); Console.Error.Flush(); } catch { } }
+        return rc;
+    }
+
+    static int MainCore(string[] argv)
     {
         // 输出固定 UTF-8（中文 Windows 缺省 GBK，调用方按 UTF-8 读成乱码，#165）；直接换写入器，没有控制台的进程也成立
         Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false)) { AutoFlush = true });

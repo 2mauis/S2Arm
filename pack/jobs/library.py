@@ -3562,7 +3562,7 @@ def diagnostics(c):
                 budget_skipped = []   # 整包预算放不下、跳过的成员（DIAGNOSTIC_ZIP_BUDGET）
                 # 只带最近 DIAG_JOBS 个任务（按记录改动时间）+ 还没结束的：任务记录 / 各任务日志原先整目录收，用久了上万个文件，
                 #   超过上传服务 1000 个文件上限（「文件数超过 1000 个」）、打包也慢（11-13 维护者机器 703 个任务 + 12296 个任务日志）
-                picked, job_total, included = set(), 0, 0
+                picked, job_total, included, pack_games = set(), 0, 0, set()   # pack_games：收了出包任务的游戏号（下面按任务记录填；补采 build.log 末尾用）
                 selected = c.r.get("gameId").upper() if isinstance(c.r.get("gameId"), str) and re.fullmatch(r"[0-9A-Fa-f]{16}", c.r["gameId"]) else None
                 sessions, other_sessions = [], 0   # 收进包的游戏局（新的在前）、选了游戏时没收的别款局数
                 if roots["jobs"] is not None:
@@ -3862,6 +3862,15 @@ def diagnostics(c):
                     manifest["mac_crash_reports"] = mac_crash   # 本机崩溃报告：近 7 天符合的共几份、收了几份、超大跳过的
                 if phone is not None:
                     manifest["phone_diagnostics"] = phone   # 最近一次拉回的手机诊断：拉回时刻、来源设备（机型 / 系统）、收了几份、跳过了哪些
+                # D-K8NM（Windows 着色器库批量进程 -1 退出、build.log 一字不留）：补采 Windows 事件日志与这几款最近一次直连出库的 build.log 末尾（pack/jobs/win_diag.py）
+                step = "读 Windows 事件日志与着色器库日志"  # 非玩家句
+                import win_diag
+                extra = win_diag.collect(c, pack_games, direct_cache_dir)
+                for member, text in extra["files"]:
+                    data = redact(text)
+                    if fits(member, len(data.encode()) // 3 + 64):
+                        archive.writestr(member, data)
+                manifest["windows_diag"] = extra["summary"]
                 manifest = redact_fields(manifest)
                 # 玩家在「故障报修」里写的一句「发生了什么」（选填，11-13 维护者）：原样放进 manifest.json 的 note（iOS ios/diag.m 同字段）；
                 #   收件服务去控制字符、截 200 字后存进元数据，取件把它放在定位卡最上面。是玩家自己要交的原话，不过脱敏、不设必填
