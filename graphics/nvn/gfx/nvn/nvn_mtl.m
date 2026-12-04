@@ -2778,6 +2778,30 @@ static int gw_live_non_ifw(uint64_t lo, uint64_t hi) { return gw_pending_fence_e
 enum { IFW_N = 1 << 16, IFW_HB = 1 << 14, IFW_MAXB = 64, IFW_MAX_UPDATE = 1024, IFW_HITS = 256 };
 typedef struct { uint64_t seq, lo, hi, fence, next; uint8_t b[IFW_MAXB]; } ifw_ent;   // next: seq of the next older entry in the bucket (0 none); b: the bytes, [lo, hi) within one page
 static ifw_ent *g_ifw; static uint64_t g_ifw_seq, g_ifw_head[IFW_HB];
+// 每次提交记进 ifw 表的区间外包（#2303 ⑥：查询原先不管有没有在途项，都按页逐个走桶链；GPU 落后一帧时绝大多数查询区间与在途更新根本不沾边）。
+//   g_ifw_fb 按栅栏从旧到新排（同一栅栏的项并成一条），g_ifw_nfb 是累计条数；挤出环的老外包并进 g_ifw_spill（栅栏取大、区间取并）。
+//   不变量：每个在途表项（栅栏 > done）都落在某条栅栏 ≥ 它的外包里，所以外包栅栏 ≤ done 或与查询不相交 ⇒ 这一片没有在途项可查（ifw_live_hull）
+enum { IFW_FB = 16 };
+typedef struct { uint64_t fence, lo, hi; } ifw_fbox;
+static ifw_fbox g_ifw_fb[IFW_FB], g_ifw_spill; static uint64_t g_ifw_nfb;
+static void ifw_fb_add(uint64_t lo, uint64_t hi, uint64_t fence, uint64_t done) {
+    if (g_ifw_nfb) { ifw_fbox *t = &g_ifw_fb[(g_ifw_nfb - 1) % IFW_FB];
+        if (fence <= t->fence) { t->lo = MIN(t->lo, lo); t->hi = MAX(t->hi, hi); return; } }   // 同一次提交（栅栏只增；倒回后更小的也并进最新一条，只会多查不会漏）
+    if (g_ifw_nfb >= IFW_FB) { const ifw_fbox *o = &g_ifw_fb[g_ifw_nfb % IFW_FB];   // 被挤出的最老一条
+        if (g_ifw_spill.fence <= done) g_ifw_spill = *o;   // 原 spill 已全部完成：从这条重新算，不让外包越并越宽
+        else { g_ifw_spill.fence = MAX(g_ifw_spill.fence, o->fence); g_ifw_spill.lo = MIN(g_ifw_spill.lo, o->lo); g_ifw_spill.hi = MAX(g_ifw_spill.hi, o->hi); } }
+    g_ifw_fb[g_ifw_nfb++ % IFW_FB] = (ifw_fbox){fence, lo, hi};
+}
+// 与 [lo, hi) 相交、栅栏未完成的外包里最大的栅栏（0 = 没有：查询区间里不可能有在途项）；*clo / *chi = 这些外包之并与 [lo, hi) 的交（在途且重叠的项全在里面）
+static uint64_t ifw_live_hull(uint64_t lo, uint64_t hi, uint64_t done, uint64_t *clo, uint64_t *chi) {
+    uint64_t F = 0, a = hi, b = lo, n = MIN(g_ifw_nfb, (uint64_t)IFW_FB);
+    for (uint64_t k = 0; k < n; k++) { const ifw_fbox *e = &g_ifw_fb[(g_ifw_nfb - 1 - k) % IFW_FB];
+        if (e->fence <= done) break;   // 从新到旧栅栏递减：再往前的都已完成
+        if (e->lo < hi && lo < e->hi) { F = MAX(F, e->fence); a = MIN(a, e->lo); b = MAX(b, e->hi); } }
+    if (g_ifw_spill.fence > done && g_ifw_spill.lo < hi && lo < g_ifw_spill.hi) { F = MAX(F, g_ifw_spill.fence); a = MIN(a, g_ifw_spill.lo); b = MAX(b, g_ifw_spill.hi); }
+    *clo = MAX(a, lo); *chi = MIN(b, hi);
+    return F;
+}
 static int ifw_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_UBP_INFLIGHT"); v = !(e && !strcmp(e, "0")); if (!v) MLOG("DM_NVN_UBP_INFLIGHT=0: inline uniform updates of a running submission refuse partial shadows as before"); } return v; }
 static inline unsigned ifw_bucket(uint64_t pg) { return (unsigned)((pg * 0x9E3779B97F4A7C15ull) >> (64 - __builtin_ctz(IFW_HB))); }
 static int ifw_put(uint64_t lo, uint64_t hi, const uint8_t *src, uint64_t fence, uint64_t done) {   // 0: no room (the caller puts it in the page table)
@@ -2797,17 +2821,22 @@ static int ifw_put(uint64_t lo, uint64_t hi, const uint8_t *src, uint64_t fence,
         unsigned h = ifw_bucket(a >> 12); uint64_t s = ++g_ifw_seq;
         x->seq = s; x->lo = a; x->hi = b; x->fence = fence; x->next = g_ifw_head[h]; memcpy(x->b, src + (a - lo), (size_t)(b - a)); g_ifw_head[h] = s;
         a = b; }
+    ifw_fb_add(lo, hi, fence, done);
     return 1;
 }
-// [lo, hi) 里还在 GPU 上没落地的内联常量更新的最大栅栏（0 = 没有）：沿页桶链找区间重叠、栅栏未完成的项（链按栅栏递减，遇到已完成或被回收的就停）
+// [lo, hi) 里还在 GPU 上没落地的内联常量更新的最大栅栏（0 = 没有）：沿页桶链找区间重叠、栅栏未完成的项（链按栅栏递减，遇到已完成或被回收的就停）。
+//   先看在途外包（ifw_live_hull）：不相交就直接 0，相交只走外包覆盖到的页；链上第一条重叠项的栅栏就是这条链的最大值（再往后只会更小），
+//   不超过已找到的 f 的项之后也不会更大，两处都可停；f 到了外包给的上界 F 就是答案
 static uint64_t ifw_pending_fence(uint64_t lo, uint64_t hi) {
     if (!g_ifw || hi <= lo) return 0;
-    uint64_t done = g_done, f = 0;
-    for (uint64_t pg = lo >> 12; pg <= (hi - 1) >> 12; pg++)
+    uint64_t done = g_done, f = 0, clo, chi, F = ifw_live_hull(lo, hi, done, &clo, &chi);
+    if (!F) return 0;
+    for (uint64_t pg = clo >> 12; pg <= (chi - 1) >> 12; pg++) {
         for (uint64_t sq = g_ifw_head[ifw_bucket(pg)]; sq; ) {
-            ifw_ent *x = &g_ifw[sq % IFW_N]; if (x->seq != sq || x->fence <= done) break;
-            if (x->lo < hi && lo < x->hi && x->fence > f) f = x->fence;
+            ifw_ent *x = &g_ifw[sq % IFW_N]; if (x->seq != sq || x->fence <= done || x->fence <= f) break;
+            if (x->lo < chi && clo < x->hi) { f = x->fence; break; }
             sq = x->next; }
+        if (f == F) break; }
     return f;
 }
 // Covered intervals of a range, sorted and disjoint (ubp_get): x..y covered whole / add x..y; exact = 0 once they no longer fit in COVN
@@ -2824,7 +2853,8 @@ static void cov_add(uint64_t *cl, uint64_t *ch, int *nc, int *exact, uint64_t x,
 static int ifw_get(uint64_t lo, uint64_t hi, uint64_t *cl, uint64_t *ch, int *nc, int *exact, ifw_ent **out) {
     if (!g_ifw) return 0;
     enum { NB = 18 };   // a UBP_MAX_BYTES (64 KB) range spans at most 17 pages
-    unsigned bk[NB]; uint64_t cur[NB]; int nb = 0, n = 0; uint64_t done = g_done;
+    unsigned bk[NB]; uint64_t cur[NB]; int nb = 0, n = 0; uint64_t done = g_done, clo, chi;
+    if (!ifw_live_hull(lo, hi, done, &clo, &chi)) return 0;   // 没有在途外包与它相交：一条也取不到
     for (uint64_t pg = lo >> 12; pg <= (hi - 1) >> 12 && nb < NB; pg++) { unsigned b = ifw_bucket(pg); int k = 0; while (k < nb && bk[k] != b) k++; if (k == nb) { bk[nb] = b; cur[nb++] = g_ifw_head[b]; } }
     for (;;) {
         int bi = -1; for (int k = 0; k < nb; k++) { uint64_t s = cur[k]; if (!s) continue; ifw_ent *x = &g_ifw[s % IFW_N]; if (x->seq != s || x->fence <= done) { cur[k] = 0; continue; } if (bi < 0 || s > cur[bi]) bi = k; }
@@ -2840,9 +2870,10 @@ static int ifw_get(uint64_t lo, uint64_t hi, uint64_t *cl, uint64_t *ch, int *nc
 }
 static int ifw_hits(uint64_t lo, uint64_t hi) {   // any running submission's inline update over [lo, hi) (an index range read on the CPU)
     if (!g_ifw || hi <= lo) return 0;
-    uint64_t done = g_done;
-    for (uint64_t pg = lo >> 12; pg <= (hi - 1) >> 12; pg++)
-        for (uint64_t s = g_ifw_head[ifw_bucket(pg)]; s; ) { ifw_ent *x = &g_ifw[s % IFW_N]; if (x->seq != s || x->fence <= done) break; if (x->lo < hi && lo < x->hi) return 1; s = x->next; }
+    uint64_t done = g_done, clo, chi;
+    if (!ifw_live_hull(lo, hi, done, &clo, &chi)) return 0;   // 同 ifw_pending_fence：只走在途外包覆盖到的页
+    for (uint64_t pg = clo >> 12; pg <= (chi - 1) >> 12; pg++)
+        for (uint64_t s = g_ifw_head[ifw_bucket(pg)]; s; ) { ifw_ent *x = &g_ifw[s % IFW_N]; if (x->seq != s || x->fence <= done) break; if (x->lo < chi && clo < x->hi) return 1; s = x->next; }
     return 0;
 }
 static void gw_commit(uint64_t fence) {
