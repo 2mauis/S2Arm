@@ -120,7 +120,7 @@ import S2ArmAppleAdapter
             switch str("target") ?? "ios" {
             case "ios", "iphone", "ipad": return blocked(model.export(g, platforms: [.ios], spaceOverride: spaceOverride))
             case "mac", "macos": return blocked(model.export(g, platforms: [.mac], spaceOverride: spaceOverride))
-            case "android":   // 开关后（作业层 androidDevices 回报，缺省关 → 照旧 409）：serial = 出好装到哪台（s2armctl build <gid> android --serial）
+            case "android":   // 开关缺省开；只有作业层 androidDevices 明说关（S2A_ANDROID_EXPORT=0）才 409，探测失败不算关：serial = 出好装到哪台（s2armctl build <gid> android --serial）
                 if !model.androidEnabled { await model.refreshAndroidPhones() }
                 guard model.androidEnabled else { return ControlReply(code: 409, body: ControlReply.json(["error": "即将上线，敬请期待", "comingSoon": true])) }
                 return blocked(model.export(g, platforms: [.android], spaceOverride: spaceOverride, androidSerial: str("serial") ?? ""))   // 不给 serial = 只出 APK、不装（不沿用界面自动选的那台；同 Windows 控制口）

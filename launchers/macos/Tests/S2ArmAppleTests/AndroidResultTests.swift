@@ -94,6 +94,37 @@ import TestPixels
         XCTAssertEqual(failed.folder, "/lib/Android/0100A")
     }
 
+    // ---- 安卓卡开关不绑 adb 探测（12-04 走查 P1：探测失败曾把安卓卡锁成「即将推出」，可出两个文件用不到 adb） ----
+
+    private func probe(_ devices: [String: Any]?) async throws -> S2ArmLauncherModel {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("s2arm-android-probe-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Engine/pack/jobs"), withIntermediateDirectories: true)
+        try Data().write(to: root.appendingPathComponent("Engine/pack/jobs/main.py"))
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let model = S2ArmLauncherModel(client: JobClient(environment: JobEnvironment(
+            privateRoot: root, resources: root, library: root.appendingPathComponent("lib").path, libraryId: "fixture"), runner: AndroidRunner(fail: false, devices: devices)))
+        await model.refreshAndroidPhones()
+        return model
+    }
+
+    func testAndroidCardNotGatedOnAdbProbe() async throws {
+        let was = ExportPlatform.androidEnabled
+        defer { ExportPlatform.androidEnabled = was }
+        ExportPlatform.androidEnabled = true
+        let failed = try await probe(nil)
+        XCTAssertTrue(failed.androidEnabled, "探测作业失败：安卓卡照常开着（出两个文件用不到 adb）")
+        XCTAssertTrue(ExportPlatform.android.released, "探测作业失败：安卓仍算开放平台")
+        XCTAssertTrue(failed.androidPhones.isEmpty, "探测失败：手机列表清空（那一行说没连手机、可刷新）")
+        let off = try await probe(["enabled": false, "adb": NSNull(), "devices": []])
+        XCTAssertFalse(off.androidEnabled, "作业层明说关（S2A_ANDROID_EXPORT=0）才关")
+        XCTAssertFalse(ExportPlatform.android.released)
+        let on = try await probe(["enabled": true, "adb": "/x/adb", "devices": [["serial": "10AF4N00TA002NC", "state": "device", "model": "V2454A"]]])
+        XCTAssertTrue(on.androidEnabled)
+        XCTAssertEqual(on.androidPhones.count, 1)
+        XCTAssertEqual(on.androidPhone, "10AF4N00TA002NC", "只连着一台可用的就是它")
+    }
+
     private func runAndroid(fail: Bool) async throws -> ExportRun.Outcome {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("s2arm-android-" + UUID().uuidString)
@@ -162,7 +193,8 @@ import TestPixels
 private final class AndroidRunner: JobProcessRunner {
     final class Handle: JobProcessHandle { func terminate() {} }
     let fail: Bool
-    init(fail: Bool) { self.fail = fail }
+    let devices: [String: Any]?   // androidDevices 作业回什么：nil = 作业失败（没网下不到 adb、adb devices 报错）
+    init(fail: Bool, devices: [String: Any]? = nil) { self.fail = fail; self.devices = devices }
 
     func start(executable: URL, arguments: [String], environment: [String: String],
                onLine: @escaping (Data) -> Void, onStderr: @escaping (Data) -> Void,
@@ -179,6 +211,8 @@ private final class AndroidRunner: JobProcessRunner {
         if operation == "catalog" {
             lines.append(["schema": 1, "taskId": task, "type": "result", "state": "succeeded",
                           "result": ["games": [["id": "0100A", "name": "Alpha", "ready": true, "missing": []]], "keys": [:]]])
+        } else if operation == "androidDevices", let devices {
+            lines.append(["schema": 1, "taskId": task, "type": "result", "state": "succeeded", "result": devices])
         } else if operation == "export" {
             let step: [String: Any] = ["gameId": "0100A", "platform": "android", "task": "\(task)-1", "index": 1, "count": 1]
             event("step", ["step": step])

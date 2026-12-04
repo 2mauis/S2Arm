@@ -218,7 +218,7 @@ public sealed partial class EnvironmentWindow
                 {
                     case "ios" or "iphone" or "ipad": return ControlGame(r) is { } buildGame ? ControlExport(buildGame, r.Flag("spaceOverride")) : NoGame;
                     case "mac" or "macos": return MacOnly("Mac 版导出");
-                    case "android":   // 开关后（作业层 androidDevices 回报，缺省关 → 照旧 409）：serial = 出好装到哪台（s2armctl build <gid> android --serial）
+                    case "android":   // 开关缺省开；只有作业层 androidDevices 明说关（S2A_ANDROID_EXPORT=0）才 409，探测失败不算关：serial = 出好装到哪台（s2armctl build <gid> android --serial）
                         if (!androidEnabled) await LoadAndroidPhonesAsync();
                         if (!androidEnabled) return ControlReply.Json(new Dictionary<string, object?> { ["error"] = "即将上线，敬请期待", ["comingSoon"] = true }, 409);
                         if (ControlGame(r) is not { } androidGame) return NoGame;

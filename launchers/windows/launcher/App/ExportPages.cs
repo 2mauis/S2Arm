@@ -159,7 +159,7 @@ public sealed partial class EnvironmentWindow
     private bool exportTv;
     // 安卓（开关后，缺省关：作业层 androidDevices 回报 enabled 才开卡，pack/jobs/android_export.py）：出 APK，选了手机就接着装（adb 序列号）
     private bool exportAndroid;
-    private bool androidEnabled;
+    private bool androidEnabled = true;   // 同后端缺省开；只有 androidDevices 明说 enabled = false 才关（探测失败不算关：出两个文件用不到 adb）
     private bool androidProbed;
     private List<(string Serial, string State, string Model)> androidPhones = [];
     private string? androidPhoneChoice;   // null = 只连着一台可用的就装它；"" = 不装、只出 APK
@@ -762,9 +762,10 @@ public sealed partial class EnvironmentWindow
         try
         {
             var job = await LibraryJobClient.RunAsync(paths, privateRoot, connectedFolder, libraryId, "androidDevices", null, CancellationToken.None);
-            if (!job.Report.Succeeded || job.Report.Result.ValueKind != JsonValueKind.Object) return;
+            // 探测失败（没网下不到 adb、adb devices 报错）：安卓卡照常开着、手机列表清空（那一行显示没连手机、可点刷新重试）；只有明说 enabled = false 才关
+            if (!job.Report.Succeeded || job.Report.Result.ValueKind != JsonValueKind.Object) { androidPhones = new(); if (page is "build") Render(); return; }
             var res = job.Report.Result;
-            androidEnabled = res.TryGetProperty("enabled", out var en) && en.ValueKind == JsonValueKind.True;
+            androidEnabled = !(res.TryGetProperty("enabled", out var en) && en.ValueKind == JsonValueKind.False);
             var phones = new List<(string, string, string)>();
             if (res.TryGetProperty("devices", out var list) && list.ValueKind == JsonValueKind.Array)
                 foreach (var d in list.EnumerateArray())
@@ -774,7 +775,7 @@ public sealed partial class EnvironmentWindow
             if (androidPhoneChoice is { Length: > 0 } pick && !phones.Any(p => p.Item1 == pick)) androidPhoneChoice = null;
         }
         catch (Exception error) when (error is LibraryProtocolException or IOException or UnauthorizedAccessException or ArgumentException or
-            InvalidOperationException or System.ComponentModel.Win32Exception or KeyNotFoundException) { return; }
+            InvalidOperationException or System.ComponentModel.Win32Exception or KeyNotFoundException) { androidPhones = new(); }
         if (page is "build") Render();
     }
 

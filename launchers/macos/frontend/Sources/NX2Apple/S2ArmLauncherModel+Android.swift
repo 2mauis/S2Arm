@@ -10,8 +10,10 @@ extension S2ArmLauncherModel {
     }
 
     func refreshAndroidPhones() async {
-        guard let result = try? await provider.androidDevices() else { return }
-        let on = result["enabled"] as? Bool == true
+        // 探测失败（没网下不到 adb、adb devices 报错）：安卓卡照常开着、手机列表清空（那一行显示「没连手机，不连也能出两个文件」，刷新可重试）；
+        //   只有作业层明说 enabled = false（S2A_ANDROID_EXPORT=0）才关。出两个文件用不到 adb，不能因为 adb 拿不到就把安卓卡锁成「即将推出」
+        guard let result = try? await provider.androidDevices() else { androidPhones = []; return }
+        let on = result["enabled"] as? Bool != false
         ExportPlatform.androidEnabled = on
         androidEnabled = on
         let rows = result["devices"] as? [[String: Any]] ?? []
