@@ -31,6 +31,7 @@ STUBS = {
 'android/content/SharedPreferences.java': '''package android.content; public interface SharedPreferences {
  boolean getBoolean(String key,boolean fallback); Editor edit();
  interface Editor { Editor putBoolean(String key,boolean value); void apply(); } }''',
+'android/provider/OpenableColumns.java': '''package android.provider; public interface OpenableColumns { String DISPLAY_NAME="_display_name"; }''',
 'android/database/Cursor.java': '''package android.database; public interface Cursor extends AutoCloseable {
  boolean moveToNext(); String getString(int i); void close(); }''',
 'android/content/ContentResolver.java': '''package android.content; import android.net.Uri; import android.database.Cursor;
@@ -41,6 +42,7 @@ STUBS = {
 'android/content/Context.java': '''package android.content; import java.io.File; import android.content.pm.*;
  public class Context { public static String packageName="fixture"; public static int flags; public final File root; public Context(File root){this.root=root;}
  public File getExternalFilesDir(String s){return new File(root,"external");} public File getFilesDir(){return new File(root,"internal");}
+ public File[] getExternalMediaDirs(){return new File[] {new File(root,"media")};}
  public Context getApplicationContext(){return this;} public File getCacheDir(){return new File(root,"cache");}
  public File getCodeCacheDir(){return new File(root,"code-cache");}
  public ContentResolver getContentResolver(){return new ContentResolver();} public PackageManager getPackageManager(){return new PackageManager();}
@@ -83,6 +85,8 @@ STUBS = {
 'android/content/Intent.java': '''package android.content; import android.net.Uri; import java.util.*; public class Intent {
  public static final String ACTION_OPEN_DOCUMENT_TREE="android.intent.action.OPEN_DOCUMENT_TREE", ACTION_SEND="android.intent.action.SEND", EXTRA_STREAM="android.intent.extra.STREAM";
  public static final String ACTION_OPEN_DOCUMENT="android.intent.action.OPEN_DOCUMENT", ACTION_CREATE_DOCUMENT="android.intent.action.CREATE_DOCUMENT", CATEGORY_OPENABLE="android.intent.category.OPENABLE", EXTRA_TITLE="android.intent.extra.TITLE";
+ public static final String ACTION_VIEW="android.intent.action.VIEW"; public String getAction(){return null;}
+ public <T> T getParcelableExtra(String k,Class<T> c){return null;}
  public static final int FLAG_GRANT_READ_URI_PERMISSION=1; private final Map<String,String> values=new HashMap<>();
  public Intent(){} public Intent(String s){} public Intent(String s,Uri u){} public Intent(Intent i){values.putAll(i.values);}
  public Intent putExtra(String k,String v){values.put(k,v);return this;} public Intent putExtra(String k,boolean v){values.put(k,String.valueOf(v));return this;} public void removeExtra(String k){values.remove(k);}
@@ -118,14 +122,15 @@ STUBS = {
  private int checked=-1; private OnCheckedChangeListener listener; public RadioGroup(Context c){super(c);}
  public void check(int id){if(checked!=id){checked=id;if(listener!=null)listener.onCheckedChanged(this,id);}} public int getCheckedRadioButtonId(){return checked;}
  public void setOnCheckedChangeListener(OnCheckedChangeListener l){listener=l;} }''',
-'android/view/Gravity.java': '''package android.view; public class Gravity { public static final int END=8388613, BOTTOM=80; }''',
+'android/view/Gravity.java': '''package android.view; public class Gravity { public static final int END=8388613, BOTTOM=80, CENTER=17; }''',
 'android/widget/FrameLayout.java': '''package android.widget; import android.content.Context; import android.view.View; public class FrameLayout extends View {
  public static class LayoutParams { public LayoutParams(int w,int h){} public LayoutParams(int w,int h,int g){} }
  public FrameLayout(Context c){} public final java.util.List<View> children=new java.util.ArrayList<>(); public void addView(View v){children.add(v);} public void addView(View v,LayoutParams p){children.add(v);} }''',
 'org/s2arm/android/LibraryShelf.java': '''package org.s2arm.android; import android.content.Context; import android.view.View; import java.io.File;
- final class LibraryShelf extends View { interface Listener { void play(String titleId); void openGameSettings(); void openControllers(); void openSettings(); void importGame(); }
+ final class LibraryShelf extends View { interface Listener { void play(String titleId); void openGameSettings(); void openControllers(); void openSettings(); void refreshImports(); void importHelp(); }
  static final java.util.List<String> added=new java.util.ArrayList<>();
- LibraryShelf(Context c,Listener l){} void addGame(String titleId,String name,File art){added.add(titleId);} String selectedId(){return null;} void refreshPlaytime(){} }''',
+ LibraryShelf(Context c,Listener l){} void addGame(String titleId,String name,File art){added.add(titleId);} String selectedId(){return null;} void refreshPlaytime(){}
+ void select(String titleId){} }''',
 'android/widget/ScrollView.java': '''package android.widget; import android.content.Context; import android.view.View; public class ScrollView extends View {
  public ScrollView(Context c){} public void addView(View v){} }''',
 'android/app/Activity.java': '''package android.app; import android.content.*; import android.os.Bundle; import android.content.res.Resources; import android.view.View; import java.io.File;
@@ -162,12 +167,16 @@ STUBS = {
  import_save=167, import_save_select_game=168, import_save_reading=169, import_save_summary=170,
  import_save_confirm_title=171, import_save_confirm=172, import_save_access_failed=173, import_save_failed=174, import_save_done=175, export_save=176, export_save_backup=177, export_save_running=178, export_save_ready=179, export_save_done=180, export_save_cancelled=181, export_save_none=182, export_save_dir_failed=183, export_save_select_game=184, export_save_no_backup=185, export_save_busy=186, export_save_failed=187, export_save_running_game=188, export_save_changed=189, cpatch_open=190, cpatch_load_failed=191, game_language=192,
  library_installed=193, library_updated=194, library_already_installed=195, library_registered_in_place=196, in_place_progress=197,
- mods_err_io=198, export_save_write_failed=199, export_save_other=200, settings_app_section=201, settings_game_section=202, report_problem=203; } }''',
+ mods_err_io=198, export_save_write_failed=199, export_save_other=200, settings_app_section=201, settings_game_section=202, report_problem=203,
+ import_games=204, import_refresh=205, import_how=206, import_how_title=207, import_how_text=208, import_dismiss=209, import_running=210, import_opening=211,
+ import_missing_img=212, import_missing_s2arm=213, import_pair_mismatch=214, import_format_unsupported=215, import_abi_mismatch=216, import_app_too_old=217,
+ import_no_space=218, import_bad_file=219, import_failed_other=220, import_pack_too_old=221, import_no_space_need=222; } }''',
 'org/s2arm/android/NativeBridge.java': '''package org.s2arm.android; final class NativeBridge {
  static RuntimeLibrary loaded(){throw new AssertionError("save import unexpectedly called");}
  static void load(RuntimeLibrary runtime,String apk,String[] splits,String nativeDir) throws RuntimeLibrary.Rejected {
   throw new AssertionError("save import unexpectedly called");}
  static byte[] saveTransfer(byte[] request){throw new AssertionError("save service unexpectedly called");}
+ static byte[] stageS2arm(byte[] s,byte[] i,byte[] d,String a,String r){throw new AssertionError("two-file import unexpectedly called");}
  }''',
 # 游戏语言另有 GameLanguagesTest / game_language_settings_test；这里面板读支持表回「不知道」，选语言 / 起局快照不该走到
 'org/s2arm/android/GameLanguageSettings.java': '''package org.s2arm.android; final class GameLanguageSettings {

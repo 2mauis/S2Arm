@@ -402,6 +402,17 @@ internal static unsafe class Program
                 File.WriteAllBytes(Path.Combine(game, "romfs.std"), new byte[64]);
                 Check(Error().StartsWith("Native provider self-check failed:", StringComparison.Ordinal), "romfs.std image passes actual validation");
                 File.Delete(Path.Combine(game, "romfs.std"));
+                // 两件套：单一 IMG game.img（安卓版本目录里是指向媒体目录的链接）照样过数据校验；链接悬空 → 报缺 RomFS
+                File.WriteAllBytes(Path.Combine(game, "game.img"), new byte[64]);
+                Check(Error().StartsWith("Native provider self-check failed:", StringComparison.Ordinal), "game.img passes actual validation");
+                File.Delete(Path.Combine(game, "game.img"));
+                string media = Path.Combine(root, "media-game.img");
+                File.WriteAllBytes(media, new byte[64]);
+                File.CreateSymbolicLink(Path.Combine(game, "game.img"), media);
+                Check(Error().StartsWith("Native provider self-check failed:", StringComparison.Ordinal), "game.img link to media passes actual validation");
+                File.Delete(media);
+                Check(Error().Contains("requires NPDM, complete NACP and RomFS", StringComparison.Ordinal), "dangling game.img link is rejected");
+                File.Delete(Path.Combine(game, "game.img"));
                 Check(Error().Contains("requires NPDM, complete NACP and RomFS", StringComparison.Ordinal), "no romfs/ and no romfs.std is rejected");
                 Directory.CreateDirectory(Path.Combine(game, "romfs"));
                 return;

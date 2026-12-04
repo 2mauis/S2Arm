@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 S2Arm contributors
+"""两件套导入（.s2arm + .img 放进「放这里导入」）的游戏库界面接线（读源码与资源核，不跑真机、不渲染布局）：
+- 结果提示：TwoFileImport.Code 的每个码在 ImportNotice 里各映射到一句玩家句（ok 用「已安装完成」），未知码有通用句；
+  句子中英两份都在、不含码名、不带原生 detail；界面只把 ImportNotice 的句子放上状态行 / 过场。
+- 空库页：说清「两个文件拷进导入文件夹，回来自动导入」（带文件夹位置），给「刷新」与「怎么拷进来」；导入说明带「刷新」，讲清几种拷法。
+- 扫描时机：回到前台（onResume）走 GameLibrary.scanImports，扫完旧导入目录后在 finally 里扫「放这里导入」；「刷新」走同一条。
+- 用 S2Arm 打开：清单在 LibraryActivity 上认 VIEW / SEND .s2arm；onResume 先盖上过场「正在导入 X…」再交 GameLibrary.receiveOpened；
+  这个文件的结论到了：成功收起过场并转到这款，缺另一半时就地说并给「怎么拷进来」。
+- 导入进行中：原生开始解开这一对（onImportStart）时状态行「正在导入 X（大小，GB / MB）…」，进度行跟在下面，结论到了收掉。
+- 设置里原来的「导入游戏包…」（选资源包文件夹）与「原地使用游戏文件夹…」两件套下没有用处，去掉，不留指向它们的入口。
+负对照：每条各改坏一次，必须红在对应那一条。
+"""
+from pathlib import Path
+import re
+import unittest
+import xml.etree.ElementTree as ET
+
+ANDROID = Path(__file__).resolve().parents[1]
+JAVA = ANDROID / 'app/src/main/java/org/s2arm/android'
+RES = ANDROID / 'app/src/main/res'
+FILES = {
+    'library': JAVA / 'LibraryActivity.java',
+    'shelf': JAVA / 'LibraryShelf.java',
+    'notice': JAVA / 'ImportNotice.java',
+    'folder': JAVA / 'ImportFolder.java',
+    'twofile': JAVA / 'TwoFileImport.java',
+    'gamelib': JAVA / 'GameLibrary.java',
+    'manifest': ANDROID / 'app/src/main/AndroidManifest.xml',
+    'en': RES / 'values/strings.xml',
+    'zh': RES / 'values-zh/strings.xml',
+}
+# 码 → 玩家句（期望按接口约定第 3 节手写，不从被测代码推）
+WANT = {
+    'OK': 'library_installed', 'MISSING_IMG': 'import_missing_img', 'MISSING_S2ARM': 'import_missing_s2arm',
+    'PAIR_MISMATCH': 'import_pair_mismatch', 'FORMAT_UNSUPPORTED': 'import_format_unsupported', 'ABI_MISMATCH': 'import_abi_mismatch',
+    'APP_TOO_OLD': 'import_app_too_old', 'PACK_TOO_OLD': 'import_pack_too_old', 'NO_SPACE': 'import_no_space', 'BAD_FILE': 'import_bad_file',
+}
+CODES = ['ok', 'missing_img', 'missing_s2arm', 'pair_mismatch', 'format_unsupported', 'abi_mismatch', 'app_too_old', 'pack_too_old', 'no_space', 'bad_file']
+
+
+def body(text, start):
+    """start 起到花括号配平为止（字符串、字符、行注释里的括号不算）。"""
+    i = text.index(start)
+    k = text.index('{', i)
+    depth = 0
+    while k < len(text):
+        c = text[k]
+        if text.startswith('//', k):
+            k = text.index('\n', k)
+            continue
+        if c in '"\'':
+            k += 1
+            while text[k] != c:
+                k += 2 if text[k] == '\\' else 1
+        elif c == '{':
+            depth += 1
+        elif c == '}':
+            depth -= 1
+            if depth == 0:
+                return text[i:k + 1]
+        k += 1
+    raise AssertionError('unbalanced ' + start)
+
+
+def strings(xml):
+    return {n.attrib['name']: ''.join(n.itertext()) for n in ET.fromstring(xml).findall('string')}
+
+
+def code(text):
+    text = re.sub(r'/\*.*?\*/', '', text, flags=re.S)
+    return re.sub(r'(?m)//.*$', '', text)
+
+
+def problems(src):
+    bad = []
+
+    def need(ok, what):
+        if not ok:
+            bad.append(what)
+
+    # 只给小文件去注释（大文件里有 "*/*"、"content://" 这样的字面量，按正则去注释会切掉代码）；body() 自己认得注释与字符串
+    lib, shelf, gamelib = src['library'], src['shelf'], src['gamelib']
+    notice, folder = code(src['notice']), code(src['folder'])
+    en, zh = strings(src['en']), strings(src['zh'])
+    # —— 结果码 → 玩家句
+    codes = dict(re.findall(r'(\w+) = "(\w+)"', body(src['twofile'], 'static final class Code')))
+    need(sorted(codes.values()) == sorted(CODES), 'codes: TwoFileImport.Code is the agreed set: %s' % sorted(codes.values()))
+    text = body(notice, 'static String text(Context context, TwoFileImport.Result result)')
+    mapped = dict(re.findall(r'case TwoFileImport\.Code\.(\w+): return context\.getString\(R\.string\.(\w+)', text))
+    # no_space 带还差多少（原生估的，0 = 不知道）：有数说「还差约 X」，没数用原句
+    if re.search(r'case TwoFileImport\.Code\.NO_SPACE: return result\.needBytes > 0[^\n]*\n\s*\? context\.getString\(R\.string\.import_no_space_need, name, '
+                 r'GameMods\.size\(result\.needBytes\)\)\s*: context\.getString\(R\.string\.import_no_space, name\);', text):
+        mapped['NO_SPACE'] = 'import_no_space'
+    need('NO_SPACE' in mapped, 'codes: NO_SPACE says how much more is needed when known, else the plain sentence')
+    for lang, table in (('en', en), ('zh', zh)):
+        need('%1$s' in table.get('import_no_space_need', '') and '%2$s' in table.get('import_no_space_need', ''),
+             'sentences: import_no_space_need (%s) has the game and the size' % lang)
+    for name in codes:
+        need(mapped.get(name) == WANT.get(name), 'codes: %s has its own player sentence (%s): got %s' % (name, WANT.get(name), mapped.get(name)))
+    need(len(set(mapped.values())) == len(mapped), 'codes: every code has a different sentence')
+    need(re.search(r'default: return context\.getString\(R\.string\.import_failed_other, name\);', text) is not None,
+         'codes: an unknown code gets the generic sentence, not the code')
+    need('detail' not in text and 'result.code)' not in text.replace('switch (result.code)', ''),
+         'codes: the sentence carries neither the native detail nor the code')
+    for key in set(WANT.values()) | {'import_failed_other'}:
+        for lang, table in (('en', en), ('zh', zh)):
+            s = table.get(key)
+            need(s is not None and not any(c in s for c in CODES) and 'detail' not in s,
+                 'sentences: %s (%s) exists and names no code: %r' % (key, lang, s))
+    for key in ('import_missing_img', 'import_missing_s2arm'):
+        for lang, table in (('en', en), ('zh', zh)):
+            need('%1$s.' + key.rsplit('_', 1)[1] in table.get(key, '') and '%2$s' in table.get(key, ''),
+                 'sentences: %s (%s) names the missing file and the import folder' % (key, lang))
+        need('context.getString(R.string.%s, name, TwoFileImport.DROP)' % key in text, 'sentences: %s gets the game name and the folder' % key)
+    on_result = body(lib, 'public void onImportResult(TwoFileImport.Result result)')
+    result = body(lib, 'private void importResult(TwoFileImport.Result result)')
+    need('String line = ImportNotice.text(this, result);' in result and 'importLines.put(result.file, line);' in result
+         and 'openingText.setText(line);' in result, 'screen: the status line and the opening sheet show the ImportNotice sentence')
+    need('detail' not in on_result + result and 'result.code)' not in result.replace('missingHalf(result.code)', '').replace('equals(result.code)', ''),
+         'screen: no native detail or code on screen')
+    # —— 空库页与导入说明
+    for lang, table in (('en', en), ('zh', zh)):
+        hint = table.get('library_empty_hint', '')
+        need('%1$s' in hint and '.s2arm' in hint and '.img' in hint, 'empty library: the hint (%s) says both files go into the folder' % lang)
+        how = table.get('import_how_text', '')
+        need('%1$s' in how and how.count('•') >= 4, 'import help: (%s) names the folder and the ways in' % lang)
+    need('context.getString(R.string.library_empty_hint, folder)' in shelf and 'ImportFolder.shown(' in shelf,
+         'empty library: the hint shows the real folder')
+    need('refreshImports.setOnClickListener(v -> listener.refreshImports());' in shelf and 'importHelp.setOnClickListener(v -> listener.importHelp());' in shelf,
+         'empty library: Refresh and How to copy them in')
+    helpd = body(lib, 'private void showImportHelp()')
+    need('getString(R.string.import_how_text, folderShown())' in helpd and '.setPositiveButton(R.string.import_refresh, (dialog, which) -> refreshImports())' in helpd,
+         'import help: folder + Refresh')
+    need('importButton.setOnClickListener(v -> showImportHelp());' in lib and 'appSection.addView(importButton);' in lib,
+         'settings: App settings import opens the import help')
+    need(not re.search(r'pickPackage|useInPlace|inPlaceButton|PICK_PACKAGE|PICK_IN_PLACE|library\.importTree|R\.string\.in_place_', lib),
+         'settings: no entry left for the folder-package import or in-place use')
+    # —— 扫描时机
+    resume = body(lib, 'protected void onResume()')
+    need('if (receive) receiveImport(); else library.scanImports(staging);' in resume, 'scan: onResume scans')
+    scan = body(gamelib, 'void scanImports(String stagingName, Report out)')
+    tail = scan[scan.index('worker.execute(() -> {\n            report = out;'):]
+    need(re.search(r'finally \{\s*try \{ importTwoFiles\(\); \}', tail) is not None, 'scan: GameLibrary.scanImports scans the import folder')
+    refresh = body(lib, 'private void refreshImports()')
+    need('library.scanImports();' in refresh and 'showImports();' in refresh, 'scan: Refresh scans the same way')
+    # —— 用 S2Arm 打开
+    manifest = src['manifest']
+    activity = manifest[manifest.index('android:name=".LibraryActivity"'):manifest.index('</activity>', manifest.index('android:name=".LibraryActivity"'))]
+    need('android.intent.action.VIEW' in activity and 'android.intent.action.SEND' in activity and '<data android:pathPattern=".*\\\\.s2arm" />' in activity,
+         'open with: LibraryActivity takes VIEW / SEND .s2arm')
+    need('if (opened != null) { showOpening(openedName(opened)); library.receiveOpened(opened); }' in resume,
+         'open with: the opening sheet goes up before the file is handed over')
+    opening = body(lib, 'private void showOpening(String displayName)')
+    need('openingFile = ImportFolder.openedFile(displayName);' in opening and 'R.string.import_opening' in opening
+         and 'opening.setVisibility(android.view.View.VISIBLE);' in opening, 'open with: Importing X… for the received file name')
+    need(re.search(r'if \(openingFile == null \|\| !openingFile\.equalsIgnoreCase\(result\.file\)\) return;\s*if \(ok\) \{ hideOpening\(\); return; \}', result)
+         is not None, 'open with: success closes the sheet')
+    need('openingHelp.setVisibility(ImportNotice.missingHalf(result.code) ?' in result and 'openingHelp.setOnClickListener(v -> showImportHelp());' in lib,
+         'open with: a missing half offers the import help')
+    need('openingClose.setOnClickListener(v -> hideOpening());' in lib, 'open with: the sheet can always be closed (import goes on)')
+    need(re.search(r'if \(listed\.contains\(result\.titleId\)\) shelf\.select\(result\.titleId\);[^\n]*\n\s*else focusTitle = result\.titleId;', result) is not None
+         and 'if (titleId.equals(focusTitle)) { focusTitle = null; shelf.select(titleId); }' in lib and 'void select(String titleId)' in shelf,
+         'open with: success lands on the game')
+    # —— 导入进行中：原生开始解开这一对时（onImportStart）才说，结论到了收掉；不再按文件名猜
+    starts = body(lib, 'public void onImportStart(String s2armName, String imgName, long bytes)')
+    need('importing = getString(R.string.import_running, ImportFolder.gameName(s2armName), GameMods.size(bytes));' in starts
+         and 'showImports();' in starts, 'progress: Importing X (GB / MB)… from the start event')
+    need(re.search(r'new TwoFileImport\.Listener\(\) \{.*?public void onImportStart\(String s2armName, String imgName, long bytes\) '
+                   r'\{ listener\.onImportStart\(s2armName, imgName, bytes\); \}', gamelib, re.S) is not None,
+         'progress: GameLibrary passes the start event on')
+    need('importing = null;' in result, 'progress: the result ends Importing X')
+    need('status.setText(importing == null ? text : importing + "\\n" + text);' in lib, 'progress: progress lines stay under Importing X')
+    need('showImports();' in resume, 'progress: shown when coming back')
+    need('ImportFolder.next' not in lib and 'static File[] next(' not in folder, 'progress: no guessing from file names left')
+    return bad
+
+
+class ImportUiTest(unittest.TestCase):
+    def sources(self):
+        return {k: p.read_text(encoding='utf-8') for k, p in FILES.items()}
+
+    def test_wiring(self):
+        self.assertEqual(problems(self.sources()), [])
+        print('import ui: %d codes → own player sentences (en + zh, no code / detail); empty library folder hint + Refresh + help; '
+              'onResume / Refresh scan; open-with sheet; Importing X (GB / MB)' % len(CODES))
+
+    def test_negative_controls(self):
+        print('【负对照开始】', flush=True)   # 变异按设计红的输出不进门禁红步摘要（tools/test_wired_lint.py 负对照标记）
+        self.addCleanup(lambda: print('【负对照结束】', flush=True))
+        for key, old, new, want in [
+            ('notice', 'case TwoFileImport.Code.ABI_MISMATCH: return context.getString(R.string.import_abi_mismatch, name);',
+             'case TwoFileImport.Code.ABI_MISMATCH: return context.getString(R.string.import_format_unsupported, name);', 'codes: ABI_MISMATCH has its own'),
+            ('notice', 'case TwoFileImport.Code.NO_SPACE: return result.needBytes > 0', 'case "no_space_x": return result.needBytes > 0',
+             'codes: NO_SPACE says how much more is needed'),
+            ('notice', 'default: return context.getString(R.string.import_failed_other, name);', 'default: return result.code;',
+             'codes: an unknown code gets the generic sentence'),
+            ('notice', 'return context.getString(R.string.import_bad_file, name);', 'return context.getString(R.string.import_bad_file, result.detail);',
+             'codes: the sentence carries neither'),
+            ('en', 'Copy it again.</string>', 'Copy it again (bad_file).</string>', 'sentences: import_bad_file (en)'),
+            ('zh', '    <string name="import_app_too_old">', '    <string name="import_app_too_old_x">', 'sentences: import_app_too_old (zh)'),
+            ('zh', '还差 %1$s.img：把它也放进「%2$s」', '还差 .img：把它也放进导入文件夹', 'sentences: import_missing_img (zh)'),
+            ('library', 'String line = ImportNotice.text(this, result);', 'String line = result.code + ": " + result.detail;',
+             'screen: the status line and the opening sheet show the ImportNotice sentence'),
+            ('en', 'into the \\"%1$s\\" folder on this phone', 'into the import folder on this phone', 'empty library: the hint (en)'),
+            ('shelf', 'refreshImports.setOnClickListener(v -> listener.refreshImports());', 'refreshImports.setOnClickListener(v -> { });',
+             'empty library: Refresh and How to copy them in'),
+            ('library', '.setPositiveButton(R.string.import_refresh, (dialog, which) -> refreshImports())', '.setPositiveButton(R.string.import_refresh, null)',
+             'import help: folder + Refresh'),
+            ('library', 'importButton.setOnClickListener(v -> showImportHelp());', 'importButton.setOnClickListener(v -> pickPackage());',
+             'settings: App settings import opens the import help'),
+            ('library', '        appSection.addView(importButton);\n', '        appSection.addView(importButton);\n        Button inPlaceButton = new Button(this);\n',
+             'settings: no entry left'),
+            ('library', 'if (receive) receiveImport(); else library.scanImports(staging);', 'if (receive) receiveImport();', 'scan: onResume scans'),
+            ('gamelib', '                try { importTwoFiles(); }\n', '                try { }\n', 'scan: GameLibrary.scanImports scans the import folder'),
+            ('library', '        library.scanImports();\n        showImports();', '        showImports();', 'scan: Refresh scans the same way'),
+            ('manifest', '<data android:pathPattern=".*\\\\.s2arm" />', '<data android:pathPattern=".*\\\\.zip" />', 'open with: LibraryActivity takes'),
+            ('library', 'if (opened != null) { showOpening(openedName(opened)); library.receiveOpened(opened); }',
+             'if (opened != null) library.receiveOpened(opened);', 'open with: the opening sheet goes up'),
+            ('library', '        if (ok) { hideOpening(); return; }\n', '', 'open with: success closes the sheet'),
+            ('library', 'openingHelp.setVisibility(ImportNotice.missingHalf(result.code) ?', 'openingHelp.setVisibility(false ?',
+             'open with: a missing half offers the import help'),
+            ('library', 'openingClose.setOnClickListener(v -> hideOpening());', 'openingClose.setOnClickListener(v -> { });',
+             'open with: the sheet can always be closed'),
+            ('library', 'if (titleId.equals(focusTitle)) { focusTitle = null; shelf.select(titleId); }', 'if (titleId.equals(focusTitle)) { focusTitle = null; }',
+             'open with: success lands on the game'),
+            ('library', 'GameMods.size(bytes));', 'bytes + " bytes");', 'progress: Importing X (GB / MB)'),
+            ('gamelib', '{ listener.onImportStart(s2armName, imgName, bytes); }', '{ }', 'progress: GameLibrary passes the start event on'),
+            ('library', '        importing = null;   // 一对一对按顺序导', '        // 一对一对按顺序导', 'progress: the result ends Importing X'),
+            ('library', 'status.setText(importing == null ? text : importing + "\\n" + text);', 'status.setText(text);', 'progress: progress lines stay'),
+            ('notice', 'case TwoFileImport.Code.PACK_TOO_OLD: return context.getString(R.string.import_pack_too_old, name);',
+             'case TwoFileImport.Code.PACK_TOO_OLD: return context.getString(R.string.import_app_too_old, name);', 'codes: PACK_TOO_OLD has its own'),
+            ('notice', 'return result.needBytes > 0', 'return false', 'codes: NO_SPACE says how much more'),
+            ('zh', '还差约 %2$s，', '', 'sentences: import_no_space_need (zh)'),
+        ]:
+            with self.subTest(mutant=key + ': ' + (new or old).strip()[:60]):
+                src = self.sources()
+                self.assertEqual(src[key].count(old), 1, old)
+                src[key] = src[key].replace(old, new)
+                bad = problems(src)
+                hit = [b for b in bad if b.startswith(want)]
+                self.assertTrue(hit, '%s: not red at %r; got %s' % ((new or old).strip(), want, bad))
+                print('  %s → %s' % ((new or old).strip()[:60], hit[0]), flush=True)
+
+
+if __name__ == '__main__':
+    unittest.main()
