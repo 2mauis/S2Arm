@@ -15,11 +15,13 @@ public static class ExportStream
     /// <summary>一步的结局（stepEnded.outcome）：State = completed / failed / cancelled</summary>
     /// <param name="Notes">出成了、但有阶段降级继续（v0.3.1，产物根 degrade.*.tsv 的「玩家提示」）：完成卡逐条显示；没有为空</param>
     /// <param name="Boost">出包时自动配好的补丁（作业层 pack/jobs/patches.py boost）：条数 + applied / failed / error（补丁打入结果，完成页列，11-14）；没有为 null</param>
-    /// <param name="Apk">安卓：APK 文件（作业层 apk）；别的平台为 null</param>
-    /// <param name="OutputBytes">安卓：APK 加游戏资源的总字节（作业层 outputBytes）</param>
-    /// <param name="InstalledSerial">安卓：装到的手机序列号（作业层 installedSerial；null = 只出包没装）</param>
+    /// <param name="S2arm">安卓：&lt;名字&gt;.s2arm（作业层 s2arm）；别的平台为 null</param>
+    /// <param name="Img">安卓：&lt;名字&gt;.img（作业层 img）</param>
+    /// <param name="Folder">安卓：两个文件所在文件夹（作业层 folder）</param>
+    /// <param name="OutputBytes">安卓：两个文件的总字节（作业层 outputBytes）</param>
+    /// <param name="InstalledSerial">安卓：推到的手机序列号（作业层 installedSerial；null = 只出两个文件没推）</param>
     public sealed record Outcome(string State, string Message, string? Code, string? Output, string? Ipa, long? IpaBytes, long? PackBytes, IReadOnlyList<string>? Notes = null, JsonElement? Boost = null,
-        string? Apk = null, long? OutputBytes = null, string? InstalledSerial = null);
+        string? S2arm = null, string? Img = null, string? Folder = null, long? OutputBytes = null, string? InstalledSerial = null);
 
     public abstract record Event(Step Where);
     public sealed record Started(Step Where) : Event(Where);
@@ -45,7 +47,7 @@ public static class ExportStream
                     throw new LibraryProtocolException("export stepEnded without a known outcome state");
                 return new Ended(where, new Outcome(state, Text(o, "message") ?? "", Text(o, "code"), Text(o, "output"), Text(o, "ipa"), Long(o, "ipaBytes"), Long(o, "packBytes"), Strings(o, "notes"),
                     o.TryGetProperty("boost", out var bo) && bo.ValueKind == JsonValueKind.Object ? bo.Clone() : null,
-                    Text(o, "apk"), Long(o, "outputBytes"), Text(o, "installedSerial")));
+                    Text(o, "s2arm"), Text(o, "img"), Text(o, "folder"), Long(o, "outputBytes"), Text(o, "installedSerial")));
         }
     }
 
