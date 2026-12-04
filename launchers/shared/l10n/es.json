@@ -4551,6 +4551,8 @@
   "用过自己的开发者证书的，在设置里重新导入一次证书；以后不用管理员身份打开 S2Arm。没用过开发者证书可以不管这条。": "Si usabas tu propio certificado de desarrollador, vuelve a importarlo en Ajustes y, a partir de ahora, no abras S2Arm como administrador. Si nunca usaste un certificado de desarrollador, puedes ignorar este aviso.",
   "这次没能读到开发者证书设置（这台电脑拒绝 S2Arm 读它自己的证书设置文件夹），按 Apple ID 签名。如果你启用过自己的开发者证书，这次没有用它。": "Esta vez no se pudo leer la configuración de tu certificado de desarrollador (este ordenador denegó a S2Arm el acceso a su propia carpeta de configuración de certificados), así que se firmó con tu Apple ID. Si habías activado tu propio certificado de desarrollador, esta vez no se usó.",
   "要用自己的开发者证书：检查杀毒软件或 Windows 安全中心的「受控文件夹访问」有没有拦 S2Arm（把 S2Arm 加进允许的应用），然后在设置里重新导入证书。没启用过开发者证书可以不管这条。": "Para usar tu propio certificado de desarrollador: comprueba si el antivirus o el Acceso controlado a carpetas de Seguridad de Windows está bloqueando S2Arm (añade S2Arm a las aplicaciones permitidas) y vuelve a importar el certificado en Ajustes. Si nunca activaste un certificado de desarrollador, puedes ignorar este aviso.",
+  "开发者证书设置已重建": "Se rehízo la configuración del certificado de desarrollador",
+  "证书设置文件夹被系统锁住、S2Arm 进不去，已挪到一边并建了新的。": "Windows impidió a S2Arm entrar en la carpeta de configuración de certificados, así que S2Arm la apartó y creó una nueva.",
   "没读到开发者证书设置": "No se pudo leer la configuración del certificado de desarrollador",
   "这台电脑拒绝 S2Arm 读它自己的证书设置文件夹，这次按 Apple ID 签名。": "Este ordenador denegó a S2Arm el acceso a su propia carpeta de configuración de certificados, así que esta vez se firmó con tu Apple ID.",
   "选这一款的原件（nsp / xci 等）再试：选错的那份没有记进游戏库。": "Vuelve a intentarlo con el original de este juego (nsp, xci, etc.); el que elegiste no se añadió a la biblioteca.",
