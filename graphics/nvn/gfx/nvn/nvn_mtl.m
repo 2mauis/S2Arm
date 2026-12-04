@@ -9071,7 +9071,7 @@ static void shmap_load_once(void) {
     uint8_t tensor, tensor_log;   // HMMA: 1 = spatial stand-in, 2 = none, 3 = native SIMD-group matrix ABI 1; 0 = not checked
     uint16_t tensor_sq;   // S2Arm 11-05: such a shader's HMUL2 Rd, Ra, |Ra| (nvn2_hsq_count): its output is the signed square of what it reads plus the network's residual, the stand-in squares its input (nvn_tensor.inc)
     uint16_t tensor_srgb;   // HSETP2 Rd, Ra, 0.04045 (nvn2_srgb_count): its output is the sRGB decode (to linear) of what it reads plus the network's residual, the stand-in decodes its input (nvn_tensor.inc)
-    id<MTLLibrary> at_lib; NSString *at_main, *at_u; NSMutableDictionary<id, id<MTLFunction>> *at_fns; uint8_t has_atms, fout_fc; uint8_t pb_av, pb_av_done, pb_bad, pb_stav;   // gap families 34 / 37: a fragment main0 declaring S2A_AT / S2A_MSOFF (Dsh.cs FsAlphaMs): its library and entry names, specialized per (u, at, msoff, output types) on demand (fs_atms_fn); fout_fc: main0 also declares S2A_FU / S2A_FS (Dsh.cs FsFout), its output types are constants too
+    id<MTLLibrary> at_lib; NSString *at_main, *at_u; NSMutableDictionary<NSNumber *, id<MTLFunction>> *at_fns; NSMutableArray *pb_specs; uint8_t has_atms, fout_fc; uint8_t pb_av, pb_av_done, pb_bad, pb_stav;   // gap families 34 / 37: a fragment main0 declaring S2A_AT / S2A_MSOFF (Dsh.cs FsAlphaMs): its library and entry names, specialized per (u, at, msoff, output types) on demand (fs_atms_fn); fout_fc: main0 also declares S2A_FU / S2A_FS (Dsh.cs FsFout), its output types are constants too
     NSMutableDictionary<NSNumber *, id> *advb;   // NVN advanced-blend variants (nvn_advblend.inc) by mode: @[library, its main0's constants] ready / @0 being made / NSNull failed (g_atfn_lock)
     int load_depth_zero;   // captured with the identity, also used by its layer variant
     uint8_t u_mask;   // S2Arm gap 2 A: the colour outputs fn_u returns as uint, bit n = color(n) (json u_mask; dmsh_build.py fs_uint turns only the integer-bit writers)
@@ -12224,10 +12224,18 @@ static uint32_t advb_mode(const pso_key *k, uint32_t pb) { uint32_t a = pb & pso
 //   关掉可编程混合回到 9.08 ms），GPU 变重又把 CPU 推上性能核。状态本来就在管线键里：特化时定下，编译器把求值折成定式，只有混合常量色仍从 27 号槽读
 static uint32_t pb_st_rgb(const blend_st *b) { return (uint32_t)b->eq_rgb | (uint32_t)b->src_rgb << 8 | (uint32_t)b->dst_rgb << 16 | (uint32_t)b->adv_mode << 24; }
 static uint32_t pb_st_a(const blend_st *b) { return (uint32_t)b->eq_a | (uint32_t)b->src_a << 8 | (uint32_t)b->dst_a << 16 | (uint32_t)(b->adv_premul | (uint32_t)b->adv_overlap << 1) << 24; }
-static NSString *fs_pb_key(const pso_key *k, uint32_t pb, uint32_t need, uint32_t mode, int at, int msoff) {   // fs->at_fns key of one specialization (fs_pb_fn makes it, fs_pb_peek only looks)
-    NSMutableString *s = [NSMutableString stringWithFormat:@"pb%x.%x.%x.%d.%d", pb, need & 0xffffffu, mode, at, msoff != 0];
-    for (int i = 0; i < 8; i++) if (pb >> i & 1) [s appendFormat:@".%x.%x", pb_st_rgb(&k->blend[i]), pb_st_a(&k->blend[i])];
-    return s;
+// 一次特化的身份（fs_pb_fn 建、fs_pb_peek 查）：定长结构按字节比，挂在片元着色器的小表 fs->pb_specs 上（一个着色器通常一两种混合组合）。
+//   fs_pb_peek 每次绘制都走：只能零分配。15df7192e 用字符串键（每次绘制 stringWithFormat + appendFormat + 字典查）：同场景 CPU 0.15 → 0.34 W、性能核 0.07 → 0.53 核（iPhone 实机，暗黑 2）
+typedef struct { uint32_t pb, need, mode; int32_t at, msoff; uint32_t st[8][2]; } pb_spec_key;
+@interface NvPbSpec : NSObject { @public pb_spec_key k; id<MTLFunction> fn; int failed; } @end
+@implementation NvPbSpec @end
+static void fs_pb_key(pb_spec_key *o, const pso_key *k, uint32_t pb, uint32_t need, uint32_t mode, int at, int msoff) {
+    memset(o, 0, sizeof *o); o->pb = pb; o->need = need & 0xffffffu; o->mode = mode; o->at = at; o->msoff = msoff != 0;
+    for (int i = 0; i < 8; i++) if (pb >> i & 1) { o->st[i][0] = pb_st_rgb(&k->blend[i]); o->st[i][1] = pb_st_a(&k->blend[i]); }
+}
+static NvPbSpec *fs_pb_find(NvShader *fs, const pb_spec_key *key) {   // 调用方持 g_atfn_lock
+    for (NvPbSpec *e in fs->pb_specs) if (!memcmp(&e->k, key, sizeof *key)) return e;
+    return nil;
 }
 static id<MTLFunction> fs_pb_fn(NvShader *fs, const pso_key *k, int at, int msoff, uint32_t need, uint32_t pb, uint32_t mode) {
     id<MTLLibrary> lib = fs->has_atms ? fs->at_lib : fs->plib;
@@ -12235,9 +12243,9 @@ static id<MTLFunction> fs_pb_fn(NvShader *fs, const pso_key *k, int at, int msof
     NSDictionary *afc = nil;
     if (mode && advb_state(fs, mode, &lib, &afc) == ADVB_READY) name = @"main0"; else mode = 0;
     if (!lib || !name) return nil;
-    NSString *key = fs_pb_key(k, pb, need, mode, at, msoff);
-    os_unfair_lock_lock(&g_atfn_lock); id f = fs->at_fns[key]; os_unfair_lock_unlock(&g_atfn_lock);
-    if (f) return f == NSNull.null ? nil : f;
+    pb_spec_key key; fs_pb_key(&key, k, pb, need, mode, at, msoff);
+    os_unfair_lock_lock(&g_atfn_lock); NvPbSpec *got = fs_pb_find(fs, &key); id<MTLFunction> f = got ? got->fn : nil; int failed = got && got->failed; os_unfair_lock_unlock(&g_atfn_lock);
+    if (got) return failed ? nil : f;
     MTLFunctionConstantValues *cv = [MTLFunctionConstantValues new]; bool on = true;
     uint8_t stav = mode ? 0 : fs->pb_stav; if (mode) for (int i = 0; i < 8; i++) if (afc[[NSString stringWithFormat:@"s2a_pbr%d_c", i]]) stav |= (uint8_t)(1u << i);   // 只设库里声明了的（旧库没有，照旧读 27 号槽）
     for (int i = 0; i < 8; i++) if (pb >> i & 1) {
@@ -12251,7 +12259,8 @@ static id<MTLFunction> fs_pb_fn(NvShader *fs, const pso_key *k, int at, int msof
     if (need && has_fu) { uint32_t fu = need & 0xff, fsg = need >> 8; [cv setConstantValue:&fu type:MTLDataTypeUInt withName:@"S2A_FU"]; [cv setConstantValue:&fsg type:MTLDataTypeUInt withName:@"S2A_FS"]; }
     NSError *e = nil; f = [lib newFunctionWithName:name constantValues:cv error:&e];
     if (!f) { MLOG("【红】 fragment shader %s: specializing programmable blending for targets %#x failed (%s): its pipelines keep Metal's blender", fs->key, pb, e.localizedDescription.UTF8String); fs->pb_bad = 1; }
-    os_unfair_lock_lock(&g_atfn_lock); if (!fs->at_fns) fs->at_fns = [NSMutableDictionary dictionary]; fs->at_fns[key] = f ? f : NSNull.null; os_unfair_lock_unlock(&g_atfn_lock);
+    NvPbSpec *ne = [NvPbSpec new]; ne->k = key; ne->fn = f; ne->failed = !f;
+    os_unfair_lock_lock(&g_atfn_lock); if (!fs_pb_find(fs, &key)) { if (!fs->pb_specs) fs->pb_specs = [NSMutableArray array]; [fs->pb_specs addObject:ne]; } os_unfair_lock_unlock(&g_atfn_lock);
     return f;
 }
 // What fs_pb_fn knows about one specialization without making it: 1 = made, 0 = failed (or nothing to specialize), −1 = not made yet. The draw path asks this and never
@@ -12261,8 +12270,9 @@ static id<MTLFunction> fs_pb_fn(NvShader *fs, const pso_key *k, int at, int msof
 static int fs_pb_peek(NvShader *fs, const pso_key *k, int at, int msoff, uint32_t need, uint32_t pb, uint32_t mode) {
     int adv = mode && advb_state(fs, mode, NULL, NULL) == ADVB_READY;
     if (!adv && !((fs->has_atms ? fs->at_lib : fs->plib) && (fs->has_atms ? fs->at_main : fs->fn.name))) return 0;
-    os_unfair_lock_lock(&g_atfn_lock); id f = fs->at_fns[fs_pb_key(k, pb, need, adv ? mode : 0, at, msoff)]; os_unfair_lock_unlock(&g_atfn_lock);
-    return !f ? -1 : f == NSNull.null ? 0 : 1;
+    pb_spec_key key; fs_pb_key(&key, k, pb, need, adv ? mode : 0, at, msoff);
+    os_unfair_lock_lock(&g_atfn_lock); NvPbSpec *e = fs_pb_find(fs, &key); int r = !e ? -1 : e->failed ? 0 : 1; os_unfair_lock_unlock(&g_atfn_lock);
+    return r;
 }
 // The fragment output interface beyond main0: integer outputs, and PSO_FOUT_DUAL when attachment 0 blends with the second source and Metal's blender does it (blended in the shader,
 //   the second source is output 1 read there: no dual-source entry)
