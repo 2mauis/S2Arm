@@ -297,11 +297,19 @@ static void dq_run(const dq_rec_hdr *h) {
 #ifdef __ANDROID__
 // 录制线程是每帧必经的帧线程：常驻进 ADPF 会话（android/native/adpf_hint.c），不靠忙线程扫描的阈值。弱引用：没链 ADPF 的夹具地址为空
 void s2a_adpf_pin_self(void) __attribute__((weak));
+void s2a_capacity_enter_recorder(int creator_tid) __attribute__((weak));
+void s2a_capacity_leave(int role) __attribute__((weak));
+static void dq_leave_capacity(void *unused) {
+    (void)unused;
+    if (s2a_capacity_leave) s2a_capacity_leave(1);
+}
 #endif
 static void *dq_recorder_main(void *arg) {
     (void)arg; 
 #ifdef __ANDROID__
     pthread_setname_np(pthread_self(), "s2a-vk-record");
+    if (s2a_capacity_enter_recorder) s2a_capacity_enter_recorder((int)(intptr_t)arg);
+    pthread_cleanup_push(dq_leave_capacity, NULL);
     if (s2a_adpf_pin_self) s2a_adpf_pin_self();
 #endif
 #ifdef __linux__
@@ -335,6 +343,9 @@ static void *dq_recorder_main(void *arg) {
         while (r != pub) { const dq_rec_hdr *h = (const dq_rec_hdr *)(g_dq_ring + r % dq_RING); atomic_store_explicit(&g_dq_cur_op, h->op, memory_order_relaxed); dq_run(h); r += h->size; atomic_store(&g_dq_rd, r); }   // seq_cst (a plain stlr on arm64): the read position is stored, then g_dq_draining is read, against the drainer's "count it, then read the position"
         if (atomic_load(&g_dq_draining)) { pthread_mutex_lock(&g_dq_mu); pthread_cond_broadcast(&g_dq_dcv); pthread_mutex_unlock(&g_dq_mu); }
     }
+#ifdef __ANDROID__
+    pthread_cleanup_pop(1);
+#endif
     return NULL;
 }
 
@@ -581,7 +592,11 @@ static void vk_dq_init(VkDevice dev) {
     if (!ring) { VKLOG("【红】两级回放：队列内存分配失败，回放线程自己录"); return; }
     { pthread_condattr_t ca; pthread_condattr_init(&ca); pthread_condattr_setclock(&ca, CLOCK_MONOTONIC); pthread_cond_init(&g_dq_cv, &ca); pthread_condattr_destroy(&ca); }   // 录制线程起来之前：没有人睡在它上面
     pthread_t t; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
-    int rc = pthread_create(&t, &at, dq_recorder_main, NULL);
+    void *creator = NULL;
+#ifdef __ANDROID__
+    creator = (void *)(intptr_t)gettid();
+#endif
+    int rc = pthread_create(&t, &at, dq_recorder_main, creator);
     pthread_attr_destroy(&at);
     if (rc) { free(ring); VKLOG("【红】两级回放：录制线程起不来，回放线程自己录"); return; }
     g_dq_rec_th = t;

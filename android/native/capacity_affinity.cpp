@@ -24,6 +24,11 @@ static bool s2a_debug_entries_open() { const char *v=std::getenv("S2A_TEST_DEBUG
 #include <mutex>
 #include <condition_variable>
 #include <cstdarg>
+#include <chrono>
+#include <climits>
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 #include <map>
 #include <pthread.h>
 #include <string>
@@ -31,12 +36,30 @@ static bool s2a_debug_entries_open() { const char *v=std::getenv("S2A_TEST_DEBUG
 
 namespace {
 std::mutex mu;
-struct Slot { pid_t tid=0; cpu_set_t *original=nullptr, *preferred=nullptr, *scratch=nullptr; size_t bytes=0; bool applied=false; } slots[2];
+struct Slot { pid_t tid=0, creator=0; bool recorder=false; cpu_set_t *original=nullptr, *preferred=nullptr, *scratch=nullptr; size_t bytes=0; bool applied=false;
+    bool external=false;
+    unsigned reapplied=0;
+    std::string last_drift;
+} slots[2];
 // Only threads observed through our linker wrapper are known; other coverage is unknown.
 std::map<pid_t,std::string> wrapped_original;
 bool foreground=true;
 bool stopping=false;
 bool topology_failed=false;
+void placement_log(const char *fmt, ...) {
+    va_list args; va_start(args,fmt);
+#ifdef __ANDROID__
+    __android_log_vprint(ANDROID_LOG_INFO,"S2Arm",fmt,args);
+#else
+    std::vfprintf(stderr,fmt,args); std::fputc('\n',stderr);
+#endif
+    va_end(args);
+}
+std::string ids_string(const std::vector<unsigned> &ids) {
+    std::string s;
+    for (unsigned id:ids) { if (!s.empty()) s+=","; s+=std::to_string(id); }
+    return s.empty()?"-":s;
+}
 // Only registered role threads can inherit a narrowed mask. Avoid touching
 // global placement state on unrelated or pre-initialization pthread calls.
 thread_local bool role_thread=false;
@@ -71,8 +94,9 @@ const char *capacity_mode() {
     return mode ? mode : read_capacity_mode();
 }
 void freeze_mode() {
-    const char *expected = nullptr;
-    frozen_mode.compare_exchange_strong(expected, read_capacity_mode(), std::memory_order_acq_rel);
+    if (!frozen_mode.load(std::memory_order_relaxed)) {
+        frozen_mode.store(read_capacity_mode(),std::memory_order_release);
+    }
 }
 #if defined(S2A_CAPACITY_TEST)
 extern "C" void s2a_capacity_test_reset_mode() { frozen_mode.store(nullptr, std::memory_order_release); topology_failed=false; }
@@ -88,11 +112,16 @@ void restore(Slot &s, int role, bool report) {
     cpu_set_t *actual=s.scratch;
     int rc=sched_getaffinity(s.tid,s.bytes,actual), er=rc?errno:0;
     if(!rc && CPU_EQUAL_S(s.bytes,actual,s.preferred)) {
+        s.external=false;
         rc=sched_setaffinity(s.tid,s.bytes,s.original); er=rc?errno:0;
         if(!rc) { rc=sched_getaffinity(s.tid,s.bytes,actual); er=rc?errno:0; if(!rc && !CPU_EQUAL_S(s.bytes,actual,s.original)) er=EAGAIN; }
-    } else if(!rc) er=EAGAIN; // A different actor changed it: do not overwrite.
+    } else if(!rc) {
+        s.external = !CPU_EQUAL_S(s.bytes,actual,s.original);
+        er=EAGAIN;
+    }
     if (er) std::fprintf(stderr,"[s2a-capacity] role=%d tid=%d restore=unverified errno=%d\n",role,s.tid,er);
     else if(report) debug_log("[s2a-capacity] role=%d tid=%d boot_us=%lld restore=verified errno=0\n",role,s.tid,boot_us());
+    s.last_drift.clear();
     clear(s);
 }
 // Fail closed to mode0 for both roles: a partial placement is not split.
@@ -103,15 +132,28 @@ void fallback_to_mode0(int role, pid_t tid, const char *reason, int error) {
 }
 void apply(Slot &s,int role) {
   try {
-    if(!s.tid || !foreground || stopping || topology_failed || !enabled() || s.applied) return;
+    if (!s.tid || s.applied || s.external) return;
+    const char *mode=capacity_mode();
+    const bool act=enabled();
+    auto failed=[&](const char *reason,int error) {
+        placement_log("[s2a-capacity] role=%d tid=%d mode=%s role0_mask=? role1_mask=? actual=? result=%s errno=%d",
+                      role,s.tid,mode,reason,error);
+        if (act && foreground && !stopping && !topology_failed) fallback_to_mode0(role,s.tid,reason,error); else clear(s);
+    };
     long cpus=sysconf(_SC_NPROCESSORS_CONF);
-    if(cpus<=0 || cpus>65536) { fallback_to_mode0(role,s.tid,"cpu-count",0); return; }
+    if(cpus<=0 || cpus>65536) { failed("cpu-count",EINVAL); return; }
     size_t n=static_cast<size_t>(cpus); s.bytes=CPU_ALLOC_SIZE(n); s.original=CPU_ALLOC(n); s.preferred=CPU_ALLOC(n); s.scratch=CPU_ALLOC(n);
-    if(!s.original || !s.preferred || !s.scratch) { fallback_to_mode0(role,s.tid,"allocation",ENOMEM); return; }
+    if(!s.original || !s.preferred || !s.scratch) { failed("allocation",ENOMEM); return; }
     CPU_ZERO_S(s.bytes,s.original); CPU_ZERO_S(s.bytes,s.preferred);
-    if(sched_getaffinity(s.tid,s.bytes,s.original)) { int er=errno; fallback_to_mode0(role,s.tid,"get-affinity",er); return; }
-    std::vector<s2a::CpuCapacity> cap; unsigned low=~0u,high=0;
-    for(size_t i=0;i<n;++i) if(CPU_ISSET_S(i,s.bytes,s.original)) {
+    if(sched_getaffinity(s.tid,s.bytes,s.original)) { int er=errno; failed("get-affinity",er); return; }
+    // A direct recorder can inherit the creator's narrowed mask at pthread_create. Only use the
+    // registered creator's original mask after matching its actual inherited placement.
+    const Slot &creator=slots[0];
+    const bool inherits=s.recorder && creator.applied && creator.tid==s.creator &&
+                  creator.bytes==s.bytes && CPU_EQUAL_S(s.bytes,s.original,creator.preferred);
+    const cpu_set_t *allowed=inherits ? creator.original : s.original;
+    std::vector<s2a::CpuCapacity> cap;
+    for(size_t i=0;i<n;++i) {
         char path[512];
 #if defined(S2A_CAPACITY_TEST)
         const char *root=std::getenv("S2A_TEST_CPU_ROOT");
@@ -119,40 +161,165 @@ void apply(Slot &s,int role) {
 #else
         std::snprintf(path,sizeof(path),"/sys/devices/system/cpu/cpu%zu/cpu_capacity",i);
 #endif
-        FILE *f=std::fopen(path,"r"); unsigned v=0; int ok=f && std::fscanf(f,"%u",&v)==1 && v; if(f) std::fclose(f);
-        if(!ok) { fallback_to_mode0(role,s.tid,"capacity-unavailable",0); return; }
-        cap.push_back({static_cast<unsigned>(i),v}); if(v<low)low=v; if(v>high)high=v;
+        FILE *f=std::fopen(path,"r");
+        if (!f) { failed("capacity-unavailable",errno); return; }
+        int v=0; bool ok=std::fscanf(f,"%d",&v)==1 && v>0; std::fclose(f);
+        if (!ok) { failed("capacity-unavailable",EINVAL); return; }
+        cap.push_back({static_cast<unsigned>(i),static_cast<unsigned>(v)});
     }
-    const char *mode=capacity_mode();
-    const auto selected=s2a::capacity_cpus(cap,mode,role);
-    if(selected.empty()) {
-        const char *reason = cap.size()<2 ? "insufficient-cpus" : "homogeneous";
-        if ((!std::strcmp(mode,"split") || !std::strcmp(mode,"split2")) &&
-            s2a::highest_capacity_cpus(cap).size() == 1) reason = "highest-group-single";
-        fallback_to_mode0(role,s.tid,reason,0); return;
+    const auto groups=s2a::capacity_groups(cap);
+    // Classify the configured topology before intersecting the role plans with the allowed mask.
+    auto intersect_allowed = [&](std::vector<unsigned> ids) {
+        ids.erase(std::remove_if(ids.begin(), ids.end(), [&](unsigned cpu) {
+            return !CPU_ISSET_S(cpu,s.bytes,allowed);
+        }),ids.end());
+        return ids;
+    };
+    auto main=intersect_allowed(s2a::capacity_cpus(cap,mode,0));
+    if (main.empty() && (!std::strcmp(mode,"split") || !std::strcmp(mode,"split2")) && !groups.second.empty()) {
+        const auto top=intersect_allowed(groups.first);
+        if (!top.empty()) main={top.back()};
+    }
+    const auto record=intersect_allowed(s2a::capacity_cpus(cap,mode,1));
+    const auto &selected=role==0 ? main : record;
+    const auto original=mask_string(s.original,s.bytes);
+    const auto allowed_ids=mask_string(allowed,s.bytes);
+    const std::string main_plan=main.empty()?allowed_ids:ids_string(main);
+    const std::string record_plan=record.empty() ? allowed_ids : ids_string(record);
+    auto report=[&](const char *result,int error,const std::string &actual) {
+        placement_log("[s2a-capacity] role=%d tid=%d mode=%s allowed=%s highest=%s second=%s role0_mask=%s role1_mask=%s actual=%s result=%s errno=%d",
+            role,s.tid,mode,allowed_ids.c_str(),ids_string(groups.first).c_str(),ids_string(groups.second).c_str(),
+            main_plan.c_str(),record_plan.c_str(),actual.c_str(),result,error);
+    };
+    if (!act || !foreground || stopping || topology_failed) {
+        report(!act?"observe":topology_failed?"latched":"inactive",0,original); clear(s); return;
+    }
+    if (selected.empty()) {
+        const char *reason = groups.second.empty() ? "homogeneous" : "no-allowed-target";
+        report(reason,0,original);
+        clear(s);
+        return;
     }
     for(unsigned i:selected) CPU_SET_S(i,s.bytes,s.preferred);
-    Slot &other=slots[1-role];
-    if ((!std::strcmp(mode,"split") || !std::strcmp(mode,"split2")) && other.applied && other.bytes==s.bytes && CPU_EQUAL_S(s.bytes,other.preferred,s.preferred)) {
-        fallback_to_mode0(role,s.tid,"split-collision",0); return;
+    if(sched_setaffinity(s.tid,s.bytes,s.preferred)) {
+        int er=errno; report("set-affinity",er,original); fallback_to_mode0(role,s.tid,"set-affinity",er); return;
     }
-    if(sched_setaffinity(s.tid,s.bytes,s.preferred)) { int er=errno; fallback_to_mode0(role,s.tid,"set-affinity",er); return; }
+    if (inherits) std::memcpy(s.original,allowed,s.bytes);
     s.applied=true;
     cpu_set_t *actual=s.scratch;
     int er=0;
     if(actual && sched_getaffinity(s.tid,s.bytes,actual)) er=errno;
     if(actual && !er && !CPU_EQUAL_S(s.bytes,actual,s.preferred)) er=EAGAIN;
-    if (er) { fallback_to_mode0(role,s.tid,"apply-readback",er); return; }
-    if (s2a_debug_entries_open()) debug_log("[s2a-capacity] role=%d tid=%d boot_us=%lld mode=%s allowed=%s requested=%s actual=%s capacity=%u..%u apply=verified errno=0\n",role,s.tid,boot_us(),mode,
-        mask_string(s.original,s.bytes).c_str(),mask_string(s.preferred,s.bytes).c_str(),
-        mask_string(actual,s.bytes).c_str(),low,high);
+    if (er) { report("apply-readback",er,"?"); fallback_to_mode0(role,s.tid,"apply-readback",er); return; }
+    const auto verified=mask_string(actual,s.bytes);
+    report("applied",0,verified);
+    if (s2a_debug_entries_open()) {
+        const auto extremes=std::minmax_element(cap.begin(),cap.end(),[](const auto &a,const auto &b){ return a.capacity<b.capacity; });
+        debug_log("[s2a-capacity] role=%d tid=%d boot_us=%lld mode=%s allowed=%s requested=%s actual=%s capacity=%u..%u apply=verified errno=0\n",
+            role,s.tid,boot_us(),mode,allowed_ids.c_str(),verified.c_str(),verified.c_str(),
+            extremes.first->capacity,extremes.second->capacity);
+    }
   } catch (...) {
     // Diagnostic allocation must not terminate the game; undo any placement we made.
     fallback_to_mode0(role,s.tid,"allocation",ENOMEM);
   }
 }
+std::condition_variable sample_cv;
+pthread_t sampler{};
+bool sampling=false;
+uintptr_t sampler_generation=0;
+void check_placement(int role) {
+    Slot &s=slots[role];
+    if (!s.applied || !foreground || stopping) return;
+    if (sched_getaffinity(s.tid,s.bytes,s.scratch)) {
+        const int error=errno;
+        placement_log("[s2a-capacity] role=%d tid=%d result=check-failed errno=%d",role,s.tid,error);
+        fallback_to_mode0(role,s.tid,"get-affinity",error);
+        return;
+    }
+    if (CPU_EQUAL_S(s.bytes,s.scratch,s.preferred)) {
+        s.last_drift.clear();
+        s.external=false;
+        return;
+    }
+    const std::string actual=mask_string(s.scratch,s.bytes);
+    const auto original=mask_string(s.original,s.bytes);
+    const bool reset=CPU_EQUAL_S(s.bytes,s.scratch,s.original);
+    s.external=!reset;
+    // apply() constructed preferred by intersecting with original, including for
+    // an inherited recorder. Equality with original therefore implies containment.
+    const char *result="external-drift";
+    int error=0;
+    if (reset) {
+        if (sched_setaffinity(s.tid,s.bytes,s.preferred) || sched_getaffinity(s.tid,s.bytes,s.scratch))
+            error=errno;
+        else if (!CPU_EQUAL_S(s.bytes,s.scratch,s.preferred)) error=EAGAIN;
+        result=error ? "reapply-failed" : "reapplied";
+        if (!error) ++s.reapplied;
+    }
+    if (s.last_drift!=actual || (reset && !error))
+        placement_log("[s2a-capacity] role=%d tid=%d boot_us=%lld actual=%s original=%s preferred=%s result=%s count=%u errno=%d",
+                      role,s.tid,boot_us(),actual.c_str(),original.c_str(),mask_string(s.preferred,s.bytes).c_str(),
+                      result,s.reapplied,error);
+    if (reset && !error) s.last_drift.clear();
+    else s.last_drift=actual;
 }
-extern "C" void s2a_capacity_enter(int role) { if(role<0||role>1)return; freeze_mode(); if(!enabled())return; std::lock_guard<std::mutex> lock(mu); Slot &s=slots[role]; if(s.tid) return; s.tid=static_cast<pid_t>(syscall(SYS_gettid)); role_thread=true; apply(s,role); }
+void *sample_roles(void *arg) {
+    const uintptr_t generation=reinterpret_cast<uintptr_t>(arg);
+    std::unique_lock<std::mutex> lock(mu);
+    while (sampling && generation==sampler_generation) {
+        if (!foreground) {
+            sample_cv.wait(lock);
+            continue;
+        }
+        if (sample_cv.wait_for(lock,std::chrono::seconds(1)) != std::cv_status::timeout)
+            continue;
+        if (foreground && sampling && generation==sampler_generation) {
+            try {
+                for (int role=0;role<2;++role) check_placement(role);
+            } catch (...) { placement_log("[s2a-capacity] placement check failed: allocation"); }
+        }
+    }
+    return nullptr;
+}
+#if defined(S2A_CAPACITY_WRAP)
+extern "C" int __real_pthread_create(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *);
+#endif
+void start_sampling() {
+    if (sampling) return;
+    void *arg=reinterpret_cast<void *>(++sampler_generation);
+#if defined(S2A_CAPACITY_WRAP)
+    const int err=__real_pthread_create(&sampler,nullptr,sample_roles,arg);
+#else
+    const int err=pthread_create(&sampler,nullptr,sample_roles,arg);
+#endif
+    sampling=err==0;
+    if (err) placement_log("[s2a-capacity] placement worker start=failed errno=%d",err);
+}
+// Join outside the state mutex, allowing the worker to observe its generation's stop.
+void stop_sampling(std::unique_lock<std::mutex> &lock) {
+    if (!sampling) return;
+    const pthread_t old=sampler;
+    sampling=false;
+    sample_cv.notify_all();
+    lock.unlock();
+    pthread_join(old,nullptr);
+}
+
+}
+static void enter_role(int role, bool recorder, pid_t creator) {
+    if (role<0 || role>1) return;
+    std::lock_guard<std::mutex> lock(mu);
+    Slot &s=slots[role];
+    if (s.tid || stopping) return;
+    freeze_mode();
+    s.tid=static_cast<pid_t>(syscall(SYS_gettid)); s.recorder=recorder; s.creator=creator;
+    role_thread=true;
+    apply(s,role);
+    if (enabled()) start_sampling();
+}
+extern "C" void s2a_capacity_enter(int role) { enter_role(role,false,0); }
+extern "C" void s2a_capacity_enter_recorder(int creator) { enter_role(1,true,creator); }
 // 新建的游戏线程进游戏代码之前调：Linux 上新线程继承创建者的亲和掩码，角色线程（游戏主线程）被收窄到一个核之后，
 // 它建出来的游戏线程会全部挤在那一个核上——游戏的作业系统是「几条线程并行干活、主线程自旋等它们干完」，同核轮转时
 // 自旋的那条把时间片吃掉、干活的排不上（真机取样：一局标题画面 73% 的 CPU 在那个自旋循环里，三条游戏线程的掩码都是同一个核）。
@@ -172,8 +339,23 @@ extern "C" void s2a_capacity_child(void) {
         std::free(cur);
     }
 }
-extern "C" void s2a_capacity_leave(int role) { if(role<0||role>1||!enabled())return; std::lock_guard<std::mutex> lock(mu); Slot &s=slots[role]; if(s.tid!=syscall(SYS_gettid))return; restore(s,role,true); s.tid=0; role_thread=false; }
-extern "C" void s2a_capacity_foreground(int fg) { if(!enabled())return; std::lock_guard<std::mutex> lock(mu); if(stopping)return; foreground=fg!=0; for(int i=0;i<2;++i) if(foreground)apply(slots[i],i);else restore(slots[i],i,true); }
+extern "C" void s2a_capacity_leave(int role) {
+    if (role<0 || role>1) return;
+    std::unique_lock<std::mutex> lock(mu);
+    Slot &s=slots[role];
+    if (s.tid!=syscall(SYS_gettid)) return;
+    restore(s,role,true); s={}; role_thread=false;
+    if (!slots[0].tid && !slots[1].tid) stop_sampling(lock);
+}
+extern "C" void s2a_capacity_foreground(int fg) {
+    std::lock_guard<std::mutex> lock(mu);
+    if (stopping || foreground==(fg!=0)) return;
+    foreground=fg!=0;
+    for (int i=0;i<2;++i) {
+        if (foreground) apply(slots[i],i); else restore(slots[i],i,true);
+    }
+    sample_cv.notify_all();
+}
 // 诊断只低频观察线程掩码；枚举不是原子快照，退出/权限/长度上限均明确报不完整。
 static void sample_thread_masks() {
     if (!s2a_debug_entries_open()) return;
@@ -210,18 +392,15 @@ extern "C" void s2a_capacity_check(void) {
     sample_thread_masks();
     if(!enabled())return;
     std::lock_guard<std::mutex> lock(mu);
-    for(int i=0;i<2;++i) {
-        Slot &s=slots[i]; if(!s.applied)continue;
-        int rc=sched_getaffinity(s.tid,s.bytes,s.scratch);
-        if(rc || !CPU_EQUAL_S(s.bytes,s.scratch,s.preferred)) {
-            debug_log("[s2a-capacity] role=%d tid=%d boot_us=%lld drift errno=%d\n",i,s.tid,boot_us(),rc?errno:EAGAIN); clear(s);
-        } else {
-            debug_log("[s2a-capacity] role=%d tid=%d boot_us=%lld check=verified\n",i,s.tid,boot_us());
-        }
-    }
+    for (int role=0;role<2;++role) check_placement(role);
 }
 
-extern "C" void s2a_capacity_stop(void) { if(!enabled())return; std::lock_guard<std::mutex> lock(mu); stopping=true; foreground=false; for(int i=0;i<2;++i) restore(slots[i],i,true); }
+extern "C" void s2a_capacity_stop(void) {
+    std::unique_lock<std::mutex> lock(mu);
+    stopping=true; foreground=false;
+    for (int i=0;i<2;++i) restore(slots[i],i,true);
+    stop_sampling(lock);
+}
 
 #if defined(S2A_CAPACITY_WRAP)
 // Linker --wrap covers references in this shared object's own objects / static
