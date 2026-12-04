@@ -35,6 +35,8 @@
     <string name="import_games">Import games…</string>
     <string name="import_refresh">Refresh</string>
     <string name="import_how">How to copy them in</string>
+    <string name="library_image_missing_title">Needs game data</string>
+    <string name="library_image_missing_text">%1$s\'s game data (its .img) is gone – it may have been moved or deleted. Put %1$s.s2arm and %1$s.img from your computer back into the \"%2$s\" folder; it imports again when you come back here.</string>
     <string name="import_how_title">Import games</string>
     <string name="import_how_text">Each game is two files: NAME.s2arm and NAME.img. Put both into this folder on your phone:\n%1$s\nCome back to S2Arm and they\'re imported automatically; the folder is emptied afterwards.\n\n• USB cable to a computer: on the phone choose \"File transfer\", open this folder on the computer and drag the two files in.\n• File manager on the phone: move the two downloaded files into this folder.\n• S2Arm on your computer: with the phone connected by cable, S2Arm can push the two files straight into this folder after exporting.\n• Tapping a .s2arm in a chat or download app and choosing \"Open with S2Arm\" works too; the .img still goes into this folder.</string>
     <string name="import_dismiss">OK</string>

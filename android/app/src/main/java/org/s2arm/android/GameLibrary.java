@@ -40,6 +40,8 @@ final class GameLibrary {
         default void onGameAvailable(String titleId, String name) { }
         /** 游戏库界面用：名字不带版本号；art 是这款的封面（商店横图 banner.jpg 优先，其次游戏图标 icon.jpg），都没有为 null。 */
         default void onGameAvailable(String titleId, String name, File art) { onGameAvailable(titleId, name); }
+        /** 装过的这款 game.img 不见了（玩家挪走 / 删了）：照常列进库（名字、封面照读），界面标「需要游戏数据」、点开说怎么放回。 */
+        default void onGameImageMissing(String titleId, String name, File art) { }
         /** 两件套导入（「放这里导入」文件夹）每个文件的结论，码见 TwoFileImport.Code；界面按码给提示。 */
         default void onImportResult(TwoFileImport.Result result) { }
         /** 两件套配上一对、开始解开之前（工作线程上）：界面「正在导入 X（大小）…」。名字不同、按游戏号配上的一对也报。 */
@@ -484,6 +486,16 @@ final class GameLibrary {
             }
             sb.append(String.format(Locale.ROOT, "\n%s %s [%s]: %d files, %.1f MiB; %s", info.name, info.version, info.titleId,
                 boot.packageFiles, boot.packageBytes / 1048576.0, state));
+        } catch (BootContract.ImageMissing missing) {
+            try {   // 起局要的 game.img 不在了：照常列出这款（名字、封面从内容目录照读），界面说怎么放回；不再从库里悄悄消失
+                GamePack.Info info = new GamePack.Info();
+                GamePack.describe(info, GamePack.read(new File(missing.content, missing.control)));
+                File banner = new File(missing.content, "banner.jpg"), icon = new File(missing.content, "icon.jpg");
+                listener.onGameImageMissing(info.titleId, info.name, banner.isFile() ? banner : icon.isFile() ? icon : null);
+                sb.append("\n").append(info.name).append(" [").append(info.titleId).append("]: game.img missing (").append(missing.getMessage()).append(")");
+            } catch (GamePack.BadPack | IOException e) {
+                sb.append("\n").append(g.getName()).append(": unreadable (").append(missing.getMessage()).append("; ").append(e.getMessage()).append(")");
+            }
         } catch (BootContract.BadGame | GamePack.BadPack | IOException e) {
             sb.append("\n").append(g.getName()).append(": unreadable (").append(e.getMessage()).append(")");
         }

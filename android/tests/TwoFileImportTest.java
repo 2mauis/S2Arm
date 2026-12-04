@@ -18,6 +18,7 @@ import java.util.Map;
  *   ② 只有 .s2arm → missing_img，文件留着 ③ 只有 .img → missing_s2arm（带游戏号），文件留着；没变再扫不重报
  *   ④ 名字不同、头里游戏号对得上 → 按号配上 ⑤ 原生报 abi_mismatch → 码照传、两件都留着
  *   ⑥ 原生说 ok、.img 头里的资源包号却不是包里那行（A0 钉住的号）→ bad_file，.img 挪回导入文件夹、上一版的 game.img 换回、上一版照常能起
+ *   ①b 装好后挪走媒体目录里的 game.img → BootContract.open 报 ImageMissing（带内容目录与 control，库页照常列出），放回照常起局
  *   ⑦ 装好后把媒体目录里的 game.img 换成别的一份（资源包号不同）/ 截短 → 起局校验拒；版本目录根上别的链接 → 指纹核对拒（放行只认 game.img）
  *   ⑧ pairMismatchCannotBoot：配错的一对（.s2arm 钉资源包号 A、.img 是 B）绕过原生 pair_mismatch 拦截强走暂存 / 安装 / 起局校验，
  *     断言一定起不来、且是起局校验（BootContract.requireImage）以资源包号不符拒的；负对照照常走拦截，结论同样是起不来，但拒在导入拦截、没走到起局校验
@@ -246,6 +247,20 @@ public final class TwoFileImportTest {
             "① 版本目录里 game.img 是指向媒体目录那份的链接（服务层读 programDir/game.img）");
         check(boots(games), "① 起局校验 + 指纹核对过");
         check(!new File(priv, TwoFileImport.STAGE + "/stage").exists(), "① 暂存目录不留");
+        // ①b 玩家在文件管理器里挪走 / 删了媒体目录那份 game.img：起局照旧拒，但拒的是 ImageMissing（库页据此照常列出、说怎么放回），
+        //    带着能读出名字的内容目录和 control 路径；放回来就照常起局
+        File aside = new File(gameImg.getPath() + ".aside");
+        check(gameImg.renameTo(aside), "①b 挪走 game.img");
+        try {
+            BootContract.open(new File(games, GID));
+            check(false, "①b game.img 不见了还能打开");
+        } catch (BootContract.ImageMissing missing) {
+            check(new File(missing.content, missing.control).isFile() && missing.control.equals("ctl/control.nacp"),
+                "①b ImageMissing 带内容目录与 control（" + missing.content + " / " + missing.control + "）");
+        } catch (BootContract.BadGame other) {
+            check(false, "①b game.img 不见了应报 ImageMissing，实际：" + other.getMessage());
+        }
+        check(aside.renameTo(gameImg) && boots(games), "①b 放回 game.img 照常起局");
 
         // ② ③
         Files.writeString(new File(drop, "Lonely.s2arm").toPath(), "ok " + PID_B + " 20000 two");

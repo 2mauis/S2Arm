@@ -28,11 +28,22 @@ import java.util.regex.Pattern;
 final class BootContract {
     static final String REWRITE_ABI = "android-sp-safe-v1";
 
-    static final class BadGame extends Exception {
+    static class BadGame extends Exception {
         private static final long serialVersionUID = 1L;
 
         BadGame(String message) {
             super(message);
+        }
+    }
+
+    /** game.img 不在了（玩家在文件管理器里挪走 / 删了 媒体目录那份）：起局做不到，但库页照常列出这款并说怎么放回（content / control 用来读名字和封面）。 */
+    static final class ImageMissing extends BadGame {
+        private static final long serialVersionUID = 1L;
+        final File content; final String control;
+
+        ImageMissing(String message, File content, String control) {
+            super(message);   // 仍是 BadGame：起局、安装等调用方照旧当「打不开」处理，只有库页另认它
+            this.content = content; this.control = control;
         }
     }
 
@@ -352,7 +363,7 @@ final class BootContract {
         requireFile(content, control, "control");
         // 镜像形态（make_pack.romfs_image）：artifact 写 romfs.std，是文件；否则是 romfs/ 目录
         if (romfs.equals("romfs.std")) requireFile(content, romfs, "romfs");
-        else if (romfs.equals(IMAGE)) requireImage(revision, content);   // 两件套：RomFS 在 game.img 里，服务层按 programDir/game.img 读（RomFsIndex.OpenImg）
+        else if (romfs.equals(IMAGE)) requireImage(revision, content, control);   // 两件套：RomFS 在 game.img 里，服务层按 programDir/game.img 读（RomFsIndex.OpenImg）
         else requireDirectory(content, romfs, "romfs");
         if (art.containsKey("systemData")) requireDirectory(content, path(art, "systemData", artifactRel), "systemData");
 
@@ -718,11 +729,13 @@ final class BootContract {
 
     // game.img 不走 under()：它是指向共享存储媒体目录的链接，按设计在版本目录之外。版本目录只有本 App 写得进，链接由安装事务建；
     //   身份靠头里的资源包号对 index.tsv 那行（内容根已把这行算进去），长度对整个文件长
-    private static void requireImage(File revision, File content) throws BadGame, IOException {
+    private static void requireImage(File revision, File content, String control) throws BadGame, IOException {
+        File img = new File(content, IMAGE);
+        if (!img.isFile()) throw new ImageMissing("game.img is missing (its .img was moved or deleted): " + img, content, control);
         String[] row;
         try (InputStream index = new FileInputStream(new File(revision, "index.tsv"))) { row = imageRow(index); }
         if (row == null) throw new BadGame("artifact romfs is game.img but index.tsv has no game.img row");
-        checkImage(new File(content, IMAGE), Long.parseLong(row[0]), row[1]);
+        checkImage(img, Long.parseLong(row[0]), row[1]);
     }
 
     /** index.tsv 里 game.img 那行 → {字节数, 资源包号}；没有这行返回 null。逐行读、读到就停（pack/img.py convert 把它写在第一行）。 */

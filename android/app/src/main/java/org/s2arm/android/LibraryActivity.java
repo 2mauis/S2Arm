@@ -41,6 +41,7 @@ public final class LibraryActivity extends Activity {
     private LibraryShelf shelf;
     private CheckBox fpsOverlay;
     private final Set<String> listed = new HashSet<>();
+    private final Set<String> imageMissing = new HashSet<>();   // 装过、但 game.img 不见了的款：照常列着，点开说怎么放回
     private final java.util.Map<String, String> names = new java.util.HashMap<>();
     private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
     private static final int SAVE_DIAGNOSTICS = 4,
@@ -267,10 +268,19 @@ public final class LibraryActivity extends Activity {
                 status.setVisibility(android.view.View.VISIBLE);
             }); }
             @Override public void onGameAvailable(String titleId, String name, java.io.File art) { runOnUiThread(() -> {
-                if (isDestroyed() || !listed.add(titleId)) return;
+                if (isDestroyed()) return;
+                if (imageMissing.remove(titleId)) { shelf.addGame(titleId, name, art); shelf.setReady(titleId, true); }   // 放回 / 重导以后恢复成能玩
+                if (!listed.add(titleId)) return;
                 names.put(titleId, name);
                 shelf.addGame(titleId, name, art);
                 if (titleId.equals(focusTitle)) { focusTitle = null; shelf.select(titleId); }   // 刚导入的新款：上了库就转过去
+            }); }
+            @Override public void onGameImageMissing(String titleId, String name, java.io.File art) { runOnUiThread(() -> {
+                if (isDestroyed()) return;   // 不从库里消失：照常列着、状态点变黄，点开说怎么放回
+                names.put(titleId, name);
+                if (listed.add(titleId) || imageMissing.add(titleId)) shelf.addGame(titleId, name, art);
+                imageMissing.add(titleId);
+                shelf.setReady(titleId, false);
             }); }
             @Override public void onImportStart(String s2armName, String imgName, long bytes) { runOnUiThread(() -> {
                 if (isDestroyed()) return;   // 真开始解开这一对时才说「正在导入 X」；结论到了（importResult）就收掉
@@ -308,6 +318,7 @@ public final class LibraryActivity extends Activity {
     private void refreshImports() {
         status.setVisibility(android.view.View.GONE);
         importLines.clear();
+        TwoFileImport.clearFailures();   // 点刷新就是要再试一次：失败记录清空再扫（腾出空间 / 退出游戏以后照常重导）
         library.scanImports();
         showImports();
     }
@@ -639,6 +650,16 @@ public final class LibraryActivity extends Activity {
     // 不堵门：点的就是正在跑的那款 → 回到它；那款还在启动、收条没写出 → 等一会儿再回到它；
     //   正在跑的是别的款 → 问玩家要不要结束它（照常收局保存）再起这一款，而不是报「launch refused」
     private void launch(String titleId, int waited) {
+        if (imageMissing.contains(titleId)) {   // game.img 不见了：起不来，直接说怎么放回（同 iOS「需要游戏数据」）
+            String name = names.getOrDefault(titleId, titleId);
+            new android.app.AlertDialog.Builder(this)
+                .setTitle(R.string.library_image_missing_title)
+                .setMessage(getString(R.string.library_image_missing_text, name, folderShown()))
+                .setPositiveButton(R.string.import_refresh, (d, w) -> refreshImports())
+                .setNegativeButton(R.string.import_dismiss, null)
+                .show();
+            return;
+        }
         Intent options = new Intent(getIntent());
         options.removeExtra(GameResume.EXTRA);
         options.removeExtra(GameActivity.SWITCH_EXTRA);
