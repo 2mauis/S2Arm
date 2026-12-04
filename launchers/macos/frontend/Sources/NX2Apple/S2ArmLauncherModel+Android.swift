@@ -1,4 +1,4 @@
-// S2Arm（不是上游文件）：出安卓包 + 装到已连接的安卓手机（开关后，缺省关）。作业层 pack/jobs/android_export.py：
+// S2Arm（不是上游文件）：出安卓包 + 装到已连接的安卓手机（开关后，缺省开，S2A_ANDROID_EXPORT=0 关）。作业层 pack/jobs/android_export.py：
 // androidDevices（开关开没开 + adb 列出的手机）、android（出包，请求带 installSerial 就接着装）；出包走同一个 export 编排。
 import Foundation
 import S2ArmAppleAdapter

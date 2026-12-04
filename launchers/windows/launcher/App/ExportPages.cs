@@ -183,6 +183,10 @@ public sealed partial class EnvironmentWindow
     private string? packIpa;
     private string? packLocation;
     private long? packIpaBytes, packPackBytes;
+    // 安卓（ExportStream.Outcome 的 Apk / OutputBytes / InstalledSerial，装机失败的 facts）：结果页按安卓单独一种写法（AndroidResult）
+    private string? packPlatform, packApk, packInstalledSerial;
+    private long? packOutputBytes;
+    private (string? Reason, string? Serial, string? Apk) packInstallFacts;
     /// <summary>这一单降级继续的玩家提示（作业层 notes，v0.3.1）：完成卡逐条显示</summary>
     private IReadOnlyList<string> packNotes = [];
     private JsonElement? packBoost;   // 补丁打入结果（ExportStream.Outcome.Boost，11-14）
@@ -490,7 +494,7 @@ public sealed partial class EnvironmentWindow
         // platforms
         // iPhone 的去向不在出包页（0.6.4「更新 / 导出」改版）：原先右上「已有 iPhone 包？推到 iPhone」、下方「出完之后」两张卡都拆掉，推 / 导出只走游戏库「导出…」
         body.Children.Add(Label(T("export.platforms"), 16));
-        if (!androidProbed) { androidProbed = true; _ = LoadAndroidPhonesAsync(); }   // 安卓卡开不开由作业层回报（开关缺省关：关着照旧「即将推出」）
+        if (!androidProbed) { androidProbed = true; _ = LoadAndroidPhonesAsync(); }   // 安卓卡开不开由作业层回报（开关缺省开，S2A_ANDROID_EXPORT=0 关：关着照旧「即将推出」）
         var tiles = new UniformGrid { Columns = 5 };
         foreach (var platform in new[] { PlatformIos, PlatformTv, "mac", "android", "ohos" })
         {
@@ -498,7 +502,13 @@ public sealed partial class EnvironmentWindow
             var on = open && (platform == PlatformTv ? exportTv : platform == "android" ? exportAndroid : exportIos);
             var tile = new StackPanel { Spacing = 10 };
             var top = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-            top.Children.Add(Label(T("export.platform." + platform), 16));
+            var name = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            name.Children.Add(Label(T("export.platform." + platform), 16));
+            if (platform == "android" && open)   // 安卓开放后标 Beta（12-04 维护者：还在完善、建议开发者测试用；同 Mac ExportView.tile）；各语言都写「Beta」
+                name.Children.Add(new Border { Child = new TextBlock { Text = "Beta", FontSize = 10, FontWeight = FontWeight.Bold, Foreground = Accent },
+                    BorderBrush = Accent, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(999), Padding = new Thickness(7, 1),
+                    VerticalAlignment = VerticalAlignment.Center });
+            top.Children.Add(name);
             var mark = Label(open ? (on ? "☑" : "☐") : "🔒", 16);
             Grid.SetColumn(mark, 1); top.Children.Add(mark);
             tile.Children.Add(top);
@@ -1006,6 +1016,7 @@ public sealed partial class EnvironmentWindow
         if (packJob is not null) packJob.GameId = game.Id;   // 批量出包换到这一款：作业登记只锁正在出的这款（JobSlots.Blocks）
         packSeconds = null; packSummary = ""; packDiagnostics = ""; packIpa = null;
         packIpaBytes = null; packPackBytes = null; packNotes = []; packBoost = null; packSpace = null; sessionHidden = false; packFailureCode = null;
+        packPlatform = null; packApk = null; packInstalledSerial = null; packOutputBytes = null; packInstallFacts = default;
         exportStepEnded = false; exportChildReport = null;
     }
 
@@ -1087,6 +1098,7 @@ public sealed partial class EnvironmentWindow
             case ExportStream.Started started:
                 if (batch && BatchGame(started.Where.GameId) is { } next) { packLocation = batchState?.Location; ResetPackView(next); sessionHidden = true; }
                 exportStepEnded = false; exportChildReport = null;
+                packPlatform = started.Where.Platform;
                 if (batch) _ = ReloadBatchAsync(); else Render();
                 break;
             case ExportStream.Child child:
@@ -1101,6 +1113,8 @@ public sealed partial class EnvironmentWindow
                 packTrack.Finish(Clock); packSeconds = (DateTime.UtcNow - packStarted).TotalSeconds;
                 packState = o.State == "completed" ? "succeeded" : o.State;
                 packSummary = o.Message; packIpa = o.Ipa; packIpaBytes = o.IpaBytes; packPackBytes = o.PackBytes; packNotes = o.Notes ?? []; packBoost = o.Boost; packFailureCode = o.Code;
+                packPlatform = ended.Where.Platform; packApk = o.Apk; packOutputBytes = o.OutputBytes; packInstalledSerial = o.InstalledSerial;
+                packInstallFacts = exportChildReport is { } fr ? AndroidResult.InstallFacts(fr.Diagnostics) : default;   // 安卓装机失败的原因 / 手机（作业层 facts，在子作业终态的诊断里）
                 if (ended.Where.Platform == "appletv" && o.State == "completed") packNotes = [.. packNotes, T("export.done.tvos_win")];   // Windows 出好 Apple TV 包并导出了安装包：说清在哪、自己签名装
                 packDiagnostics = exportChildReport is { } r
                     ? JobDiagnostics(new LibraryJobOutput(r, new ProbeOutput(r.State == "succeeded" ? 0 : r.State == "cancelled" ? 130 : 1, "", "")))
@@ -1192,7 +1206,7 @@ public sealed partial class EnvironmentWindow
         statusRow.Children.Add(dot);
         var statusLabel = Label(statusText, 14); statusLabel.FontWeight = FontWeight.Bold;
         statusLabel.Foreground = Brush.Parse(statusColor); statusRow.Children.Add(statusLabel);
-        var platLabel = Muted(" · " + T("export.platform.ios"), 14);
+        var platLabel = Muted(" · " + T(AndroidResult.PlatformKey(packPlatform)), 14);
         platLabel.Margin = new Thickness(2, 0, 0, 0); statusRow.Children.Add(platLabel);
         rightCol.Children.Add(statusRow);
 
@@ -1545,7 +1559,13 @@ public sealed partial class EnvironmentWindow
                     VerticalAlignment = VerticalAlignment.Center } };
             result.Children.Add(seal);
             result.Children.Add(Label(T("export.done.title"), 40));
-            result.Children.Add(Muted(T("export.done.ios"), 16));
+            var android = AndroidResult.IsAndroid(packPlatform);   // 安卓结果单独一种写法：副标题、大小格、按钮、下一步都不走 iPhone 的「导出…」
+            if (android)
+            {
+                var (subKey, phone) = AndroidResult.Subtitle(packInstalledSerial, androidPhones.Select(p => (p.Serial, p.Model)));
+                result.Children.Add(Muted(T(subKey).Replace("{0}", phone ?? ""), 16));
+            }
+            else result.Children.Add(Muted(T("export.done.ios"), 16));
 
             // 三个大数字
             var stats = new WrapPanel { Orientation = Orientation.Horizontal };
@@ -1558,8 +1578,12 @@ public sealed partial class EnvironmentWindow
                 stats.Children.Add(cell);
             }
             BigStat(T("export.done.time"), Duration(elapsed));
-            if (packIpaBytes is { } ib) BigStat(T("export.done.ipa"), FormatBytes(ib));
-            if (packPackBytes is { } pb) BigStat(T("export.done.pack"), FormatBytes(pb));
+            if (android) { if (packOutputBytes is { } ob) BigStat(T("export.done.android.size"), FormatBytes(ob)); }   // APK 加游戏资源（outputBytes）
+            else
+            {
+                if (packIpaBytes is { } ib) BigStat(T("export.done.ipa"), FormatBytes(ib));
+                if (packPackBytes is { } pb) BigStat(T("export.done.pack"), FormatBytes(pb));
+            }
             result.Children.Add(stats);
             if (packNotes.Count > 0)   // 降级继续的玩家提示（作业层原句）：出成了照常给按钮，这里说清哪里用了兼容做法（同 Mac ExportSessionView）
             {
@@ -1575,6 +1599,18 @@ public sealed partial class EnvironmentWindow
 
             // 两个大按钮
             var buttons = new WrapPanel { Orientation = Orientation.Horizontal };
+            if (android)
+            {
+                // 安卓主按钮只有「在资源管理器中显示 APK」：没有「导出…」、签名那一套；APK 不在游戏文件夹里
+                var showApk = Primary(T("export.done.android.reveal_win"), () => Reveal(packApk, "reveal.apk_missing"));
+                AutomationId(showApk, "progress.android.reveal");
+                buttons.Children.Add(showApk);
+                result.Children.Add(buttons);
+                if (revealProblem.Length > 0) result.Children.Add(Muted(revealProblem, 13));
+                result.Children.Add(AndroidNext());
+            }
+            else
+            {
             // 主按钮只有「导出…」（0.6.4 改版：推到手机 = 导出时勾设备）；这次出包是导出确认页起的 → 「查看导出」回那一单的逐台结果
             var forExport = packGame is not null && exportRuns.ContainsKey(packGame.Id);
             var install = forExport
@@ -1593,6 +1629,7 @@ public sealed partial class EnvironmentWindow
             folder.Margin = new Thickness(0, 0, 12, 0); buttons.Children.Add(folder);
             result.Children.Add(buttons);
             if (revealProblem.Length > 0) result.Children.Add(Muted(revealProblem, 13));
+            }
 
             // 详细记录（折叠步骤列表）
             if (estimate is not null)
@@ -1610,8 +1647,28 @@ public sealed partial class EnvironmentWindow
         {
             if (packSummary.Length > 0) result.Children.Add(Label(packSummary, 16));
             var buttons = new WrapPanel { Orientation = Orientation.Horizontal };
-            var retry = Action("progress.again", () => Navigate("build"));
-            retry.Margin = new Thickness(0, 0, 12, 0); buttons.Children.Add(retry);
+            if (AndroidResult.IsAndroid(packPlatform) && packFailureCode == AndroidResult.InstallFailedCode)
+            {
+                // 包是好的、只有装机没成：写 APK 在哪、按原因给下一步；不给「重新出包」，给「重新装到手机」（照原请求带同一台手机再出一次）
+                var apk = AndroidResult.FailedApk(packInstallFacts.Apk, connectedFolder, game.Id);   // facts.apk 优先，再按出包目录找
+                result.Children.Add(WrappedMuted(apk is null ? T("export.fail.android.apkFolder") : T("export.fail.android.apk").Replace("{0}", apk), 13));
+                var reason = new TextBlock { Text = T(AndroidResult.ReasonKey(packInstallFacts.Reason)), FontSize = 13.5, FontWeight = FontWeight.SemiBold, Foreground = Ink, TextWrapping = TextWrapping.Wrap };
+                AutomationId(reason, "progress.android.reason");
+                result.Children.Add(reason);
+                var again = Primary(T("export.fail.android.reinstall"), () => ReinstallAndroid(game), !BusyFor(game));
+                AutomationId(again, "progress.android.reinstall");
+                again.Margin = new Thickness(0, 0, 12, 0); buttons.Children.Add(again);
+                if (apk is not null)
+                {
+                    var showApk = Action("export.done.android.reveal_win", () => Reveal(apk, "reveal.apk_missing"));
+                    showApk.Margin = new Thickness(0, 0, 12, 0); buttons.Children.Add(showApk);
+                }
+            }
+            else
+            {
+                var retry = Action("progress.again", () => Navigate("build"));
+                retry.Margin = new Thickness(0, 0, 12, 0); buttons.Children.Add(retry);
+            }
             if (packFailureCode == "disk_full")   // 磁盘预算偏保守：和 Mac 一样允许玩家自己决定继续
             {
                 var space = Action("space.title", OpenStorage, !BusyFor(game));   // 同 Mac 出包失败页「释放空间」
@@ -1622,7 +1679,7 @@ public sealed partial class EnvironmentWindow
             }
             if (packState == "failed")
             {
-                var copy = CopyReportButton(game.Id, ["ipa"], () => ErrorSummary(game));
+                var copy = CopyReportButton(game.Id, [AndroidResult.ReportOperation(packPlatform)], () => ErrorSummary(game));
                 buttons.Children.Add(copy);
             }
             result.Children.Add(buttons);
@@ -1678,10 +1735,32 @@ public sealed partial class EnvironmentWindow
 
     private static readonly IBrush Transparent = Brushes.Transparent;
 
-    private void Reveal(string path)
+    /// 安卓成功页的下一步：装上了一句去手机桌面找图标；没装上列怎么开 USB 调试、连好后再出一次（APK 不能单独拷到手机上装：游戏资源要由启动器推进手机）
+    private Control AndroidNext()
+    {
+        if (!string.IsNullOrEmpty(packInstalledSerial)) return WrappedMuted(T("export.done.android.open"), 13);
+        var box = new StackPanel { Spacing = 6 };
+        AutomationId(box, "progress.android.howto");
+        var head = Label(T("export.done.android.howto"), 14); head.FontWeight = FontWeight.Bold; box.Children.Add(head);
+        for (var k = 1; k <= 5; k++) box.Children.Add(WrappedMuted(T("export.done.android.howto." + k), 13));
+        var again = new TextBlock { Text = T("export.done.android.howto.again"), FontSize = 13, FontWeight = FontWeight.SemiBold, Foreground = Ink, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) };
+        box.Children.Add(again);
+        box.Children.Add(WrappedMuted(T("export.done.android.howto.usb3"), 12.5));
+        return box;
+    }
+
+    /// 安卓装机失败后「重新装到手机」：照原请求只出安卓、装到同一台（facts.serial；没给就按出包页当前选的那台），走同控制口 build android 的入口
+    private void ReinstallAndroid(LibraryGame game)
+    {
+        exportIos = false; exportTv = false; exportAndroid = true;
+        if (packInstallFacts.Serial is { } serial) androidPhoneChoice = serial;
+        StartPack(game);
+    }
+
+    private void Reveal(string? path, string missingKey = "reveal.ipa_missing")
     {
         // 路径不在就说清楚，不把空参数交给资源管理器（原先 /select, 后面是空串，打开一个什么都没选中的空窗口）
-        if (string.IsNullOrEmpty(path) || !File.Exists(path)) { revealProblem = T("reveal.ipa_missing"); Render(); return; }
+        if (string.IsNullOrEmpty(path) || !File.Exists(path)) { revealProblem = T(missingKey); Render(); return; }
         revealProblem = "";
         try
         {

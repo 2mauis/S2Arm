@@ -184,6 +184,7 @@ PackCases.Run(Check);
 UpdateRepackCases.Run(Check);
 BatchCases.Run(Check);
 ExportStreamCases.Run(Check);
+AndroidResultCases.Run(Check);
 BackendTextCases.Run(Check);
 await WindowsLibraryCases.Run(Check);
 await WindowsProbeCases.Run(Check);

@@ -10444,6 +10444,14 @@
   "en": "Android export isn't open yet."
  },
  {
+  "source": "装到手机没成功：按失败原因处理后点「重试」（拒绝 → 手机弹窗点允许；未授权 → 重插数据线并在手机上允许 USB 调试；断开 → 插好数据线再刷新；空间不足 → 清出空间；签名不同 → 先在手机上卸载这款旧包，卸载会删存档，需要先备份）。",
+  "en": "Installing on the phone failed. Fix the cause, then click Retry (declined → tap Allow on the phone's prompt; not authorized → reconnect the cable and allow USB debugging on the phone; disconnected → plug the cable back in and refresh; out of space → free up space; different signature → uninstall the old copy of this game on the phone first, which deletes its saves, so back them up first)."
+ },
+ {
+  "source": "安卓包已出好，装到手机没成功。",
+  "en": "The Android build is ready, but installing it on the phone failed."
+ },
+ {
   "source": "下载安卓调试工具（adb）",
   "en": "Downloading the Android debugging tool (adb)"
  },

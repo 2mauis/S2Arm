@@ -20,7 +20,7 @@ struct ExportRun: Equatable {
         var output: String?
         /// iPhone：IPA 文件。
         var ipa: String?
-        /// 成品大小（字节）：iPhone = IPA，Mac = 运行版本。作业层量的，量不出为 nil。
+        /// 成品大小（字节）：iPhone = IPA，Mac = 运行版本，安卓 = APK 加游戏资源（作业层 outputBytes）。作业层量的，量不出为 nil。
         var appBytes: Int64?
         /// iPhone 资源包大小（字节）。
         var packBytes: Int64?
@@ -36,6 +36,14 @@ struct ExportRun: Equatable {
         var boost: [String: Int] = [:]
         /// 补丁打入结果（boost 里的 applied / failed / error，pack/jobs/patches.py record；完成页列打上 / 没打上，11-14）
         var sgrade = SGradeOutcome()
+        /// 安卓：APK 文件（作业层 apk）；成功页「在访达中显示 APK」
+        var apk: String? = nil
+        /// 安卓：装到的手机序列号（作业层 installedSerial；nil = 只出包没装）
+        var installedSerial: String? = nil
+        /// 安卓装机失败（android_install_failed）的机读事实 facts.reason / facts.serial / facts.apk（作业层失败诊断里带的）；别的失败为 nil
+        var installReason: String? = nil
+        var installSerial: String? = nil
+        var installApk: String? = nil
     }
     let platforms: [ExportPlatform]
     /// 正在做的那个平台（platforms 的下标）。
@@ -1122,7 +1130,11 @@ public final class S2ArmLauncherModel: ObservableObject {
                                                              suggestion: failure["suggestion"] as? String ?? "", failureSummary: failure["failureSummary"] as? String,
                                                              notes: o["notes"] as? [String] ?? [],
                                                              boost: (o["boost"] as? [String: Any] ?? [:]).compactMapValues { ($0 as? NSNumber)?.intValue },
-                                                             sgrade: SGradeOutcome(o["boost"] as? [String: Any] ?? [:])))
+                                                             sgrade: SGradeOutcome(o["boost"] as? [String: Any] ?? [:]),
+                                                             apk: o["apk"] as? String, installedSerial: o["installedSerial"] as? String,
+                                                             installReason: (failure["facts"] as? [String: Any])?["reason"] as? String,
+                                                             installSerial: (failure["facts"] as? [String: Any])?["serial"] as? String,
+                                                             installApk: (failure["facts"] as? [String: Any])?["apk"] as? String))
                 // 导出确认页「开始」点在还没做好 iPhone 版的款上：iPhone 包出好就按那份计划接着导出 / 逐台导入（D-9ZF9：原先出完包停在完成页，要再点一次）。
                 //   排进 installAfterQueue，这次出包会话结束后由 pumpQueue 接着跑（installNextQueued 按 exportAfterPack 走）
                 if platform == .ios, state == .completed, let gid = self.session?.gameID, self.exportAfterPack[gid] != nil,
@@ -1745,6 +1757,21 @@ public final class S2ArmLauncherModel: ObservableObject {
     func revealIpa(_ path: String) {
         guard !path.isEmpty, FileManager.default.fileExists(atPath: path) else { explainMissing("s2arm.reveal.ipaMissing"); return }
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+    }
+
+    /// 「在访达中显示 APK」：安卓出包的 APK（成功结果的 apk，装机失败时按出包目录找的那份）；不在 → 提示框说明
+    func revealApk(_ path: String?) {
+        guard let path, !path.isEmpty, FileManager.default.fileExists(atPath: path) else {
+            let alert = NSAlert()
+            alert.messageText = BackendText.launcherText("reveal.apk_missing", language: Localizer().lang.sharedCode)
+            _ = runAlert(alert); return
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+    }
+
+    /// 装机失败时这款的 APK 在哪：facts.apk 优先，没有再按出包目录找最新一份（AndroidResult.failedApk）
+    func failedInstallApk(_ gameId: String, factsApk: String?) -> String? {
+        AndroidResult.failedApk(factsApk: factsApk, library: provider.client.environment.library, gameId: gameId)
     }
 
     /// 失败如实报（剃刀 G9 M12 / M13）：原先 try? 吞掉，读失败当成「没有」、切换失败界面停在旧值像点了没反应。

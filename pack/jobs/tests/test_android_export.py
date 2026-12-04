@@ -1,4 +1,4 @@
-"""启动器出安卓包（pack/jobs/android_export.py）：开关缺省关、关着不碰 adb、出包编排只在开关开时认安卓、adb devices 输出解析。"""
+"""启动器出安卓包（pack/jobs/android_export.py）：开关缺省开（0.7.0 Beta）、关着不碰 adb、出包编排只在开关开时认安卓、adb devices 输出解析。"""
 import os
 from pathlib import Path
 import sys
@@ -13,14 +13,14 @@ import export_plan  # noqa: E402
 
 
 class SwitchTests(unittest.TestCase):
-    def test_default_off(self):
-        self.assertFalse(android_export.ON_BY_DEFAULT, "安卓出包缺省关：维护者验收后再定开放")
-        for v, want in (("", False), ("1", True), ("0", False), ("yes", False)):
+    def test_default_on(self):
+        self.assertTrue(android_export.ON_BY_DEFAULT, "安卓出包缺省开：12-04 维护者定 0.7.0 开放（Beta）")
+        for v, want in (("", True), ("1", True), ("0", False), ("yes", True)):
             with mock.patch.dict(os.environ, {"S2A_ANDROID_EXPORT": v}):
                 self.assertEqual(android_export.enabled(), want, repr(v))
         with mock.patch.dict(os.environ, clear=False):
             os.environ.pop("S2A_ANDROID_EXPORT", None)
-            self.assertFalse(android_export.enabled())
+            self.assertTrue(android_export.enabled())
 
     def test_off_reports_disabled_without_adb(self):
         with mock.patch.dict(os.environ, {"S2A_ANDROID_EXPORT": "0"}), \

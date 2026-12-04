@@ -50,7 +50,9 @@ var coverProbe = args.Length > 0 && args[0] == "--cover-probe";
 var endJobProbe = args.Length > 0 && args[0] == "--endjob-probe";
 // --pack-mutex-probe <目录>：出包时只挡正在出的那一款（#2191，PackMutexProbe.cs）
 var packMutexProbe = args.Length > 0 && args[0] == "--pack-mutex-probe";
-if (reportProbe || buildRouteProbe || dismissProbe || installActionProbe || detailsProbe || consoleProbe || updateExportProbe || walkProbe || confirmProbe || coverProbe || endJobProbe || packMutexProbe) args = args[1..];
+// --android-cards-probe <目录>：出包页安卓卡（Beta 小标 + 备注）六语截图，备注不截断、Beta 不挤行（AndroidCardsProbe.cs）
+var androidCardsProbe = args.Length > 0 && args[0] == "--android-cards-probe";
+if (androidCardsProbe || reportProbe || buildRouteProbe || dismissProbe || installActionProbe || detailsProbe || consoleProbe || updateExportProbe || walkProbe || confirmProbe || coverProbe || endJobProbe || packMutexProbe) args = args[1..];
 var outDir = args.Length > 0 ? args[0] : Path.Combine(
     Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
     ".s2arm/run/s2arm/cmdr/evidence/launcher/win");
@@ -79,6 +81,7 @@ if (coverProbe) { Environment.Exit(CoverProbe.Run(outDir)); }
 if (endJobProbe) { Environment.Exit(EndJobProbe.Run(outDir)); }
 if (packMutexProbe) { Environment.Exit(PackMutexProbe.Run(outDir)); }
 if (walkProbe) { Environment.Exit(WalkProbe.Run(outDir)); }
+if (androidCardsProbe) { Environment.Exit(AndroidCardsProbe.Run(outDir)); }
 
 // ── 统一夹具游戏（不用固定游戏名字符串以外的占位）────────────────────
 static LibraryGame MockGame(bool keysReady = true) => new(
