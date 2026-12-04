@@ -158,7 +158,8 @@ static int g_ret_n;            // OP_CALL 嵌套深度
 static __thread int g_exec_skip_defer;   // 并行录制者模式：defer 类命令的 CPU 侧已由前缀走做过
 void rp_exec_set_skip_defer(int on) { g_exec_skip_defer = on; }
 int rp_exec_skip_defer(void) { return g_exec_skip_defer; }
-int nvn_cmd_call_resolve(uint64_t h, uint64_t *to);   // hle_nvn.c：CALL 目标解析（0 照执行，2 跳到同设备地址的新录制，1 隔离中，-1 块已复用）
+int nvn_cmd_call_resolve(uint64_t h, uint64_t *to);
+int nvn_cmd_call_resolve_rec(const void *a, uint32_t size, uint64_t *to);   // hle_nvn.c：按整条 CALL 记录解析（#1783）   // hle_nvn.c：CALL 目标解析（0 照执行，2 跳到同设备地址的新录制，1 隔离中，-1 块已复用）
 
 // 缓冲 512：最长的中文前缀约 150 字节 + 原因串最多 191 字节；256 时 gcc -O2 -Werror=format-truncation 在 Linux 容器编译红
 static void red(const char *fmt, const char *why) { char b[512]; snprintf(b, sizeof b, fmt, why); nvn_plat_log(NVN_PLAT_LOG_RED, "replay", b); }
@@ -990,7 +991,7 @@ static uint64_t exec_list(const uint8_t *p) {
                 if (g_ret_n >= 64) { nvn_unimpl("rec", "call_depth_over_64", p); break; }
                 {   // #768338 安全阀（同 nvn_mtl.m OP_CALL，判据在 hle_nvn.c nvn_cmd_call_target）：目标落在命令记录区却不是任何录制的句柄
                     //   （它的录制被覆盖、块已被别的录制复用）→ 记红、跳过这次调用，不执行不相干的内容；还在隔离区的旧录制照常执行
-                    uint64_t to; int ck = nvn_cmd_call_resolve(t, &to); if (ck == 2) { t = to; ck = 0; }   // 同一设备地址上有新录制：跳到它（同真机，#768338 根修）
+                    uint64_t to; int ck = nvn_cmd_call_resolve_rec(a, h.size, &to); if (ck == 2) { t = to; ck = 0; }   // 同一设备地址上有新录制：跳到它（同真机，#768338 根修）
                     if (ck < 0) { static unsigned n; if (n++ < 8) { char m[200]; snprintf(m, sizeof m, "command-list call into reused host blocks: target %#llx is no recording's handle, call skipped (depth %d)", (unsigned long long)t, g_ret_n);
                         nvn_plat_log(NVN_PLAT_LOG_RED, "replay", m); } break; }
                 }
@@ -1127,7 +1128,7 @@ static void rp_split_walk(const uint8_t *q, unsigned depth) {
             uint64_t t;
             memcpy(&t, q + 8, 8);
             uint64_t to;
-            int ck = nvn_cmd_call_resolve(t, &to);
+            int ck = nvn_cmd_call_resolve_rec(q + 8, h.size, &to);
             if (ck == 2) t = to;
             if (ck >= 0) {
                 g_spst.calls++;
@@ -1209,7 +1210,7 @@ void rp_prefix_walk(const uint8_t *q) {
                 uint64_t t;
                 memcpy(&t, a, 8);
                 uint64_t to;
-                int ck = nvn_cmd_call_resolve(t, &to);
+                int ck = nvn_cmd_call_resolve_rec(a, h.size, &to);
                 if (ck == 2) t = to;
                 if (ck >= 0) rp_prefix_walk((const uint8_t *)(uintptr_t)t);
                 break;

@@ -1,3 +1,4 @@
+#include <string.h>
 // SPDX-License-Identifier: Apache-2.0
 // 用真实回放、上传和拷贝验证无关传输保留清除与重叠区间的顺序。
 #define main backend_fixture_main
@@ -47,6 +48,7 @@ int nvn_ft_written(const tex_t *t) { (void)t; return 0; }
 void nvn_hle_queue_enter(void *q) { (void)q; }
 void nvn_hle_piece_begun(void) {}
 int nvn_cmd_call_resolve(uint64_t h, uint64_t *to) { *to = h; return 0; }
+int nvn_cmd_call_resolve_rec(const void *a, uint32_t size, uint64_t *to) { uint64_t h; (void)size; memcpy(&h, a, 8); return nvn_cmd_call_resolve(h, to); }   // 同上：整条 CALL 记录版（#1783），按句柄交给上面的桩
 // Neither arm records counter reports. Reaching a guest counter provider is a fixture failure.
 uint64_t s2a_guest_tick(void) { abort(); }
 int s2a_guest_tick_from_host_ns(uint64_t host_ns, uint64_t *out) {
