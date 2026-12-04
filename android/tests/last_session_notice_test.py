@@ -137,10 +137,10 @@ public class LastSessionProbe {
    android.widget.LinearLayout.LayoutParams sp=(android.widget.LinearLayout.LayoutParams)stageView.layoutParams;
    demand(sp!=null&&sp.height==0&&sp.weight==1f,"the shelf must take the remaining height above the notice");
    demand(notice.layoutParams==np&&np.marginEnd==0,"with the panel closed the notice spans the full width");
-   Method toggle=LibraryActivity.class.getDeclaredMethod("toggleMore");toggle.setAccessible(true);
-   toggle.invoke(a);
+   Method toggle=LibraryActivity.class.getDeclaredMethod("togglePanel",int.class);toggle.setAccessible(true);
+   toggle.invoke(a,LibraryActivity.PANEL_APP);
    demand(((android.view.View)panel).getVisibility()==android.view.View.VISIBLE&&np.marginEnd==panelWidth&&notice.layoutParams==np,"with the panel open the notice must leave the panel's width free");
-   toggle.invoke(a);
+   toggle.invoke(a,LibraryActivity.PANEL_APP);
    demand(((android.view.View)panel).getVisibility()==android.view.View.GONE&&np.marginEnd==0,"closing the panel must give the notice its full width back");
   } finally {a.onDestroy();}
   demand(android.app.AlertDialog.Builder.shown==0,"the notice must never block the library with a dialog");

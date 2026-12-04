@@ -5,8 +5,8 @@ import android.content.Context;
 import java.io.FileNotFoundException;
 
 /**
- * 玩家看到的失败文案：做什么没成功 + 真原因（玩家能懂的一句）+ 下一步，原始异常串留在最后一行当细节。
- * 跟随界面语言（values / values-zh）；日志仍记原始英文串，工具和诊断照旧按它认。
+ * 玩家看到的失败文案：做什么没成功 + 真原因（玩家能懂的一句）+ 下一步。原始异常串不上屏（同 iOS：技术细节不给玩家），
+ * 只进日志：调用方在报给玩家的同时把原始串记进日志，工具和诊断照旧按它认。跟随界面语言（values / values-zh）。
  */
 final class PlayerError {
     enum Reason { NO_SPACE, APK_MISMATCH, NO_ALL_FILES, IN_PLACE, NO_ACCESS, BAD_PACK, OTHER }
@@ -41,19 +41,17 @@ final class PlayerError {
             case BAD_PACK: cause = R.string.player_err_pack; next = R.string.player_err_pack_next; break;
             default: cause = R.string.player_err_other; next = R.string.player_err_other_next; break;
         }
-        String detail = error == null ? "" : String.valueOf(error.getMessage());
-        return context.getString(R.string.player_err_fmt, context.getString(what), context.getString(cause),
-            context.getString(next), detail);
+        return context.getString(R.string.player_err_fmt, context.getString(what), context.getString(cause), context.getString(next));
     }
 
     /** 原生原因串的开头（android/native/direct/vk_device.c 的 fail 文本；android/tests/vk_api_floor_test.sh 核两边一致）。 */
     static final String VK_GPU_10 = "GPU supports only Vulkan 1.0", VK_LOADER_BELOW_11 = "Vulkan loader below 1.1";
 
     /** 运行时停局（HostApi stop 的细节串）里认得出的原因换成玩家看得懂的话；认不出返回 null，调用方照旧显示原始串。
-     *  只解释已经发生的失败，不在启动前拦。 */
+     *  只解释已经发生的失败，不在启动前拦；细节串由调用方记日志。 */
     static String stopText(Context context, String detail) {
         if (detail == null || !(detail.contains(VK_GPU_10) || detail.contains(VK_LOADER_BELOW_11))) return null;
         return context.getString(R.string.player_err_fmt, context.getString(R.string.player_err_start),
-            context.getString(R.string.player_err_vulkan10), context.getString(R.string.player_err_vulkan10_next), detail);
+            context.getString(R.string.player_err_vulkan10), context.getString(R.string.player_err_vulkan10_next));
     }
 }

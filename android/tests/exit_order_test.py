@@ -176,6 +176,7 @@ public class ExitOrderFixture extends ParentActivity {
     }
     // onSessionStop 把认得出的停局原因换成玩家文案（PlayerError.stopText，vk_api_floor_test.sh 核原因短语）；本夹具测收局次序，桩成认不出
     static class PlayerError { static String stopText(Object context,String detail) { return null; } }
+    void showFailure(String player,String debug) { }   // 认得出的停局原因上加载页（showFailure）；本夹具认不出，不会走到
     void sessionMark(int state) { events.add("mark_"+state); }
     void requestOrientation(android.content.Intent intent) { }
     // EXACT_METHODS
