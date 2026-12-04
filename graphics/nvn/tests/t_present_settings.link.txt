@@ -364,6 +364,8 @@ dyn _S2A_SnapDataRoot
 dyn _S2A_SnapLogSave
 dyn _S2A_SnapReplay
 dyn _S2A_SnapSessionReset
+dyn _s2a_android_guest_host_wait_begin
+dyn _s2a_android_guest_host_wait_end
 dyn _s2a_autoplay_on
 dyn _s2a_av1_close
 dyn _s2a_av1_decode
