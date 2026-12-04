@@ -1840,7 +1840,8 @@ int s2a_window_reserve_late(void) {
 #endif
     // GC 上限（gclimit.c）是 main 开头按当时的低区选的，那时护栏还占着快照那局的落点（宿主段里最大的一块）：只量到 [4 GB, 6 GB) 的约 1.4 GB，
     //   落「不设」档（0.6.10 iPhone18,1 D-6QWZ：护栏占 0x70c0000000 +6144 MB 时量到 1447 MB，放掉后 6144 MB；不设上限的 6 局里 4 局播视频时托管 OOM）。
-    //   放掉了就按现在的低区重选；C# 运行时在这之后（自检、S2A_Init）才起，GC 初始化读到的是重选后的值
+    //   放掉了就按现在的低区重选。前提不总成立（12-04 D-8NEJ 组）：上一份存档提示在这之前就调服务层（S2A_SaveTransfer），C# 运行时已起、GC 上限已定，
+    //   这里重选不生效；所以 main 开头选档时已按护栏放掉后的低区算（gclimit.c s2a_gc_limit_pick 两个数），这里重选只管运行时还没起的局
     if (held || fenced) { void (*gc)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "s2a_gc_limit_reapply"); if (gc) gc(); }   // 围掉的窗口之上那块也不再算低区
     return g_ok;
 }
@@ -1953,6 +1954,18 @@ static void snap_guard_take(void) {
 static void snap_guard_drop(void) {
     for (int i = 0; i < g_sg_n; i++) munmap((void *)g_sg[i].b, g_sg[i].e - g_sg[i].b);
     g_sg_n = 0;
+}
+// 普通开局（不是回到那一刻）在游戏库点开始、进任何 C# 之前放护栏并按放掉后的低区重选 GC 上限（ios/app.m bootFromScene 调）。
+//   12-04 D-8NEJ 组真机定因：点开始后、起宿主前，上一份存档提示调服务层（S2A_SaveTransfer）就把 C# 运行时拉起来了，GC 按护栏占着时选的档一次保留
+//   （调用栈：s2a_ios_previous_save_prompt → S2A_SaveTransfer → GC 保留 512 / 256 / 64 MB），起宿主前再放护栏、重选已不生效；小窗口机护栏占着时
+//   低区最大一块 0.8–1.4 GB，选成不设上限，播视频托管 OOM。护栏只为「回到那一刻」按原址占：玩家点的是普通开局，那一刻护栏就没用了。
+//   回到那一刻（S2A_SNAP_RESTORE）照旧留到起宿主前。回放掉的段数（0 = 没有护栏 / 恢复局）
+int s2a_snap_guard_release_for_play(void) {
+    int n = g_sg_n; if (!n || s2a_snap_restoring()) return 0;
+    snap_guard_drop();
+    LOG("即时存档：普通开局，点开始时就放快照落点护栏（%d 段），GC 上限按放掉后的低区重选（之后进服务层会拉起 C# 运行时，GC 按那时的档定死）", n);
+    void (*gc)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "s2a_gc_limit_reapply"); if (gc) gc();
+    return n;
 }
 // 即时存档恢复：命令记录区 / 虚拟池区的地址写在游戏内存里（命令句柄、贴图 / 缓冲地址），必须与存档时同址。按快照清单里记的基址与长度直接占，
 //   不靠两次进程「最高空洞」碰巧相同（跨版本时宿主的库与堆布局会变）。占到返回 1；清单里没有 / 占不到返回 0（走原来的选址，图形恢复核基址时会拒绝）
@@ -2355,6 +2368,31 @@ static void holes_in(uint64_t lo, uint64_t hi, uint64_t *total, uint64_t *larges
 }
 // 宿主可用空洞（名字沿用「低区」）：4 GB 到窗口底，加上窗口收尾后还给系统的那段尾部（10-21 占满窗口款缩尾部还回约 766 MB，宿主映射在低区满了后落进去）。
 // iPhone 上 Metal ≤256 MB 的共享缓冲、文件映射、线程栈都从这两段取；起局 / 心跳 / 崩溃现场 / 低区账都按它
+// 某段地址 [gb, ge) 两侧紧贴的空洞各多大（扫 [lo, hi)，同 holes_in 的扫法）
+static void gap_touch(uint64_t lo, uint64_t hi, uint64_t gb, uint64_t ge, uint64_t *before, uint64_t *after) {
+    uint64_t top = s2a_va_top();
+    if (top && hi > top) hi = top;
+    if (lo >= hi) return;
+    uint64_t prev = lo; vm_address_t a = lo;
+    for (;;) {
+        vm_size_t sz = 0; vm_region_basic_info_data_64_t info; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj = MACH_PORT_NULL;
+        int ok = vm_region_64(mach_task_self(), &a, &sz, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) == KERN_SUCCESS;
+        uint64_t e = ok && a < hi ? a : hi;
+        if (e > prev) { if (e == gb) *before = e - prev; if (prev == ge) *after = e - prev; }
+        if (!ok || a >= hi) break;
+        prev = a + sz; a += sz;
+    }
+}
+// 快照落点护栏（g_sg，起宿主前放）放掉后低区最大一块：每段护栏连同紧贴它两侧的空洞，与此刻最大一块取大。GC 选档用（gclimit.c，12-04 D-8NEJ 组）
+void s2a_low_holes_unguarded(uint64_t *largest) {
+    uint64_t t = 0; s2a_low_holes(&t, largest);
+    for (int i = 0; i < g_sg_n; i++) {
+        uint64_t b = g_sg[i].b, e = g_sg[i].e, x = 0, y = 0;
+        if (b < 0x100000000ull || e > (1ull << 39) || (g_ok && b < g_base + g_size && e > g_base)) continue;   // 只算窗口外、4 GB 到 2^39 的护栏
+        gap_touch(0x100000000ull, 1ull << 39, b, e, &x, &y);
+        if (e - b + x + y > *largest) *largest = e - b + x + y;
+    }
+}
 void s2a_low_holes(uint64_t *total, uint64_t *largest) {
     *total = *largest = 0;
     holes_in(0x100000000ull, g_ok ? g_base : 1ull << 39, total, largest);
