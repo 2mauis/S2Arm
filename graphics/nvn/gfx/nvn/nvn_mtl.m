@@ -25,6 +25,7 @@
 #include "../../../metal/mtl_slot.h"   // machine-wide Metal client slot
 #include "nvn_fps.h"
 #include "nvn_link_backoff.h"   // 低频链路档降档退避（link_sync）
+#include "nvn_pass_clears.h"   // 开遍时哪些要清的附件单开一遍清（pass_clears；纯判定）
 #include "nvn_pso_retry.h"   // 编译服务失败的管线重试节奏（pso_get_vs）
 #include "nvn_obj.h"
 #include "nvn2.h"   // Switch 2: NVN2 control sections (DM_NVN_SHDUMP code length)
@@ -2777,6 +2778,30 @@ static int gw_live_non_ifw(uint64_t lo, uint64_t hi) { return gw_pending_fence_e
 enum { IFW_N = 1 << 16, IFW_HB = 1 << 14, IFW_MAXB = 64, IFW_MAX_UPDATE = 1024, IFW_HITS = 256 };
 typedef struct { uint64_t seq, lo, hi, fence, next; uint8_t b[IFW_MAXB]; } ifw_ent;   // next: seq of the next older entry in the bucket (0 none); b: the bytes, [lo, hi) within one page
 static ifw_ent *g_ifw; static uint64_t g_ifw_seq, g_ifw_head[IFW_HB];
+// 每次提交记进 ifw 表的区间外包（#2303 ⑥：查询原先不管有没有在途项，都按页逐个走桶链；GPU 落后一帧时绝大多数查询区间与在途更新根本不沾边）。
+//   g_ifw_fb 按栅栏从旧到新排（同一栅栏的项并成一条），g_ifw_nfb 是累计条数；挤出环的老外包并进 g_ifw_spill（栅栏取大、区间取并）。
+//   不变量：每个在途表项（栅栏 > done）都落在某条栅栏 ≥ 它的外包里，所以外包栅栏 ≤ done 或与查询不相交 ⇒ 这一片没有在途项可查（ifw_live_hull）
+enum { IFW_FB = 16 };
+typedef struct { uint64_t fence, lo, hi; } ifw_fbox;
+static ifw_fbox g_ifw_fb[IFW_FB], g_ifw_spill; static uint64_t g_ifw_nfb;
+static void ifw_fb_add(uint64_t lo, uint64_t hi, uint64_t fence, uint64_t done) {
+    if (g_ifw_nfb) { ifw_fbox *t = &g_ifw_fb[(g_ifw_nfb - 1) % IFW_FB];
+        if (fence <= t->fence) { t->lo = MIN(t->lo, lo); t->hi = MAX(t->hi, hi); return; } }   // 同一次提交（栅栏只增；倒回后更小的也并进最新一条，只会多查不会漏）
+    if (g_ifw_nfb >= IFW_FB) { const ifw_fbox *o = &g_ifw_fb[g_ifw_nfb % IFW_FB];   // 被挤出的最老一条
+        if (g_ifw_spill.fence <= done) g_ifw_spill = *o;   // 原 spill 已全部完成：从这条重新算，不让外包越并越宽
+        else { g_ifw_spill.fence = MAX(g_ifw_spill.fence, o->fence); g_ifw_spill.lo = MIN(g_ifw_spill.lo, o->lo); g_ifw_spill.hi = MAX(g_ifw_spill.hi, o->hi); } }
+    g_ifw_fb[g_ifw_nfb++ % IFW_FB] = (ifw_fbox){fence, lo, hi};
+}
+// 与 [lo, hi) 相交、栅栏未完成的外包里最大的栅栏（0 = 没有：查询区间里不可能有在途项）；*clo / *chi = 这些外包之并与 [lo, hi) 的交（在途且重叠的项全在里面）
+static uint64_t ifw_live_hull(uint64_t lo, uint64_t hi, uint64_t done, uint64_t *clo, uint64_t *chi) {
+    uint64_t F = 0, a = hi, b = lo, n = MIN(g_ifw_nfb, (uint64_t)IFW_FB);
+    for (uint64_t k = 0; k < n; k++) { const ifw_fbox *e = &g_ifw_fb[(g_ifw_nfb - 1 - k) % IFW_FB];
+        if (e->fence <= done) break;   // 从新到旧栅栏递减：再往前的都已完成
+        if (e->lo < hi && lo < e->hi) { F = MAX(F, e->fence); a = MIN(a, e->lo); b = MAX(b, e->hi); } }
+    if (g_ifw_spill.fence > done && g_ifw_spill.lo < hi && lo < g_ifw_spill.hi) { F = MAX(F, g_ifw_spill.fence); a = MIN(a, g_ifw_spill.lo); b = MAX(b, g_ifw_spill.hi); }
+    *clo = MAX(a, lo); *chi = MIN(b, hi);
+    return F;
+}
 static int ifw_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_UBP_INFLIGHT"); v = !(e && !strcmp(e, "0")); if (!v) MLOG("DM_NVN_UBP_INFLIGHT=0: inline uniform updates of a running submission refuse partial shadows as before"); } return v; }
 static inline unsigned ifw_bucket(uint64_t pg) { return (unsigned)((pg * 0x9E3779B97F4A7C15ull) >> (64 - __builtin_ctz(IFW_HB))); }
 static int ifw_put(uint64_t lo, uint64_t hi, const uint8_t *src, uint64_t fence, uint64_t done) {   // 0: no room (the caller puts it in the page table)
@@ -2796,17 +2821,22 @@ static int ifw_put(uint64_t lo, uint64_t hi, const uint8_t *src, uint64_t fence,
         unsigned h = ifw_bucket(a >> 12); uint64_t s = ++g_ifw_seq;
         x->seq = s; x->lo = a; x->hi = b; x->fence = fence; x->next = g_ifw_head[h]; memcpy(x->b, src + (a - lo), (size_t)(b - a)); g_ifw_head[h] = s;
         a = b; }
+    ifw_fb_add(lo, hi, fence, done);
     return 1;
 }
-// [lo, hi) 里还在 GPU 上没落地的内联常量更新的最大栅栏（0 = 没有）：沿页桶链找区间重叠、栅栏未完成的项（链按栅栏递减，遇到已完成或被回收的就停）
+// [lo, hi) 里还在 GPU 上没落地的内联常量更新的最大栅栏（0 = 没有）：沿页桶链找区间重叠、栅栏未完成的项（链按栅栏递减，遇到已完成或被回收的就停）。
+//   先看在途外包（ifw_live_hull）：不相交就直接 0，相交只走外包覆盖到的页；链上第一条重叠项的栅栏就是这条链的最大值（再往后只会更小），
+//   不超过已找到的 f 的项之后也不会更大，两处都可停；f 到了外包给的上界 F 就是答案
 static uint64_t ifw_pending_fence(uint64_t lo, uint64_t hi) {
     if (!g_ifw || hi <= lo) return 0;
-    uint64_t done = g_done, f = 0;
-    for (uint64_t pg = lo >> 12; pg <= (hi - 1) >> 12; pg++)
+    uint64_t done = g_done, f = 0, clo, chi, F = ifw_live_hull(lo, hi, done, &clo, &chi);
+    if (!F) return 0;
+    for (uint64_t pg = clo >> 12; pg <= (chi - 1) >> 12; pg++) {
         for (uint64_t sq = g_ifw_head[ifw_bucket(pg)]; sq; ) {
-            ifw_ent *x = &g_ifw[sq % IFW_N]; if (x->seq != sq || x->fence <= done) break;
-            if (x->lo < hi && lo < x->hi && x->fence > f) f = x->fence;
+            ifw_ent *x = &g_ifw[sq % IFW_N]; if (x->seq != sq || x->fence <= done || x->fence <= f) break;
+            if (x->lo < chi && clo < x->hi) { f = x->fence; break; }
             sq = x->next; }
+        if (f == F) break; }
     return f;
 }
 // Covered intervals of a range, sorted and disjoint (ubp_get): x..y covered whole / add x..y; exact = 0 once they no longer fit in COVN
@@ -2823,7 +2853,8 @@ static void cov_add(uint64_t *cl, uint64_t *ch, int *nc, int *exact, uint64_t x,
 static int ifw_get(uint64_t lo, uint64_t hi, uint64_t *cl, uint64_t *ch, int *nc, int *exact, ifw_ent **out) {
     if (!g_ifw) return 0;
     enum { NB = 18 };   // a UBP_MAX_BYTES (64 KB) range spans at most 17 pages
-    unsigned bk[NB]; uint64_t cur[NB]; int nb = 0, n = 0; uint64_t done = g_done;
+    unsigned bk[NB]; uint64_t cur[NB]; int nb = 0, n = 0; uint64_t done = g_done, clo, chi;
+    if (!ifw_live_hull(lo, hi, done, &clo, &chi)) return 0;   // 没有在途外包与它相交：一条也取不到
     for (uint64_t pg = lo >> 12; pg <= (hi - 1) >> 12 && nb < NB; pg++) { unsigned b = ifw_bucket(pg); int k = 0; while (k < nb && bk[k] != b) k++; if (k == nb) { bk[nb] = b; cur[nb++] = g_ifw_head[b]; } }
     for (;;) {
         int bi = -1; for (int k = 0; k < nb; k++) { uint64_t s = cur[k]; if (!s) continue; ifw_ent *x = &g_ifw[s % IFW_N]; if (x->seq != s || x->fence <= done) { cur[k] = 0; continue; } if (bi < 0 || s > cur[bi]) bi = k; }
@@ -2839,9 +2870,10 @@ static int ifw_get(uint64_t lo, uint64_t hi, uint64_t *cl, uint64_t *ch, int *nc
 }
 static int ifw_hits(uint64_t lo, uint64_t hi) {   // any running submission's inline update over [lo, hi) (an index range read on the CPU)
     if (!g_ifw || hi <= lo) return 0;
-    uint64_t done = g_done;
-    for (uint64_t pg = lo >> 12; pg <= (hi - 1) >> 12; pg++)
-        for (uint64_t s = g_ifw_head[ifw_bucket(pg)]; s; ) { ifw_ent *x = &g_ifw[s % IFW_N]; if (x->seq != s || x->fence <= done) break; if (x->lo < hi && lo < x->hi) return 1; s = x->next; }
+    uint64_t done = g_done, clo, chi;
+    if (!ifw_live_hull(lo, hi, done, &clo, &chi)) return 0;   // 同 ifw_pending_fence：只走在途外包覆盖到的页
+    for (uint64_t pg = clo >> 12; pg <= (chi - 1) >> 12; pg++)
+        for (uint64_t s = g_ifw_head[ifw_bucket(pg)]; s; ) { ifw_ent *x = &g_ifw[s % IFW_N]; if (x->seq != s || x->fence <= done) break; if (x->lo < chi && clo < x->hi) return 1; s = x->next; }
     return 0;
 }
 static void gw_commit(uint64_t fence) {
@@ -8387,7 +8419,7 @@ static void rtdup_flush(void) {
         id<MTLRenderPipelineState> ps = rtdup_pso(e.dst.pixelFormat, e.wmask); id<MTLDepthStencilState> ds = clr_dss(0, 0);
         if (!ps || !ds || !tab) { RED_ONCE(79, "color slot %d holds the same texture as slot %d: its writes (mask %#x) were drawn into a shadow but cannot be merged back (pipeline / table not made): lost", i, e.j, e.wmask); continue; }
         if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
-        id rp = pass_desc(); MTLRenderPassColorAttachmentDescriptor *a = ((MTLRenderPassDescriptor *)rp).colorAttachments[0];   // the properties both descriptor classes share (see layer_clears)
+        id rp = pass_desc(); MTLRenderPassColorAttachmentDescriptor *a = ((MTLRenderPassDescriptor *)rp).colorAttachments[0];   // the properties both descriptor classes share (see pass_clears)
         a.texture = e.dst; a.level = e.level; a.slice = e.slice; a.loadAction = MTLLoadActionLoad; a.storeAction = MTLStoreActionStore;
         ser_gate(); id en = enc_r_begin(rp);
         NSUInteger w = e.shadow.width, h = e.shadow.height;
@@ -8519,69 +8551,56 @@ static NSUInteger att_layers(MTLRenderPassAttachmentDescriptor *a, const view_t 
 //   DM_NVN_LAYER_CLEAR=0 turns it off (comparison only)
 static uint64_t g_lyc_n;   // attachments cleared on every layer in a pass of their own (layer_clears)
 static int lyc_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_LAYER_CLEAR"); v = !(e && !strcmp(e, "0")); if (!v) MLOG("DM_NVN_LAYER_CLEAR=0: a clear of a layered target in a pass that is not layered reaches only the attached layer"); } return v; }
-static void layer_clears(id pd0) {
-    MTLRenderPassDescriptor *pd = (MTLRenderPassDescriptor *)pd0;   // the attachment properties both descriptor classes share (see copy_resolve_scaled)
-    if (!lyc_on()) return;
-    for (int i = 0; i <= R.rt.n && i <= 8; i++) {
-        int ds = i == R.rt.n || i == 8;
-        MTLRenderPassAttachmentDescriptor *a = !ds ? pd.colorAttachments[i] : pd.depthAttachment.texture ? pd.depthAttachment : pd.stencilAttachment;
-        int cd = ds && pd.depthAttachment.texture && pd.depthAttachment.loadAction == MTLLoadActionClear, cs = ds && pd.stencilAttachment.texture && pd.stencilAttachment.loadAction == MTLLoadActionClear;
-        if (!a.texture || bcrt_is(a.texture) || (ds ? !cd && !cs : a.loadAction != MTLLoadActionClear)) { if (ds) break; continue; }
-        NSUInteger nl = att_layers(a, ds ? &R.rt.dview : &R.rt.cview[i], ds ? R.rt.has_dview : R.rt.has_cview[i]);
-        if (nl < 2) { if (ds) break; continue; }
-        id cp0 = pass_desc(); MTLRenderPassDescriptor *cp = (MTLRenderPassDescriptor *)cp0;
-        cp.renderTargetArrayLength = nl;
-        if (!ds) { MTLRenderPassColorAttachmentDescriptor *c = cp.colorAttachments[0], *o = pd.colorAttachments[i];
-            c.texture = o.texture; c.level = o.level; c.slice = o.slice; c.depthPlane = o.depthPlane; c.clearColor = o.clearColor; c.loadAction = MTLLoadActionClear; c.storeAction = MTLStoreActionStore;
-            o.loadAction = MTLLoadActionLoad; }
-        else {
-            if (cd) { MTLRenderPassDepthAttachmentDescriptor *d = cp.depthAttachment, *o = pd.depthAttachment;
-                d.texture = o.texture; d.level = o.level; d.slice = o.slice; d.clearDepth = o.clearDepth; d.loadAction = MTLLoadActionClear; d.storeAction = MTLStoreActionStore; o.loadAction = MTLLoadActionLoad; }
-            if (cs) { MTLRenderPassStencilAttachmentDescriptor *s = cp.stencilAttachment, *o = pd.stencilAttachment;
-                s.texture = o.texture; s.level = o.level; s.slice = o.slice; s.clearStencil = o.clearStencil; s.loadAction = MTLLoadActionClear; s.storeAction = MTLStoreActionStore; o.loadAction = MTLLoadActionLoad; }
-        }
-        if (!g_lyc_n++) MLOG("layered clear: a clear of a %lu-layer target in a pass that is not layered is made on every layer in a pass of its own (first case pass %llu %s%d; DM_NVN_LAYER_CLEAR=0 turns it off)",
-                             (unsigned long)nl, g_stat_pass + 1, ds ? "d" : "c", ds ? 0 : i);
-        PD("C %llu %s%d cleared in a pass of its own (%lu layers from slice %lu)", g_stat_pass + 1, ds ? "d" : "c", ds ? 0 : i, (unsigned long)nl, (unsigned long)a.slice);
-        if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
-        ser_gate(); enc_r_end(enc_r_begin(cp0));
-        if (ds) break;
-    }
-}
 // A clear folded into a pass's load action reaches only the pass's render area, the smallest of its attachments, while NVN clears the whole target. An attachment larger than the pass
 //   that is cleared there is cleared in a pass of its own first, and the pass loads it (ported from nxnative 9c1e4494, MIT). 01007960049A0000 starts its frames with a 32x32 or 256x256
 //   colour target beside its 1280x720 depth target and clears the depth there: only that corner was cleared, everything else failed the depth test against earlier frames'
 //   depth, and the screen was speckled with noise blocks (#1330)
 static uint64_t g_bigc_n;   // attachments larger than their pass cleared in a pass of their own (size_clears)
-static void size_clears(id pd0) {
-    MTLRenderPassDescriptor *pd = (MTLRenderPassDescriptor *)pd0;   // the attachment properties both descriptor classes share (see layer_clears)
-    NSUInteger pw, ph; pass_dims(pd0, (NSUInteger)R.rt.n, &pw, &ph);   // pd0 stays id (no Metal 4 type named in new code, tools/mtl4_ratchet.py)
-    for (int i = 0; i <= R.rt.n && i <= 8; i++) {
-        int ds = i == R.rt.n || i == 8;
-        MTLRenderPassAttachmentDescriptor *a = !ds ? pd.colorAttachments[i] : pd.depthAttachment.texture ? pd.depthAttachment : pd.stencilAttachment;
-        int cd = ds && pd.depthAttachment.texture && pd.depthAttachment.loadAction == MTLLoadActionClear, cs = ds && pd.stencilAttachment.texture && pd.stencilAttachment.loadAction == MTLLoadActionClear;
-        if (!a.texture || bcrt_is(a.texture) || (ds ? !cd && !cs : a.loadAction != MTLLoadActionClear)) { if (ds) break; continue; }
-        tex_extent e = tex_extent_at(NULL, a.texture, a.level, a.slice);
-        if (e.physical.width <= pw && e.physical.height <= ph) { if (ds) break; continue; }
-        id cp0 = pass_desc(); MTLRenderPassDescriptor *cp = (MTLRenderPassDescriptor *)cp0;
-        cp.renderTargetArrayLength = pd.renderTargetArrayLength;   // a layered pass: the same layers
-        if (!ds) { MTLRenderPassColorAttachmentDescriptor *c = cp.colorAttachments[0], *o = pd.colorAttachments[i];
-            c.texture = o.texture; c.level = o.level; c.slice = o.slice; c.depthPlane = o.depthPlane; c.clearColor = o.clearColor; c.loadAction = MTLLoadActionClear; c.storeAction = MTLStoreActionStore;
-            o.loadAction = MTLLoadActionLoad; }
-        else {
-            if (cd) { MTLRenderPassDepthAttachmentDescriptor *d = cp.depthAttachment, *o = pd.depthAttachment;
-                d.texture = o.texture; d.level = o.level; d.slice = o.slice; d.clearDepth = o.clearDepth; d.loadAction = MTLLoadActionClear; d.storeAction = MTLStoreActionStore; o.loadAction = MTLLoadActionLoad; }
-            if (cs) { MTLRenderPassStencilAttachmentDescriptor *st = cp.stencilAttachment, *o = pd.stencilAttachment;
-                st.texture = o.texture; st.level = o.level; st.slice = o.slice; st.clearStencil = o.clearStencil; st.loadAction = MTLLoadActionClear; st.storeAction = MTLStoreActionStore; o.loadAction = MTLLoadActionLoad; }
-        }
-        if (!g_bigc_n++) MLOG("clear of an attachment larger than its pass: cleared whole in a pass of its own (first case pass %llu %s%d, %lux%lu, the pass covers %lux%lu)",
-                              g_stat_pass + 1, ds ? "d" : "c", ds ? 0 : i, (unsigned long)e.physical.width, (unsigned long)e.physical.height, (unsigned long)pw, (unsigned long)ph);
-        PD("C %llu %s%d cleared in a pass of its own (%lux%lu, the pass covers %lux%lu)", g_stat_pass + 1, ds ? "d" : "c", ds ? 0 : i,
-           (unsigned long)e.physical.width, (unsigned long)e.physical.height, (unsigned long)pw, (unsigned long)ph);
-        if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
-        ser_gate(); enc_r_end(enc_r_begin(cp0));
-        if (ds) break;
+// The two steps (layer_clears, size_clears) are decided by pc_run (nvn_pass_clears.h): each attachment's descriptor is read once here, only attachments that are attached,
+//   cleared and not a shadow are looked at further, and the pass size is worked out only when a cleared attachment is left after the layer step (#2303)
+typedef struct { __unsafe_unretained MTLRenderPassDescriptor *pd; __unsafe_unretained MTLRenderPassAttachmentDescriptor *a[PC_NATT]; __unsafe_unretained id<MTLTexture> t[PC_NATT]; int nc; } pc_ctx;
+static int pc_shadow(void *c, int k) { return bcrt_is(((pc_ctx *)c)->t[k]); }
+static unsigned long pc_layers(void *c, int k) { pc_ctx *x = c; int ds = k >= x->nc; return att_layers(x->a[k], ds ? &R.rt.dview : &R.rt.cview[k], ds ? R.rt.has_dview : R.rt.has_cview[k]); }
+// = tex_extent_at(NULL, texture, level, slice).physical: the attached level's size of the texture itself (what pass_dims compares)
+static void pc_extent(void *c, int k, unsigned long *w, unsigned long *h) { pc_ctx *x = c; NSUInteger lv = x->a[k].level; *w = mip_extent(x->t[k].width, lv); *h = mip_extent(x->t[k].height, lv); }
+// Slot i (attachment k) cleared in a pass of its own, and the pass loads it: nl ≥ 2 the layer step (every layer), nl = 0 the size step (the whole attachment)
+static void pc_split(void *c, int i, int k, unsigned long nl, unsigned long w, unsigned long h, unsigned long pw, unsigned long ph) {
+    pc_ctx *x = c; MTLRenderPassDescriptor *pd = x->pd; MTLRenderPassAttachmentDescriptor *a = x->a[k]; int ds = i == x->nc;
+    int cd = ds && x->t[x->nc] && x->a[x->nc].loadAction == MTLLoadActionClear, cs = ds && x->t[x->nc + 1] && x->a[x->nc + 1].loadAction == MTLLoadActionClear;
+    id cp0 = pass_desc(); MTLRenderPassDescriptor *cp = (MTLRenderPassDescriptor *)cp0;
+    cp.renderTargetArrayLength = nl ? nl : pd.renderTargetArrayLength;   // layer step: every layer the view covers; size step: a layered pass's same layers
+    if (!ds) { MTLRenderPassColorAttachmentDescriptor *cc = cp.colorAttachments[0], *o = (MTLRenderPassColorAttachmentDescriptor *)a;
+        cc.texture = o.texture; cc.level = o.level; cc.slice = o.slice; cc.depthPlane = o.depthPlane; cc.clearColor = o.clearColor; cc.loadAction = MTLLoadActionClear; cc.storeAction = MTLStoreActionStore;
+        o.loadAction = MTLLoadActionLoad; }
+    else {
+        if (cd) { MTLRenderPassDepthAttachmentDescriptor *d = cp.depthAttachment, *o = (MTLRenderPassDepthAttachmentDescriptor *)x->a[x->nc];
+            d.texture = o.texture; d.level = o.level; d.slice = o.slice; d.clearDepth = o.clearDepth; d.loadAction = MTLLoadActionClear; d.storeAction = MTLStoreActionStore; o.loadAction = MTLLoadActionLoad; }
+        if (cs) { MTLRenderPassStencilAttachmentDescriptor *st = cp.stencilAttachment, *o = (MTLRenderPassStencilAttachmentDescriptor *)x->a[x->nc + 1];
+            st.texture = o.texture; st.level = o.level; st.slice = o.slice; st.clearStencil = o.clearStencil; st.loadAction = MTLLoadActionClear; st.storeAction = MTLStoreActionStore; o.loadAction = MTLLoadActionLoad; }
     }
+    if (nl) {
+        if (!g_lyc_n++) MLOG("layered clear: a clear of a %lu-layer target in a pass that is not layered is made on every layer in a pass of its own (first case pass %llu %s%d; DM_NVN_LAYER_CLEAR=0 turns it off)",
+                             nl, g_stat_pass + 1, ds ? "d" : "c", ds ? 0 : i);
+        PD("C %llu %s%d cleared in a pass of its own (%lu layers from slice %lu)", g_stat_pass + 1, ds ? "d" : "c", ds ? 0 : i, nl, (unsigned long)a.slice);
+    } else {
+        if (!g_bigc_n++) MLOG("clear of an attachment larger than its pass: cleared whole in a pass of its own (first case pass %llu %s%d, %lux%lu, the pass covers %lux%lu)",
+                              g_stat_pass + 1, ds ? "d" : "c", ds ? 0 : i, w, h, pw, ph);
+        PD("C %llu %s%d cleared in a pass of its own (%lux%lu, the pass covers %lux%lu)", g_stat_pass + 1, ds ? "d" : "c", ds ? 0 : i, w, h, pw, ph);
+    }
+    if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+    ser_gate(); enc_r_end(enc_r_begin(cp0));
+}
+static void pass_clears(id pd0) {
+    MTLRenderPassDescriptor *pd = (MTLRenderPassDescriptor *)pd0;   // the attachment properties both descriptor classes share (see copy_resolve_scaled)
+    int nc = R.rt.n < PC_MAXC ? R.rt.n : PC_MAXC;   // SetRenderTargets keeps the count within 0..8 (hle_nvn.c)
+    pc_ctx x = {.pd = pd, .nc = nc};
+    pc_pass p = {.nc = nc, .layer_on = !g_rp_layered && lyc_on(), .ctx = &x, .shadow = pc_shadow, .layers = pc_layers, .extent = pc_extent, .split = pc_split};
+    MTLRenderPassColorAttachmentDescriptorArray *ca = pd.colorAttachments;
+    for (int k = 0; k < nc + 2; k++) {
+        MTLRenderPassAttachmentDescriptor *a = k < nc ? ca[k] : k == nc ? (MTLRenderPassAttachmentDescriptor *)pd.depthAttachment : pd.stencilAttachment;
+        x.a[k] = a; x.t[k] = a.texture; p.tex[k] = x.t[k] != nil; p.clr[k] = p.tex[k] && a.loadAction == MTLLoadActionClear;
+    }
+    pc_run(&p);
 }
 // mode 1 (clear_only): a pass opened only to land pending clears, attaching only the attachments that have clears; mode 2: the lookahead proves this pass does not use depth-stencil, so depth is not attached.
 // clear_only: a pass opened only to land pending clears, attaching only the attachments that have clears - the other attachments are not touched by this pass, and attaching them costs a pointless load and store on TBDR
@@ -8795,13 +8814,10 @@ static id<MTL4RenderCommandEncoder> rp_begin_ex_(int clear_only) {
             if (R.clear_d && (!pd.stencilAttachment.texture || R.clear_s)) rt_fresh_mark(R.rt.depth);
         }
     }
-    // Both look only at attachments whose load action is Clear, which the code above sets only from R.clear_c / R.clear_d / R.clear_s (and the load probe, lp_clear): with none
-    //   of them they have nothing to do, so they are not entered (#2303: walking every attachment's descriptor properties twice per pass was ~3% of the submit thread)
+    // It looks only at attachments whose load action is Clear, which the code above sets only from R.clear_c / R.clear_d / R.clear_s (and the load probe, lp_clear): with none
+    //   of them it has nothing to do, so it is not entered (#2303: walking every attachment's descriptor properties twice per pass was ~3% of the submit thread)
     int any_clear = R.clear_d || R.clear_s || lp_clear; for (int i = 0; i < R.rt.n && i < 8 && !any_clear; i++) any_clear = R.clear_c[i];
-    if (any_clear) {
-        if (!g_rp_layered) layer_clears(pd);   // a clear of a target view with several layers, in a pass that is not layered: every layer, in a pass of its own (see layer_clears)
-        size_clears(pd);   // a clear of an attachment larger than the pass: the whole attachment, in a pass of its own (see size_clears)
-    }
+    if (any_clear) pass_clears(pd);   // a clear of a target view with several layers in a pass that is not layered, or of an attachment larger than the pass: in a pass of its own (see pass_clears)
     // The attachments this pass writes (gpw_mark: their guest bytes go stale); the attached level, the attached layer (a layered pass: every layer from it)
     for (int i = 0; i < R.rt.n && i < 8; i++) if (R.rt.color[i] && pd.colorAttachments[i].texture) gpw_mark_view(R.rt.color[i], &R.rt.cview[i], R.rt.has_cview[i], g_rp_layered);
     if (R.rt.depth && (pd.depthAttachment.texture || pd.stencilAttachment.texture)) gpw_mark_view(R.rt.depth, &R.rt.dview, R.rt.has_dview, g_rp_layered);
@@ -11554,6 +11570,21 @@ static void vbuf_zero(id en, int s) {   // en: the render encoder (plain id: MTL
 //   could pass the limit are the indices' smallest and largest read (ix_range, kept while their pages stay unwritten). Indirect and multi-draws (the GPU reads the counts) are bound
 //   as before. The copy is taken on the CPU at replay: a stream with a GPU write queued in this submission is bound as before and said once (RED 210)
 static int vc_draw_range(const p_draw *dw, const p_draw_idx *di, int64_t *lo, int64_t *hi); static int vconv_size(int f);
+// 一笔绘制读的顶点范围，bind_vbufs 与 vconv_bind 共用一份（#2303：原先两处各调一次 vc_draw_range，索引绘制各做一遍 ix_range）。rk -1 = 还没查（用到才查）
+typedef struct { int rk; int64_t lo, hi; } vc_range;
+#define VC_RANGE_INIT {-1, 0, -1}
+static int vc_range_get(vc_range *r, const p_draw *dw, const p_draw_idx *di) { if (r->rk < 0) r->rk = vc_draw_range(dw, di, &r->lo, &r->hi); return r->rk; }
+// 当前顶点属性状态的布局缓存（nvn_vbuf_read.h nvn_vlayout，#2303）：按 S.attr 全 16 项 + S.nattr 的内容比对，变了才重算；只在提交线程上用（同 bind_vbufs 的地址缓存）
+static const nvn_vlayout *vlayout_cur(void) {
+    static nvn_vlayout L; static va_st key[16]; static int kn = -1;
+    if (kn != S.nattr || memcmp(key, S.attr, sizeof key)) {
+        uint8_t st[16], fm[16], es[16]; uint32_t off[16]; int na = S.nattr < 16 ? S.nattr : 16;
+        for (int a = 0; a < na; a++) { st[a] = (uint8_t)S.attr[a].stream; fm[a] = (uint8_t)S.attr[a].fmt; off[a] = S.attr[a].offset; es[a] = (uint8_t)vconv_size(S.attr[a].fmt); }
+        nvn_vlayout_build(&L, st, fm, off, es, na);
+        memcpy(key, S.attr, sizeof key); kn = S.nattr;
+    }
+    return &L;
+}
 static struct { uint64_t addr, size, serial, gpu; int64_t lo, hi; uint32_t stride; } g_vlim[16]; static int g_vlim_next; static uint64_t g_vlim_n;
 // The GPU address to bind stream s at for vertices [lo, hi] (vertex id v reads at the returned address + v × stride); 0 = bind the stream as it is
 static uint64_t vbuf_limit(int s, uint64_t ext, int64_t lo, int64_t hi, NvShader *vs) {
@@ -11578,14 +11609,18 @@ static uint64_t vbuf_limit(int s, uint64_t ext, int64_t lo, int64_t hi, NvShader
 }
 // vs: the draw's vertex shader. Only the streams its inputs fetch are resolved (nvn_vbuf_read.h, #618: a slot left bound to memory no pool holds was looked up, and reported as
 //   reading zeros, at every draw although no attribute used it); vs nil (no reflection) resolves every bound slot as before. dw / di: the draw (vertex fetch limit, vbuf_limit); both nil: not limited
-static void bind_vbufs(id<MTL4RenderCommandEncoder> en, NvShader *vs, const p_draw *dw, const p_draw_idx *di) {
+//   vr: the draw's vertex range, shared with vconv_bind (looked up at most once per draw)
+static void bind_vbufs(id<MTL4RenderCommandEncoder> en, NvShader *vs, const p_draw *dw, const p_draw_idx *di, vc_range *vr) {
     static struct { uint64_t addr, gpu, gen; } cache[16];
     uint64_t gen = atomic_load_explicit(&g_pool_gen, memory_order_acquire);
-    uint32_t want = 0xffff; int rk = -1; int64_t rlo = 0, rhi = -1;   // rk: the draw's vertex range is known (-1 = not looked up yet, vbuf_limit)
-    if (vs) { uint8_t an[NVN_REFL_MAXV], ast[16], afm[16]; int nv = vs->rf.nv < NVN_REFL_MAXV ? vs->rf.nv : NVN_REFL_MAXV, na = S.nattr < 16 ? S.nattr : 16;
+    const nvn_vlayout *L = vlayout_cur();   // per-stream reach and per-attribute stream bits: recomputed only when the attribute state changes (#2303)
+    uint32_t want = 0xffff;
+    if (vs) { uint8_t an[NVN_REFL_MAXV]; int nv = vs->rf.nv < NVN_REFL_MAXV ? vs->rf.nv : NVN_REFL_MAXV;
         for (int v = 0; v < nv; v++) an[v] = vs->rf.v[v].nvn;
-        for (int a = 0; a < na; a++) { ast[a] = (uint8_t)S.attr[a].stream; afm[a] = (uint8_t)S.attr[a].fmt; }
-        want = nvn_vbuf_read_streams(an, nv, ast, afm, na); }
+        want = nvn_vlayout_want(L, an, nv); }   // = nvn_vbuf_read_streams over the current attributes
+    // The draw's last vertex by its own parameters (direct: first + count - 1; indexed: the index type's largest value + base vertex); -1 = indirect / multi-draw / empty: not limited
+    int64_t top = !dw && !di ? -1 : dw ? (dw->ind || dw->mdi_cnt || dw->count <= 0 ? -1 : (int64_t)dw->first + dw->count - 1)
+                                     : (di->ind || di->mdi_cnt || di->count <= 0 ? -1 : (int64_t)(di->itype == 0 ? 0xff : di->itype == 1 ? 0xffff : 0xffffffffu) + di->base_vertex);
     for (int s = 0; s < 16; s++) {
         uint64_t addr = S.vbuf[s].address, gpu;
         if (!addr || !(want >> s & 1)) continue;   // a stream no input fetches: the pipeline's vertex descriptor has no layout for it
@@ -11603,15 +11638,11 @@ static void bind_vbufs(id<MTL4RenderCommandEncoder> en, NvShader *vs, const p_dr
             cache[s].addr = addr; cache[s].gpu = gpu; cache[s].gen = gen;
         }
         uint32_t stride = S.stream[s].stride;
-        if ((dw || di) && stride && !S.stream[s].divisor && rk) {   // vertex fetch limit (vbuf_limit): ext = the furthest byte past a vertex's start any attribute on this stream reads
-            uint64_t ext = stride, size = S.vbuf[s].size;
-            for (int a = 0; a < S.nattr && a < 16; a++) if (S.attr[a].stream == s) { uint64_t e = S.attr[a].offset + (uint64_t)vconv_size(S.attr[a].fmt); if (e > ext) ext = e; }
+        if (top >= 0 && stride && !S.stream[s].divisor && vr->rk) {   // vertex fetch limit (vbuf_limit): ext = the furthest byte past a vertex's start any attribute on this stream reads
+            uint64_t ext = nvn_vlayout_ext(L, s, stride), size = S.vbuf[s].size;
             uint64_t last = size >= ext ? (size - ext) / stride : 0; int none = size < ext;   // the last vertex wholly inside the range (none: not even vertex 0)
-            int64_t top = dw ? (dw->ind || dw->mdi_cnt || dw->count <= 0 ? -1 : (int64_t)dw->first + dw->count - 1)
-                             : (di->ind || di->mdi_cnt || di->count <= 0 ? -1 : (int64_t)(di->itype == 0 ? 0xff : di->itype == 1 ? 0xffff : 0xffffffffu) + di->base_vertex);
-            if (top >= 0 && (none || (uint64_t)top > last)) {
-                if (rk < 0) rk = vc_draw_range(dw, di, &rlo, &rhi);
-                uint64_t lg; if (rk && rhi >= 0 && (none || (uint64_t)rhi > last) && (lg = vbuf_limit(s, ext, rlo, rhi, vs))) gpu = lg;
+            if (none || (uint64_t)top > last) {
+                uint64_t lg; if (vc_range_get(vr, dw, di) && vr->hi >= 0 && (none || (uint64_t)vr->hi > last) && (lg = vbuf_limit(s, ext, vr->lo, vr->hi, vs))) gpu = lg;
             }
         }
         enc_r_vbuf(en, VB_SLOT(s), gpu);
@@ -12073,8 +12104,8 @@ static void vc_stat(void) {   // every 3600 submissions
 }
 // Per submission, one conversion per (range, format, layout): KTGL draws the same mesh several times a frame (depth, shadow, G-buffer)
 static struct { uint64_t addr, size, serial, v0, nv; uint32_t fmt, off, stride; uint64_t gpu; } g_vconv[64]; static int g_vconv_next;
-static void vconv_bind(id<MTL4RenderCommandEncoder> en, NvShader *vs, int tf, const p_draw *dw, const p_draw_idx *di) {   // tf: a transform feedback capture (no shadow inputs)
-    const nvn_refl *rf = &vs->rf; int slot = VCONV_SLOT0, vc = vc_on(), rk = -1, on = vin_on(vs, NULL, tf); int64_t rlo = 0, rhi = 0;   // rk: the draw's vertex range is known (-1 = not looked up yet)
+static void vconv_bind(id<MTL4RenderCommandEncoder> en, NvShader *vs, int tf, const p_draw *dw, const p_draw_idx *di, vc_range *vr) {   // tf: a transform feedback capture (no shadow inputs); vr: the draw's vertex range, shared with bind_vbufs
+    const nvn_refl *rf = &vs->rf; int slot = VCONV_SLOT0, vc = vc_on(), on = vin_on(vs, NULL, tf);
     vc_stat();
     for (int v = 0; v < rf->nv && slot < VCONV_SLOT0 + VCONV_MAX; v++) {
         if (!vconv_wanted(rf, v, NULL, on) || rf->v[v].nvn >= S.nattr) continue;
@@ -12082,8 +12113,8 @@ static void vconv_bind(id<MTL4RenderCommandEncoder> en, NvShader *vs, int tf, co
         uint64_t addr = st < 16 ? S.vbuf[st].address : 0, size = st < 16 ? S.vbuf[st].size : 0, gpu = 0;
         uint64_t es = (uint64_t)vconv_size(f), v0 = 0, nv = stride == 0 ? 1 : size >= off + es ? (size - off - es) / stride + 1 : 0, whole = nv;
         if (vc && nv && stride && !S.stream[st].divisor) {   // per-vertex stream: only the vertices the draw reads
-            if (rk < 0) rk = vc_draw_range(dw, di, &rlo, &rhi);
-            int64_t a0 = rlo < 0 ? 0 : rlo, a1 = rhi < (int64_t)nv - 1 ? rhi : (int64_t)nv - 1;
+            int rk = vc_range_get(vr, dw, di);
+            int64_t a0 = vr->lo < 0 ? 0 : vr->lo, a1 = vr->hi < (int64_t)nv - 1 ? vr->hi : (int64_t)nv - 1;
             if (rk && a0 <= a1) { v0 = (uint64_t)a0; nv = (uint64_t)(a1 - a0 + 1); }
         }
         for (int i = 0; i < 64 && !gpu; i++) if (g_vconv[i].serial == g_arena_gen && g_vconv[i].addr == addr && g_vconv[i].size == size && g_vconv[i].v0 == v0 && g_vconv[i].nv == nv && g_vconv[i].fmt == (uint32_t)f && g_vconv[i].off == off && g_vconv[i].stride == stride) gpu = g_vconv[i].gpu;
@@ -12770,7 +12801,7 @@ static int spec_probe_on(void) { static int on = -1; if (on < 0) { const char *e
 static void spec_probe_color(id p, MTLRenderPipelineDescriptor *d, int unspec) API_AVAILABLE(macos(26.0), ios(26.0)) {
     // unspec：8 个附件全部留空，没绑的也不写 Invalid——基础管线与本笔画布无关（拉取基础管线按 pbase_key 认，键里没有画布），出包离线编的随包基础管线
     //   （graphics/tools/direct/base_pipelines.py）也是全留空；11-19 本机实测：没绑的写 Invalid 的描述查全留空的归档不中。特化时没绑的才写 Invalid
-    for (int i = 0; i < 8; i++) { MTLRenderPipelineColorAttachmentDescriptor *s = d.colorAttachments[i]; MTL4RenderPipelineColorAttachmentDescriptor *c = (id)[[p colorAttachments] objectAtIndexedSubscript:i];   // 两个描述符类共用这些属性（见 layer_clears）；显式转，指针类型不符在本文件按错误编（graphics/nvn/Makefile WARN）
+    for (int i = 0; i < 8; i++) { MTLRenderPipelineColorAttachmentDescriptor *s = d.colorAttachments[i]; MTL4RenderPipelineColorAttachmentDescriptor *c = (id)[[p colorAttachments] objectAtIndexedSubscript:i];   // 两个描述符类共用这些属性（见 pass_clears）；显式转，指针类型不符在本文件按错误编（graphics/nvn/Makefile WARN）
         if (!unspec && s.pixelFormat == MTLPixelFormatInvalid) { [c setPixelFormat:MTLPixelFormatInvalid]; continue; }
         [c setPixelFormat:unspec ? MTLPixelFormatUnspecialized : s.pixelFormat]; [c setWriteMask:unspec ? MTLColorWriteMaskUnspecialized : s.writeMask];
         [c setBlendingState:unspec ? MTL4BlendStateUnspecialized : s.blendingEnabled ? MTL4BlendStateEnabled : MTL4BlendStateDisabled];
@@ -19995,8 +20026,8 @@ static void tf_draw(NvProg *pr, const p_draw *dw, const p_draw_idx *di) {
     id<MTL4RenderCommandEncoder> en = enc_r_begin(d);
     enc_r_pso(en, ps);
     p_draw range = {.prim = prim, .first = (int32_t)first, .count = (int32_t)span, .instances = (int32_t)inst, .base_instance = (int32_t)base_inst};
-    bind_vbufs(en, vs, &range, NULL);
-    vconv_bind(en, vs, 1, &range, NULL);
+    vc_range vr = VC_RANGE_INIT; bind_vbufs(en, vs, &range, NULL, &vr);
+    vconv_bind(en, vs, 1, &range, NULL, &vr);
     wd_drop(); args_dirty_all(); encode_args_own(en, vs, 0, 1);   // 宽屏不改写只产出数据的绘制（widen_glue.inc wd_drop）
     for (uint32_t j = 0; j < inst; j++) {
         for (int b = 0; b < 4; b++) if (vs->tf_stride[b]) {   // vertex v of instance j stores at v × stride: the pointer starts first × stride before instance j's records
@@ -20371,8 +20402,8 @@ static void tess_draw(NvProg *pr, const p_draw *dw0, const p_draw_idx *di0) {
     if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
     id rd = pass_desc(); ((MTLRenderPassDescriptor *)rd).renderTargetWidth = ((MTLRenderPassDescriptor *)rd).renderTargetHeight = ((MTLRenderPassDescriptor *)rd).defaultRasterSampleCount = 1;   // 两个描述符类同名同义（pass_desc）；按老类型写不新增未守卫的 Metal 4 符号（tools/avail_count.sh）
     p_draw vertex_range = {.first = (int32_t)first, .count = (int32_t)span, .instances = instances, .base_instance = (int32_t)first_instance};
-    id re = enc_r_begin(rd); enc_r_pso(re, capture); bind_vbufs(re, vs, &vertex_range, NULL);   // id: only the enc_* wrappers touch it (Metal 3 hands back a Metal 3 encoder)
-    vconv_bind(re, vs, 1, &vertex_range, NULL);
+    id re = enc_r_begin(rd); enc_r_pso(re, capture); vc_range vr = VC_RANGE_INIT; bind_vbufs(re, vs, &vertex_range, NULL, &vr);   // id: only the enc_* wrappers touch it (Metal 3 hands back a Metal 3 encoder)
+    vconv_bind(re, vs, 1, &vertex_range, NULL, &vr);
     args_dirty_all(); encode_args_own(re, vs, 0, 1); enc_r_vbuf(re, 13, ci_gpu);
     if (di0) enc_r_draw_indexed(re, MTLPrimitiveTypePoint, nu, MTLIndexTypeUInt32, ix_gpu, (NSUInteger)nu * 4, instances, di.base_vertex, first_instance);
     else enc_r_draw_instanced(re, MTLPrimitiveTypePoint, dw.first, Vp, instances, first_instance);
@@ -20807,9 +20838,10 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
     enc_r_slot27(en, cur_ps_round, cur_ps_pb, cur_ps_pbst);
     if (!draw_pass_state(en, pr->sh[1])) return;   // depth-stencil / viewport / scissor / cull / ... (shared with tess_draw ④): 0 = this draw draws nothing
     alpha_ref_bind(en, pr->sh[1]);   // gap family 34
-    if (!g_mtk.on) bind_vbufs(en, pr->sh[0], dw, di);   // a task / mesh draw fetches no vertices
+    vc_range vr = VC_RANGE_INIT;   // the draw's vertex range: looked up at most once, by whichever of the two below needs it first
+    if (!g_mtk.on) bind_vbufs(en, pr->sh[0], dw, di, &vr);   // a task / mesh draw fetches no vertices
     if (cur_pull && !g_mtk.on) { pull_bind(en, pr->sh[0]); g_hy_draws++; }   // 拉取管线自己按布局块读顶点流：不做 CPU 转换（它按格式解码）
-    else if (pr->sh[0]) vconv_bind(en, pr->sh[0], 0, dw, di);   // integer inputs fed float-type formats or 8 / 16-bit integers of the other sign (see vconv_ncomp, vconv_int)
+    else if (pr->sh[0]) vconv_bind(en, pr->sh[0], 0, dw, di, &vr);   // integer inputs fed float-type formats or 8 / 16-bit integers of the other sign (see vconv_ncomp, vconv_int)
     g_kd_force = kd_draw(pr, dw, di);
     if (g_mtk.on && !g_mtk.emu) mtk_bind(en);   // task / mesh stage arguments in place of a vertex stage's; they may call blit() and end the pass (cbuf_pad_alloc GPU copy, tex_upgrade): the retry below covers it
     else if (pr->sh[0]) encode_args(en, pr->sh[0], 0, 1);

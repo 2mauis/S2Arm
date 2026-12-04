@@ -1950,8 +1950,8 @@ static void geo_draw(NvProg *pr, const p_draw *dw0, const p_draw_idx *di0) {
     }
     if (!run || g_gr.cap_pso != capture) { enc_r_pso(re, capture); if (run) g_gr.cap_pso = capture; }   // the capture lane keeps its pipeline across the run's draws
     p_draw vertex_range = {.first = (int32_t)first, .count = (int32_t)span, .instances = instances, .base_instance = (int32_t)first_instance};
-    bind_vbufs(re, vs, &vertex_range, NULL);
-    vconv_bind(re, vs, 1, &vertex_range, NULL);
+    vc_range vr = VC_RANGE_INIT; bind_vbufs(re, vs, &vertex_range, NULL, &vr);
+    vconv_bind(re, vs, 1, &vertex_range, NULL, &vr);
     args_dirty_all(); encode_args_own(re, vs, 0, 1); enc_r_vbuf(re, 13, capture_info);
     if (di0 && !by_range) enc_r_draw_indexed(re, MTLPrimitiveTypePoint, unique_count, MTLIndexTypeUInt32, capture_ix, nu * 4, instances, di.base_vertex, first_instance);
     else if (di0) enc_r_draw_instanced(re, MTLPrimitiveTypePoint, (NSUInteger)first, (NSUInteger)span, instances, first_instance);
@@ -2031,8 +2031,8 @@ static void vcap_draw(NvProg *pr, const p_draw *dw, const p_draw_idx *di, uint64
     if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
     MTL4RenderPassDescriptor *rd = pass_desc(); rd.renderTargetWidth = rd.renderTargetHeight = rd.defaultRasterSampleCount = 1;
     p_draw range = {.first = (int32_t)first, .count = (int32_t)span, .instances = instances, .base_instance = (int32_t)first_instance};
-    id<MTL4RenderCommandEncoder> re = enc_r_begin(rd); enc_r_pso(re, capture); bind_vbufs(re, vs, &range, NULL);
-    vconv_bind(re, vs, 1, &range, NULL);
+    id<MTL4RenderCommandEncoder> re = enc_r_begin(rd); enc_r_pso(re, capture); vc_range vr = VC_RANGE_INIT; bind_vbufs(re, vs, &range, NULL, &vr);
+    vconv_bind(re, vs, 1, &range, NULL, &vr);
     args_dirty_all(); encode_args_own(re, vs, 0, 1); enc_r_vbuf(re, 13, ib.gpuAddress + io);
     enc_r_draw_instanced(re, MTLPrimitiveTypePoint, (NSUInteger)first, (NSUInteger)span, (NSUInteger)instances, first_instance);
     enc_r_end(re);
@@ -2094,9 +2094,9 @@ static int sx_draw(NvProg *pr, const p_draw *dw0, const p_draw_idx *di0) {
     if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
     MTL4RenderPassDescriptor *rd = pass_desc(); rd.renderTargetWidth = rd.renderTargetHeight = rd.defaultRasterSampleCount = 1;
     p_draw vertex_range = {.first = (int32_t)first, .count = (int32_t)span, .instances = instances, .base_instance = (int32_t)first_instance};
-    id<MTL4RenderCommandEncoder> re = enc_r_begin(rd); enc_r_pso(re, capture); bind_vbufs(re, vs, &vertex_range, NULL);
+    id<MTL4RenderCommandEncoder> re = enc_r_begin(rd); enc_r_pso(re, capture); vc_range vr = VC_RANGE_INIT; bind_vbufs(re, vs, &vertex_range, NULL, &vr);
     g_draw_binst = first_instance;
-    vconv_bind(re, vs, 1, &vertex_range, NULL);
+    vconv_bind(re, vs, 1, &vertex_range, NULL, &vr);
     wd_drop(); args_dirty_all(); encode_args_own(re, vs, 0, 1); enc_r_vbuf(re, 13, info);   // 宽屏不改写只产出数据的绘制（widen_glue.inc wd_drop）
     if (di0) enc_r_draw_indexed(re, MTLPrimitiveTypePoint, nu, MTLIndexTypeUInt32, ix, nu * 4, instances, di.base_vertex, first_instance);
     else enc_r_draw_instanced(re, MTLPrimitiveTypePoint, dw.first, count, instances, first_instance);
