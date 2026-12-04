@@ -7,6 +7,7 @@
 #include "native.h"
 #include "../../platform/plat.h"
 #include <pthread.h>
+#include <stdatomic.h>
 #if defined(__APPLE__)
 #include <mach-o/getsect.h>
 #elif defined(__ANDROID__) || defined(__OHOS__)
@@ -98,6 +99,15 @@ int sw_xstack_stop_boundary(void) {
     xs_slot *s = pthread_getspecific((pthread_key_t)g_xs_key);
     return s && s->gtop && (s->cur == s->top || s->cur + 832 == s->top || (s->snapf && s->cur == s->snapf));
 }
+// 切栈桩拷栈参数时读到不可读页（entry.S xs_argcopy_ld，D-PNN6）：pc 正是那条读 → 改到拷完处 xs_argcopy_done、记一次，回 1。
+//   崩溃处理在别的缺页处理都不认领之后才问（可清除 / 跟踪 / 文件后备等能修好的页先修好，照常拷）。只改 pc，异步信号安全
+extern const char xs_argcopy_ld[], xs_argcopy_done[];
+static _Atomic uint64_t g_xs_argcut;
+int sw_xstack_argcopy_cut(uint64_t *pc) {
+    if (*pc != (uint64_t)(uintptr_t)xs_argcopy_ld) return 0;
+    *pc = (uint64_t)(uintptr_t)xs_argcopy_done; atomic_fetch_add_explicit(&g_xs_argcut, 1, memory_order_relaxed); return 1;
+}
+uint64_t sw_xstack_argcut_count(void) { return atomic_load(&g_xs_argcut); }
 // 地址是不是宿主自己的代码（主映像 __TEXT）：宿主借 SDK 建的客体线程入口是宿主函数，要跑宿主栈
 #if defined(__ANDROID__) || defined(__OHOS__)
 int sw_is_host_code(uint64_t address) {
