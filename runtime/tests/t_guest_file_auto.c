@@ -47,16 +47,16 @@ int main(void) {
     CHECK(s2a_guest_file_wanted3(NULL, S1, 4096 * MB, 0, H2, G) == 1, "⑳ 小内存机型剩余 4096、没实测：3285 + 2048 + 512 > 4096：开");
     CHECK(s2a_guest_file_wanted3(NULL, S1, 4096 * MB, 3000 * MB, H2, G) == 0, "㉑ 剩余 4096、实测 3000 + 512 = 3512 ≤ 4096：关");
     CHECK(s2a_guest_file_wanted3(NULL, S1, R, R - G, H2, G) == 0 && s2a_guest_file_wanted3(NULL, S1, R, R - G + 1, H2, G) == 1, "㉒ 边界：实测 + 余量 = 剩余 关，多 1 字节 开");
-    {   // ㉓ 每局记需求、起局按上一局结算（#1634 11-19：原「只增不减 + 文件后备局不记」一局异常就永远判开）。期望按规则手写（余量 512、剩余 6141）：
-        //   a 没记录、本局心跳记 900 / 700 → 本局文件「900 MB 2 次 匿名」；结算（短局、900 + 512 ≤ 6141）→ 不建记录（短局只是下限，D-9XY8）
-        //   a' 没记录、短局（8 次、文件后备）需求 2817、剩余 6132 → 不建记录（D-9XY8 原样）；没记录、短局需求 5700（+512 > 6141，证明装不下）→ 记录 5700
-        //   b 记录 5835、上一局开文件后备够长（40 次）需求 4300 → 换成 4300（往下改：#1634 帖主那种一局异常就纠正）
-        //   c 记录 4300、上一局太短（5 次）需求 2000 → 不降，4300
-        //   d 记录 4300、上一局前台死掉、需求 6000（+1024 > 6141，像撞上限）→ 6000、记「死过」
-        //   e 记录 6000 死过、上一局开文件后备够长需求 4000 → 不降，6000 死过（文件后备局在内存紧的机器上量小了，不许往下改）
-        //   f 记录 6000 死过、上一局匿名够长需求 3000 → 3000、不再「死过」
-        //   g 记录 3000、上一局前台死掉但需求 2500（+1024 ≤ 6141，不是内存杀的）、够长 → 2500
-        //   反证：够长那支改回取大（只增不减）→ b 红
+    {   // ㉓ 每局记需求、起局按上一局结算。12-03 原理：一局量出的需求只是下限，记录 = 各局取大、不往下改；死于内存的局记录至少记到剩余。期望按规则手写（余量 512、剩余 R）：
+        //   a 没记录、本局心跳记 900 / 700 → 本局文件「900 MB 2 次 匿名」；结算（短局、900 + 512 ≤ R）→ 不建记录（短局只是下限，D-9XY8）
+        //   a' 没记录、短局（8 次、文件后备）需求 2817、剩余 6132 → 不建记录（D-9XY8 原样）；没记录、短局需求 5700（+512 > R，证明装不下）→ 记录 5700
+        //   b 记录 5835、上一局开文件后备够长（40 次）需求 4300 → 不降，5835（旧规则往下改成 4300）
+        //   c 记录 5835、上一局太短（5 次）需求 2000 → 5835
+        //   d 记录 5835、上一局前台死掉（pid 标记）、需求 6000（+1024 > R，像撞上限）→ 至少记到剩余：max(5835, 6000, R) = R
+        //   e 记录 R、上一局开文件后备够长需求 4000 → 不降，R；f 上一局匿名够长需求 3000 → 不降，R（旧规则改成 3000）
+        //   g 记录 R、上一局前台死掉但需求 2500（+1024 ≤ R，不是内存杀的）、够长 → 不降，R（旧规则改成 2500）
+        //   h 没记录、够长（35 次）需求 3000 → 建记录 3000（够长的局建记录，同旧规则）
+        //   反证：恢复旧规则（够长就换成它的需求）→ b / f / g 红
         const char *(*settle)(int, uint64_t, uint64_t) = s2a_guest_mem_settle;
         char pk[] = "/tmp/t_gmem_peak_XXXXXX", rk[] = "/tmp/t_gmem_run_XXXXXX"; int fd = mkstemp(pk); close(fd); unlink(pk); fd = mkstemp(rk); close(fd); unlink(rk);
         setenv("S2A_GUEST_MEM_PEAK", pk, 1); setenv("S2A_GUEST_MEM_PEAK_RUN", rk, 1);
@@ -69,17 +69,30 @@ int main(void) {
         PUT(rk, "%llu 8 1\n", 5700 * MB); settle(0, R, G); uint64_t a3 = s2a_guest_mem_seen();
         CHECK(a2 == 0 && a3 == 5700 * MB, "㉓a' 没记录短局 2817（剩余 6132）：记录 %llu MB（期望 0）；没记录短局 5700（+512 > 6141）：记录 %llu MB（期望 5700）", a2 >> 20, a3 >> 20);
         PUT(pk, "%llu\n", 5835 * MB); PUT(rk, "%llu 40 1\n", 4300 * MB); settle(0, R, G);
-        CHECK(s2a_guest_mem_seen() == 4300 * MB, "㉓b 记录 5835、上一局文件后备够长需求 4300：记录 %llu MB（期望 4300，往下改）", s2a_guest_mem_seen() >> 20);
+        CHECK(s2a_guest_mem_seen() == 5835 * MB, "㉓b 记录 5835、上一局文件后备够长需求 4300：记录 %llu MB（期望 5835，不往下改）", s2a_guest_mem_seen() >> 20);
         PUT(rk, "%llu 5 0\n", 2000 * MB); settle(0, R, G);
-        CHECK(s2a_guest_mem_seen() == 4300 * MB, "㉓c 上一局太短需求 2000：记录 %llu MB（期望 4300，不降）", s2a_guest_mem_seen() >> 20);
+        CHECK(s2a_guest_mem_seen() == 5835 * MB, "㉓c 上一局太短需求 2000：记录 %llu MB（期望 5835）", s2a_guest_mem_seen() >> 20);
         PUT(rk, "%llu 3 0\n", 6000 * MB); settle(1, R, G); char w[32] = {0}; { FILE *f = fopen(pk, "r"); if (f) { unsigned long long v; if (fscanf(f, "%llu %31s", &v, w) < 1) w[0] = 0; fclose(f); } }
-        CHECK(s2a_guest_mem_seen() == 6000 * MB && !strcmp(w, "died"), "㉓d 前台死掉需求 6000（逼近上限）：记录 %llu MB（期望 6000）、标记「%s」（期望 died）", s2a_guest_mem_seen() >> 20, w);
-        PUT(rk, "%llu 40 1\n", 4000 * MB); settle(0, R, G);
-        CHECK(s2a_guest_mem_seen() == 6000 * MB, "㉓e 死过的记录、上一局文件后备够长需求 4000：记录 %llu MB（期望 6000，不降）", s2a_guest_mem_seen() >> 20);
-        PUT(rk, "%llu 40 0\n", 3000 * MB); settle(0, R, G); w[0] = 0; { FILE *f = fopen(pk, "r"); if (f) { unsigned long long v; if (fscanf(f, "%llu %31s", &v, w) < 1) w[0] = 0; fclose(f); } }
-        CHECK(s2a_guest_mem_seen() == 3000 * MB && !w[0], "㉓f 死过的记录、上一局匿名够长需求 3000：记录 %llu MB（期望 3000）、不再死过 %d", s2a_guest_mem_seen() >> 20, !w[0]);
-        PUT(rk, "%llu 40 0\n", 2500 * MB); settle(1, R, G);
-        CHECK(s2a_guest_mem_seen() == 2500 * MB, "㉓g 前台死掉但需求 2500 离上限远、够长：记录 %llu MB（期望 2500）", s2a_guest_mem_seen() >> 20);
+        CHECK(s2a_guest_mem_seen() == R && !w[0], "㉓d 前台死掉需求 6000（逼近上限）：记录 %llu MB（期望 %llu = 剩余）、不再写 died 后缀 %d", s2a_guest_mem_seen() >> 20, R >> 20, !w[0]);
+        PUT(rk, "%llu 40 1\n", 4000 * MB); settle(0, R, G); uint64_t e1 = s2a_guest_mem_seen();
+        PUT(rk, "%llu 40 0\n", 3000 * MB); settle(0, R, G); uint64_t f1 = s2a_guest_mem_seen();
+        PUT(rk, "%llu 40 0\n", 2500 * MB); settle(1, R, G); uint64_t g1 = s2a_guest_mem_seen();
+        CHECK(e1 == R && f1 == R && g1 == R, "㉓e/f/g 记录 %llu 后够长文件后备 4000 / 够长匿名 3000 / 离上限远的死掉 2500：记录 %llu / %llu / %llu MB（期望都不降）", R >> 20, e1 >> 20, f1 >> 20, g1 >> 20);
+        unlink(pk); PUT(rk, "%llu 35 0\n", 3000 * MB); settle(0, R, G);
+        CHECK(s2a_guest_mem_seen() == 3000 * MB, "㉓h 没记录、够长需求 3000：建记录 %llu MB（期望 3000）", s2a_guest_mem_seen() >> 20);
+        // ㉓i 负对照一（12-03 iPhone 实机 0400486024DEC000，派单原样）：记录 12506（走过重场景的局），再喂一局 31 次心跳、没走到重场景的干净匿名局需求 7611，剩余 8188 →
+        //   记录不降（期望 12506），下一局判开（12506 + 512 > 8188）。旧规则：够长 → 换成 7611 → 7611 + 512 ≤ 8188 判关（两项都红）
+        { const uint64_t R1 = 8188 * MB; int low = 0;
+          PUT(pk, "%llu\n", 12506 * MB); PUT(rk, "%llu 31 0\n", 7611 * MB); settle(0, R1, G); uint64_t s1 = s2a_guest_mem_seen();
+          int on = s2a_guest_file_wanted6(NULL, S2, R1, 0, s1, H, G, 0, &low);
+          CHECK(s1 == 12506 * MB && on == 1, "㉓i 负对照一 记录 12506 后喂轻局 7611（31 次心跳、干净）：记录 %llu MB（期望 12506）、下一局判 %s（期望开）", s1 >> 20, on ? "开" : "关"); }
+        // ㉓j 负对照二配套：死于内存的直接证据（died = 2）。记录 7611、本局 11 次心跳需求 7000（7000 + 1024 ≤ 8188，单看心跳不像撞上限）→ 记录至少记到剩余 8188、下一局判开；
+        //   没有本局文件（崩在第一次心跳前）也照记。旧规则：died 只看 pid 标记（崩溃回 0），记录 7611 → 判关
+        { const uint64_t R1 = 8188 * MB; int low = 0;
+          PUT(pk, "%llu\n", 7611 * MB); PUT(rk, "%llu 11 0\n", 7000 * MB); settle(2, R1, G); uint64_t s1 = s2a_guest_mem_seen(); int on1 = s2a_guest_file_wanted6(NULL, S2, R1, 0, s1, H, G, 0, &low);
+          PUT(pk, "%llu\n", 7611 * MB); unlink(rk); const char *st = settle(2, R1, G); uint64_t s2 = s2a_guest_mem_seen();
+          CHECK(s1 == R1 && on1 == 1 && st && s2 == R1, "㉓j 死于内存（崩溃那刻离上限不到余量）：记录 7611 → %llu MB（期望 8188）、再下一局判 %s（期望开，干净局也开）；没有本局文件：%s、记录 %llu MB（期望 8188）",
+                s1 >> 20, on1 ? "开" : "关", st ? "照结算" : "没结算", s2 >> 20); }
         #undef PUT
         unlink(pk); unlink(rk); unsetenv("S2A_GUEST_MEM_PEAK"); unsetenv("S2A_GUEST_MEM_PEAK_RUN");
     }
@@ -98,6 +111,18 @@ int main(void) {
           s2a_guest_run_mark(1); s2a_guest_run_mark_crash(); int c0 = s2a_guest_run_died(), c1 = s2a_guest_run_crashed();
           s2a_guest_run_mark(1); int c2 = s2a_guest_run_died(), c3 = s2a_guest_run_crashed();
           CHECK(c0 == 0 && c1 == 1 && c2 == 1 && c3 == 0, "#909 闪退改写标记：闪退后 不算死于内存 0 / 闪退 1；再到前台 1 / 0（得 %d %d %d %d）", c0, c1, c2, c3); }
+        // 负对照二（12-03 iPhone 实机 0400486024DEC000 第 3426 帧 draw_tex SIGSEGV）：崩溃处理记下崩溃那刻离上限的剩余。期望手写（余量缺省 512）：
+        //   剩余 100 MB → 死于内存 2 / 不算「与内存无关的闪退」0；剩余 3000 MB → 0 / 1（照 #909）；剩余量不到（Mac，只写 crash）→ 0 / 1；
+        //   余量设 64、剩余 100 → 0（离上限比一份余量远）。旧实现：标记写着 crash 一律 0（第一项红）
+        { void s2a_guest_run_mark_crash_avail(uint64_t avail); int s2a_guest_run_crashed(void);
+          s2a_guest_run_mark(1); s2a_guest_run_mark_crash_avail(100 * MB); int m0 = s2a_guest_run_died(), m1 = s2a_guest_run_crashed();
+          char b[32] = {0}; { FILE *f = fopen(path, "r"); if (f) { if (!fgets(b, sizeof b, f)) b[0] = 0; fclose(f); } } b[strcspn(b, "\n")] = 0;
+          s2a_guest_run_mark(1); s2a_guest_run_mark_crash_avail(3000 * MB); int m2 = s2a_guest_run_died(), m3 = s2a_guest_run_crashed();
+          s2a_guest_run_mark(1); s2a_guest_run_mark_crash_avail(UINT64_MAX); int m4 = s2a_guest_run_died(), m5 = s2a_guest_run_crashed();
+          s2a_guest_run_mark(1); s2a_guest_run_mark_crash_avail(100 * MB); setenv("S2A_GUEST_FILE_MARGIN_MB", "64", 1); int m6 = s2a_guest_run_died(); unsetenv("S2A_GUEST_FILE_MARGIN_MB");
+          CHECK(m0 == 2 && m1 == 0 && !strcmp(b, "crash 100") && m2 == 0 && m3 == 1 && m4 == 0 && m5 == 1 && m6 == 0,
+                "负对照二 上限附近段错误归内存类：剩余 100 MB 崩 → %d / %d（期望 2 / 0，标记「%s」期望「crash 100」）；剩余 3000 → %d / %d（期望 0 / 1）；量不到 → %d / %d（期望 0 / 1）；余量 64 时剩余 100 → %d（期望 0）",
+                m0, m1, b, m2, m3, m4, m5, m6); }
         unlink(path); unsetenv("S2A_GUEST_RUN_MARK");
     }
     {   // ㉙ 坏记录：峰值文件在但读不出 / 为 0 → 读出 UINT64_MAX，判开；本局实测覆盖后恢复正常
