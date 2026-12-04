@@ -137,8 +137,8 @@
     <string name="report_fail_server">诊断服务器暂时出了问题。过几分钟再试一次；也可以改用导出诊断包，手动发给我们。</string>
     <string name="report_cancelled">上传已取消。可以改用导出诊断包，手动发给我们。</string>
     <!-- #528 第 15 项：上一局死在前台（LastSession），库页状态区提示一次 -->
-    <string name="last_session_abnormal">上一局异常结束。导出诊断包能帮我们查原因。</string>
-    <string name="last_session_abnormal_reason">上一局异常结束（%1$s）。导出诊断包能帮我们查原因。</string>
+    <string name="last_session_abnormal">上一局异常结束。点「故障报修…」上传诊断，把拿到的短码发给我们，能帮我们查原因。</string>
+    <string name="last_session_abnormal_reason">上一局异常结束（%1$s）。点「故障报修…」上传诊断，把拿到的短码发给我们，能帮我们查原因。</string>
     <string name="last_session_crash">应用崩溃</string>
     <string name="last_session_native_crash">原生崩溃，信号 %1$d</string>
     <string name="last_session_not_responding">无响应</string>

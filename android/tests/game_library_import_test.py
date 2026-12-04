@@ -100,7 +100,8 @@ STUBS = {
  public class TextView extends View { public static final BlockingQueue<String> messages=new LinkedBlockingQueue<>();
  public volatile String text; public int textId; public TextView(Context c){} public void setText(String s){text=s;messages.add(s);} public void setText(int i){textId=i;} public void setTextSize(float f){} public void setTextColor(int c){} }''',
 'android/widget/Button.java': '''package android.widget; import android.content.Context; import android.view.View;
- public class Button extends TextView { public Button(Context c){super(c);} public void setOnClickListener(View.OnClickListener l){} }''',
+ public class Button extends TextView { public Button(Context c){super(c);} public void setOnClickListener(View.OnClickListener l){}
+ public boolean performClick(){throw new AssertionError("button click unexpectedly performed");} }''',   # 上局提示的「故障报修…」转点 App 设置那颗钮；导入用例里不该点到
 'android/widget/CompoundButton.java': '''package android.widget; import android.content.Context;
  public class CompoundButton extends Button { public interface OnCheckedChangeListener {void onCheckedChanged(CompoundButton button,boolean checked);}
  private boolean checked; private OnCheckedChangeListener listener; public CompoundButton(Context c){super(c);}

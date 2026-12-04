@@ -94,8 +94,8 @@
     <string name="report_fail_server">The diagnostics server ran into a problem. Try again in a few minutes, or export the diagnostics bundle and send it to us yourself.</string>
     <string name="report_cancelled">Upload cancelled. You can export the diagnostics package and send it to us yourself.</string>
     <!-- #528 item 15: last game session died in the foreground (LastSession); shown once in the library's status area -->
-    <string name="last_session_abnormal">The last game session ended abnormally. A diagnostics bundle helps us find out why.</string>
-    <string name="last_session_abnormal_reason">The last game session ended abnormally (%1$s). A diagnostics bundle helps us find out why.</string>
+    <string name="last_session_abnormal">The last game session ended abnormally. Tap \"Report a Problem…\" to upload diagnostics and send us the code; it helps us find out why.</string>
+    <string name="last_session_abnormal_reason">The last game session ended abnormally (%1$s). Tap \"Report a Problem…\" to upload diagnostics and send us the code; it helps us find out why.</string>
     <string name="last_session_crash">app crash</string>
     <string name="last_session_native_crash">native crash, signal %1$d</string>
     <string name="last_session_not_responding">not responding</string>

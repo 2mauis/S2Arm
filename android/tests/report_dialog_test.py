@@ -3,7 +3,7 @@
 # Copyright 2026 S2Arm contributors
 """故障报修（ReportDialog / DiagReport）的接线与协议对 iOS（读源码核，不跑真机、不渲染布局、不连外网）：
 - 入口：游戏库「App 设置」一节里原「导出诊断包…」那一项换成「故障报修…」，点开 ReportDialog，导出 / 保存走原有的 exportDiagnostics
-  （同一条路径、这颗钮的忙碌状态）；面板里不再单放「保存诊断包到文件…」（同 iOS 设置里只有一个入口）；上局异常提示的导出 / 保存照旧。
+  （同一条路径、这颗钮的忙碌状态）；面板里不再单放「保存诊断包到文件…」（同 iOS 设置里只有一个入口）；上局异常提示只有一颗「故障报修…」，点了打开同一个报修页。
 - 报修页：「上传」一开始不能点，输入框变化时按 DiagReport.noteOk 亮灭，开始前再判一次；打包（DiagnosticExport.run 带玩家那一句）
   和上传（DiagReport.send）都在后台线程里，结果回主线程；关掉页面取消正在传的那次；日志只记字数，不记玩家写的内容；异常原文只进日志、不上屏。
 - 协议常量与 iOS 一致：端点（ios/diag.m post_zip）、发帖页 / 模板 / 标题 / 仓库（ios/diag_upload.h）、总时限（DIAG_UPLOAD_TOTAL_S）、
@@ -111,9 +111,13 @@ def problems(src):
     need('appSection.addView(exportButton);' in lib, 'library: Report a Problem sits in the App settings section')
     need('saveButton' not in lib and 'setText(R.string.save_diagnostics)' not in lib.split('notice = new LinearLayout', 1)[0],
          'library: no separate Save diagnostics button in the panel (the report page has it, as iOS has one entry)')
-    need('noticeExport.setOnClickListener(v -> { hideNotice(); exportDiagnostics(exportButton, false); });' in lib
-         and 'noticeSave.setOnClickListener(v -> { hideNotice(); exportDiagnostics(exportButton, true); });' in lib,
-         'library: the last-session notice keeps export / save on the panel button')
+    need('noticeReport.setOnClickListener(v -> { hideNotice(); exportButton.performClick(); });' in lib
+         and 'noticeActions.addView(noticeReport); noticeActions.addView(noticeDismiss);' in lib,
+         'library: the last-session notice has one Report a Problem button that opens the same page')
+    for lang, table, word in (('en', en_all, 'Report a Problem…'), ('zh', zh_all, '「故障报修…」')):
+        for key in ('last_session_abnormal', 'last_session_abnormal_reason'):
+            need(word in table.get(key, '') and '导出诊断包' not in table.get(key, '') and 'diagnostics bundle helps' not in table.get(key, ''),
+                 f'strings: {lang} {key} points to Report a Problem')
 
     # 报修页
     d = src['dialog']
@@ -207,6 +211,11 @@ class ReportDialogTest(unittest.TestCase):
              'dialog: rejected / server error show no error code'),
             ('dialog', 'default: return activity.getString(R.string.report_fail_server);',
              'default: return activity.getString(R.string.report_fail_server, o.status);', 'dialog: rejected / server error show no error code'),
+            ('library', 'noticeReport.setOnClickListener(v -> { hideNotice(); exportButton.performClick(); });',
+             'noticeReport.setOnClickListener(v -> { hideNotice(); exportDiagnostics(exportButton, false); });',
+             'library: the last-session notice has one Report a Problem button'),
+            ('zh', '上一局异常结束。点「故障报修…」上传诊断，把拿到的短码发给我们，能帮我们查原因。', '上一局异常结束。导出诊断包能帮我们查原因。',
+             'strings: zh last_session_abnormal points to Report a Problem'),
             ('zh', '诊断服务器暂时出了问题。', '诊断服务器出错（HTTP %1$d）。', 'strings: zh report_fail_server is a player sentence'),
             ('dialog', 'case NETWORK: return activity.getString(R.string.report_fail_network);',
              'case NETWORK: return activity.getString(R.string.report_fail_network, o.detail);', 'dialog: no raw exception text on screen'),

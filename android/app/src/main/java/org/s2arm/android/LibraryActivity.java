@@ -224,15 +224,13 @@ public final class LibraryActivity extends Activity {
         notice.setPadding(pad, pad / 2, pad, pad / 2); notice.setBackgroundColor(0xE6332A12);
         noticeText = new TextView(this); noticeText.setTextColor(0xFFFFFFFF);
         notice.addView(noticeText);
-        // 入口复用「更多」面板里的导出 / 保存：同一条路径、同一个按钮的忙碌状态
+        // 「故障报修…」直接打开报修页：与 App 设置里那颗钮同一条路（上传拿短码，导出 / 保存在报修页里），忙碌状态也在那颗钮上
         LinearLayout noticeActions = new LinearLayout(this);
-        Button noticeExport = new Button(this); noticeExport.setText(R.string.export_diagnostics);
-        noticeExport.setOnClickListener(v -> { hideNotice(); exportDiagnostics(exportButton, false); });
-        Button noticeSave = new Button(this); noticeSave.setText(R.string.save_diagnostics);
-        noticeSave.setOnClickListener(v -> { hideNotice(); exportDiagnostics(exportButton, true); });
+        Button noticeReport = new Button(this); noticeReport.setText(R.string.report_problem);
+        noticeReport.setOnClickListener(v -> { hideNotice(); exportButton.performClick(); });
         Button noticeDismiss = new Button(this); noticeDismiss.setText(R.string.last_session_dismiss);
         noticeDismiss.setOnClickListener(v -> hideNotice());
-        noticeActions.addView(noticeExport); noticeActions.addView(noticeSave); noticeActions.addView(noticeDismiss);
+        noticeActions.addView(noticeReport); noticeActions.addView(noticeDismiss);
         notice.addView(noticeActions);
         noticeParams = new LinearLayout.LayoutParams(-1, -2);
         column.addView(notice, noticeParams);
