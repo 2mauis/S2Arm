@@ -1357,7 +1357,7 @@
   "export.appleTV.none": "Todavía no hay ningún Apple TV enlazado: conecta el televisor a la misma red que este Mac y enlázalo una vez en Devices and Simulators de Xcode.",
   "export.appleTV.offline": "{0} (sin conexión)",
   "export.appleTV.refresh": "Actualizar",
-  "export.note.android": "Crea un APK que puedes instalar en un teléfono Android conectado",
+  "export.note.android": "La compatibilidad con Android aún está en desarrollo; por ahora se recomienda para pruebas de desarrolladores. Tus comentarios nos ayudan a mejorarla",
   "export.android.device": "Teléfono Android donde instalar",
   "export.android.none": "No hay ningún teléfono Android conectado: conéctalo con un cable, activa la depuración USB en el teléfono y permite este ordenador. También puedes crear el paquete sin él; el APK queda en tu biblioteca.",
   "export.android.unauthorized": "{0} (permite la depuración USB en el teléfono)",

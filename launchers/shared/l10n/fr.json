@@ -1357,7 +1357,7 @@
   "export.appleTV.none": "Aucune Apple TV jumelée pour l'instant : mettez la TV sur le même réseau que ce Mac et jumelez-la une fois dans Devices and Simulators de Xcode.",
   "export.appleTV.offline": "{0} (hors ligne)",
   "export.appleTV.refresh": "Actualiser",
-  "export.note.android": "Crée un APK à installer sur un téléphone Android connecté",
+  "export.note.android": "La prise en charge d’Android est encore en cours d’amélioration ; recommandée pour l’instant aux développeurs pour des tests. Vos retours nous aident à l’améliorer",
   "export.android.device": "Téléphone Android où installer",
   "export.android.none": "Aucun téléphone Android connecté : branchez-le avec un câble, activez le débogage USB sur le téléphone et autorisez cet ordinateur. Vous pouvez aussi créer le paquet sans téléphone ; l’APK reste dans votre bibliothèque.",
   "export.android.unauthorized": "{0} (autorisez le débogage USB sur le téléphone)",

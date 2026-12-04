@@ -498,7 +498,13 @@ public sealed partial class EnvironmentWindow
             var on = open && (platform == PlatformTv ? exportTv : platform == "android" ? exportAndroid : exportIos);
             var tile = new StackPanel { Spacing = 10 };
             var top = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-            top.Children.Add(Label(T("export.platform." + platform), 16));
+            var name = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            name.Children.Add(Label(T("export.platform." + platform), 16));
+            if (platform == "android" && open)   // 安卓开放后标 Beta（12-04 维护者：还在完善、建议开发者测试用；同 Mac ExportView.tile）；各语言都写「Beta」
+                name.Children.Add(new Border { Child = new TextBlock { Text = "Beta", FontSize = 10, FontWeight = FontWeight.Bold, Foreground = Accent },
+                    BorderBrush = Accent, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(999), Padding = new Thickness(7, 1),
+                    VerticalAlignment = VerticalAlignment.Center });
+            top.Children.Add(name);
             var mark = Label(open ? (on ? "☑" : "☐") : "🔒", 16);
             Grid.SetColumn(mark, 1); top.Children.Add(mark);
             tile.Children.Add(top);

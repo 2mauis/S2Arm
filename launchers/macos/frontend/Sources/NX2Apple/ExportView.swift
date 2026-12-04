@@ -230,7 +230,13 @@ struct ExportView: View {
                     }
                 }
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(platform.title(loc)).font(.manrope(16, .semibold))
+                    HStack(alignment: .center, spacing: 6) {
+                        Text(platform.title(loc)).font(.manrope(16, .semibold))
+                        if platform == .android && open {   // 安卓开放后标 Beta（12-04 维护者：还在完善、建议开发者测试用）；各语言都写「Beta」
+                            LauncherBadge("Beta", foreground: LauncherPalette.cream, background: .clear, border: LauncherPalette.cream.opacity(0.55),
+                                          font: .manrope(9.5, .bold), tracking: 0.6, horizontalPadding: 7, height: 18)
+                        }
+                    }
                     Text(note(platform)).font(.manrope(12.5)).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }

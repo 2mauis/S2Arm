@@ -1357,7 +1357,7 @@
   "export.appleTV.none": "ペアリング済みの Apple TV がまだありません。テレビをこの Mac と同じネットワークにつなぎ、Xcode の「Devices and Simulators」で一度ペアリングしてください。",
   "export.appleTV.offline": "{0}（オフライン）",
   "export.appleTV.refresh": "更新",
-  "export.note.android": "APK を作成し、接続中の Android スマホにインストールできます",
+  "export.note.android": "Android 対応はまだ改善中です。今は開発者のテスト向けです。フィードバックをお寄せいただき、一緒に改善しましょう",
   "export.android.device": "インストール先の Android スマホ",
   "export.android.none": "接続中の Android スマホが見つかりません。ケーブルでつなぎ、スマホで「USB デバッグ」をオンにしてこのコンピュータを許可してください。つながなくても作成でき、APK はライブラリに残ります。",
   "export.android.unauthorized": "{0}（スマホで USB デバッグを許可してください）",
