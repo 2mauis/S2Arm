@@ -4,6 +4,8 @@
 //   ① GPU 拷贝写进缓冲对象尾部（池尾之后 0x1a0000 处）：读回存储同一偏移等于源；② GPU 从尾部读回池内：等于尾部内容。
 //   Switch 1（缓冲区地址在宿主分的 GPU 地址窗口里）与 Switch 2（缓冲区地址 = 存储 CPU 地址）各跑一遍。
 //   改前：尾部不在池的 Metal 缓冲里、Switch 1 的 GPU 地址段也只到池尾——拷贝目标解析不到被跳过，尾部保持 0xA5，① 判红
+//   第三组（#2521 / D-V66Z，12-04）：池 0x24000、缓冲对象 0x40000，池后紧跟着建一个邻居池（它的 GPU 地址段正好从本池起点 + 0x40000 开始）。
+//   缓冲对象扩到恰好贴着邻居、不重叠，尾部（池尾之后 0x30000 处）照样要可读写；改前 gva_extend 用严格小于判，扩不开，① 判红
 #include "nvn_protos.h"
 #import <Foundation/Foundation.h>
 #include <stdint.h>
@@ -45,10 +47,12 @@ static void copy(NVNmemoryPool *cmd, NVNbufferAddress from, NVNbufferAddress to)
     NVNcommandHandle h = API(nvnCommandBufferEndRecording)(&commands); REQUIRE(h != 0);
     API(nvnQueueSubmitCommands)(&queue, 1, &h); API(nvnQueueFinish)(&queue); REQUIRE(mtl_last_commit_error() == 0);
 }
-static void run(NVNmemoryPool *cmd, const char *what) {
+static void run_sized(NVNmemoryPool *cmd, const char *what, size_t POOL, size_t BUF, size_t BACKING, size_t TAIL, int neighbor) {
     void *raw; REQUIRE(posix_memalign(&raw, 65536, BACKING) == 0);   // 池存储之后到 BACKING 仍是同一块可读写映射（同游戏堆里池后面的内存）
     uint8_t *mem = raw; memset(mem, 0, BACKING); memset(mem + POOL, 0xA5, BACKING - POOL);
     NVNmemoryPool p = make_pool(mem, POOL);
+    void *nraw = NULL; NVNmemoryPool np;   // 邻居池：另一块存储，GPU 地址段紧跟本池（gva_alloc 第一个放得下的空档）
+    if (neighbor) { REQUIRE(posix_memalign(&nraw, 65536, 0x10000) == 0); memset(nraw, 0, 0x10000); np = make_pool(nraw, 0x10000); }
     NVNbufferBuilder bb; API(nvnBufferBuilderSetDefaults)(&bb); API(nvnBufferBuilderSetDevice)(&bb, &device);
     API(nvnBufferBuilderSetStorage)(&bb, &p, 0, BUF); NVNbuffer buf; REQUIRE(API(nvnBufferInitialize)(&buf, &bb));
     NVNbufferAddress ba = API(nvnBufferGetAddress)(&buf);
@@ -61,7 +65,9 @@ static void run(NVNmemoryPool *cmd, const char *what) {
     copy(cmd, ba + TAIL, ba + BACK);
     REQUIRE(memcmp(mem + BACK, mem + TAIL, N) == 0);
     API(nvnBufferFinalize)(&buf); API(nvnMemoryPoolFinalize)(&p);
+    if (neighbor) { API(nvnMemoryPoolFinalize)(&np); free(nraw); }
 }
+static void run(NVNmemoryPool *cmd, const char *what) { run_sized(cmd, what, POOL, BUF, BACKING, TAIL, 0); }
 int main(void) {
     @autoreleasepool {
         NVNdeviceBuilder db; API(nvnDeviceBuilderSetDefaults)(&db); REQUIRE(API(nvnDeviceInitialize)(&device, &db));
@@ -71,6 +77,7 @@ int main(void) {
         void *cm; REQUIRE(posix_memalign(&cm, 65536, CMD_POOL) == 0); memset(cm, 0, CMD_POOL);
         NVNmemoryPool cmd = make_pool(cm, CMD_POOL);
         run(&cmd, "Switch 1（池 0x195000、缓冲对象 0x1b0000）");
+        run_sized(&cmd, "Switch 1（池 0x24000、缓冲对象 0x40000，后面紧跟邻居池）", 0x24000, 0x40000, 0x80000, 0x30000, 1);
         ounce_on(); phase = "平台位"; REQUIRE(nvn2_on());
         run(&cmd, "Switch 2（池 0x195000、缓冲对象 0x1b0000）");
         printf("✓ t_nvn_pool_overhang：全部通过（%u 项检查）\n", checks);
