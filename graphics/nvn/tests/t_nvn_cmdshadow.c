@@ -286,6 +286,32 @@ static void call_redirect(void) {
     printf("%s：通过\n", phase); fflush(stdout);
 }
 
+// ⑤d #1783 宿主块复用成别的设备地址的活录制：A 调用 B（设备地址 R1）；B 被别处起头的录制盖住、隔离期满块放回；C 录在另一个设备地址 R2、正好拿到 B 的块
+//   （句柄值与 B 相同，前提先断言，造不出这个场景本项就红）。期望按真机语义手写：A 的 CALL 指的是 R1，那里没有活录制，原命令已不在 → 跳过，
+//   C 写的槽 22 不被写，A 自己写的槽 21 照写。反证：只按句柄判（改前）把它当活句柄、跑 C，槽 22 = 2200，本项红
+static void call_host_reuse(void) {
+    phase = "⑤d CALL 的旧句柄被别的设备地址的录制复用：按设备地址判、不跑无关的命令（#1783）";
+    const size_t R1 = 0xE0000, R2 = 0xF0000;   // 别的用例不碰的区段
+    s2a_hle_cmdshadow_quarantine_flush();
+    NVNcommandBuffer b; new_cmd(&b, R1, 4096);
+    API(nvnCommandBufferBeginRecording)(&b); ub(&b, 20, 2000); NVNcommandHandle hb = API(nvnCommandBufferEndRecording)(&b);
+    NVNcommandBuffer a; new_cmd(&a, 0xE8000, 4096);
+    API(nvnCommandBufferBeginRecording)(&a); API(nvnCommandBufferCallCommands)(&a, 1, &hb); ub(&a, 21, 2100);
+    NVNcommandHandle ha = API(nvnCommandBufferEndRecording)(&a);
+    NVNcommandBuffer w; new_cmd(&w, R1 - 64, 4096);   // 从 R1 − 64 起头盖住 B：R1 上不再有录制的开头
+    API(nvnCommandBufferBeginRecording)(&w); ub(&w, 23, 2300); ub(&w, 24, 2400); ub(&w, 25, 2500); CHECK(API(nvnCommandBufferEndRecording)(&w) != 0);
+    s2a_hle_cmdshadow_quarantine_flush();   // B 的块放回块池
+    NVNcommandBuffer cc; new_cmd(&cc, R2, 4096);
+    API(nvnCommandBufferBeginRecording)(&cc); ub(&cc, 22, 2200); NVNcommandHandle hc = API(nvnCommandBufferEndRecording)(&cc);
+    if (hc != hb) printf("⑤d 前提没造出来：C 的句柄 %#llx 不等于 B 的旧句柄 %#llx（块没被复用）\n", (unsigned long long)hc, (unsigned long long)hb);
+    CHECK(hc == hb);
+    memset(datamem, 0, 4096); run(ha);
+    if (slot_is(22, 2200) || !slot_is(21, 2100)) printf("⑤d A 回放：槽 22 %s、槽 21 %s\n", slot_is(22, 2200) ? "被写（跑了无关的 C）" : "没写", slot_is(21, 2100) ? "已写" : "没写");
+    CHECK(!slot_is(22, 2200)); CHECK(!slot_is(20, 2000)); CHECK(slot_is(21, 2100));
+    API(nvnCommandBufferFinalize)(&b); API(nvnCommandBufferFinalize)(&a); API(nvnCommandBufferFinalize)(&w); API(nvnCommandBufferFinalize)(&cc);
+    printf("%s：通过\n", phase); fflush(stdout);
+}
+
 // ⑥ CopyCommands 复制记录：之后源内存被游戏重用（重录 + 清零），副本照样回放拷贝时的内容；目标已用 = 源已用（END 不拷、目标自己的 END 补上）
 // ⑫ 不占命令内存、只含池绑定 / END 的录制按内容共用（#783：某款每帧约 10 个这种录制，各挂 1 字节锚点、落在游戏从不写的段尾，永远不释放）。
 //   期望按规则手写：连录 1000 个空录制 → 活录制数与宿主字节都不变、共用 +1000、句柄全相同；回放空表什么都不做，别的录制 CALL 它照常往下跑；
@@ -466,7 +492,7 @@ int main(int argc, char **argv) {
     NVNqueueBuilder qb = {{0}}; API(nvnQueueBuilderSetDefaults)(&qb); API(nvnQueueBuilderSetDevice)(&qb, &device); CHECK(API(nvnQueueInitialize)(&queue, &qb));
     new_pool(&cmdpool, &cmdmem, CMD_BYTES); new_pool(&datapool, &datamem, DATA_BYTES);
     data_ga = API(nvnMemoryPoolGetBufferAddress)(&datapool);
-    guest_untouched(); used_by_device(); callback_timing(); totk_slots(); release(); call_guard(); call_redirect(); copy_then_reuse(); spanning(); lm3_patch(); pool_binds_no_cmd_memory(); interned(); replayable(argv[0]);
+    guest_untouched(); used_by_device(); callback_timing(); totk_slots(); release(); call_guard(); call_redirect(); call_host_reuse(); copy_then_reuse(); spanning(); lm3_patch(); pool_binds_no_cmd_memory(); interned(); replayable(argv[0]);
     API(nvnQueueFinish)(&queue);
     API(nvnMemoryPoolFinalize)(&cmdpool); API(nvnMemoryPoolFinalize)(&datapool); API(nvnQueueFinalize)(&queue); API(nvnDeviceFinalize)(&device);
     printf("✓ t_nvn_cmdshadow：%u 条断言（10 组：游戏内存不动、设备口径已用、回调时机、王国之泪排槽、覆盖释放、复制后重用、跨段跨块、录后改写句柄、池绑定不占命令内存、回放放回影子块）\n", checks);

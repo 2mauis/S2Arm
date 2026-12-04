@@ -79,6 +79,7 @@ int s2a_guest_tick_from_host_ns(uint64_t ns, uint64_t *out) { (void)ns; (void)ou
 void nvn_hle_queue_enter(void *q) { (void)q; }
 void nvn_hle_piece_begun(void) {}
 int nvn_cmd_call_resolve(uint64_t h, uint64_t *to) { *to = h; return 0; }   // hle_nvn.c 的 CALL 目标解析（main 的调用目标安全阀）：本用例只量耗时，照原地址执行
+int nvn_cmd_call_resolve_rec(const void *a, uint32_t size, uint64_t *to) { uint64_t h; (void)size; memcpy(&h, a, 8); return nvn_cmd_call_resolve(h, to); }   // 同上：整条 CALL 记录版（#1783），按句柄交给上面的桩
 
 const void *rp_draw_stream; uint64_t rp_gpu_wr_gen;   // rp_draw.c 的批量拷接口（本用例不链 rp_draw.c）
 uint64_t rp_frame(void) { return 0; }   // rp_entry.c 的当前帧号（交段时记进逐帧 GPU 时间，rp_gpu_time.h）；本用例不链 rp_entry.c

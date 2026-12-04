@@ -2154,6 +2154,22 @@ int nvn_cmd_call_resolve(uint64_t h, uint64_t *to) {
     pthread_mutex_unlock(&g_sh_mu);
     return r;
 }
+// #1783：CALL 记录带上录制那一刻句柄对应的设备地址（记录 24 字节 = 头 + 句柄 + 设备地址；16 字节的老记录 / 手拼列表 / 没有设备地址的句柄照上面判）。
+//   句柄是宿主录制块首地址：旧录制死后块被别的录制复用，同一个值又登记为活句柄（属于另一个设备地址）。只按句柄判会把游戏缓存的旧句柄当活的，
+//   跑一张毫不相干的命令表（旷野之息怨念贴地投影读到别的模型的顶点，平直黑带）。按设备地址判同真机：那个地址此刻有活录制就跑它；
+//   没有、而句柄已归别的设备地址 → 原命令已不在，跳过（-1）；句柄还是原录制、在隔离区（块完好）→ 1 照跑
+int nvn_cmd_call_resolve_rec(const void *a, uint32_t size, uint64_t *to) {
+    uint64_t h, dev = 0; memcpy(&h, a, 8); *to = h;
+    if (size >= 24) memcpy(&dev, (const uint8_t *)a + 8, 8);
+    if (!dev) return nvn_cmd_call_resolve(h, to);
+    uintptr_t k = (uintptr_t)h, d = (uintptr_t)dev; int r;
+    pthread_mutex_lock(&g_sh_mu);
+    uintptr_t live = (uintptr_t)nvn_hm_get(&g_shl, &d);
+    if (live) { *to = live; r = live == k ? 0 : 2; }
+    else { uintptr_t st = (uintptr_t)nvn_hm_get(&g_shh, &k), hd = (uintptr_t)nvn_hm_get(&g_shd, &k); r = st == 2 && hd == d ? 1 : -1; }
+    pthread_mutex_unlock(&g_sh_mu);
+    return r;
+}
 int nvn_cmd_call_target(uint64_t h) { uint64_t to; int r = nvn_cmd_call_resolve(h, &to); return r == 2 ? 0 : r; }   // 旧口径（只判不跳转）
 // A memory pool is finalized: the recordings in its memory can no longer run on the device (also where a game drops a whole command pool instead of re-recording it)
 static void cmdshadow_pool_gone(const uint8_t *mem, size_t n) {
@@ -5866,7 +5882,11 @@ static const char *nvn2_red_why(const char *name) {
 #include "../tex/nvn_deswizzle.h"
 
 NVN(nvnCommandBufferCallCommands, void, NVNcommandBuffer *c, int n, const NVNcommandHandle *h) {   // the source runs as it is at submit time (Copy above takes its records now)
-    for (int i = 0; i < n; i++) { uint8_t *p = cmd_alloc(CB(c), OP_CALL, 16); memcpy(p + 8, &h[i], 8); }
+    for (int i = 0; i < n; i++) {   // #1783：句柄后带上它此刻属于的设备地址（nvn_cmd_call_resolve_rec 按它判，句柄的宿主块之后被别的录制复用也认得出）
+        uintptr_t k = (uintptr_t)h[i]; uint64_t d = 0;
+        pthread_mutex_lock(&g_sh_mu); if ((uintptr_t)nvn_hm_get(&g_shh, &k) == 1) d = (uintptr_t)nvn_hm_get(&g_shd, &k); pthread_mutex_unlock(&g_sh_mu);
+        uint8_t *p = cmd_alloc(CB(c), OP_CALL, 24); memcpy(p + 8, &h[i], 8); memcpy(p + 16, &d, 8);
+    }
 }
 // Combined texture handle (texture id | sampler id << 20) is recorded into the texture slot as is: the replay layer takes the texture from the low 20 bits and the sampler from the high bits (nvn_mtl.m NVN_RB_SAMPT)
 // One combined handle: its device word is kept in the game's command memory, where Luigi's Mansion 3 patches it after recording (rec_bind_tex1)

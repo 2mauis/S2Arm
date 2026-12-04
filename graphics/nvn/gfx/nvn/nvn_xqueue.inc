@@ -43,7 +43,7 @@ static int xq_signals(const uint8_t *p, volatile uint32_t *val, int depth) {
         switch (h.op) {
             case OP_END: return 0;
             case OP_JUMP: memcpy(&p, a, 8); continue;
-            case OP_CALL: { const uint8_t *t; memcpy(&t, a, 8); if (depth < 8 && xq_signals(t, val, depth + 1)) return 1; break; }
+            case OP_CALL: { uint64_t t; if (nvn_cmd_call_resolve_rec(a, h.size, &t) >= 0 && depth < 8 && xq_signals((const uint8_t *)(uintptr_t)t, val, depth + 1)) return 1; break; }   // 同回放：按设备地址解析目标（#1783）
             case OP_SIGNAL_EVENT: { volatile uint32_t *x; uint32_t m; memcpy(&x, a, 8); memcpy(&m, a + 8, 4); if (x == val && !(m & NVN_EV_WAIT)) return 1; break; }
             default: break;
         }
@@ -57,7 +57,7 @@ static void xq_sig_walk(xq_t *e, const uint8_t *p, int depth) {   // add the eve
         const uint8_t *a = p + 8;
         if (h.op == OP_END) return;
         if (h.op == OP_JUMP) { memcpy(&p, a, 8); continue; }
-        if (h.op == OP_CALL) { const uint8_t *t; memcpy(&t, a, 8); if (depth < 8) xq_sig_walk(e, t, depth + 1); else e->sigall = 1; }
+        if (h.op == OP_CALL) { uint64_t t; if (nvn_cmd_call_resolve_rec(a, h.size, &t) >= 0) { if (depth < 8) xq_sig_walk(e, (const uint8_t *)(uintptr_t)t, depth + 1); else e->sigall = 1; } }
         if (h.op == OP_SIGNAL_EVENT) { volatile uint32_t *x; uint32_t m; memcpy(&x, a, 8); memcpy(&m, a + 8, 4);
             if (!(m & NVN_EV_WAIT)) { int k = 0; while (k < e->nsig && e->sig[k] != x) k++; if (k == e->nsig) { if (e->nsig == 64) e->sigall = 1; else e->sig[e->nsig++] = x; } } }
         p += h.size;
