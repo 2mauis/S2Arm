@@ -98,7 +98,7 @@ public final class FpsOverlayInstrumentation extends Instrumentation {
             });
             waitForIdleSync();
             runOnMainSync(() -> check(overlay.getText().toString().startsWith(fpsNone), "diagnostic count remains unavailable"));
-            // 内存一段：PssSampler 开着就马上读一次 /proc/self/smaps_rollup，下一次每秒刷新时显示「X.X GB」（真机读的是本进程真实 PSS）
+            // 内存一段：PssSampler 开着就马上采样一次（默认读 /proc/self/statm），下一次每秒刷新时显示「X.X GB」
             boolean mem = false;
             for (int i = 0; i < 30 && !mem; i++) { Thread.sleep(100); final boolean[] got = {false}; runOnMainSync(() -> got[0] = overlay.getText().toString().matches(".* \\d+\\.\\d GB")); mem = got[0]; }
             check(mem, "memory reading appears within 3 s");

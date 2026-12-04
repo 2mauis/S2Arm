@@ -4,17 +4,22 @@ import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.system.Os;
+import android.system.OsConstants;
+import android.util.Log;
 import android.widget.TextView;
 
 /**
  * One lightweight UI refresh per second, independent of the diagnostic panel.
  * 一行「NN 帧 · X.X GB」（#528 第 15 项第二片，写法同 iOS / Mac 简版性能浮层，PerfBrief）：帧数每秒算一次，
- * 内存是 PssSampler 后台每 5 秒读的本进程 PSS，取最近一次的值；浮层关着或游戏在后台时不读。
+ * 内存是 PssSampler 后台每 5 秒读的本进程内存（默认 RSS），取最近一次的值；浮层关着或游戏在后台时不读。
  */
 final class FrameRateOverlay extends TextView {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final FrameRateSample sample = new FrameRateSample();
-    private final PssSampler pss = PssSampler.forSelf();
+    private final PssSampler pss = PssSampler.forSelf(
+        () -> DebugGate.open() ? DebugGate.property("debug.s2a.pss_mode") : "", Os.sysconf(OsConstants._SC_PAGESIZE),
+        message -> Log.i("S2Arm", message));
     private final String format;
     private boolean resumed, enabled;
     private final Runnable tick = new Runnable() {

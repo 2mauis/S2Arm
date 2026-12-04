@@ -7,60 +7,99 @@ import java.nio.file.Paths;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
- * 本进程 PSS 的后台读数（#528 第 15 项第二片，维护方定的口径）：后台线程每 5 秒读一次 /proc/self/smaps_rollup，浮层取最近一次的值。
- * smaps_rollup 要遍历本进程全部映射段（客体地址窗口有几十 GB 预留），所以不放上屏路径、也不放主线程。
- * 只在浮层开着、游戏在前台时读（FrameRateOverlay 调 start / stop）。读失败记 -1，浮层显示「—」。不依赖 Android，宿主单测 PerfBriefTest 直接测。
+ * 浮层在前台时每 5 秒采样。每次启动在后台读一次模式属性，未设置时取 RSS。
+ * smaps_rollup 遍历页表时会与游戏线程的 mprotect 争用 mmap_lock；rss 臂从 statm 取常驻页计数。
  */
 final class PssSampler {
     static final long PERIOD_MS = 5000;
 
-    interface Reader { String read() throws IOException; }
+    interface Reader { String read(String path) throws IOException; }
 
+    private final Supplier<String> modeProperty;
     private final Reader reader;
+    private final long pageBytes;
+    private final Consumer<String> log;
     private final long periodMs;
     private volatile long latestKb = -1;
     private volatile long reads;
     private ScheduledExecutorService exec;
 
-    PssSampler(Reader reader, long periodMs) { this.reader = reader; this.periodMs = periodMs; }
-
-    static PssSampler forSelf() {
-        return new PssSampler(() -> new String(Files.readAllBytes(Paths.get("/proc/self/smaps_rollup")), StandardCharsets.UTF_8), PERIOD_MS);
+    PssSampler(Supplier<String> modeProperty, Reader reader, long pageBytes, Consumer<String> log, long periodMs) {
+        this.modeProperty = modeProperty;
+        this.reader = reader;
+        this.pageBytes = pageBytes;
+        this.log = log;
+        this.periodMs = periodMs;
     }
 
-    /** 开始读：马上读一次，之后每 periodMs 读一次；已在读时什么都不做。 */
+    static PssSampler forSelf(Supplier<String> modeProperty, long pageBytes, Consumer<String> log) {
+        return new PssSampler(modeProperty, path -> new String(Files.readAllBytes(Paths.get(path)), StandardCharsets.UTF_8),
+                pageBytes, log, PERIOD_MS);
+    }
+
     synchronized void start() {
         if (exec != null) return;
-        exec = Executors.newSingleThreadScheduledExecutor(r -> {
+        latestKb = -1;
+        ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "s2a-pss");
             t.setDaemon(true);
             return t;
         });
-        exec.scheduleWithFixedDelay(this::sampleOnce, 0, periodMs, TimeUnit.MILLISECONDS);
+        exec = worker;
+        worker.execute(() -> begin(worker));
     }
 
-    /** 停止读（浮层关掉 / 游戏退到后台）；最近一次的值保留。 */
+    private void begin(ScheduledExecutorService worker) {
+        String mode = modeProperty.get();
+        boolean rss = !"smaps".equals(mode);
+        synchronized (this) {
+            if (exec != worker) return;
+            if ("off".equals(mode)) {
+                log.accept("pss_mode=off");
+                worker.shutdown();
+                return;
+            }
+            log.accept(rss ? "pss_mode=rss" : "pss_mode=smaps");
+        }
+
+        long first = readKb(rss);
+        // 仅显式 smaps 臂首采配对。rss 臂在整个采样期间都只读 statm。
+        long resident = rss ? -1 : readKb(true);
+        synchronized (this) {
+            if (exec != worker) return;
+            if (!rss) {
+                log.accept("pss_mode=smaps pss_kb=" + first + " rss_kb=" + resident + " rss_minus_pss_kb="
+                        + (first < 0 || resident < 0 ? "unavailable" : Long.toString(resident - first)));
+            }
+            publish(worker, first);
+            worker.scheduleWithFixedDelay(() -> publish(worker, readKb(rss)), periodMs, periodMs, TimeUnit.MILLISECONDS);
+        }
+    }
+
     synchronized void stop() {
         if (exec == null) return;
         exec.shutdownNow();
         exec = null;
     }
 
-    /** 最近一次读到的 PSS（kB）；还没读到或最近一次读失败时 -1。任意线程。 */
     long latestKb() { return latestKb; }
-
-    /** 读过几次（单测核每 periodMs 一次、stop 之后不再读）。 */
     long reads() { return reads; }
 
-    void sampleOnce() {
-        long kb;
+    private long readKb(boolean rss) {
         try {
-            kb = PerfBrief.parsePssKb(reader.read());
+            if (rss) return PerfBrief.parseRssKb(reader.read("/proc/self/statm"), pageBytes);
+            return PerfBrief.parsePssKb(reader.read("/proc/self/smaps_rollup"));
         } catch (IOException | RuntimeException e) {
-            kb = -1;
+            return -1;
         }
+    }
+
+    private synchronized void publish(ScheduledExecutorService worker, long kb) {
+        if (exec != worker) return;
         latestKb = kb;
         reads++;
     }

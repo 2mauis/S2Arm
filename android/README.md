@@ -176,12 +176,14 @@ This is a submission rate, not the screen refresh rate or GPU completion rate.
 The overlay is one line, `NN FPS · X.X GB` (Chinese UI: `NN 帧 · X.X GB`), the same
 wording as the iOS / Mac brief overlay (`s2a_hud_brief`, `runtime/src/hud.c`;
 strings verbatim from `S2A_UI_HUD_BRIEF(_EN)`). The frame count is rounded to a
-whole number. Memory is this process's PSS: a background thread (`PssSampler`)
-reads the `Pss:` line of `/proc/self/smaps_rollup` every 5 seconds while the
-overlay is on and the game is in the foreground, and the overlay shows the
-latest reading. PSS, not RSS: the guest memory is one memfd backing mapped
-several times in this process (guest view + host alias), which RSS counts once
-per mapping (#528 item 15). A part that has no reading shows `—`, never 0:
+whole number. While the overlay is visible in the foreground, it samples the process's
+resident set size (RSS) every 5 seconds from the resident page count in
+`/proc/self/statm`. This avoids periodic page-table walks. RSS counts each
+resident mapping of shared guest memory, including host aliases. To compare
+with the proportional set size (PSS) used in #528 item 15, use a debug build
+with the debug gate open (`debug.s2a.debug_env=1`) and set
+`debug.s2a.pss_mode=smaps` to read `Pss:` from `/proc/self/smaps_rollup`.
+Setting the property to `off` disables memory sampling. A part that has no reading shows `—`, never 0:
 the first sample and a paused/stopping session show `— FPS · —`; a valid sample
 with no new submissions shows `0 FPS · …`. Memory does not include driver-side
 GPU allocations accounted outside the process mappings.

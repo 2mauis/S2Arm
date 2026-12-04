@@ -4,6 +4,10 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -13,7 +17,8 @@ import java.util.regex.Pattern;
  *   同一份样例里 Rss 是 2621440 kB = 2.5 GB（共享背板映射两处、按映射计），读错行就会显示 2.5；
  * - 只认「Pss:」，Pss_Anon / Pss_File / SwapPss 在前也不认；没有 Pss 行、数字或单位不对 → 读不到（-1），显示「—」不显示 0；
  * - 帧数四舍五入到整数，没有读数显示「—」；
- * - 后台读数：马上读一次、之后按周期读，停下后不再读，读失败记 -1；生产周期 5 秒；宿主有 /proc/self/smaps_rollup 时读到正数；
+ * - 后台读数：马上读一次、之后按周期读，停下后不再读，读失败记 -1；生产周期 5 秒；宿主有 /proc/self/statm 时读到正数；
+ * - 三档逐次核对实际读取的文件；RSS 按 4 / 16 KiB 页手算，显式 smaps 首采比较，off 在恢复后清掉旧读数。
  * - 文案：fps_overlay_brief 中英逐字等于 runtime/include/s2a_ui_text.h 的 S2A_UI_HUD_BRIEF(_EN)（%llu / %s 写成 %1$s / %2$s）。
  * 参数：res 目录、s2a_ui_text.h、smaps_rollup 样例。
  */
@@ -37,6 +42,58 @@ public final class PerfBriefTest {
         long end = System.nanoTime() + ms * 1_000_000L;
         while (System.nanoTime() < end) { if (ok.getAsBoolean()) return true; Thread.sleep(10); }
         return ok.getAsBoolean();
+    }
+
+    private static void checkMode(String mode, long pageBytes, String statm, long expected) throws Exception {
+        List<String> paths = new CopyOnWriteArrayList<>();
+        List<String> logs = new CopyOnWriteArrayList<>();
+        PssSampler sampler = new PssSampler(() -> mode, path -> {
+            paths.add(path);
+            if (path.equals("/proc/self/statm")) return statm;
+            if (path.equals("/proc/self/smaps_rollup")) return "Pss:  20 kB\n";
+            throw new AssertionError("unexpected source " + path);
+        }, pageBytes, logs::add, 25);
+        sampler.start();
+        try {
+            if (mode.equals("off")) {
+                demand(waitFor(() -> logs.contains("pss_mode=off"), 2000), "off selected");
+                Thread.sleep(100);
+                eq(sampler.reads(), 0L, "off skips all samples");
+            } else {
+                demand(waitFor(() -> sampler.reads() >= 3, 2000), "repeated samples in " + mode);
+            }
+        } finally {
+            sampler.stop();
+        }
+        long smapsReads = paths.stream().filter("/proc/self/smaps_rollup"::equals).count();
+        long statmReads = paths.stream().filter("/proc/self/statm"::equals).count();
+        boolean rss = !mode.equals("smaps") && !mode.equals("off");
+        if (rss || mode.equals("off")) eq(smapsReads, 0L, mode + " never reads smaps");
+        else demand(smapsReads >= 3, "PSS modes read smaps every period");
+        if (rss) demand(statmReads >= 3, "rss reads statm every period");
+        else eq(statmReads, mode.equals("smaps") ? 1L : 0L, "only explicit smaps compares once");
+        eq(sampler.latestKb(), expected, mode + " selected memory metric");
+        if (mode.equals("smaps")) eq(Collections.frequency(logs,
+                "pss_mode=smaps pss_kb=20 rss_kb=48 rss_minus_pss_kb=28"), 1, "paired first sample");
+    }
+
+    private static void checkResumeInOffMode() throws Exception {
+        AtomicReference<String> mode = new AtomicReference<>("rss");
+        List<String> logs = new CopyOnWriteArrayList<>();
+        PssSampler sampler = new PssSampler(mode::get, path -> "99 3 1 0 0 0 0", 4096, logs::add, 25);
+        try {
+            sampler.start();
+            demand(waitFor(() -> sampler.latestKb() == 12, 2000), "RSS before pause");
+            sampler.stop();
+            long before = sampler.reads();
+            mode.set("off");
+            sampler.start();
+            demand(waitFor(() -> logs.contains("pss_mode=off"), 2000), "new mode after resume");
+            eq(sampler.latestKb(), -1L, "off clears previous RSS");
+            eq(sampler.reads(), before, "off adds no samples on resume");
+        } finally {
+            sampler.stop();
+        }
     }
 
     public static void main(String[] args) throws Exception {
@@ -72,33 +129,51 @@ public final class PerfBriefTest {
         eq(PerfBrief.line(en, 59.6, 1572864), "60 FPS · 1.5 GB", "en full line");
         eq(PerfBrief.line(en, Double.NaN, -1), "— FPS · —", "en line with nothing read yet");
 
+        // 未设属性时，每轮都从 statm 读取。
+        checkMode("", 16384, "99999 3 1 0 0 0 0", 48);
+
         // 后台读数
         eq(PssSampler.PERIOD_MS, 5000L, "production period is 5 s");
-        PssSampler s = new PssSampler(() -> sample, 40);
+        PssSampler s = new PssSampler(() -> "", path -> "99 3 0 0 0 0 0", 4096, msg -> {}, 40);
         eq(s.latestKb(), -1L, "nothing read before start");
         s.start();
-        demand(waitFor(() -> s.latestKb() == 1572864L, 2000), "start reads right away");
+        demand(waitFor(() -> s.latestKb() == 12L, 2000), "start reads right away");
         demand(waitFor(() -> s.reads() >= 3, 2000), "keeps reading every period");
         s.stop();
         long after = s.reads();
         Thread.sleep(200);
         eq(s.reads(), after, "no reads after stop");
-        eq(s.latestKb(), 1572864L, "last value kept after stop");
-        PssSampler bad = new PssSampler(() -> { throw new IOException("no smaps_rollup"); }, 40);
+        eq(s.latestKb(), 12L, "last value kept after stop");
+        PssSampler bad = new PssSampler(() -> "", path -> { throw new IOException("unreadable proc file"); }, 4096, msg -> {}, 40);
         bad.start();
         demand(waitFor(() -> bad.reads() >= 1, 2000), "failing reader still counts a read");
         bad.stop();
         eq(bad.latestKb(), -1L, "failed read is unreadable, not 0");
         final int[] calls = {0};
-        PssSampler flaky = new PssSampler(() -> { if (calls[0]++ == 0) return sample; throw new IOException("gone"); }, 40);
+        PssSampler flaky = new PssSampler(() -> "", path -> { if (calls[0]++ == 0) return "99 3 0 0 0 0 0"; throw new IOException("gone"); }, 4096, msg -> {}, 40);
         flaky.start();
         demand(waitFor(() -> flaky.reads() >= 2, 2000), "flaky reader read twice");
         flaky.stop();
         eq(flaky.latestKb(), -1L, "a failed read after a good one goes back to unreadable, no stale value");
-        PssSampler self = PssSampler.forSelf();
-        self.sampleOnce();
-        if (Files.isReadable(Path.of("/proc/self/smaps_rollup"))) demand(self.latestKb() > 0, "host smaps_rollup gives a positive PSS");
-        else eq(self.latestKb(), -1L, "no smaps_rollup on this host: unreadable");
+        PssSampler self = PssSampler.forSelf(() -> "", 4096, msg -> {});
+        self.start();
+        demand(waitFor(() -> self.reads() > 0, 2000), "self sampled");
+        self.stop();
+        if (Files.isReadable(Path.of("/proc/self/statm"))) demand(self.latestKb() > 0, "host statm gives a positive RSS");
+        else eq(self.latestKb(), -1L, "no statm on this host: unreadable");
+
+        String statm = "99999  3  1  0  0  0  0\n";
+        checkMode("rss", 16384, statm, 48);
+        checkMode("rss", 4096, statm, 12);
+        checkMode("rss", 4096, "1 -3", -1);
+        checkMode("rss", 4096, "99", -1);
+        checkMode("rss", 4096, "99 9223372036854775807", -1);
+        checkMode("rss", -1, statm, -1);
+        checkMode("rss", 4096, "99 0 0 0 0 0 0", 0);
+        checkResumeInOffMode();
+        checkMode("off", 16384, statm, -1);
+        checkMode("smaps", 16384, statm, 20);
+        checkMode("unknown", 16384, statm, 48);
 
         System.out.println("PASS PerfBriefTest: " + checks + " checks");
     }
