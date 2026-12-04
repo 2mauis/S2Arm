@@ -2,7 +2,7 @@
 # Copyright 2026 S2Arm contributors
 """翻译器修复的受影响键清单（pack/jobs/xlate_affected.py）与「建议更新」原因 xlateFix（host_update.ios_lib_reasons）。
 期望按清单规则手写，不跑被测实现推：清单 = release 0.6.10 X0 → step X1→X2（键 k1）→ step X2→X3（键 k2）。
-  · 包在某一步之前：这一步和之后各步的键都算；包已是某步改后的翻译器出的：这一步和之前的不算；位置认不出：不标（None）
+  · 包在某一步之前：这一步和之后各步的键都算；包已是某步改后的翻译器出的：这一步和之前的不算；位置认不出：keys_after 回 None，affected 按受影响标（包里的键全算）
   · 反证：清单里放一个包里没有的键 → 不标；放一个包里有的键 → 必须标
   · 接进「建议更新」：只有包里有清单键的那款带 xlateFix，链号 / 代数都对的别的款不受影响"""
 import sys
@@ -84,7 +84,16 @@ class Affected(unittest.TestCase):
         self.assertEqual(self.count([K1, K2], dict(old, xlateFp="X3")), 0, "包已是最新翻译器出的 → 不标")
         self.assertEqual(self.count([K1, K2], dict(old, xlateFp="X2")), 1, "包是第一步改后出的 → 只算第二步的 k2")
         self.assertEqual(self.count([K1, K2], dict(builtBy=dict(version="0.6.10"), xlateFp="DEV")), 2, "指纹认不出（开发版）→ 按发版号 0.6.10")
-        self.assertEqual(self.count([K1, K2], {}), 0, "兼容记录里两样都没有 → 不标")
+        self.assertEqual(self.count([K1, K2], {}), 2, "兼容记录里两样都没有 → 认不出位置，按受影响标（包里 2 个键全算，12-04 #2513）")
+
+    def test_unknown_position_is_flagged(self):
+        """12-04 #2513：位置认不出的包按受影响标，期望手写——清单从 0.6.10 起，0.6.7 / 0.6.6 出的包、认不出的开发版指纹都标（数 = 包里的键数）；
+        认得出且已是最新（X3）不标；包里没有键不标。反证：把 affected 的兜底退回「认不出 → 0」，前三条红"""
+        self.assertEqual(self.count([K3, "00000000000000d4"], dict(builtBy=dict(version="0.6.7"))), 2, "0.6.7 出的包（清单开始之前）→ 标")
+        self.assertEqual(self.count([K3], dict(builtBy=dict(version="0.6.6"))), 1, "0.6.6 出的包 → 标")
+        self.assertEqual(self.count([K1, K3], dict(xlateFp="DEVONLY")), 2, "只有认不出的指纹、没有发版号 → 标")
+        self.assertEqual(self.count([K1, K2, K3], dict(builtBy=dict(version="0.6.7"), xlateFp="X3")), 0, "指纹认得出且是最新 → 不标（不按发版号兜底）")
+        self.assertEqual(self.count([], dict(builtBy=dict(version="0.6.7"))), 0, "包里没有键 → 不标")
 
     def test_all_keys_step(self):
         """key 行写 *（这一步改了几乎所有片元）：期望手写——这一步之前出的包，包里不管有哪些键都标（标的数 = 包里的键数）；
