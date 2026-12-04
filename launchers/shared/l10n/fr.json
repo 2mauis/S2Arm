@@ -1516,6 +1516,7 @@
   "装到手机没成功": "Installation sur le téléphone impossible",
   "安卓包已出好，装到手机这一步失败了。": "La version Android est prête, mais son installation sur le téléphone a échoué.",
   "安卓包已出好，装到手机没成功。": "La version Android est prête, mais l’installation sur le téléphone a échoué.",
+  "装到手机没成功：按失败原因处理后点「重试」（拒绝 → 手机弹窗点允许；未授权 → 重插数据线并在手机上允许 USB 调试；断开 → 插好数据线再刷新；空间不足 → 清出空间；签名不同 → 先在手机上卸载这款旧包，卸载会删存档，需要先备份）。": "L’installation sur le téléphone a échoué. Corrigez la cause puis cliquez sur Réessayer (refusée → touchez Autoriser sur le téléphone ; non autorisé → rebranchez le câble et autorisez le débogage USB sur le téléphone ; déconnecté → rebranchez le câble et actualisez ; espace insuffisant → libérez de l’espace ; signature différente → désinstallez d’abord l’ancienne copie du jeu sur le téléphone, ce qui supprime ses sauvegardes : sauvegardez-les avant).",
   "{0} 上还没装 S2Arm": "S2Arm n'est pas installé sur l'{0}",
   "这台 {0} 上装着不止一个 S2Arm": "Plusieurs S2Arm sur cet {0}",
   "选的 S2Arm 不在 {0} 上了": "Le S2Arm choisi n'est plus sur l'{0}",
