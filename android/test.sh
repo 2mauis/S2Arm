@@ -528,6 +528,11 @@ s2a_gate_step java -cp "$out/java" org.s2arm.android.GamePackTest
 s2a_gate_step java -cp "$out/java" org.s2arm.android.GameInstallTest
 # 两件套导入（.s2arm + .img）App 侧：扫导入文件夹、配对、.img 同卷改名、版本目录 game.img 链接、起局按头核资源包号
 s2a_gate_step java -cp "$out/java" org.s2arm.android.TwoFileImportTest
+# 游戏库界面看「放这里导入」：位置说法、游戏名、用 S2Arm 打开落下的文件名（对 TwoFileImport.receive 真结果）、没变过的失败不再说「正在导入」
+s2a_gate_step javac -encoding UTF-8 -d "$out/java" -cp "$out/java" \
+    "$android_dir/app/src/main/java/org/s2arm/android/ImportFolder.java" \
+    "$android_dir/tests/ImportFolderTest.java"
+s2a_gate_step java -cp "$out/java" org.s2arm.android.ImportFolderTest
 # 资源包直传接收（电脑经 adb forward 直接写进 App 私有目录，不经共享存储）
 s2a_gate_step javac -encoding UTF-8 -d "$out/java" -cp "$out/java" \
     "$android_dir/app/src/main/java/org/s2arm/android/ImportReceiver.java" \
@@ -566,6 +571,14 @@ s2a_gate_step javac -encoding UTF-8 -d "$out/java" \
 s2a_gate_step java -cp "$out/java" org.s2arm.android.CheatsTest "$android_dir/app/src/main/res" "$android_dir/../ios/l10n"
 s2a_gate_step "$PY" "$android_dir/tests/cheats_reference_test.py"
 s2a_gate_step "$PY" "$android_dir/tests/cheats_panel_test.py"
+# App 界面按 iOS 收口（读源码 / 资源核，含负对照）：右上三钮各开各的、手柄数跟设备表、设置面板分「App 设置 / 游戏设置」、空库给导入入口、
+#   游戏局加载页（调试面板只给诊断应用和调试构建）、玩家句不附原始异常串、写死文案收进资源、每个 R.string 中英都有
+s2a_gate_step "$PY" "$android_dir/tests/app_ui_wiring_test.py"
+# 两件套导入的游戏库界面：结果码 → 玩家句、空库导入说明与刷新、回前台扫描、用 S2Arm 打开的过场、导入中状态行
+s2a_gate_step "$PY" "$android_dir/tests/import_ui_test.py"
+# 故障报修（ReportDialog / DiagReport，同 iOS 上传换短码）：入口接线、必填、后台线程、日志不记说明原文、协议常量 / 文案对 iOS；
+#   对 DiagReport 做变异（短码、必填、重试、429、总时限、被拒分类）跑 diagnostics/DiagReportTest 必须红（本机假服务器，不连外网）
+s2a_gate_step "$PY" "$android_dir/tests/report_dialog_test.py"
 s2a_gate_step "$PY" "$android_dir/tests/deploy_game_test.py"
 s2a_gate_step "$PY" "$android_dir/tests/test_app_id_test.py"
 s2a_gate_step "$PY" "$android_dir/tests/apk_assemble_test.py"   # 通用 App 未签名包：包名 / 不带游戏 / 去签名 / 16 KB 对齐 / 发版 sign_file 能签（合成 APK，不要 SDK）

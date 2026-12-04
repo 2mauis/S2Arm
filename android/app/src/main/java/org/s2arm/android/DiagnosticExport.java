@@ -36,13 +36,18 @@ final class DiagnosticExport {
     private DiagnosticExport() {}
 
     static Path run(Context context) throws IOException {
+        return run(context, "");
+    }
+
+    /** {@code note}: what the player wrote in "Report a problem" (manifest "note", redacted); "" for a plain export. */
+    static Path run(Context context, String note) throws IOException {
         DiagnosticRedactor redactor = new DiagnosticRedactor(prefixes(context), DiagnosticRedactor.keyValues(keyText(context)));
         Path saves = new File(context.getFilesDir(), "user/0/saves").toPath();   // same root as BootSpecSource
         String word = Locale.getDefault().getLanguage().equals("zh") ? "诊断" : "diag";
         Path profiles = new File(context.getFilesDir(), "devprofile").toPath();   // device profile (android/native/direct/dev_facts.c, #1749)
         return DiagnosticBundleWriter.write(saves, profiles, DiagnosticShareProvider.checkedDirectory(context), redactor::redact,
                                             info(context), exits(context), word, System.currentTimeMillis(), TimeZone.getDefault(),
-                                            DiagnosticBundleWriter.MAX_ZIP_BYTES).bundle;
+                                            DiagnosticBundleWriter.MAX_ZIP_BYTES, note).bundle;
     }
 
     /** This app's own directories, under every spelling a log may use; the rest of each path is kept. */

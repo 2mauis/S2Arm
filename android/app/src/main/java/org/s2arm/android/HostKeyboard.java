@@ -79,9 +79,9 @@ final class HostKeyboard {
             String title = request.getString("header"), subtitle = request.getString("subtitle");
             String submit = request.getString("submit");
             AlertDialog created = new AlertDialog.Builder(activity)
-                .setTitle(title.isEmpty() ? "输入文字" : title).setMessage(subtitle)
-                .setView(input).setPositiveButton(submit.isEmpty() ? "确定" : submit, null)
-                .setNegativeButton("取消", (which, button) -> complete.accept("cancel", null)).create();
+                .setTitle(title.isEmpty() ? activity.getString(R.string.keyboard_title) : title).setMessage(subtitle)
+                .setView(input).setPositiveButton(submit.isEmpty() ? activity.getString(R.string.keyboard_ok) : submit, null)
+                .setNegativeButton(activity.getString(R.string.keyboard_cancel), (which, button) -> complete.accept("cancel", null)).create();
             dialog = created;
             created.setCanceledOnTouchOutside(false);
             created.setOnCancelListener(which -> complete.accept("cancel", null));
@@ -89,7 +89,7 @@ final class HostKeyboard {
             created.setOnShowListener(which -> {
                 created.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
                     String text = input.getText().toString();
-                    if (!valid(text, min, max, mode)) { input.setError("请检查字数和允许输入的字符"); return; }
+                    if (!valid(text, min, max, mode)) { input.setError(activity.getString(R.string.keyboard_invalid)); return; }
                     complete.accept("ok", text);
                     created.dismiss();
                 });

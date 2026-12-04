@@ -11,7 +11,7 @@
     <string name="import_save_confirm_title">恢复存档备份？</string>
     <string name="import_save_confirm">恢复</string>
     <string name="import_save_access_failed">请关闭正在运行的游戏，并确认备份文件可以读取。</string>
-    <string name="import_save_failed">存档导入失败（%1$s）。%2$s</string>
+    <string name="import_save_failed">存档导入失败。%1$s</string>
     <string name="import_save_done">存档已恢复（%1$d 个文件）。打开游戏即可继续。</string>
     <!-- 导出存档（#528 第 12 项）：前八条逐字同 iOS save.*（ios/l10n/zh-Hans.lproj），SaveExportTest 核对 -->
     <string name="export_save">导出当前存档…</string>
@@ -27,17 +27,30 @@
     <string name="export_save_busy">这款游戏正在安装或处理存档，请稍后再导出。</string>
     <string name="export_save_running_game">游戏正在运行：导出的是最近一次存盘的存档。%1$s</string>
     <string name="export_save_changed">游戏正在存盘，请稍后再导出。</string>
-    <string name="export_save_failed">存档导出失败（%1$s）。%2$s</string>
-    <string name="in_place_game">原地使用游戏文件夹…</string>
-    <string name="in_place_access_title">需要「所有文件访问」</string>
-    <string name="in_place_access_text">原地使用会直接读手机存储里的游戏文件，不再往 App 里拷一份，省下和游戏一样大的空间。请在接下来的系统设置里给本 App 打开「允许访问所有文件」，回来后再点一次「原地使用游戏文件夹…」选游戏文件夹。</string>
-    <string name="in_place_access_open">去开启</string>
-    <string name="in_place_not_local">选的位置不是这台手机上的文件夹（比如网盘），没法原地使用。请选手机存储或 SD 卡里的游戏文件夹。</string>
+    <string name="export_save_failed">存档导出失败。%1$s</string>
+    <!-- 两件套导入（TwoFileImport）：每款 <名字>.s2arm + <名字>.img 放进导入文件夹；每个结果码一句玩家句（发生了什么 + 下一步），不露码、不露原生原因 -->
+    <string name="import_games">导入游戏…</string>
+    <string name="import_refresh">刷新</string>
+    <string name="import_how">怎么拷进来</string>
+    <string name="import_how_title">导入游戏</string>
+    <string name="import_how_text">每款游戏有两个文件：名字.s2arm 和 名字.img。把两个都放进手机上的这个文件夹：\n%1$s\n回到 S2Arm 就会自动导入，导入完文件夹会清空。\n\n• 数据线连电脑：手机上选「传输文件」，在电脑上打开这个文件夹，把两个文件拖进去。\n• 手机上的文件管理器：把下载好的两个文件移动到这个文件夹。\n• 电脑上的 S2Arm：手机用数据线连着电脑时，S2Arm 出完包可以把两个文件直接推进这个文件夹。\n• 在聊天、下载等 App 里点 .s2arm，选「用 S2Arm 打开」也行；.img 还是要放进这个文件夹。</string>
+    <string name="import_dismiss">知道了</string>
+    <string name="import_running">正在导入 %1$s（%2$s）…</string>
+    <string name="import_opening">正在导入 %1$s…</string>
+    <string name="import_missing_img">还差 %1$s.img：把它也放进「%2$s」，回到这里会自动配对。</string>
+    <string name="import_missing_s2arm">还差 %1$s.s2arm：把它也放进「%2$s」（或用 S2Arm 打开它），回到这里会自动配对。</string>
+    <string name="import_pair_mismatch">%1$s：这两个文件不是一对，请用同一次出包的 .s2arm 和 .img。</string>
+    <string name="import_format_unsupported">%1$s：格式不认，请用电脑上最新的 S2Arm 重新出包。</string>
+    <string name="import_abi_mismatch">%1$s：这是给 iPhone / iPad 出的包，安卓要在电脑 S2Arm 里选「安卓」重新出包。</string>
+    <string name="import_app_too_old">%1$s：S2Arm 安卓 App 版本太旧，请更新（从 GitHub 发布页下载最新的 S2Arm-Android 安装包）。</string>
+    <string name="import_no_space">%1$s：手机空间不够，先腾出空间再刷新。</string>
+    <string name="import_bad_file">%1$s：文件坏了或没拷完整，请重新拷一次。</string>
+    <string name="import_failed_other">%1$s 没导入成功，请重新拷一次 .s2arm 和 .img 再刷新。</string>
     <string name="player_err_all_files">App 没有「所有文件访问」权限，读不到原地的游戏文件。</string>
     <string name="player_err_all_files_next">在系统设置里给本 App 打开「允许访问所有文件」，再试一次。</string>
     <string name="player_err_in_place">原地的游戏文件被挪走、删掉或改动了。</string>
-    <string name="player_err_in_place_next">把游戏文件夹按原样放回去（或从电脑重新拷一份），再在游戏库点「原地使用游戏文件夹…」重新登记。</string>
-    <string name="import_progress">正在导入游戏：%1$d / %2$d MiB</string>
+    <string name="player_err_in_place_next">把游戏文件夹按原样放回去，或把这款的 .s2arm 和 .img 放进导入文件夹重新导入。</string>
+    <string name="import_progress">正在导入游戏：%1$s / %2$s</string>
     <string name="ldn_settings">联机模式…</string>
     <string name="ldn_auto">自动（保持现有局域网行为）</string>
     <string name="ldn_host">手动：本机托管中继</string>
@@ -111,13 +124,34 @@
     <string name="export_diagnostics">导出诊断包…</string>
     <string name="export_diagnostics_running">正在导出诊断包…</string>
     <string name="export_diagnostics_done">诊断包已生成：%1$s</string>
-    <string name="export_diagnostics_failed">诊断包导出失败：%1$s</string>
+    <string name="export_diagnostics_failed">诊断包没生成出来。请确认手机还有空间，再试一次。</string>
     <string name="save_diagnostics">保存诊断包到文件…</string>
     <string name="save_diagnostics_done">诊断包已保存：%1$s</string>
-    <string name="save_diagnostics_failed">诊断包保存失败：%1$s</string>
+    <string name="save_diagnostics_failed">诊断包没能存到那里。请换个位置再试一次。</string>
+    <!-- 故障报修（DiagReport / ReportDialog）：措辞同 iOS diag.report.* / diag.upload.*；被拒 / 服务器出错按玩家句不露错误码与 HTTP 状态码（只进日志），与 iOS 不逐字相同 -->
+    <string name="report_problem">故障报修…</string>
+    <string name="report_title">故障报修</string>
+    <string name="report_message">会上传这台设备的日志和设备信息，帮我们找原因，然后给你一个短码。请写清哪款游戏、做了什么、看到了什么。</string>
+    <string name="report_placeholder">必填：哪款游戏、做了什么、看到了什么</string>
+    <string name="report_upload">上传</string>
+    <string name="report_packing">正在打包诊断…</string>
+    <string name="report_uploading">正在上传…</string>
+    <string name="report_done_message">点「去 GitHub 发帖」，诊断码会自动填好；也可以复制短码贴到帖子或群里，7 天内有效。\n仓库地址：%1$s</string>
+    <string name="report_copy">复制短码</string>
+    <string name="report_post">去 GitHub 发帖</string>
+    <string name="report_retry">再试一次</string>
+    <string name="report_close">关闭</string>
+    <string name="report_fallback">上传不了时，可以导出诊断包或保存到文件，再手动发给我们：</string>
+    <string name="report_fail_title">上传没成功</string>
+    <string name="report_fail_network">连不上诊断服务器。检查网络后点「再试一次」；也可以用「保存诊断包到文件…」存下来，再手动发给我们。</string>
+    <string name="report_fail_timeout">上传超过 %1$d 秒还没完成（网络太慢或连接卡住），已停止。可以再试一次，或改用导出诊断包。</string>
+    <string name="report_fail_busy">刚才上传得太频繁，等一分钟再试；也可以改用导出诊断包，手动发给我们。</string>
+    <string name="report_fail_rejected">诊断服务器没收下这份诊断包。请改用导出诊断包或保存到文件，手动发给我们。</string>
+    <string name="report_fail_server">诊断服务器暂时出了问题。过几分钟再试一次；也可以改用导出诊断包，手动发给我们。</string>
+    <string name="report_cancelled">上传已取消。可以改用导出诊断包，手动发给我们。</string>
     <!-- #528 第 15 项：上一局死在前台（LastSession），库页状态区提示一次 -->
-    <string name="last_session_abnormal">上一局异常结束。导出诊断包能帮我们查原因。</string>
-    <string name="last_session_abnormal_reason">上一局异常结束（%1$s）。导出诊断包能帮我们查原因。</string>
+    <string name="last_session_abnormal">上一局异常结束。点「故障报修…」上传诊断，把拿到的短码发给我们，能帮我们查原因。</string>
+    <string name="last_session_abnormal_reason">上一局异常结束（%1$s）。点「故障报修…」上传诊断，把拿到的短码发给我们，能帮我们查原因。</string>
     <string name="last_session_crash">应用崩溃</string>
     <string name="last_session_native_crash">原生崩溃，信号 %1$d</string>
     <string name="last_session_not_responding">无响应</string>
@@ -136,8 +170,8 @@
     <string name="touch_layout_err_read">读不到这个文件。请先把它存到本机，或从别的位置选择。</string>
     <string name="touch_layout_err_write">选的位置写不进去。请换一个保存位置。</string>
     <string name="touch_layout_document_unavailable">无法打开文件</string>
-    <!-- 玩家看到的失败文案（PlayerError）：做什么没成功 + 原因 + 下一步，最后一行是原始细节 -->
-    <string name="player_err_fmt">%1$s：%2$s%3$s\n细节：%4$s</string>
+    <!-- 玩家看到的失败文案（PlayerError）：做什么没成功 + 原因 + 下一步；原始细节只进日志 -->
+    <string name="player_err_fmt">%1$s：%2$s%3$s</string>
     <string name="player_err_import">导入没成功</string>
     <string name="player_err_start">游戏没能启动</string>
     <string name="player_err_no_space">手机存储空间不够。</string>
@@ -149,7 +183,7 @@
     <string name="player_err_pack">游戏包不完整或已损坏。</string>
     <string name="player_err_pack_next">从电脑重新拷一份游戏包再导入。</string>
     <string name="player_err_other">出了意外。</string>
-    <string name="player_err_other_next">在游戏库点「导出诊断包…」，把生成的文件发给我们。</string>
+    <string name="player_err_other_next">在游戏库点「故障报修…」上传诊断，再把拿到的短码发给我们。</string>
     <string name="player_err_vulkan10">这台设备的 GPU 只支持 Vulkan 1.0，不在 S2Arm 安卓版支持范围内。</string>
     <string name="player_err_vulkan10_next">支持范围：骁龙 8 Gen 2、天玑 9000 及以上，Android 14+（Vulkan 1.1+）；Adreno 6xx–7xx、天玑 8000 系、Turnip、三星 Xclipse 尽力支持。</string>
     <string name="library_game_starting">游戏正在启动，稍候就会打开…</string>
@@ -159,18 +193,17 @@
     <string name="library_switch_confirm">结束并启动</string>
     <string name="library_switch_waiting">正在结束「%1$s」…</string>
     <string name="library_switch_timeout">正在运行的游戏 20 秒内没有退出。请稍等片刻再点一次。</string>
-    <string name="library_launch_failed">游戏没能启动：%1$s</string>
     <string name="library_switch_cancel">取消</string>
     <string name="library_your_games">你的游戏</string>
     <string name="library_position">第 %1$d 个，共 %2$d</string>
     <string name="library_empty">还没有游戏</string>
-    <string name="library_empty_hint">用电脑上的 S2Arm 安装游戏。</string>
+    <string name="library_empty_hint">把每款游戏的 .s2arm 和 .img 两个文件拷进手机的「%1$s」文件夹，回到这里就会自动导入。</string>
     <string name="library_playtime_minutes">玩了 {0} 分钟</string>
     <string name="library_playtime_hours">玩了 {0} 小时</string>
     <string name="library_playtime_today">今天</string>
     <string name="library_playtime_yesterday">昨天</string>
     <string name="library_playtime_days_ago">{0} 天前</string>
-    <string name="stall_patch_off">画面约 %1$d 秒几乎没有动，已关掉这款游戏的帧率补丁。之后再启动这款也保持关闭，可在游戏库右上角的设置面板里重新打开。</string>
+    <string name="stall_patch_off">画面约 %1$d 秒几乎没有动，已关掉这款游戏的帧率补丁。之后再启动这款也保持关闭，可在游戏库右上角的「游戏设置」（调节图标）里重新打开。</string>
     <string name="stall_wait">游戏画面卡住了\n\n可能还在加载，可以再等一会儿；一直不动的话，请从后台划掉本 App，再重新打开。</string>
     <!-- 档位梯子压回 / 恢复 60 帧的局内提示（runtime/src/qladder_host.c s2a_ios_fps_capped；#48 P8）：逐字同 iOS app.fpsCap.*（ios/l10n/zh-Hans.lproj） -->
     <string name="fps_cap_ladder">这一局跑不稳 60 帧，已先回到原生帧率；下次开游戏会重新从 60 帧开始。</string>
@@ -242,7 +275,7 @@
     <string name="cpatch_title_gfx_patch">画面补丁</string>
     <string name="cpatch_title_auto_ratio">满屏补丁（按屏幕比例自动选）</string>
     <string name="cpatch_open">社区补丁…</string>
-    <string name="cpatch_load_failed">读不到这款的社区补丁表（%1$s）。</string>
+    <string name="cpatch_load_failed">读不到这款的社区补丁，所以没有列出来。请用电脑上的 S2Arm 重新安装这款，再试一次。</string>
     <!-- 游戏语言（按款选，GameLanguageSettings）：逐字同 iOS ios/l10n 的 settings.gameLanguage / .system / .restart / .fallback（%@ 写成 %1$s、%2$s）与 common.gotIt -->
     <string name="game_language">游戏语言</string>
     <string name="game_language_system">跟随系统</string>
@@ -283,4 +316,33 @@
     <string name="cheats_footer_empty">还没有金手指文件，点「导入 txt」。</string>
     <string name="cheats_status_modifies_code">要改游戏代码，手机上导入的用不了</string>
     <string name="cheats_file_status">%1$s · %2$s</string>
+    <!-- 玩家句（做什么没成 + 原因 + 下一步）；原始异常串和错误码只进日志。library_installed 同 iOS「已安装完成，祝您玩得愉快」；dguard_title / dguard_go 同 S2A_DGUARD_TITLE / S2A_DGUARD_GO，save_atomic_notice 同 S2A_DPROMPT_SAVE_ATOMIC_TITLE + _IOS（runtime/include） -->
+    <string name="library_installed">%1$s：已安装完成，祝您玩得愉快</string>
+    <string name="library_updated">%1$s：已更新，祝您玩得愉快</string>
+    <string name="library_already_installed">%1$s 已经装好了。</string>
+    <string name="library_registered_in_place">%1$s 可以玩了：游戏文件留在手机原处，没有另拷一份。</string>
+    <string name="in_place_progress">正在核对游戏文件：%1$s / %2$s</string>
+    <string name="mods_err_io">mod 文件读写没成功。请确认手机还有空间，再重新导入。</string>
+    <string name="export_save_write_failed">备份没能写到选的位置。请换个位置再试一次。</string>
+    <string name="export_save_other">请关闭正在运行的游戏后再试一次；还是不行，请导出诊断包发给我们。</string>
+    <string name="storage_write_retry">请确认手机还有空间，再试一次。</string>
+    <string name="file_picker_missing">这台手机上没有能选文件的应用。请安装或打开一个文件管理器，再试一次。</string>
+    <string name="touch_layout_err_overlap">两个摇杆叠在一起了。把它们挪开，再保存。</string>
+    <string name="touch_layout_err_place">有的按键放的位置不行。把它们挪回屏幕内、彼此分开，再保存。</string>
+    <string name="touch_layout_err_storage">没能写进手机存储。请确认手机还有空间，再试一次。</string>
+    <string name="dguard_title">这款游戏最近几次都没能启动</string>
+    <string name="dguard_message">请把 S2Arm 更新到最新版再进入这款游戏；还是不行，请点「复制诊断」把诊断信息发给我们反馈。</string>
+    <string name="dguard_copy">复制诊断</string>
+    <string name="dguard_go">仍然启动</string>
+    <string name="save_atomic_notice">存档提醒：当前存储不能安全保存：保存过程中强退，可能留下写了一半的存档。请等游戏存完再退出。</string>
+    <string name="keyboard_title">输入文字</string>
+    <string name="keyboard_ok">确定</string>
+    <string name="keyboard_cancel">取消</string>
+    <string name="keyboard_invalid">请检查字数和允许输入的字符</string>
+    <!-- 游戏局加载页（同 iOS ios/loadpage.m）；游戏库：「App 设置」「游戏设置」两节与手柄钮（同 iOS「游戏设置」「手柄」「未连接手柄」） -->
+    <string name="load_starting">正在启动…</string>
+    <string name="settings_app_section">App 设置</string>
+    <string name="settings_game_section">游戏设置</string>
+    <string name="controllers_title">手柄</string>
+    <string name="controllers_none">未连接手柄</string>
 </resources>

@@ -4,13 +4,16 @@ import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorMatrix;
 import android.graphics.ColorMatrixColorFilter;
+import android.graphics.Matrix;
 import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.RadialGradient;
+import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -35,7 +38,7 @@ import java.util.List;
 
 /**
  * 游戏库横屏页，照 iOS 的 shell/Sources/ShellUI/CoverFlowView.swift 搭：模糊封面做底、左上「你的游戏 第 N 个，共 M」、
- * 右上三个圆钮（游戏设置 / 手柄数 / 设置）、正中一张 16:9 封面卡片（左上角状态点），两侧卡片转过去、缩小、压暗，卡片下面是游戏名。
+ * 右上三个圆钮（游戏设置 / 手柄数 / 设置，各开各的）、正中一张 16:9 封面卡片（左上角状态点），两侧卡片转过去、缩小、压暗，卡片下面是游戏名。
  * 卡片尺寸与邻卡的转角 / 缩放 / 位移 / 压暗按 iOS 的公式算（cardHeight、CoverTransform），只用系统 View，不引第三方库。
  */
 final class LibraryShelf extends FrameLayout {
@@ -44,6 +47,10 @@ final class LibraryShelf extends FrameLayout {
         void openGameSettings();
         void openControllers();
         void openSettings();
+        /** 空库时的「刷新」：马上再扫一遍「放这里导入」（同 App 设置里导入说明的「刷新」）。 */
+        void refreshImports();
+        /** 空库时的「怎么拷进来」：导入说明（同 App 设置里的「导入游戏…」）。 */
+        void importHelp();
     }
 
     private static final int BACKGROUND = Color.rgb(14, 14, 15);     // ShellPalette.background
@@ -60,6 +67,14 @@ final class LibraryShelf extends FrameLayout {
     private final ImageView backdrop;
     private final FrameLayout deck;
     private final TextView position, title, played, empty, controllerCount;
+    private final LinearLayout emptyBox;   // 空库：两件套放进「放这里导入」的说明 + 「刷新」「怎么拷进来」
+    // 手柄钮的数字跟着系统输入设备表走：挂上窗口时数一遍并开始听接入 / 拔出，摘下时停
+    private final android.hardware.input.InputManager inputs;
+    private final android.hardware.input.InputManager.InputDeviceListener padWatch = new android.hardware.input.InputManager.InputDeviceListener() {
+        @Override public void onInputDeviceAdded(int id) { countControllers(); }
+        @Override public void onInputDeviceRemoved(int id) { countControllers(); }
+        @Override public void onInputDeviceChanged(int id) { countControllers(); }
+    };
     private final LinearLayout info;   // 卡片下面：游戏名 + 游玩时间一行
     private final int touchSlop;
     private float offset;          // 卡片单位：0 = 第一张在正中
@@ -106,11 +121,36 @@ final class LibraryShelf extends FrameLayout {
         info.addView(played, below);
         addView(info, new LayoutParams(-1, -2, Gravity.TOP));
 
+        // 空库（同 iOS EmptyLibraryView 的说法）：每款两个文件放进「放这里导入」，回到这里自动导入（App 启动 / 回前台时扫）；
+        //   给「刷新」马上再扫一遍，「怎么拷进来」开导入说明（数据线 / 文件管理器 / 电脑 S2Arm 推 / 用 S2Arm 打开）
+        emptyBox = new LinearLayout(context);
+        emptyBox.setOrientation(LinearLayout.VERTICAL);
+        emptyBox.setGravity(Gravity.CENTER_HORIZONTAL);
         empty = text(context, 18, Typeface.BOLD, 0xFFFFFFFF);
         empty.setGravity(Gravity.CENTER);
-        empty.setText(context.getString(R.string.library_empty) + "\n" + context.getString(R.string.library_empty_hint));
+        File[] media = context.getExternalMediaDirs();
+        String folder = ImportFolder.shown(media == null || media.length == 0 ? null : media[0],
+            android.os.Environment.getExternalStorageDirectory(), context.getPackageName());
+        empty.setText(context.getString(R.string.library_empty) + "\n" + context.getString(R.string.library_empty_hint, folder));
         empty.setLineSpacing(6 * dp, 1);
-        addView(empty, new LayoutParams(-1, -2, Gravity.CENTER));
+        emptyBox.addView(empty, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout actions = new LinearLayout(context);
+        actions.setGravity(Gravity.CENTER_HORIZONTAL);
+        android.widget.Button refreshImports = new android.widget.Button(context);
+        refreshImports.setText(R.string.import_refresh);
+        refreshImports.setAllCaps(false);
+        refreshImports.setOnClickListener(v -> listener.refreshImports());
+        actions.addView(refreshImports);
+        android.widget.Button importHelp = new android.widget.Button(context);
+        importHelp.setText(R.string.import_how);
+        importHelp.setAllCaps(false);
+        importHelp.setOnClickListener(v -> listener.importHelp());
+        actions.addView(importHelp);
+        LinearLayout.LayoutParams under = new LinearLayout.LayoutParams(-2, -2); under.topMargin = (int) (16 * dp);
+        emptyBox.addView(actions, under);
+        int side = (int) (32 * dp);
+        emptyBox.setPadding(side, 0, side, 0);
+        addView(emptyBox, new LayoutParams(-1, -2, Gravity.CENTER));
 
         LinearLayout bar = new LinearLayout(context);
         bar.setGravity(Gravity.CENTER_VERTICAL);
@@ -127,9 +167,23 @@ final class LibraryShelf extends FrameLayout {
         bar.addView(chip(context, Chip.PAD, controllerCount, v -> listener.openControllers()));
         bar.addView(chip(context, Chip.GEAR, null, v -> listener.openSettings()));
         addView(bar, new LayoutParams(-1, -2, Gravity.TOP));
-        setControllers(0);
+        inputs = context.getSystemService(android.hardware.input.InputManager.class);
+        countControllers();
         refresh();
     }
+
+    @Override protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        if (inputs != null) inputs.registerInputDeviceListener(padWatch, null);
+        countControllers();   // 不在前台时接上 / 拔掉的也算上
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        if (inputs != null) inputs.unregisterInputDeviceListener(padWatch);
+        super.onDetachedFromWindow();
+    }
+
+    private void countControllers() { controllerCount.setText(String.valueOf(ControllerList.names().size())); }
 
     /** art 可为 null（画占位）。同一款再报一次只换名字和图。 */
     void addGame(String titleId, String name, File art) {
@@ -146,9 +200,12 @@ final class LibraryShelf extends FrameLayout {
         shown = -1; requestLayout();
     }
 
-    void setControllers(int count) { controllerCount.setText(String.valueOf(count)); }
-
     String selectedId() { int i = selected(); return i < 0 ? null : games.get(i).id; }
+
+    /** 转到这一款（刚导入的那款：导入成功直接定位过去）；不在库里不动。 */
+    void select(String titleId) {
+        for (int i = 0; i < games.size(); i++) if (games.get(i).id.equals(titleId)) { animateTo(i); return; }
+    }
 
     private int selected() { return games.isEmpty() ? -1 : Math.max(0, Math.min(games.size() - 1, Math.round(offset))); }
 
@@ -205,7 +262,7 @@ final class LibraryShelf extends FrameLayout {
 
     private void refresh() {
         int i = selected();
-        empty.setVisibility(games.isEmpty() ? VISIBLE : GONE);
+        emptyBox.setVisibility(games.isEmpty() ? VISIBLE : GONE);
         info.setVisibility(games.isEmpty() ? GONE : VISIBLE);
         // 只在变了时设文字：setText 会请求重新布局，而 refresh 本身就在布局里调（11-13 空库时主线程因此一直空转）
         setIfChanged(position, games.isEmpty() ? "" : getContext().getString(R.string.library_position, i + 1, games.size()));
@@ -312,14 +369,20 @@ final class LibraryShelf extends FrameLayout {
         ImageView image = new ImageView(c);
         if (art != null && art.getWidth() * 9 > art.getHeight() * 14) {   // 横图（商店封面）：铺满
             image.setScaleType(ImageView.ScaleType.CENTER_CROP); image.setImageBitmap(art);
-        } else if (art != null) {                                           // 方图标：模糊的自己做底、图标居中
-            ImageView under = new ImageView(c); under.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            under.setImageBitmap(Bitmap.createScaledBitmap(art, 24, 24, true)); under.setAlpha(0.8f);
+        } else if (art != null) {                                           // 方图标：照 iOS IconCard（ShellStyle.swift）——自己模糊压暗做底，图标完整居中
+            ImageView under = new ImageView(c); under.setScaleType(ImageView.ScaleType.CENTER_CROP); under.setImageBitmap(art);
+            ColorMatrix tone = new ColorMatrix(); tone.setSaturation(1.15f);               // .saturation(1.15)
+            tone.postConcat(new ColorMatrix(new float[] {0.7f, 0, 0, 0, 0, 0, 0.7f, 0, 0, 0, 0, 0, 0.7f, 0, 0, 0, 0, 0, 1, 0}));   // 盖 30% 黑
+            under.setColorFilter(new ColorMatrixColorFilter(tone));
+            under.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {           // blur(radius: max(8, 高 × 0.14))，按卡片实际高度
+                float radius = Math.max(8 * dp, (b - t) * 0.14f);
+                v.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP));
+            });
             card.addView(under, new LayoutParams(-1, -1));
-            image.setScaleType(ImageView.ScaleType.FIT_CENTER); image.setImageBitmap(art);
+            card.addView(new IconCard(c, art), new LayoutParams(-1, -1));
         }
         if (card.getChildCount() == 0) card.addView(new View(c), new LayoutParams(0, 0));   // 子视图固定：0 底 / 1 图 / 2 暗层 / 3 点
-        card.addView(image, new LayoutParams(-1, -1));
+        if (card.getChildCount() == 1) card.addView(image, new LayoutParams(-1, -1));
         View shade = new View(c); shade.setBackgroundColor(0xFF000000); shade.setAlpha(0);
         card.addView(shade, new LayoutParams(-1, -1));
         View dot = new View(c);
@@ -331,6 +394,26 @@ final class LibraryShelf extends FrameLayout {
         card.addView(dot, lp);
         card.setLayoutParams(new LayoutParams(1, 1));
         return card;
+    }
+
+    /** iOS IconCard 的前景：边长 = 卡片高 × 0.74 的方图标居中，圆角 = 边长 × 0.1，下方投影（黑 35%、半径边长 × 0.06、下移 × 0.03）。 */
+    private static final class IconCard extends View {
+        private final Bitmap icon; private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        private final Paint shadow = new Paint(Paint.ANTI_ALIAS_FLAG); private final RectF box = new RectF(); private final Matrix fit = new Matrix();
+        IconCard(Context c, Bitmap icon) {
+            super(c); this.icon = icon;
+            paint.setShader(new BitmapShader(icon, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
+            shadow.setColor(0xFF000000);
+        }
+        @Override protected void onDraw(Canvas k) {
+            float side = Math.min(getWidth(), getHeight()) * 0.74f, r = side * 0.1f;
+            box.set((getWidth() - side) / 2, (getHeight() - side) / 2, (getWidth() + side) / 2, (getHeight() + side) / 2);
+            shadow.setShadowLayer(side * 0.06f, 0, side * 0.03f, 0x59000000);
+            k.drawRoundRect(box, r, r, shadow);
+            fit.setRectToRect(new RectF(0, 0, icon.getWidth(), icon.getHeight()), box, Matrix.ScaleToFit.CENTER);
+            paint.getShader().setLocalMatrix(fit);
+            k.drawRoundRect(box, r, r, paint);
+        }
     }
 
     private TextView text(Context c, float sp, int style, int color) {

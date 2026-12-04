@@ -57,3 +57,12 @@ bash android/tests/diagnostics/run.sh
 - 重要度、PSS / RSS（KB）、系统给的说明。
 
 字符串照样过脱敏，说明在脱敏之后再截到 300 字，免得把一个秘密截成认不出的半截。不加新文件、不改 `DiagnosticBundlePolicy` 的白名单（manifest 的内容本来就不由它管）。
+
+## 故障报修（上传换短码）
+
+游戏库「App 设置」一节原「导出诊断包…」那一项换成「故障报修…」（`ReportDialog`），同 iOS `s2a_diag_report`；面板里不再单放「保存诊断包到文件…」，iOS 设置里也只有这一个入口；「上一局异常结束」提示也只给一颗「故障报修…」，打开同一个报修页：
+- 必填一句「发生了什么」，写进 manifest 顶层 `note`（同 iOS `build_zip`），和别的文本一样过脱敏。
+- 打包（`DiagnosticExport.run(context, note)`）和上传（`DiagReport.send`）在后台线程。协议同 `ios/diag_upload.h` / `pack/jobs/diag_upload.py`：`POST https://diag.s2arm.com/v1/upload`，正文是 zip 原样，头 `Content-Type: application/zip`、`X-S2Arm-Client: android/<版本>`、`User-Agent: S2Arm/android/<版本>`；网络失败 / 5xx 隔 2 秒重试一次，429、400 / 413、200 但短码不合格式不重试；两次合计 90 秒。
+- 成功显示短码、「复制短码」「去 GitHub 发帖」（预填 `问题回报.yml` 的 logs / version / title；模板的平台下拉还没有安卓选项，所以不带 platform）；失败说玩家句（异常原文只进日志）、给「再试一次」。导出 / 保存两个钮留在报修页里当退路。
+
+测试：`DiagReportTest`（本机 127.0.0.1 假服务器，不连外网）核必填、短码、结果判断、请求的方法 / 路径 / 头 / 正文、失败分类与重试次数、总时限（含回应滴灌）、取消、发帖链接；带说明的包再过收件契约 `tools/diag_contract/diag_contract.py`。`android/tests/report_dialog_test.py` 核入口接线、后台线程、日志不记说明原文、协议常量与文案对 iOS，并对 `DiagReport` 做变异，`DiagReportTest` 必须红在对应用例。
