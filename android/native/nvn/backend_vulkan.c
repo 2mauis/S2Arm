@@ -616,6 +616,12 @@ struct pipe_creation_counters {
     _Atomic uint64_t duration[PIPE_DURATION_BUCKETS];
 };
 
+struct report_probe {
+    VkCommandPool pool;
+    VkQueryPool query;
+    VkFence fence;
+};
+
 struct nvn_gpu_vk {
     struct s2a_vk_device *dev;
     PFN_vkGetImageMemoryRequirements2 image_requirements2;
@@ -636,6 +642,7 @@ struct nvn_gpu_vk {
     _Atomic uint32_t cold_present_count;
     PFN_vkGetCalibratedTimestampsKHR report_calibrate;
     PFN_vkResetQueryPoolEXT host_query_reset; // VK_EXT_host_query_reset 主机侧查询池重置入口（NULL = 退回 vkCmdResetQueryPool）
+    struct report_probe pending_probe;  // 已提交但未确认完成的自校段，由 close 接手
     uint32_t report_bits;
     float report_period;
     int64_t report_corr_ticks;   // 自校修正（计数）：驱动校准对的 DEVICE 值与查询计数器零点不一致时从校准 GPU 值里减掉（见 report_self_calibrate）
@@ -1837,6 +1844,13 @@ static void query_pool_reset(VkCommandBuffer cb, VkQueryPool pool, uint32_t firs
     }
 }
 
+static void report_probe_destroy(struct report_probe *probe) {
+    if (probe->fence) vkDestroyFence(g.d, probe->fence, NULL);
+    if (probe->query) vkDestroyQueryPool(g.d, probe->query, NULL);
+    if (probe->pool) vkDestroyCommandPool(g.d, probe->pool, NULL);
+    *probe = (struct report_probe){0};
+}
+
 // 报告时间戳自校（11-19，Adreno 830 驱动 0x80320049 实测）：vkGetCalibratedTimestamps 的 DEVICE 值与 vkCmdWriteTimestamp 写出的
 // 计数零点差一个常数（7318 万计数 ≈ 3.81 秒），按驱动校准对换算的每个样本都落在录制窗口之前，回放层全部记 timestamp result_unavailable。
 // 这里提交一笔只写一个时间戳的探针段，提交前 / 完成后的主机时刻框住样本，取窗口中点与驱动换算之差当修正（连采 3 次取窗口最小的）。
@@ -1844,32 +1858,41 @@ static void query_pool_reset(VkCommandBuffer cb, VkQueryPool pool, uint32_t firs
 static void report_self_calibrate(void) {
     struct s2a_vk_device *d = g.dev;
     g.report_corr_ticks = 0; g.report_corr_dev = 0;
-    VkCommandPool pool = VK_NULL_HANDLE; VkCommandBuffer cb = VK_NULL_HANDLE; VkQueryPool qp = VK_NULL_HANDLE; VkFence fence = VK_NULL_HANDLE;
+    struct report_probe probe = {0};
+    VkCommandBuffer cb = VK_NULL_HANDLE;
     VkCommandPoolCreateInfo pci = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT; pci.queueFamilyIndex = d->queue_family;
     VkQueryPoolCreateInfo qci = {.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO}; qci.queryType = VK_QUERY_TYPE_TIMESTAMP; qci.queryCount = 1;
     VkFenceCreateInfo fci = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-    if (vkCreateCommandPool(g.d, &pci, NULL, &pool) != VK_SUCCESS) goto out;
-    VkCommandBufferAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO}; ai.commandPool = pool; ai.commandBufferCount = 1;
-    if (vkAllocateCommandBuffers(g.d, &ai, &cb) != VK_SUCCESS || vkCreateQueryPool(g.d, &qci, NULL, &qp) != VK_SUCCESS ||
-        vkCreateFence(g.d, &fci, NULL, &fence) != VK_SUCCESS) goto out;
+    if (vkCreateCommandPool(g.d, &pci, NULL, &probe.pool) != VK_SUCCESS) goto out;
+    VkCommandBufferAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO}; ai.commandPool = probe.pool; ai.commandBufferCount = 1;
+    if (vkAllocateCommandBuffers(g.d, &ai, &cb) != VK_SUCCESS || vkCreateQueryPool(g.d, &qci, NULL, &probe.query) != VK_SUCCESS ||
+        vkCreateFence(g.d, &fci, NULL, &probe.fence) != VK_SUCCESS) goto out;
     int have = 0; int64_t best_corr = 0; uint64_t best_extra = 0, best_win = UINT64_MAX;
     for (int i = 0; i < 3; i++) {
         VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}; bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         if (vkBeginCommandBuffer(cb, &bi) != VK_SUCCESS) break;
-        query_pool_reset(cb, qp, 0, 1);
-        vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, qp, 0);
+        query_pool_reset(cb, probe.query, 0, 1);
+        vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, probe.query, 0);
         if (vkEndCommandBuffer(cb) != VK_SUCCESS) break;
         VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO}; si.commandBufferCount = 1; si.pCommandBuffers = &cb;
         pthread_mutex_lock(&g_submit_mu);
         uint64_t begin = now_ns();
-        VkResult r = vkQueueSubmit(g.queue, 1, &si, fence);
+        VkResult r = vkQueueSubmit(g.queue, 1, &si, probe.fence);
         pthread_mutex_unlock(&g_submit_mu);
-        if (r != VK_SUCCESS || vkWaitForFences(g.d, 1, &fence, VK_TRUE, 1000000000ull) != VK_SUCCESS) break;
+        // Vulkan 对资源是否在途将提交返回 DEVICE_LOST 视同成功，仍需等这次提交。
+        if (r != VK_SUCCESS && r != VK_ERROR_DEVICE_LOST) break;
+        const VkResult waited = vkWaitForFences(g.d, 1, &probe.fence, VK_TRUE, 1000000000ull);
+        if (waited != VK_SUCCESS && waited != VK_ERROR_DEVICE_LOST) {
+            g.pending_probe = probe;
+            probe = (struct report_probe){0};
+            break;
+        }
+        if (r == VK_ERROR_DEVICE_LOST || waited == VK_ERROR_DEVICE_LOST) { g.device_lost = 1; break; }
         uint64_t end = now_ns();
-        vkResetFences(g.d, 1, &fence);
+        if (vkResetFences(g.d, 1, &probe.fence) != VK_SUCCESS) break;
         uint64_t res[2] = {0, 0}, cal[2], dev;
-        if (vkGetQueryPoolResults(g.d, qp, 0, 1, sizeof res, res, sizeof res, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT) != VK_SUCCESS ||
+        if (vkGetQueryPoolResults(g.d, probe.query, 0, 1, sizeof res, res, sizeof res, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT) != VK_SUCCESS ||
             !res[1] || !report_calibration(cal, &dev)) continue;
         int64_t corr; uint64_t extra;
         if (!s2a_report_ts_self_offset(res[0], cal[0], cal[1], g.report_bits, g.report_period, begin, end, dev, &corr, &extra)) continue;
@@ -1885,9 +1908,7 @@ static void report_self_calibrate(void) {
         nvn_plat_log(NVN_PLAT_LOG_INFO, "gpu", line);
     }
 out:
-    if (fence) vkDestroyFence(g.d, fence, NULL);
-    if (qp) vkDestroyQueryPool(g.d, qp, NULL);
-    if (pool) vkDestroyCommandPool(g.d, pool, NULL);
+    report_probe_destroy(&probe);
 }
 static void report_timestamp_open(void) {
     struct s2a_vk_device *d = g.dev;
@@ -3020,15 +3041,16 @@ nvn_gpu_rc nvn_gpu_open(const nvn_gpu_open_desc *d, nvn_gpu_err *err) {
     g.host_query_reset = (dev->host_query_reset_enabled && dev->reset_query_pool &&
                           nvn_plat_flag("nvk_host_query_reset", 1) != 0) ? dev->reset_query_pool : NULL;
     bc_time_open();
-    report_timestamp_open();
-    gpu_time_open();
-    fill_caps(&g, d);
     g.half_store_rewrite = -1;
     g_ref_n = g_ref_hit = 0;
     __atomic_store_n(&g_border_nearest_said, 0, __ATOMIC_RELAXED);   // 边框色就近那一行每局首个打一次
     if (pthread_create(&g.worker, NULL, worker_main, &g) != 0)
         return fail(err, NVN_GPU_E_DEVICE, "worker 线程创建失败");
     g.worker_started = 1;
+    // 自校段可能需交给 close 等待；在 open 最后一个可失败的步骤之后才提交。
+    report_timestamp_open();
+    gpu_time_open();
+    fill_caps(&g, d);
     if (nvn_vk_format_depth_subst() && !d24_readback_open())
         nvn_plat_log(NVN_PLAT_LOG_RED, "gpu", "D24 替换存储的回读转换管线创建失败");
     pthread_mutex_lock(&g_seg_mu); g_seg_closed = 0;
@@ -3135,6 +3157,20 @@ nvn_gpu_rc nvn_gpu_close(uint64_t timeout_ns, nvn_gpu_err *err) {
     g.closing = 1;
     pthread_mutex_unlock(&g_mu);
     uint64_t deadline = add_sat(now_ns(), timeout_ns);
+
+    if (g.pending_probe.fence) {
+        const uint64_t now = now_ns();
+        VkResult waited = vkWaitForFences(g.d, 1, &g.pending_probe.fence, VK_TRUE, deadline > now ? deadline - now : 0);
+        if (waited != VK_SUCCESS && waited != VK_ERROR_DEVICE_LOST) {
+            pthread_mutex_lock(&g_mu);
+            g.close_active = 0;
+            pthread_mutex_unlock(&g_mu);
+            return fail(err, waited == VK_TIMEOUT ? NVN_GPU_E_TIMEOUT : NVN_GPU_E_FAILED,
+                        "close 未确认校时探针完成（保留资源，可再调一次）");
+        }
+        if (waited == VK_ERROR_DEVICE_LOST) g.device_lost = 1;
+        report_probe_destroy(&g.pending_probe);
+    }
 
     // ① 丢弃未提交 cmd：原子摘链后由本线程独占销毁，避免与并发 abort 重复释放。
     pthread_mutex_lock(&g_mu);

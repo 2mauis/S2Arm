@@ -176,6 +176,33 @@ static int g_cmdpool_track;
 static struct { VkCommandPool pool; unsigned live; } g_cmdpool[256];
 static unsigned g_cmdpool_peak, g_cmdpool_resets, g_cmdpool_overflow;
 static atomic_int g_cmdpool_fail_begin, g_cmdpool_failed_begin;
+// 只在发起校时和收尾的线程上观察；不影响完成线程等待普通段。
+static _Thread_local struct {
+    VkCommandPool pool;
+    VkFence fence;
+    VkQueryPool query;
+    unsigned timeouts, destroys, fence_destroys, query_destroys;
+    int active, completed;
+} g_report_probe_test;
+__typeof__(vkCreateQueryPool) __real_vkCreateQueryPool;
+__typeof__(vkDestroyQueryPool) __real_vkDestroyQueryPool;
+__typeof__(vkDestroyFence) __real_vkDestroyFence;
+VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkCreateQueryPool(VkDevice d, const VkQueryPoolCreateInfo *info,
+                                                        const VkAllocationCallbacks *a, VkQueryPool *pool) {
+    VkResult r = __real_vkCreateQueryPool(d, info, a, pool);
+    if (r == VK_SUCCESS && g_report_probe_test.active && !g_report_probe_test.query &&
+        info->queryType == VK_QUERY_TYPE_TIMESTAMP && info->queryCount == 1)
+        g_report_probe_test.query = *pool;
+    return r;
+}
+VKAPI_ATTR void VKAPI_CALL __wrap_vkDestroyQueryPool(VkDevice d, VkQueryPool pool, const VkAllocationCallbacks *a) {
+    if (g_report_probe_test.active && pool == g_report_probe_test.query) g_report_probe_test.query_destroys++;
+    __real_vkDestroyQueryPool(d, pool, a);
+}
+VKAPI_ATTR void VKAPI_CALL __wrap_vkDestroyFence(VkDevice d, VkFence fence, const VkAllocationCallbacks *a) {
+    if (g_report_probe_test.active && fence == g_report_probe_test.fence) g_report_probe_test.fence_destroys++;
+    __real_vkDestroyFence(d, fence, a);
+}
 VKAPI_ATTR VkResult VKAPI_CALL __real_vkBeginCommandBuffer(VkCommandBuffer, const VkCommandBufferBeginInfo *);
 VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkBeginCommandBuffer(VkCommandBuffer cb, const VkCommandBufferBeginInfo *bi) {
     if (atomic_exchange(&g_cmdpool_fail_begin, 0)) { atomic_fetch_add(&g_cmdpool_failed_begin, 1); return VK_ERROR_OUT_OF_HOST_MEMORY; }
@@ -197,6 +224,8 @@ static unsigned cmdpool_index(VkCommandPool p) {
 }
 VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkAllocateCommandBuffers(VkDevice d, const VkCommandBufferAllocateInfo *a, VkCommandBuffer *b) {
     VkResult r = __real_vkAllocateCommandBuffers(d, a, b);
+    if (r == VK_SUCCESS && g_report_probe_test.active && !g_report_probe_test.pool)
+        g_report_probe_test.pool = a->commandPool;
     pthread_mutex_lock(&g_cmdpool_mu);
     if (g_cmdpool_track && r == VK_SUCCESS) {
         unsigned i = cmdpool_index(a->commandPool);
@@ -212,6 +241,8 @@ VKAPI_ATTR void VKAPI_CALL __wrap_vkFreeCommandBuffers(VkDevice d, VkCommandPool
     pthread_mutex_unlock(&g_cmdpool_mu);
 }
 VKAPI_ATTR void VKAPI_CALL __wrap_vkDestroyCommandPool(VkDevice d, VkCommandPool p, const VkAllocationCallbacks *a) {
+    if (g_report_probe_test.active && p == g_report_probe_test.pool)
+        g_report_probe_test.destroys++;
     __real_vkDestroyCommandPool(d, p, a);
     pthread_mutex_lock(&g_cmdpool_mu);
     if (g_cmdpool_track) { unsigned i = cmdpool_index(p); if (i < 256) { g_cmdpool[i].pool = VK_NULL_HANDLE; g_cmdpool[i].live = 0; } }
@@ -499,6 +530,21 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(VkQueue q, uint32_t n, const VkSubm
 }
 VKAPI_ATTR VkResult VKAPI_CALL vkWaitForFences(VkDevice d, uint32_t n, const VkFence *f, VkBool32 all, uint64_t timeout) {
     PFN_vkWaitForFences real = (PFN_vkWaitForFences)vkGetDeviceProcAddr(d, "vkWaitForFences");
+#ifdef S2A_CMDPOOL_TEST
+    if (g_report_probe_test.active && n == 1 &&
+        (!g_report_probe_test.fence || f[0] == g_report_probe_test.fence)) {
+        const VkResult result = real(d, n, f, all, timeout);
+        if (result != VK_SUCCESS) return result;
+        g_report_probe_test.fence = f[0];
+        // 驱动实际上已完成；只藏住两次完成结果，让旧实现报断言而不真的释放在途资源。
+        if (g_report_probe_test.timeouts < 2) {
+            g_report_probe_test.timeouts++;
+            return VK_TIMEOUT;
+        }
+        g_report_probe_test.completed = 1;
+        return VK_SUCCESS;
+    }
+#endif
     if (t_bc_watch) t_bc_waits++;
     if (g_fence_held && n == 1 && g_fence_held(f[0])) {
         uint64_t ns = timeout < 1000000ull ? timeout : 1000000ull;   // 最多睡 1 毫秒，调用方会接着等
@@ -814,8 +860,40 @@ static nvn_gpu_cmd begin_cmd(void) {
 }
 
 #ifdef S2A_CMDPOOL_TEST
+static void c1581_report_probe_timeout(void) {
+    if (!g_dev.calibrated_timestamps) return;
+    nvn_gpu_err err = {0};
+    memset(&g_report_probe_test, 0, sizeof g_report_probe_test);
+    g_report_probe_test.active = 1;
+    const int opened = open_backend();
+    CHECK(opened && g_report_probe_test.timeouts == 1 && g_report_probe_test.pool && g_report_probe_test.query && g_report_probe_test.fence,
+          "校时探针：提交后的首次 fence 等待应超时，open=%d timeouts=%u", opened, g_report_probe_test.timeouts);
+    CHECK(!g_report_probe_test.query_destroys && !g_report_probe_test.fence_destroys, "校时探针：首次超时须保留查询池和栅栏");
+    CHECK(g_report_probe_test.destroys == 0,
+          "校时探针：首次超时后命令池必须保活，销毁次数=%u", g_report_probe_test.destroys);
+    if (opened && g_report_probe_test.timeouts == 1 && !g_report_probe_test.destroys) {
+        const nvn_gpu_rc first = nvn_gpu_close(0, &err);
+        CHECK(first.code == NVN_GPU_E_TIMEOUT && g_report_probe_test.timeouts == 2 && !g_report_probe_test.destroys,
+              "校时探针：close 超时须保留命令池，rc=%d timeouts=%u 销毁次数=%u",
+              first.code, g_report_probe_test.timeouts, g_report_probe_test.destroys);
+        CHECK(!g_report_probe_test.query_destroys && !g_report_probe_test.fence_destroys, "校时探针：close 超时须保留查询池和栅栏");
+        CHECK(OK(nvn_gpu_close(5000000000ull, &err)), "校时探针重试 close：%s", err.why);
+        CHECK(g_report_probe_test.query_destroys == 1 && g_report_probe_test.fence_destroys == 1, "校时探针：查询池和栅栏应各回收一次");
+        CHECK(g_report_probe_test.completed && g_report_probe_test.destroys == 1,
+              "校时探针：确认 fence 后仅销毁一次命令池，完成=%d 销毁次数=%u",
+              g_report_probe_test.completed, g_report_probe_test.destroys);
+    } else if (opened) {
+        CHECK(OK(nvn_gpu_close(5000000000ull, &err)), "校时探针清理：%s", err.why);
+    }
+    printf("校时探针生命周期：超时=%u 完成=%d 命令池=%u 查询池=%u 栅栏=%u\n",
+           g_report_probe_test.timeouts, g_report_probe_test.completed, g_report_probe_test.destroys,
+           g_report_probe_test.query_destroys, g_report_probe_test.fence_destroys);
+    g_report_probe_test.active = 0;
+}
+
 // 每段造新图，使提交必需前置转布局命令；同一池重复使用后不得积累缓冲。
 static void c1581_cmdpool(void) {
+    c1581_report_probe_timeout();
     nvn_gpu_err e = {0};
     if (!open_backend()) { CHECK(0, "C1581 open"); return; }
     pthread_mutex_lock(&g_cmdpool_mu);
