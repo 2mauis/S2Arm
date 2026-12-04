@@ -342,6 +342,26 @@ def bundle(destination, developer_dir):
         c.logs / "dsh_batch.log",
         env=dotnet_env,
     )
+    # 安卓直连库的 Vulkan 库工具（graphics/tools/direct/vklib/dsh_vklib.py）同 dsh_batch 随发版编成 NativeAOT 单文件（12-04 起；原先玩家机出安卓包时
+    #   要现编，靠 android/cs/build.sh 当场下 .NET SDK + NuGet 还原，没网 / 被拦就没有直连库）
+    c.run(
+        [
+            "dotnet",
+            "publish",
+            ROOT / "graphics/tools/direct/vklib/S2A.DshVkLib.csproj",
+            "-c",
+            "Release",
+            "-r",
+            host_rid(),
+            "-p:PublishAot=true",
+            "-p:UseSharedCompilation=false",
+            "--nologo",
+            "-o",
+            prepare / "dsh_vklib",
+        ],
+        c.logs / "dsh_vklib.log",
+        env=dotnet_env,
+    )
     # 推资源包流式写手机（pack/devpush，Rust，只依赖 idevice MIT；11-06 维护者：玩家 Mac / Windows 两端都要）：tools/push_pack.py 见 S2A_PREBUILT_TOOLS/devpush/s2a-devpush 就用，
     #   不在就退回 devicectl copy。--locked：按仓库里的 Cargo.lock 取依赖，发版间不漂
     cargo = shutil.which("cargo") or str(Path.home() / ".cargo/bin/cargo")
@@ -413,6 +433,20 @@ def bundle(destination, developer_dir):
     if xfp_out != xfp_bin:
         raise RuntimeError(f"Bundled dsh_batch reports translator fingerprint {xfp_bin}, the bundled sources give {xfp_out}")
     (tools / "dsh_batch/.xfp").write_text(xfp_out + "\n", encoding="utf-8")
+    (tools / "dsh_vklib").mkdir(parents=True)
+    shutil.copy2(prepare / "dsh_vklib/dsh_vklib", tools / "dsh_vklib/dsh_vklib")
+    # 摘要与 VkFp.V（.vkfpv，pack/stage_direct.sh 安卓键用，玩家机没有 SDK 算不出）按 App 内这份源码写（dsh_vklib.py 同一函数）；
+    #   内置件自报全指纹（dsh_vklib --fp）= SHA-256("vkfp 1\0" + VkFp.V + "\0" + Xfp) 前 16 位（VkLib.cs），与源码合算的对不上当场停（Windows bundle_prepare_win.vklib_stamp 同口径）
+    vk_digest = subprocess.run([sys.executable, "-I", str(destination / "graphics/tools/direct/vklib/dsh_vklib.py"), "--src-digest"],
+                               env=c.env(), check=True, capture_output=True, text=True).stdout.strip()
+    vk_v = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import dsh_vklib; print(dsh_vklib.fp_source())",
+                           str(ROOT / "graphics/tools/direct/vklib")], env=dotnet_env, check=True, capture_output=True, text=True).stdout.strip()
+    vk_want = hashlib.sha256(("vkfp 1\0" + vk_v + "\0" + xfp_out).encode()).hexdigest()[:16]
+    vk_got = subprocess.run([str(tools / "dsh_vklib/dsh_vklib"), "--fp"], env=c.env(), check=True, capture_output=True, text=True).stdout.strip()
+    if vk_got != vk_want:
+        raise RuntimeError(f"Bundled dsh_vklib reports Vulkan fingerprint {vk_got}, the bundled sources give {vk_want}")
+    (tools / "dsh_vklib/.src_digest").write_text(vk_digest + "\n", encoding="utf-8")
+    (tools / "dsh_vklib/.vkfpv").write_text(vk_v + "\n", encoding="utf-8")
     (tools / "devpush").mkdir()
     shutil.copy2(ROOT / "build/devpush/release/s2a-devpush", tools / "devpush/s2a-devpush")
     (tools / "selfsign").mkdir()

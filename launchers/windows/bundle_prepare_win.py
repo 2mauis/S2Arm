@@ -5,6 +5,7 @@
 出包作业设 S2A_PREBUILT_TOOLS=<目标>/Binaries/Prepare 后各使用方直接用预编件、不现编（同 Mac launchers/macos/bundle_engine.py 的口径与目录名）：
   romfs/romfs_index.exe                 RomFS 索引（pack/orch/stages.py、services/romfs_index.sh）
   dsh_batch/dsh_batch.exe + .src_digest + .xfp 直连出库 C# 批量进程（translator/dsh_batch.py，摘要同才用；.xfp 供没 SDK 的玩家机核库印章）
+  dsh_vklib/dsh_vklib.exe + .src_digest + .vkfpv 安卓直连库的 Vulkan 库工具（graphics/tools/direct/vklib/dsh_vklib.py，摘要同才用；.vkfpv 供安卓出库阶段键）
   devpush/s2a-devpush.exe               推资源包（tools/push_pack.py）
   rcodesign/rcodesign.exe + 许可        开发者证书签名（pack/jobs/devcert.py；官方发布件，SHA-256 钉死）
   dsx/dsx.dll                           直连翻译库（pack/orch/oneclick_win.py direct，graphics/dsx/dsx_win.py 编）
@@ -67,6 +68,21 @@ def stamp(directory, ident):
     (directory / ".src_digest").write_text(ident + "\n", encoding="utf-8", newline="\n")
 
 
+def vklib_stamp(directory, exe, xfp):
+    """内置 dsh_vklib 的 .src_digest 与 .vkfpv（VkFp.V，pack/stage_direct.sh 安卓键用；玩家机没有 SDK 算不出），按本仓库源码写（dsh_vklib.py 同一函数）；
+    预编件自报的全指纹（dsh_vklib --fp）= SHA-256("vkfp 1\0" + VkFp.V + "\0" + Xfp) 前 16 位（VkLib.cs VkLib.Fp），对不上 = 没按这份源码编，当场停。Mac bundle_engine 同一个"""
+    import hashlib
+    sys.path.insert(0, str(ROOT / "graphics/tools/direct/vklib"))
+    import dsh_vklib
+    v = dsh_vklib.fp_source()
+    want = hashlib.sha256(("vkfp 1\0" + v + "\0" + xfp).encode()).hexdigest()[:16]
+    got = subprocess.run([str(exe), "--fp"], check=True, capture_output=True, text=True).stdout.strip()
+    if got != want:
+        raise SystemExit(f"【红】预编 dsh_vklib 自报 Vulkan 指纹 {got}，本仓库源码合算 {want}")
+    stamp(directory, dsh_vklib.src_digest())
+    (directory / ".vkfpv").write_text(v + "\n", encoding="utf-8", newline="\n")
+
+
 def bundle(target):
     tools = Path(target).resolve() / "Binaries/Prepare"
     if tools.exists():
@@ -95,6 +111,12 @@ def bundle(target):
     if got != xfp:
         raise SystemExit(f"【红】预编 dsh_batch 自报翻译器指纹 {got}，本仓库源码算出 {xfp}")
     (tools / "dsh_batch/.xfp").write_text(xfp + "\n", encoding="utf-8")
+
+    # 安卓直连库的 Vulkan 库工具（graphics/tools/direct/vklib/dsh_vklib.py）：同 dsh_batch 随发版编成 NativeAOT 单文件（12-04 起；原先没有，
+    #   玩家 Windows 机出安卓包要 bash + .NET SDK 现编、必失败，安卓包从来不带直连库）。摘要与 VkFp.V 按本仓库源码写下，自报全指纹与源码合算的对不上当场停
+    dotnet_publish("graphics/tools/direct/vklib/S2A.DshVkLib.csproj", stage / "dsh_vklib", "dsh_vklib.log")
+    copy_exe(stage / "dsh_vklib", tools / "dsh_vklib", "dsh_vklib.exe")
+    vklib_stamp(tools / "dsh_vklib", tools / "dsh_vklib/dsh_vklib.exe", xfp)
 
     dotnet_publish("pack/nx_unpack/nx_unpack.csproj", stage / "nx_unpack", "nx_unpack.log")
     copy_exe(stage / "nx_unpack", tools / "nx_unpack", "nx_unpack.exe")
