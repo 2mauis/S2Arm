@@ -84,8 +84,8 @@ built with community patches (`S2A_COMMUNITY_PATCHES=1` for now) put the
 `cheat-src.*` files the cpatch plan writes into `modules/` with a
 `cheat-src.list` (name, SHA-256, size; the Android reader cannot list a
 directory), the reader serves `cheat-src.list` and `cheat-src.<name>` under the
-module directory (`native/game_asset_names.h`, verified like every other pack
-file; APK packs admit them by the list in `GameSession.admitCheatSources`), and
+module directory (`native/game_asset_names.h`, verified against the package index
+like every other pack file), and
 `runtime/src/cpatch.c` copies them with the iOS rules: a file the player put
 there is never overwritten, one the player deleted is not put back
 (`.packed` / `.deleted`), and unchanged content keeps its timestamp. Not done

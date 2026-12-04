@@ -6,7 +6,7 @@
   不在登记表里的名字只按 game_asset_by_rule 读，缺了按 game_asset_optional 分「没有」/「包坏了」。
 - 目录版（iOS 目录装载，seed_cheats）：同样四项，保证拆成核心以后 iOS 那条路照旧。
 四项（维护方定的）：名单、玩家同名文件不覆盖、玩家删过不放回、内容一样不改时间；另核没有名单、名单里不合规的名字、目标目录看 S2A_CHEATS_DIR。
-名字规则三处一致：读面（C 头）、出包（make_pack.CHEAT_NAME）、APK 准入（GameSession.admitCheatSources 的正则）。
+名字规则两处一致：读面（C 头）、出包（make_pack.CHEAT_NAME）。
 负对照：撤掉读面的 cheat-src.* 规则、不认 .deleted、内容一样也重写、不看 S2A_CHEATS_DIR、名单不按 TAB 切，各自红在对应那一项。
 """
 from pathlib import Path
@@ -23,11 +23,15 @@ ANDROID = Path(__file__).resolve().parents[1]
 REPO = ANDROID.parent
 CPATCH = REPO / 'runtime/src/cpatch.c'
 HEADER = ANDROID / 'native/game_asset_names.h'
-GAME_SESSION = ANDROID / 'app/src/main/java/org/s2arm/android/GameSession.java'
 
 HARNESS = r'''#include "cpatch.c"
 #include "game_asset_names.h"
 #include <stdlib.h>
+// 宿主屏幕读数的桩（ios/play_layout.m）：Mac 上 __APPLE__ 也成立，-DTARGET_OS_IPHONE=1 时 cpatch.c 里 #if defined(__APPLE__) && TARGET_OS_IPHONE
+//   包着的帧率 / 画幅几处会编进来、链接要它们；Linux 上那几处不编，这三个没人用。本测试不走帧率 / 画幅
+int s2a_ios_screen_h(void) { return 0; }
+double s2a_ios_screen_aspect(void) { return 0; }
+int s2a_ios_screen_max_fps(void) { return 60; }
 static const char *g_root;   // 起局模块目录（bridge.cpp module_root）
 static int fake_read(void *ctx, const char *name, struct s2a_loader_blob *out) {
     (void)ctx; memset(out, 0, sizeof *out);
@@ -231,7 +235,7 @@ class CheatSeedTest(unittest.TestCase):
         print('directory reader (iOS): list / same name / deleted / same content / target directory')
 
     def test_name_rule_agrees(self):
-        """读面（C 头）、出包（make_pack.CHEAT_NAME）、APK 准入（GameSession 正则）认的名字一样。"""
+        """读面（C 头）和出包（make_pack.CHEAT_NAME）认的名字一样：进包的读面都认，读面不认的不进包。"""
         names = ['a.txt', '0100ABCDEF012345.txt', '0123456789ABCDEF.cheatsdb.txt', 'A-b_c.TXT', '.hidden.txt', '', 'list', 'sp ace.txt',
                  'a/b.txt', '../x', 'ünï.txt', 'x' * 200, 'x' * 201, '-dash.txt', '_u.txt', 'a..b', 'tab\tx', 'semi;x', '中文.txt']
         d = self.tmp / 'rule'
@@ -242,15 +246,10 @@ class CheatSeedTest(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('make_pack', ANDROID / 'tools/make_pack.py')
         make_pack = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(make_pack)
-        session = GAME_SESSION.read_text(encoding='utf-8')
-        admit = session[session.index('static void admitCheatSources('):]
-        java = re.search(r'cols\[0\]\.matches\("([^"]+)"\)', admit).group(1)
         for n, cv in zip(names, c):
             with self.subTest(name=n):
-                py = bool(make_pack.CHEAT_NAME.fullmatch(n))
-                jv = bool(re.fullmatch(java, n))
-                self.assertEqual((cv == '1', jv), (py, py), n)
-        print('cheat source name rule: reader header = make_pack = GameSession (%d names)' % len(names))
+                self.assertEqual(cv == '1', bool(make_pack.CHEAT_NAME.fullmatch(n)), n)
+        print('cheat source name rule: reader header = make_pack (%d names)' % len(names))
 
     def test_negative_controls(self):
         cpatch, header = CPATCH.read_text(encoding='utf-8'), HEADER.read_text(encoding='utf-8')

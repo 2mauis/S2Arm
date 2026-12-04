@@ -289,7 +289,7 @@ class MakePackRewriterTest(unittest.TestCase):
 
     def test_cheat_sources_ship_with_the_plan(self):
         # 随包金手指原文（第二片，#528）：同一次 cpatch.py plan 写在产物根的 cheat-src.<原文件名> 进 modules/，另写名单 cheat-src.list
-        #   （安卓读面不能列目录：runtime/src/cpatch.c s2a_cheats_seed_source 按名单读，GameSession.admitCheatSources 按名单准入）。
+        #   （安卓读面不能列目录：runtime/src/cpatch.c s2a_cheats_seed_source 按名单读；名单和原文随 modules/ 进包签名索引，读面按索引验签）。
         #   门槛这片不碰（维护方另出一支对齐苹果）：S2A_COMMUNITY_PATCHES=1 时 plan 才跑，没设的玩家包照旧不带
         index, _ = self.community('data')
         build = (self.root / 'exefs/main').read_bytes()[0x40:0x50].hex().upper()[:16]

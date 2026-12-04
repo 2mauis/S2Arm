@@ -353,7 +353,7 @@ CHEAT_NAME = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9._-]{0,199}')   # 读面认的�
 def ship_cheats(work, out_dir):
     """随包金手指原文进安卓包（同苹果 ship_ext 把产物根的 cheat-src.* 拷进 App）：同一次 cpatch.py plan 写在产物根的 cheat-src.<原文件名>
     放进 modules/，另写名单 cheat-src.list（# 表头，每行「原文件名<TAB>SHA-256<TAB>字节」）。安卓起局只有验签读面、不能列目录：
-    运行时 runtime/src/cpatch.c s2a_cheats_seed_source 按名单读，APK 包由 GameSession.admitCheatSources 按名单准入。
+    运行时 runtime/src/cpatch.c s2a_cheats_seed_source 按名单读；名单和原文随 modules/ 进包签名索引，读面按索引验签。
     名字不合读面规则的不带，说一句。回带了几份"""
     for old in os.listdir(out_dir):
         if old.startswith(CHEAT_SHIP):
