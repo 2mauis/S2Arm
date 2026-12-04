@@ -2902,26 +2902,13 @@ static pthread_mutex_t g_sub_mu = PTHREAD_MUTEX_INITIALIZER;
 //   没有分段实现的后端（安卓 nvn_be_compat.h）走弱定义：持锁做完整 Finish
 __attribute__((weak)) uint64_t nvn_be_finish_publish(void) { nvn_be_finish(); return 0; }
 __attribute__((weak)) void nvn_be_finish_wait(uint64_t fence) { (void)fence; }
-// 提交锁的等待要对停世界可见（#2495）：安卓上持锁的回放线程会在回放安全点（nvn_plat_safepoint）停驻、仍持着锁，
-//   等这把锁的游戏线程阻塞在宿主互斥量上——既不在游戏代码上应答停世界信号，也没登记安全等待，停世界只能等到预算耗尽 abort
-//   （0100CD4012DCA000：nvnQueueSubmitCommands 等锁，4 次 × 2 秒全超时）。拿不到锁时先登记「宿主侧安全等待」
-//   （等锁期间不碰游戏内存），拿到后过返回屏障再往下走。没有这类事务的平台不链这两个函数（弱符号为空），等同直接加锁
-// 弱链接[host,ios,nvntest]：s2a_android_guest_host_wait_begin（安卓运行时 android/native/runtime/fault/thread_android.inc 提供）
-// 弱链接[host,ios,nvntest]：s2a_android_guest_host_wait_end（同上）
-void s2a_android_guest_host_wait_begin(void) __attribute__((weak));
-void s2a_android_guest_host_wait_end(void) __attribute__((weak));
-static void xq_lock(void) {
-    if (!pthread_mutex_trylock(&g_sub_mu)) return;
-    if (s2a_android_guest_host_wait_begin) s2a_android_guest_host_wait_begin();
-    pthread_mutex_lock(&g_sub_mu);
-    if (s2a_android_guest_host_wait_end) s2a_android_guest_host_wait_end();
-}
+static void xq_lock(void) { pthread_mutex_lock(&g_sub_mu); }
 static void xq_unlock(void) { pthread_mutex_unlock(&g_sub_mu); }
 // 提交锁给回放核心（graphics/nvn/replay/rp_entry.c）：ReadTexels 读 GPU 内容要开一段旁路段，开段 / 交段与栅栏值分配都归提交线程，
 //   和 nvnQueueSubmitCommands 串行。苹果后端不调它（nvn_mtl.m 的读回走自己的旧队列），对苹果没有行为变化
 void nvn_hle_submit_lock(void) { xq_lock(); }
 void nvn_hle_submit_unlock(void) { xq_unlock(); }
-static void queue_finish(void) { xq_lock(); uint64_t f = nvn_be_finish_publish(); pthread_mutex_unlock(&g_sub_mu); nvn_be_finish_wait(f); }
+static void queue_finish(void) { pthread_mutex_lock(&g_sub_mu); uint64_t f = nvn_be_finish_publish(); pthread_mutex_unlock(&g_sub_mu); nvn_be_finish_wait(f); }
 int nvn_frec_on(void); void nvn_frec_submit(const uint64_t *h, int n); void nvn_frec_present(const tex_t *t, double period, const int crop[4]);   // 帧录（nvn_frame_rec.inc）
 static NVNqueue *g_err_queue;   // 最近一次提交的队列（nvnDeviceWaitForError 报错时填进错误信息）
 // ---------- NVN ⇄ GL 同步对象（火影忍者 终极风暴羁绊 0100D010190A8000：GL 画、NVN 读，双向栅栏） ----------
@@ -2932,7 +2919,7 @@ static NVNqueue *g_err_queue;   // 最近一次提交的队列（nvnDeviceWaitFo
 uint64_t gl_sync_from_event(void *ev, uint64_t val); int gl_sync_event(uint64_t h, void **ev, uint64_t *val, int *committed);   // gfx/gl/gl_draw.m
 static void sync_ext_queue_wait(const sync_t *s) {
     void *ev; uint64_t v; if (!sync_ext(s, &ev, &v)) return;
-    xq_lock(); nvn_be_queue_wait_event(ev, v); pthread_mutex_unlock(&g_sub_mu);   // 与提交互斥：等待排在本线程此后的提交之前
+    pthread_mutex_lock(&g_sub_mu); nvn_be_queue_wait_event(ev, v); pthread_mutex_unlock(&g_sub_mu);   // 与提交互斥：等待排在本线程此后的提交之前
 }
 static int sync_ext_wait(const sync_t *s, uint64_t timeout, int *is_ext) {
     void *ev; uint64_t v; *is_ext = sync_ext(s, &ev, &v); return *is_ext && nvn_be_event_wait(ev, v, timeout);
@@ -3230,7 +3217,7 @@ NVN(nvnQueueSubmitCommands, void, NVNqueue *q, int n, const NVNcommandHandle *h)
     gfx_enter();
     rt_work_tick(1);
     if (dm_gfx_session_stopping()) { gfx_leave(); return; }
-    xq_lock();
+    pthread_mutex_lock(&g_sub_mu);
     if (dm_gfx_session_stopping()) { pthread_mutex_unlock(&g_sub_mu); gfx_leave(); return; }
     render_thread_qos();
     thsc_lv lv0[2]; thr_counts_lv(lv0);
@@ -4366,9 +4353,9 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     if (dm_gfx_session_stopping()) return;
     win_t *o = (win_t *)w; o->presents++; nat_itv_sync(o);
     win_clock_fresh(o);   // 读档后没取图先上屏（读档前已取在手里的那张）同样先清，不然节拍器拿旧目标排槽
-    if (q) { xq_lock(); nvn_be_xq_flush(q, "a present on it"); pthread_mutex_unlock(&g_sub_mu); }   // 上屏排在这条队列的工作后面：停在跨队列等待上的部分先放行（nvn_xqueue.inc）
+    if (q) { pthread_mutex_lock(&g_sub_mu); nvn_be_xq_flush(q, "a present on it"); pthread_mutex_unlock(&g_sub_mu); }   // 上屏排在这条队列的工作后面：停在跨队列等待上的部分先放行（nvn_xqueue.inc）
     nvn_be_set_present_lower_left(o->present_ll);   // 这扇窗口建时的原点定上屏翻转（见 nvnWindowInitialize）
-    if (q && dev_ok(((queue_t *)q)->dev) && atomic_load(&g_cur_dev) != ((queue_t *)q)->dev) { xq_lock(); dev_follow(((queue_t *)q)->dev); pthread_mutex_unlock(&g_sub_mu); }   // 上屏翻转跟上屏队列的设备
+    if (q && dev_ok(((queue_t *)q)->dev) && atomic_load(&g_cur_dev) != ((queue_t *)q)->dev) { pthread_mutex_lock(&g_sub_mu); dev_follow(((queue_t *)q)->dev); pthread_mutex_unlock(&g_sub_mu); }   // 上屏翻转跟上屏队列的设备
     {   // 节拍主人：被上屏这张的取图线程（取图线程未知 = 上屏线程自己）；连续 PACE_SWITCH 次同一个才换
         uintptr_t by = idx >= 0 && idx < 4 ? atomic_load_explicit(&g_acq_thr[idx], memory_order_relaxed) : 0; if (!by) by = (uintptr_t)pthread_self();
         if (by == g_pace_cand) { if (g_pace_run < PACE_SWITCH) g_pace_run++; } else { g_pace_cand = by; g_pace_run = 1; }
@@ -4402,7 +4389,7 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     uint64_t t0 = now_ns();
     int crop[4]; dm_vi_layer_crop(crop); if (!crop[2] || !crop[3]) memcpy(crop, o->crop, sizeof crop);   // 上屏区域 = 系统窗口裁切：游戏最后设的显示层裁切，没设就是窗口自己的
     if (idx >= 0 && idx < o->ntex && idx < 4) {
-        xq_lock();
+        pthread_mutex_lock(&g_sub_mu);
         if (dm_gfx_session_stopping()) { pthread_mutex_unlock(&g_sub_mu); gfx_leave(); return; }
         if (q && dev_ok(((queue_t *)q)->dev) && atomic_load(&g_cur_dev) != ((queue_t *)q)->dev) dev_follow(((queue_t *)q)->dev);
         nvn_be_present_prepare(CTX(o->tex[idx]));

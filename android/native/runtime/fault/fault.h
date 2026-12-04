@@ -83,8 +83,7 @@ void s2a_android_guest_park_forever(void) __attribute__((noreturn));
 // 本线程的事务是否已在调用栈里被撤销（quiesce 升级失败）：为真时外层不得再走正常 end()，
 // 必须重新准入后再重做映射。
 int s2a_android_guest_writers_revoked(void);
-// 客体线程在宿主侧阻塞等待、期间不碰客体内存：登记安全等待（停世界算它停稳），end 过返回屏障后才可再碰客体内存。
-//   调用方：关停发起方的有界等待（lifecycle.c）；NVN 提交锁的争用等待（hle_nvn.c xq_lock，持锁回放会在安全点停驻）。非客体线程空操作。
+// Shutdown owner's bounded host wait before terminal phases; no-op off guest threads.
 void s2a_android_guest_host_wait_begin(void);
 void s2a_android_guest_host_wait_end(void);
 // 宿主侧长工作里的自愿安全点（图形回放循环每条命令过一次）：有停世界事务时在这里停驻到事务结束。
