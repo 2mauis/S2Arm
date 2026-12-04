@@ -87,7 +87,7 @@ struct ExportView: View {
                 appleTVRow
                 AppleTVXcodeTeam(model: model).padding(.leading, 2)   // Apple TV 装机仍用 Xcode 团队（tvos.install_tv）：引导项目 / 手填团队号只在这里
             }
-            if model.exportTargets.contains(.android) { androidRow }   // 出好推到哪台安卓手机（可选，adb 列出的）；不选 / 没连 = 只出两个文件
+            if model.exportTargets.contains(.android) { androidRow }   // 出好装到哪台安卓手机（adb 列出的）；不选 / 没连 = 只出 APK
             if let error = model.choiceError {
                 Text(loc.backend(error)).font(.manrope(12)).foregroundStyle(LauncherPalette.danger).fixedSize(horizontal: false, vertical: true)
             }
@@ -103,7 +103,7 @@ struct ExportView: View {
         targets.contains(.tvos) || (appleTvReady && targets != [.android])
     }
 
-    /// 推到哪台安卓手机（可选）：adb 列出的手机成下拉（androidDevices 作业），加一项「不推，只出两个文件」；没连时说不连也行、要直推才需 USB 调试，推的那一步再报真原因
+    /// 装到哪台安卓手机：adb 列出的手机成下拉（androidDevices 作业），加一项「不装，只出 APK」；没连时说怎么连，装的那一步再报真原因
     private var androidRow: some View {
         let phones = model.androidPhones.compactMap { d -> (value: String, label: String)? in
             guard let serial = d["serial"] as? String else { return nil }

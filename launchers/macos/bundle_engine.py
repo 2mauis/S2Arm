@@ -54,23 +54,26 @@ ANDROID_ENGINE_ENV = "S2A_ANDROID_ENGINE_DIR"
 
 def inputs():
     """快照收哪些仓库路径：INPUTS；发版给了安卓预编引擎（S2A_ANDROID_ENGINE_DIR，android/tools/engine_template.py 产出）时再收 android/
-    （安卓出包要 android/tools 的 make_pack 等）。不给就和以前一样不收。"""
+    （安卓出包要 android/tools、verify-apk.py 等）。安卓出包在开关后（pack/jobs/android_export.py，缺省关）；不给就和以前一样不收。"""
     return INPUTS + (["android"] if os.environ.get(ANDROID_ENGINE_ENV) else [])
 
 
 def bundle_android_engine(destination):
-    """通用 App 编译器身份随引擎发：<引擎>/Binaries/Android/engine/identity.json（android_export.engine_dir 认这个位置，出包时直连描述符绑它）。
-    通用 App 本身（universal-unsigned.apk）不随启动器发：发版签好另作 Release 资产。→ 拷进去的 identity.json 路径 | None"""
+    """预编引擎 APK 随引擎发：<引擎>/Binaries/Android/engine（android_export.engine_dir 认这个位置）。先核 engine.json 与 APK 身份一致。"""
     source = os.environ.get(ANDROID_ENGINE_ENV)
     if not source:
         return None
-    identity = Path(source) / "identity.json"
-    if not identity.is_file():
+    sys.path.insert(0, str(ROOT / "android/tools"))
+    import apk_assemble
+    doc, _ = apk_assemble.load_engine(source)
+    if not (Path(source) / "identity.json").is_file():
         raise SystemExit(f"【红】安卓预编引擎 {source} 缺 identity.json")
     target = Path(destination) / "Binaries/Android/engine"
-    target.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(identity, target / "identity.json")
-    return target / "identity.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    for name in ("engine.apk", "engine.json", "identity.json"):
+        target.mkdir(exist_ok=True)
+        shutil.copy2(Path(source) / name, target / name)
+    return doc
 
 
 def include_source(relative):

@@ -251,10 +251,6 @@ namespace S2A.Services
                     !System.IO.File.Exists(System.IO.Path.Combine(configuration.GameDirectory, "ctl", "control.nacp")) ||
                     !(System.IO.Directory.Exists(System.IO.Path.Combine(configuration.GameDirectory, "romfs")) ||
                       System.IO.File.Exists(System.IO.Path.Combine(configuration.GameDirectory, RomFsIndex.ImageName)) ||
-                      // 两件套的单一 IMG game.img（RomFS 在里面，Application.cs 起局按 RomFsIndex.OpenImg 读；安卓版本目录里是指向媒体目录的链接）
-                      //   .NET 的 File.Exists 对悬空链接也是 true（.img 被玩家删 / 挪走）：解析到最终目标再判
-                      (new System.IO.FileInfo(System.IO.Path.Combine(configuration.GameDirectory, RomFsIndex.ImgName)) is var img && img.Exists &&
-                       (img.LinkTarget == null || img.ResolveLinkTarget(returnFinalTarget: true) is System.IO.FileInfo { Exists: true })) ||
                       // 标准 RomFS 镜像 romfs.std（出包缺省不落散文件，8fe66d7fe；安卓包整份带它，Application.cs 起局按 StdOf 读）
                       RomFsIndex.StdOf(System.IO.Path.Combine(configuration.GameDirectory, "romfs")) != null))
                     throw new InvalidOperationException("Validated game data requires NPDM, complete NACP and RomFS");

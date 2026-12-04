@@ -4,8 +4,8 @@
 """安卓 App 界面按 iOS 的样子收口（读源码与资源核，不跑真机、不渲染布局）：
 - 游戏库右上三个圆钮各开各的（同 iOS CoverFlowView）：调节图标开「游戏设置」一节、齿轮开「App 设置」一节、手柄钮列出已连接手柄；
   手柄数跟系统输入设备表走（挂上窗口时数、听接入 / 拔出），不写死 0。
-- 设置面板分两节：全局项（导入说明、帧率显示、画质、联机、诊断）在 App 设置，本款项（存档、补丁、语言、mod、帧率补丁救场）在游戏设置。
-- 空库给「刷新」和「怎么拷进来」（两件套放进「放这里导入」；导入说明与设置里「导入游戏…」同一页，细项见 import_ui_test.py）。
+- 设置面板分两节：全局项（导入、原地使用、帧率显示、画质、联机、诊断）在 App 设置，本款项（存档、补丁、语言、mod、帧率补丁救场）在游戏设置。
+- 空库除了「用电脑装」，直接给「导入游戏包…」（同设置里那个钮，同一条路）。
 - 游戏局：调试面板只给诊断应用和调试构建，玩家包起局看加载页（游戏名 + 正在启动），失败在加载页上说玩家句，起局受理后收起。
 - 玩家句：PlayerError 不再附原始异常串；导入成功不把技术行（哈希、MiB）给界面；写死的中英文收进资源。
 - 每个 R.string 引用在 values 与 values-zh 都有（本机编不了 APK 时先拦住漏写的资源）。
@@ -33,7 +33,7 @@ FILES = {
     'en': RES / 'values/strings.xml',
     'zh': RES / 'values-zh/strings.xml',
 }
-APP_ITEMS = ['importButton', 'fpsOverlay', 'quality', 'qualityNote', 'ldnButton', 'exportButton']   # exportButton = 故障报修（保存到文件在报修页里）
+APP_ITEMS = ['importButton', 'inPlaceButton', 'fpsOverlay', 'quality', 'qualityNote', 'ldnButton', 'exportButton']   # exportButton = 故障报修（保存到文件在报修页里）
 GAME_ITEMS = ['modsGame', 'stallRow', 'importSaveButton', 'exportSaveButton', 'exportBackupButton', 'patchesButton', 'languageButton',
               'languageNote', 'modsHeader', 'modsZip', 'modsFolder', 'modsList', 'modsNote']
 
@@ -82,8 +82,7 @@ def problems(src):
     lib, shelf, main = src['library'], src['shelf'], src['main']
     # 三钮各开各的
     for method, call in [('openGameSettings', 'togglePanel(PANEL_GAME);'), ('openSettings', 'togglePanel(PANEL_APP);'),
-                         ('openControllers', 'ControllerList.show(LibraryActivity.this);'), ('importHelp', 'showImportHelp();'),
-                         ('refreshImports', 'LibraryActivity.this.refreshImports();')]:
+                         ('openControllers', 'ControllerList.show(LibraryActivity.this);'), ('importGame', 'pickPackage();')]:
         need(re.search(r'@Override public void %s\(\) \{ %s \}' % (method, re.escape(call)), lib) is not None,
              'chips: %s opens its own thing (%s)' % (method, call))
     chips = re.findall(r'bar\.addView\(chip\(context, Chip\.(\w+), \w+, v -> listener\.(\w+)\(\)\)\);', shelf)
@@ -108,11 +107,10 @@ def problems(src):
          'sections: opening one hides the other')
     need('if (open && section == PANEL_GAME) openMods(shelf.selectedId());' in toggle, 'sections: Game settings re-read the centred game on open')
     # 空库给导入入口
-    need('refreshImports.setOnClickListener(v -> listener.refreshImports());' in shelf and 'importHelp.setOnClickListener(v -> listener.importHelp());' in shelf
-         and 'actions.addView(refreshImports);' in shelf and 'actions.addView(importHelp);' in shelf and 'emptyBox.addView(actions, under);' in shelf,
-         'empty library: Refresh and How to copy them in buttons')
+    need('importGame.setText(R.string.import_game);' in shelf and 'importGame.setOnClickListener(v -> listener.importGame());' in shelf
+         and 'emptyBox.addView(importGame, under);' in shelf, 'empty library: Import game package… button')
     need('emptyBox.setVisibility(games.isEmpty() ? VISIBLE : GONE);' in body(shelf, 'private void refresh()'), 'empty library: shown only with no games')
-    need('importButton.setOnClickListener(v -> showImportHelp());' in lib, 'empty library: same import help as the settings button')
+    need('importButton.setOnClickListener(v -> pickPackage());' in lib, 'empty library: same import path as the settings button')
     # 加载页
     create = body(main, 'public void onCreate(Bundle state)')
     need('debugPanel = !gameMode || BuildConfig.DEBUG;' in create and 'if (!debugPanel) panel.setVisibility(android.view.View.GONE);' in create,
@@ -184,10 +182,8 @@ class AppUiWiringTest(unittest.TestCase):
             ('library', 'appSection.addView(ldnButton);', 'gameSection.addView(ldnButton);', 'sections: ldnButton is an App setting'),
             ('library', 'gameSection.addView(importSaveButton);', 'appSection.addView(importSaveButton);', 'sections: importSaveButton is a Game setting'),
             ('library', 'gameSection.setVisibility(section == PANEL_GAME ?', 'gameSection.setVisibility(true ?', 'sections: opening one hides the other'),
-            ('shelf', 'refreshImports.setOnClickListener(v -> listener.refreshImports());', 'refreshImports.setOnClickListener(v -> { });',
-             'empty library: Refresh and How to copy them in buttons'),
-            ('library', 'importButton.setOnClickListener(v -> showImportHelp());', 'importButton.setOnClickListener(v -> { });',
-             'empty library: same import help as the settings button'),
+            ('shelf', 'importGame.setOnClickListener(v -> listener.importGame());', 'importGame.setOnClickListener(v -> { });',
+             'empty library: Import game package… button'),
             ('main', 'debugPanel = !gameMode || BuildConfig.DEBUG;', 'debugPanel = true;', 'load page: the debug panel is for the diagnostic app'),
             ('main', '            if (loadPage != null) loadPage.setVisibility(android.view.View.GONE);   // 起局已受理', '            // 起局已受理',
              'load page: hidden once the start is accepted'),

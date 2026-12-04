@@ -208,11 +208,11 @@ def _outcome(c, child, last):
         out = dict(state=state if state in ("completed", "failed", "cancelled") else "failed", message=last.get("message") or "")
         if out["state"] == "failed" and error.get("code"):
             out["code"] = error["code"]
-        for key in ("outputPath", "ipa", "ipaBytes", "packBytes", "outputBytes", "notes", "boost", "s2arm", "img", "folder", "installedSerial"):   # notes：降级继续的玩家提示（完成卡逐条显示）；boost：自动配好的金手指 / 补丁（完成页动效）；s2arm / img / folder：安卓两件套
+        for key in ("outputPath", "ipa", "ipaBytes", "packBytes", "outputBytes", "notes", "boost", "apk", "installedSerial"):   # notes：降级继续的玩家提示（完成卡逐条显示）；boost：自动配好的金手指 / 补丁（完成页动效）
             if result.get(key) not in (None, ""):
                 out[key] = result[key]
-        if result.get("outputPath") or result.get("ipa") or result.get("folder"):
-            out["output"] = result.get("outputPath") or result.get("ipa") or result.get("folder")
+        if result.get("outputPath") or result.get("ipa"):
+            out["output"] = result.get("outputPath") or result.get("ipa")
         return out
     if last and "error" in last:   # 请求被拒（main.py 退出码 2）
         return dict(state="failed", message=str(last["error"]), code=last.get("code") or "job_failed")

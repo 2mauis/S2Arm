@@ -118,20 +118,30 @@ mkdir -p $R/pack/targets/android
 cat > $R/pack/targets/android/package.py <<'PYFIX'
 import json, os, pathlib, sys
 out = pathlib.Path(sys.argv[sys.argv.index('--out') + 1]) / 'android-delivery'
-(out / 'program').mkdir(parents=True)
-(out / 'program/main.patched.bin').write_bytes(b'module')
-(out / 'pack').mkdir()
-(out / 'pack/game.img').write_bytes(b'S2AIMG01')
-(out / 'pack/manifest.json').write_text('{}')
-print(json.dumps(dict(program=str(out / 'program'), pack=str(out / 'pack'))))
+out.mkdir()
+(out / 'game.apk').write_bytes(b'apk')
+(out / 'resources').mkdir()
+(out / 'resources/manifest.json').write_text('{}')
+(out / 'artifact.json').write_text('{}')
+print(json.dumps(dict(apk=str(out / 'game.apk'), resources=str(out / 'resources'), artifact=str(out / 'artifact.json'))))
 PYFIX
 rm -f $T/refresh.log $T/ipa.log
 o7a=$(OC --from-extract $R/x --target android --out $T/o7a --events $T/android.events); r7a=$?
-ev7a=$(python3 -c 'import json,sys; a=[json.loads(x) for x in open(sys.argv[1])]; r=a[-1]; print(r.get("ok") and r.get("program", "").endswith("program") and r.get("pack", "").endswith("pack") and "apk" not in r)' "$T/android.events" 2>/dev/null)
-ck "⑦ Android 使用共享刷新并交付程序与 IMG 形态资源包（rc=${r7a}）" '[ $r7a = 0 ] && [ "$(cat $T/refresh.log)" = "PLAT=android WPKG=0 WAUTO=0" ] && [ ! -e $T/ipa.log ] && [ -f $T/o7a/android-delivery/program/main.patched.bin ] && [ -f $T/o7a/android-delivery/pack/game.img ] && [ "$ev7a" = True ]'
+ev7a=$(python3 -c 'import json,sys; a=[json.loads(x) for x in open(sys.argv[1])]; print(a[-1].get("ok") and a[-1].get("apk", "").endswith("game.apk"))' "$T/android.events" 2>/dev/null)
+ck "⑦ Android 使用共享刷新并交付 APK、资源及账本（rc=${r7a}）" '[ $r7a = 0 ] && [ "$(cat $T/refresh.log)" = "PLAT=android WPKG=0 WAUTO=0" ] && [ ! -e $T/ipa.log ] && [ -f $T/o7a/android-delivery/game.apk ] && [ -f $T/o7a/android-delivery/resources/manifest.json ] && [ -f $T/o7a/android-delivery/artifact.json ] && [ "$ev7a" = True ]'
+mkdir -p "$R/android/tools"
+cat > $R/android/tools/deploy_game.py <<'PYFIX'
+import os, pathlib, sys
+pathlib.Path(os.environ['S2A_FAKE_INSTALL_MARKER']).write_text(' '.join(sys.argv[1:]))
+sys.exit(1 if os.environ.get('S2A_FAKE_INSTALL_FAIL') else 0)
+PYFIX
+export S2A_FAKE_INSTALL_MARKER=$T/install.marker
 rm -f $T/refresh.log $T/ipa.log
-o7s=$(OC --from-extract $R/x --target android --out $T/o7s --install-serial fixture); r7s=$?
-ck "⑦ 一键出包不再装每款 APK：--install-serial 不认得（rc=${r7s}）、没刷新" '[ $r7s != 0 ] && [[ "$o7s" == *"不认得的参数 --install-serial"* ]] && [ ! -e $T/refresh.log ]'
+ok_install=$(OC --from-extract $R/x --target android --out $T/install-ok --install-serial fixture); ri=$?
+ck "⑦ 安卓可选安装调用统一部署入口且不自动启动（rc=${ri}）" '[ $ri = 0 ] && grep -q -- "--serial fixture" $T/install.marker && grep -q -- "--resources " $T/install.marker && grep -q -- "--no-start" $T/install.marker'
+rm -f $T/install.marker
+failed_install=$(S2A_FAKE_INSTALL_FAIL=1 OC --from-extract $R/x --target android --out $T/install-fail --install-serial fixture); rif=$?
+ck "⑦ 安卓安装失败报非零（rc=${rif}）" '[ $rif != 0 ] && [ -f $T/install.marker ] && [[ "$failed_install" == *"设备安装或导入失败"* ]]'
 rm -f $T/refresh.log $T/ipa.log
 o8=$(OC --from-extract $R/x --target windows --out $T/o8); r8=$?; o8b=$(OC --from-extract $R/x --mac --out $T/o8b); r8b=$?
 ck "⑧ --target windows：rc=${r8}（2）、报红；--mac：rc=${r8b}、报不认得；都没刷新" '[ $r8 = 2 ] && [[ "$o8" == *"不认得的目标「windows」"* ]] && [ $r8b != 0 ] && [[ "$o8b" == *"不认得的参数 --mac"* ]] && [ ! -e $T/refresh.log ] && [ ! -e $T/o8 ]'

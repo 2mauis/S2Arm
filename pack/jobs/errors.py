@@ -99,9 +99,8 @@ RECOVERY = {
     "android_disabled": "安卓出包还没开放：等新版本开放后再出。",
     "adb_download_failed": "检查网络后重试；也可以自己装 Android SDK Platform-Tools（含 adb），装好后再试。",
     "adb_failed": "重新插好数据线，在手机上允许 USB 调试，然后点「刷新」再试。",
-    "android_install_failed": "推到手机没成功：按原因处理后点「重新推到手机」（没允许调试 → 在手机上允许这台电脑的 USB 调试；断开或没找到 → 检查数据线、重新连上；"
-                              "空间不足 → 在手机上腾出空间，游戏有几 GB；没装 S2Arm → 先在手机上装一次 S2Arm-Android 安装包（.apk）；"
-                              "其他 → 也可以手动把两个文件拷进手机的「放这里导入」文件夹，或复制错误摘要发给我们）。",
+    "android_install_failed": "装到手机没成功：按失败原因处理后点「重试」（拒绝 → 手机弹窗点允许；未授权 → 重插数据线并在手机上允许 USB 调试；"
+                              "断开 → 插好数据线再刷新；空间不足 → 清出空间；签名不同 → 先在手机上卸载这款旧包，卸载会删存档，需要先备份）。",
     "reader_unavailable": "重新安装完整的 S2Arm，然后重新导入游戏。",
     "engine_incomplete": "重新安装完整的 S2Arm，然后点「重新检查」。",
     "engine_toolchain_newer": "把 S2Arm 更新到最新版（新版认得你的 Xcode），然后再点一次。",
