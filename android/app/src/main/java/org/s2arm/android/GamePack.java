@@ -91,15 +91,18 @@ final class GamePack {
             if (end > pos) {
                 Entry e = indexEntry(text, pos, end);
                 if (!seen.add(e.path)) throw new BadPack("index.tsv lists " + e.path + " twice");
+                // game.img（两件套）：第 3 列是资源包号、不是 SHA-256，文件在媒体目录、不复制不哈希；安装事务按头核它（BootContract.checkImage）
                 total += e.size;
+                if (e.path.equals(BootContract.IMAGE)) { pos = end + 1; continue; }
                 entries.add(e);
             }
             pos = end + 1;
         }
         // index.tsv 已按 manifest 里的哈希核过，文件清单以它为准；manifest 里的两个汇总数对不上只记日志（不堵门）
-        if (!String.valueOf(entries.size()).equals(m.get("files")) || !String.valueOf(total).equals(m.get("total")))
+        int files = seen.size();   // 清单里的汇总数算上 game.img 那行
+        if (!String.valueOf(files).equals(m.get("files")) || !String.valueOf(total).equals(m.get("total")))
             System.err.println("S2Arm: manifest.json file count / total (" + m.get("files") + " / " + m.get("total")
-                + ") differs from index.tsv (" + entries.size() + " / " + total + "); index.tsv is authoritative");
+                + ") differs from index.tsv (" + files + " / " + total + "); index.tsv is authoritative");
         requireLayout(seen);
         return entries;
     }
@@ -166,9 +169,10 @@ final class GamePack {
             : new String[] {"exefs/main.npdm", "ctl/control.nacp"};
         for (String need : needs)
             if (!paths.contains(need)) throw new BadPack("package has no " + need);
-        // RomFS：romfs/ 下的散文件，或一份标准 RomFS 镜像 romfs.std（出包缺省形态；服务层 Application.cs 直接读它）
-        if (!paths.contains("romfs.std") && paths.stream().noneMatch(p -> p.startsWith("romfs/")))
-            throw new BadPack("package has no romfs/ files or romfs.std");
+        // RomFS：romfs/ 下的散文件，或一份标准 RomFS 镜像 romfs.std（出包缺省形态；服务层 Application.cs 直接读它），
+        //   或两件套的 game.img（IMG v1，RomFS 段在里面；服务层 RomFsIndex.OpenImg 读 programDir/game.img）
+        if (!paths.contains("romfs.std") && !paths.contains(BootContract.IMAGE) && paths.stream().noneMatch(p -> p.startsWith("romfs/")))
+            throw new BadPack("package has no romfs/ files, romfs.std or game.img");
         for (String p : paths) {
             if (!p.startsWith("modules/") || !p.endsWith(".patched.bin")) continue;
             String base = p.substring(0, p.length() - ".patched.bin".length());

@@ -40,6 +40,8 @@ final class GameLibrary {
         default void onGameAvailable(String titleId, String name) { }
         /** 游戏库界面用：名字不带版本号；art 是这款的封面（商店横图 banner.jpg 优先，其次游戏图标 icon.jpg），都没有为 null。 */
         default void onGameAvailable(String titleId, String name, File art) { onGameAvailable(titleId, name); }
+        /** 两件套导入（「放这里导入」文件夹）每个文件的结论，码见 TwoFileImport.Code；界面按码给提示。 */
+        default void onImportResult(TwoFileImport.Result result) { }
     }
 
     private final Context context;
@@ -180,10 +182,68 @@ final class GameLibrary {
             } catch (IOException error) {
                 failure("Game import deferred: " + error.getMessage(), R.string.player_err_import, error);
             } finally {
+                try { importTwoFiles(); }
+                catch (RuntimeException error) { tell("Two-file import scan failed: " + error); }
                 logLibrary();
                 if (out != null) out.done();
                 report = null;
             }
+        });
+    }
+
+    /** 两件套导入：扫「放这里导入」（getExternalMediaDirs()[0]/放这里导入/）。在 worker 线程上；文件夹空着时不碰原生库。 */
+    private void importTwoFiles() {
+        File[] media = context.getExternalMediaDirs();
+        if (media == null || media.length == 0 || media[0] == null) return;
+        TwoFileImport.scan(media[0], context.getFilesDir(), this::stageNative, progress(), (result, installed) -> {
+            if (installed != null) status("Game " + outcome(installed) + " from " + TwoFileImport.DROP + "/" + result.file);
+            else {
+                tell(result.toString());
+                listener.onStatus(result.detail.isEmpty() ? result.code : result.detail);
+            }
+            listener.onImportResult(result);
+        });
+    }
+
+    private String[] stageNative(File s2arm, File img, File stage) throws IOException {
+        try { loadNative(context); }
+        catch (RuntimeLibrary.Rejected rejected) { throw new IOException("native library unavailable: " + rejected.getMessage(), rejected); }
+        byte[] out = NativeBridge.stageS2arm(bytes(s2arm), img == null ? null : bytes(img), bytes(stage),
+            TwoFileImport.HOST_ABI, BootContract.REWRITE_ABI);
+        String[] r = new String(out, java.nio.charset.StandardCharsets.UTF_8).split("\t", 3);
+        return r.length == 3 ? r : new String[] {TwoFileImport.Code.BAD_FILE, "", "native result unreadable"};
+    }
+
+    private static byte[] bytes(File f) { return f.getAbsolutePath().getBytes(java.nio.charset.StandardCharsets.UTF_8); }
+
+    /** 游戏库进程按需载入原生库（存档导入、两件套导入共用；一个进程只载一次，NativeBridge.load 自己判重）。 */
+    static void loadNative(Context context) throws RuntimeLibrary.Rejected {
+        android.content.pm.ApplicationInfo app = context.getApplicationInfo();
+        RuntimeLibrary runtime = RuntimeLibrary.select(null, false, context.getFilesDir(), context.getCodeCacheDir(),
+            android.os.Process.myPid(), NativeBridge.loaded(), () -> GameSession.apkSha256(new File(app.sourceDir)));
+        NativeBridge.load(runtime, app.sourceDir, app.splitSourceDirs, app.nativeLibraryDir);
+    }
+
+    /** 用 S2Arm 打开的 .s2arm（ACTION_VIEW / ACTION_SEND）：拷进「放这里导入」再扫；缺 .img 时扫描报 missing_img。 */
+    void receiveOpened(Uri uri) {
+        worker.execute(() -> {
+            File[] media = context.getExternalMediaDirs();
+            if (media == null || media.length == 0 || media[0] == null) return;
+            String name = null;
+            try (Cursor c = context.getContentResolver().query(uri, new String[] {android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                if (c != null && c.moveToNext()) name = c.getString(0);
+            } catch (RuntimeException unnamed) {
+                Log.w("S2Arm", "Opened file has no display name", unnamed);
+            }
+            try (java.io.InputStream in = context.getContentResolver().openInputStream(uri)) {
+                if (in == null) throw new IOException("cannot open " + uri);
+                tell("Received " + TwoFileImport.receive(media[0], name, in).getName() + " into " + TwoFileImport.DROP);
+            } catch (IOException | RuntimeException error) {
+                failure("Opened .s2arm not received: " + error.getMessage(), R.string.player_err_import, error);
+                return;
+            }
+            importTwoFiles();
+            logLibrary();
         });
     }
 
