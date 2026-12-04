@@ -91,16 +91,7 @@ if [ "${S2A_PACK_PLAT:-ios}" = android ]; then
     if mkdir -p "$KF" && cp "$L/$1.out" "$KF/${G}_android_$1.out"; then echo "🟡 $G ${DY}，接着出包（输出副本 $KF/${G}_android_$1.out）"
     else echo "🟡 $G ${DY}，接着出包（输出副本没留下：写不进 ${KF}）"; fi
   }
-  DSKP=$("${S2A_PY:-python3}" - "$H/targets/android/target.json" <<'PYEOF' 2>/dev/null
-import json, sys
-try:
-    doc = json.load(open(sys.argv[1], encoding="utf-8"))
-    stage = next(s for s in doc["stages"] if s["id"] == "direct")
-    print("skip" if stage.get("enabled") is False else "run")
-except Exception:
-    print("run")
-PYEOF
-)
+  DSKP=$("${S2A_PY:-python3}" "$H/targets/android/package.py" --direct-enabled 2>/dev/null)   # 判断只有一份：package.py direct_enabled（Windows 编排问同一个函数）
   if [ "$DSKP" = skip ]; then
     tm extract 0; echo "extract skipped（安卓运行时未读 LibPack，#1434 接上后恢复）"
     tm direct 0;  echo "direct skipped（安卓运行时未读 LibPack，#1434 接上后恢复）"

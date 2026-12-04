@@ -97,7 +97,7 @@ ck "⑦ 启动器传 A → 各阶段都是 A（${dd_A}）；传 B → 都是 B�
 #   11-04 起这两段跑不跑由 pack/targets/android/target.json 的 direct 阶段声明定：enabled=false（缺省，安卓运行时未读 LibPack）→
 #   逐段与末行标 skipped（…#1434 接上后恢复）、不跑抽取 / 直连库；enabled=true 或文件读不出 → 照旧跑。
 # 夹具目标描述：ATE <enabled> 写 $T/repo/pack/targets/android/target.json（缺省 false）
-mkdir -p $T/repo/pack/targets/android
+mkdir -p $T/repo/pack/targets/android; cp "$H/pack/targets/android/package.py" $T/repo/pack/targets/android/   # 开关判断在 package.py direct_enabled（refresh.sh 调 --direct-enabled）
 ATE() { cat > $T/repo/pack/targets/android/target.json <<EOF
 {"schema":"s2a.target.v1","id":"android","stages":[{"id":"direct","description":"x","implementation":"pack/stage_direct.sh","execution":"build","startsGame":false,"observation":"declared","enabled":${1:-false}}]}
 EOF

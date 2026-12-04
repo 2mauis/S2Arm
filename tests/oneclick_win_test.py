@@ -879,5 +879,66 @@ class PythonPins(unittest.TestCase):
         with self.fake(have):
             self.assertEqual(oneclick_win.python_pins(), ['capstone 现有 5.0.9，要 5.0.7', 'numpy 现有 2.5.1，要 2.4.2'])
 
+
+class AndroidDirect(unittest.TestCase):
+    """⑪ --target android 跑同 Mac 一组阶段（12-04 修：11-19 起 Windows 安卓段只跑轻阶段就出包，从来不带直连库）：
+    轻阶段 → 抽取 + 直连库（direct()，目标 android）→ 组工作根（shaders/direct 联库）→ package.py 收工作根；直连库失败打黄、照常出包（同 Mac 刷新）；
+    出 Vulkan 库不要 Metal（Metal 闸只挡苹果目标）；开关只有一份（package.py direct_enabled）。期望手写"""
+    def setUp(self):
+        self.t = Path(tempfile.mkdtemp()); x = self.t / 'ex'; (x / 'exefs').mkdir(parents=True); (x / 'exefs/main').write_bytes(b'm')
+        (x / 'unpack.tsv').write_text('title_id\t0100abcd00000000\n'); self.x = x
+        self.cur = self.t / 'cur'; self.cur.mkdir(); self.calls = []
+        names = ('env_items', 'unpack', 'host_decoder_gate', 'glslc_gate', 'stages', 'direct', 'product', 'android', 'WIN', 'metal_exe', 'prebuilt')
+        self.saved = {n: getattr(oneclick_win, n) for n in names}
+        oneclick_win.env_items = lambda target, shell: [('python', True, '')]
+        oneclick_win.host_decoder_gate = lambda run, x: None; oneclick_win.glslc_gate = lambda run, x: None
+        oneclick_win.stages = lambda run, game, x, src, own=False: self.cur
+        def direct(run, cur, target, jobs, tid=None, name='direct'):
+            self.calls.append(('direct', cur.name, target, tid))
+            if getattr(self, 'direct_fails', False): raise oneclick_win.Fail('direct_lib.log：rc=1；桩失败')
+            return self.t / 'dlib'
+        oneclick_win.direct = direct
+        def product(run, cur, dlib, w=None):
+            self.calls.append(('product', cur.name, dlib.name if dlib else None)); w = self.t / 'w'; w.mkdir(exist_ok=True); return w
+        oneclick_win.product = product
+        def android(run, root):
+            self.calls.append(('android', root.name)); return self.t / 'program', self.t / 'pack'
+        oneclick_win.android = android
+    def tearDown(self):
+        for n, f in self.saved.items(): setattr(oneclick_win, n, f)
+    def run_main(self):
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            rc = oneclick_win.main(['--from-extract', str(self.x), '--out', str(self.t / 'out'), '--target', 'android', '--events', str(self.t / 'ev.jsonl')])
+        return rc, buf.getvalue()
+    def test_android_runs_direct_then_packs_work_root(self):
+        rc, _ = self.run_main()
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.calls, [('direct', 'cur', 'android', '0100ABCD00000000'), ('product', 'cur', 'dlib'), ('android', 'w')])
+    def test_direct_failure_is_yellow_and_packs_without_library(self):
+        self.direct_fails = True
+        rc, out = self.run_main()
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.calls[1:], [('product', 'cur', None), ('android', 'w')])
+        self.assertIn('🟡 安卓直连库没出', out)
+    def test_metal_gate_only_for_apple_targets(self):
+        class Stop(Exception): pass
+        oneclick_win.WIN = True; oneclick_win.metal_exe = lambda *a, **k: self.t / 'no-metal.exe'
+        def prebuilt(name): raise Stop(name)
+        oneclick_win.prebuilt = prebuilt
+        run = oneclick_win.Run(self.t / 'o', None)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertIsNone(self.saved['direct'](run, self.cur, 'ios', 1, 'X'))     # 苹果目标没 Metal：不出库
+            with self.assertRaises(Stop): self.saved['direct'](run, self.cur, 'android', 1, 'X')   # 安卓：过了 Metal 闸，走到取 dsx
+
+    def test_direct_enabled_reads_target_json(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('pkg_t', R / 'pack/targets/android/package.py'); pkg = importlib.util.module_from_spec(spec); spec.loader.exec_module(pkg)
+        f = self.t / 'target.json'
+        f.write_text(json.dumps({'stages': [{'id': 'direct', 'enabled': False}]})); self.assertFalse(pkg.direct_enabled(f))
+        f.write_text(json.dumps({'stages': [{'id': 'direct', 'enabled': True}]})); self.assertTrue(pkg.direct_enabled(f))
+        f.write_text(json.dumps({'stages': [{'id': 'direct'}]})); self.assertTrue(pkg.direct_enabled(f))
+        self.assertTrue(pkg.direct_enabled(self.t / 'missing.json'))   # 读不出：缺省开
+        self.assertTrue(pkg.direct_enabled())   # 仓库现行声明是开的
+
 if __name__ == '__main__':
     unittest.main()

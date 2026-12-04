@@ -489,7 +489,23 @@ def package(root, out, engine=None):
     return dict(program=str(delivery / 'program'), pack=str(delivery / 'pack'))
 
 
+TARGET_JSON = Path(__file__).resolve().parent / 'target.json'
+
+
+def direct_enabled(target_json=TARGET_JSON):
+    """安卓抽取 + 直连库两段跑不跑：target.json 的 direct 阶段声明 enabled 不是 false 就跑；声明读不出也跑（缺省开）。
+    Mac 刷新（pack/refresh.sh 安卓段，--direct-enabled）与 Windows 编排（pack/orch/oneclick_win.py android_direct）都问这一个函数"""
+    try:
+        doc = json.loads(Path(target_json).read_text(encoding='utf-8'))
+        return next(s for s in doc['stages'] if s['id'] == 'direct').get('enabled') is not False
+    except Exception:
+        return True
+
+
 def main():
+    if sys.argv[1:] == ['--direct-enabled']:   # pack/refresh.sh：打 run / skip
+        print('run' if direct_enabled() else 'skip')
+        return 0
     parser = argparse.ArgumentParser()
     parser.add_argument('--root', required=True)
     parser.add_argument('--out', required=True)
