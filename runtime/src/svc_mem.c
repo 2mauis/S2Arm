@@ -667,6 +667,9 @@ static void layout_prepare(const char *npdm) {
         s2a_init_failed_mem(S2A_INIT_FAIL_E_DEVICE_ADDRESS, g_lay_need >> 20, ws >> 20);   // 宿主里不返回；提示页带「这款要多少（标准布局）、这次给了多少（窗口）」
         die("窗口放不下（没链宿主的失败出口）");
     }
+    if (sr && !alias_gb && L.stack_size && L.stack_size < (2ull << 30))   // layout.c 丁：乙放不下时栈区压小、堆区给前段剩下的（12-04 D-7JWF Apple TV 4 GB 窗口）
+        LOG("地址布局：窗口 %llu MB 放不下满尺寸前段，走紧凑档（丁）：栈区 %llu MB、堆区 %llu MB（应用池 %llu MB）；游戏要的堆超出时 SetHeapSize 回资源不足并记下，下一局按它给",
+            (unsigned long long)(ws >> 20), (unsigned long long)(L.stack_size >> 20), (unsigned long long)(L.heap_size >> 20), (unsigned long long)(S2A_APP_POOL >> 20));
     // Mac：别名区伸出窗口（乙）时先试把伸出段并进窗口（vawin.c s2a_window_extend_up）：成了就没有远端，游戏在那段的访存是真内存、不缺页代执行。
     //   布局本身不变（仍按 2^39 以下的空洞排，小区在前），只是窗口末从 2^39 接到别名区末。iOS / 安卓 / 单测没有这个就照旧开远端
     if (g_shadow_base && far_direct_on()) {

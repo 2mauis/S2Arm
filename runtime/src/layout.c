@@ -43,6 +43,7 @@ static void vamm_small(s2a_layout *o, uint64_t at, uint64_t stack, uint64_t heap
 static uint64_t g_heap_floor;
 void s2a_layout_heap_floor_set(uint64_t v) { g_heap_floor = v; }
 static uint64_t alias_first_heap(void) { uint64_t f = A2M(g_heap_floor) + (ALIAS_FIRST_HEAP - 64 * MB); return f > ALIAS_FIRST_HEAP ? f : ALIAS_FIRST_HEAP; }   // 堆 + 影子余量 128 MiB
+static uint64_t min_heap_floor(void) { return A2M(g_heap_floor) > MIN_HEAP ? A2M(g_heap_floor) : MIN_HEAP; }   // 丁的堆区下限：上一局真要过的堆，没记过 32 MiB
 static uint64_t g_app_pool = 0xCD500000ull;
 uint64_t s2a_app_pool(void) { return g_app_pool; }
 void s2a_app_pool_set(uint64_t v) { g_app_pool = v; }
@@ -188,7 +189,18 @@ int s2a_layout_compute(uint32_t as_type, uint64_t sys_resource_size, uint64_t mo
         //   巫师3 碰到 49.1 GB，iOS 26 的 [12, 63) GB 空洞（下方 1 GiB 留宿主）放得下的前提
         vamm_small(o, W + mod, stack, alias_gb ? alias_first_heap() : S2A_HEAP_DEFAULT + S2A_FAR_SLACK);
         uint64_t t = alias_gb ? A2M(o->aslr_base + o->aslr_size) : AGB(o->aslr_base + o->aslr_size);
-        if (t + 2 * MB > W + S) { memset(o, 0, sizeof *o); return -2; }   // 前段 + TLS/IO 都放不下
+        if (t + 2 * MB > W + S && !alias_gb) {
+            // 丁（12-04 D-7JWF：Apple TV 4K 三代 2^39 以下只有 6 GiB，窗口 4 GiB；#446 iPad mini 6 同类）：乙按满尺寸排栈区 2 GiB、堆区按应用池给满，
+            //   前段约 5.7 GiB 放不下，一律判「设备地址空间不够」——同一台 Apple TV 别的工具能把这款跑起来。栈区 / 堆区只是地址承诺：
+            //   010015100B514000 Mac 实测（窗口不压）堆峰值 1448 MB、栈区只映射 4.6 MB。栈区压到 COMPACT_STACK（同丙），堆区给前段剩下的——
+            //   别名区起点仍按 GiB 对齐（62 GiB 地址区放得下的前提），所以前段止于窗口里最后一个放得下 TLS/IO 的 GiB 边界；堆区不超过乙给的满额，
+            //   至少给到上一局真要过的堆（g_heap_floor）/ MIN_HEAP，给不到才判放不下。游戏要的超出时照常在 SetHeapSize / MapMemory 回资源不足（记 heap_need）
+            uint64_t tmax = (W + S - 2 * MB) & ~(GB - 1), lo = W + mod + COMPACT_STACK + VAMM_SHARED;
+            uint64_t heap = tmax > lo ? (tmax - lo) & ~(2 * MB - 1) : 0, cap = S2A_HEAP_DEFAULT + S2A_FAR_SLACK;
+            if (heap > cap) heap = cap;
+            if (heap && heap >= min_heap_floor()) { vamm_small(o, W + mod, COMPACT_STACK, heap); t = AGB(o->aslr_base + o->aslr_size); }
+        }
+        if (t + 2 * MB > W + S) { memset(o, 0, sizeof *o); return -2; }   // 前段 + TLS/IO 都放不下（丁也放不下）
         vamm_alias(o, t);
         // 别名优先：承诺 = 宿主兜得住的那段（别名区收到窗口末、不开远端），前提是放得下游戏代码证明要的；放不下才承诺 64 GiB、伸出段走远端。
         //   SDK 给新地址区挑位置是「最高那段空隙的底部」（VammManager::AllocateAddressRegion 的找空隙函数从末尾哨兵往前走前驱，
