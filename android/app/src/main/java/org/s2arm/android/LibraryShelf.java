@@ -44,8 +44,10 @@ final class LibraryShelf extends FrameLayout {
         void openGameSettings();
         void openControllers();
         void openSettings();
-        /** 空库时的「导入游戏包…」（同设置面板里那个入口）。 */
-        void importGame();
+        /** 空库时的「刷新」：马上再扫一遍「放这里导入」（同 App 设置里导入说明的「刷新」）。 */
+        void refreshImports();
+        /** 空库时的「怎么拷进来」：导入说明（同 App 设置里的「导入游戏…」）。 */
+        void importHelp();
     }
 
     private static final int BACKGROUND = Color.rgb(14, 14, 15);     // ShellPalette.background
@@ -62,7 +64,7 @@ final class LibraryShelf extends FrameLayout {
     private final ImageView backdrop;
     private final FrameLayout deck;
     private final TextView position, title, played, empty, controllerCount;
-    private final LinearLayout emptyBox;   // 空库：说明 + 「导入游戏包…」
+    private final LinearLayout emptyBox;   // 空库：两件套放进「放这里导入」的说明 + 「刷新」「怎么拷进来」
     // 手柄钮的数字跟着系统输入设备表走：挂上窗口时数一遍并开始听接入 / 拔出，摘下时停
     private final android.hardware.input.InputManager inputs;
     private final android.hardware.input.InputManager.InputDeviceListener padWatch = new android.hardware.input.InputManager.InputDeviceListener() {
@@ -116,21 +118,33 @@ final class LibraryShelf extends FrameLayout {
         info.addView(played, below);
         addView(info, new LayoutParams(-1, -2, Gravity.TOP));
 
-        // 空库（同 iOS EmptyLibraryView 的说法）：除了「用电脑上的 S2Arm 装」，直接给 App 自带的导入入口
+        // 空库（同 iOS EmptyLibraryView 的说法）：每款两个文件放进「放这里导入」，回到这里自动导入（App 启动 / 回前台时扫）；
+        //   给「刷新」马上再扫一遍，「怎么拷进来」开导入说明（数据线 / 文件管理器 / 电脑 S2Arm 推 / 用 S2Arm 打开）
         emptyBox = new LinearLayout(context);
         emptyBox.setOrientation(LinearLayout.VERTICAL);
         emptyBox.setGravity(Gravity.CENTER_HORIZONTAL);
         empty = text(context, 18, Typeface.BOLD, 0xFFFFFFFF);
         empty.setGravity(Gravity.CENTER);
-        empty.setText(context.getString(R.string.library_empty) + "\n" + context.getString(R.string.library_empty_hint));
+        File[] media = context.getExternalMediaDirs();
+        String folder = ImportFolder.shown(media == null || media.length == 0 ? null : media[0],
+            android.os.Environment.getExternalStorageDirectory(), context.getPackageName());
+        empty.setText(context.getString(R.string.library_empty) + "\n" + context.getString(R.string.library_empty_hint, folder));
         empty.setLineSpacing(6 * dp, 1);
         emptyBox.addView(empty, new LinearLayout.LayoutParams(-1, -2));
-        android.widget.Button importGame = new android.widget.Button(context);
-        importGame.setText(R.string.import_game);
-        importGame.setAllCaps(false);
-        importGame.setOnClickListener(v -> listener.importGame());
+        LinearLayout actions = new LinearLayout(context);
+        actions.setGravity(Gravity.CENTER_HORIZONTAL);
+        android.widget.Button refreshImports = new android.widget.Button(context);
+        refreshImports.setText(R.string.import_refresh);
+        refreshImports.setAllCaps(false);
+        refreshImports.setOnClickListener(v -> listener.refreshImports());
+        actions.addView(refreshImports);
+        android.widget.Button importHelp = new android.widget.Button(context);
+        importHelp.setText(R.string.import_how);
+        importHelp.setAllCaps(false);
+        importHelp.setOnClickListener(v -> listener.importHelp());
+        actions.addView(importHelp);
         LinearLayout.LayoutParams under = new LinearLayout.LayoutParams(-2, -2); under.topMargin = (int) (16 * dp);
-        emptyBox.addView(importGame, under);
+        emptyBox.addView(actions, under);
         int side = (int) (32 * dp);
         emptyBox.setPadding(side, 0, side, 0);
         addView(emptyBox, new LayoutParams(-1, -2, Gravity.CENTER));
@@ -184,6 +198,11 @@ final class LibraryShelf extends FrameLayout {
     }
 
     String selectedId() { int i = selected(); return i < 0 ? null : games.get(i).id; }
+
+    /** 转到这一款（刚导入的那款：导入成功直接定位过去）；不在库里不动。 */
+    void select(String titleId) {
+        for (int i = 0; i < games.size(); i++) if (games.get(i).id.equals(titleId)) { animateTo(i); return; }
+    }
 
     private int selected() { return games.isEmpty() ? -1 : Math.max(0, Math.min(games.size() - 1, Math.round(offset))); }
 

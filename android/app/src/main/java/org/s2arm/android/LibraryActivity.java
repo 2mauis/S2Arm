@@ -16,6 +16,15 @@ import java.util.Set;
 public final class LibraryActivity extends Activity {
     private GameLibrary library;
     private Intent openedHandled;   // 已收过的「用 S2Arm 打开」intent（onResume 每次都会再看到它）
+    // 两件套导入（「放这里导入」）在界面上：这一轮每个文件的玩家句（文件名 → 句子，回到页面 / 刷新时清空）、正在导入的那一对、
+    //   用 S2Arm 打开的过场（等的是哪个文件）、导入成功后要转到的那款
+    private final java.util.Map<String, String> importLines = new java.util.LinkedHashMap<>();
+    private String importing;
+    private LinearLayout opening;
+    private TextView openingText;
+    private Button openingHelp;
+    private String openingFile;
+    private String focusTitle;
     private TextView status;
     // #528 item 15: "the last game session ended abnormally", once, above the status line; never blocks the library.
     private LinearLayout notice;
@@ -34,7 +43,7 @@ public final class LibraryActivity extends Activity {
     private final Set<String> listed = new HashSet<>();
     private final java.util.Map<String, String> names = new java.util.HashMap<>();
     private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
-    private static final int PICK_PACKAGE = 1, PICK_IN_PLACE = 2, SAVE_DIAGNOSTICS = 4,
+    private static final int SAVE_DIAGNOSTICS = 4,
         PICK_MOD_ZIP = 5, PICK_MOD_DIR = 6, PICK_SAVE = 7, EXPORT_SAVE = 8;
     // 资源替换类 mod（GameMods）：面板打开时正中那张卡片的那一款；一次只做一件（导入 / 开关 / 删除）
     private String modsTitle;
@@ -43,8 +52,6 @@ public final class LibraryActivity extends Activity {
     private Button modsZip, modsFolder;
     private LinearLayout modsList;
     private LinearLayout stallRow;   // 停帧救场关掉的帧率补丁：有标记才显示（StallOff）
-    /** 原地使用的约定位置：文件夹选择器从这里打开（在的话）；deploy_game.py --in-place 也推到这下面。 */
-    static final String IN_PLACE_DIR = "S2Arm/Games";
     // Bundle name waiting for the system file picker (kept across activity recreation).
     private String pendingSave;
     private static final String STATE_PENDING_SAVE = "pendingDiagnosticSave";
@@ -84,7 +91,7 @@ public final class LibraryActivity extends Activity {
         }
         // 与 iOS 同一个样子（shell/Sources/ShellUI/CoverFlowView.swift）：横屏封面流，点正中的卡片开始玩。
         //   右上三个圆钮各开各的：调节图标开「游戏设置」（正中这款：存档、补丁、语言、mod），手柄钮列出已连接的手柄，
-        //   齿轮开「App 设置」（导入、画质、帧率显示、联机、诊断）；两节共用右侧一块面板。
+        //   齿轮开「App 设置」（导入说明、画质、帧率显示、联机、诊断）；两节共用右侧一块面板。
         float density = getResources().getDisplayMetrics().density;
         android.widget.FrameLayout root = new android.widget.FrameLayout(this);
         more = new LinearLayout(this); more.setOrientation(LinearLayout.VERTICAL);
@@ -111,7 +118,8 @@ public final class LibraryActivity extends Activity {
             @Override public void openGameSettings() { togglePanel(PANEL_GAME); }
             @Override public void openControllers() { ControllerList.show(LibraryActivity.this); }
             @Override public void openSettings() { togglePanel(PANEL_APP); }
-            @Override public void importGame() { pickPackage(); }
+            @Override public void refreshImports() { LibraryActivity.this.refreshImports(); }
+            @Override public void importHelp() { showImportHelp(); }
         });
         // 封面流（连同浮在它底部的状态行）占满余下的高度；「上一局异常结束」提示排在它下面，没有提示时高度为 0，封面流照旧满屏。
         //   状态行照旧浮在卡片上（#1230 维护者选的做法：不为导入进度让卡片一缩一放）
@@ -129,13 +137,11 @@ public final class LibraryActivity extends Activity {
         stallRow.addView(stallReopen);
         stallRow.setVisibility(android.view.View.GONE);
         gameSection.addView(stallRow);
-        Button importButton = new Button(this); importButton.setText(R.string.import_game);
-        importButton.setOnClickListener(v -> pickPackage());
+        // 导入游戏：每款两个文件（.s2arm + .img）放进「放这里导入」，App 启动 / 回前台自动扫；这颗钮开说明，说明里有「刷新」。
+        //   原来的「导入游戏包…」（选资源包文件夹）和「原地使用游戏文件夹…」认的是带 manifest.json 的资源包目录，两件套下玩家手里没有这种目录，去掉
+        Button importButton = new Button(this); importButton.setText(R.string.import_games);
+        importButton.setOnClickListener(v -> showImportHelp());
         appSection.addView(importButton);
-        // 原地使用：游戏文件已经在手机存储里（文件管理器 / 电脑拷进去），直接用那里的，不再拷一份进 App
-        Button inPlaceButton = new Button(this); inPlaceButton.setText(R.string.in_place_game);
-        inPlaceButton.setOnClickListener(v -> useInPlace());
-        appSection.addView(inPlaceButton);
         android.content.SharedPreferences display = getSharedPreferences("display", MODE_PRIVATE);
         fpsOverlay = new CheckBox(this);
         fpsOverlay.setText(R.string.fps_overlay_show);
@@ -239,18 +245,39 @@ public final class LibraryActivity extends Activity {
         status = new TextView(this); status.setVisibility(android.view.View.GONE);
         status.setTextColor(0xFFFFFFFF); status.setPadding(pad, pad / 2, pad, pad / 2); status.setBackgroundColor(0xB3000000);
         stage.addView(status, new android.widget.FrameLayout.LayoutParams(-1, -2, android.view.Gravity.BOTTOM));
+        // 用 S2Arm 打开 .s2arm 的过场：盖在游戏库正中，「正在导入 X…」→ 成功收起并转到这款 / 没成说玩家句（缺 .img 时旁边给「怎么拷进来」）。
+        //   「知道了」随时能关：关了导入照常在后台做完，结论照样上状态行
+        opening = new LinearLayout(this); opening.setOrientation(LinearLayout.VERTICAL); opening.setVisibility(android.view.View.GONE);
+        opening.setPadding(pad, pad, pad, pad); opening.setBackgroundColor(0xF01A1A1C);
+        openingText = new TextView(this); openingText.setTextColor(0xFFFFFFFF); openingText.setTextSize(16);
+        opening.addView(openingText);
+        LinearLayout openingActions = new LinearLayout(this);
+        openingHelp = new Button(this); openingHelp.setText(R.string.import_how);
+        openingHelp.setOnClickListener(v -> showImportHelp());
+        Button openingClose = new Button(this); openingClose.setText(R.string.import_dismiss);
+        openingClose.setOnClickListener(v -> hideOpening());
+        openingActions.addView(openingHelp); openingActions.addView(openingClose);
+        opening.addView(openingActions);
+        root.addView(opening, new android.widget.FrameLayout.LayoutParams(Math.round(420 * density), -2, android.view.Gravity.CENTER));
         setContentView(root);
         library = new GameLibrary(getApplicationContext(), new GameLibrary.Listener() {
             @Override public void onStatus(String text) { runOnUiThread(() -> {
                 if (isDestroyed()) return;   // 库清单只进日志（GameLibrary.logLibrary），这里收到的都是给玩家看的状态
-                status.setText(text);
+                status.setText(importing == null ? text : importing + "\n" + text);   // 两件套导入中的进度（GB / MB）跟在「正在导入 X」下面
                 status.setVisibility(android.view.View.VISIBLE);
             }); }
             @Override public void onGameAvailable(String titleId, String name, java.io.File art) { runOnUiThread(() -> {
                 if (isDestroyed() || !listed.add(titleId)) return;
                 names.put(titleId, name);
                 shelf.addGame(titleId, name, art);
+                if (titleId.equals(focusTitle)) { focusTitle = null; shelf.select(titleId); }   // 刚导入的新款：上了库就转过去
             }); }
+            @Override public void onImportResult(TwoFileImport.Result result) {
+                java.io.File drop = dropDir();   // 在工作线程上、文件还在原处时记下：没变过的失败下一轮不再说「正在导入」
+                if (drop != null && result.file.toLowerCase(java.util.Locale.ROOT).endsWith(".s2arm"))
+                    ImportFolder.concluded(new java.io.File(drop, result.file), TwoFileImport.Code.OK.equals(result.code));
+                runOnUiThread(() -> { if (!isDestroyed()) importResult(result); });
+            }
         });
     }
 
@@ -267,8 +294,88 @@ public final class LibraryActivity extends Activity {
         if (open && section == PANEL_GAME) openMods(shelf.selectedId());
     }
 
-    /** 导入游戏包：系统文件夹选择器选包所在的文件夹（App 设置里那个钮和空库的钮同一条路）。 */
-    private void pickPackage() { startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_PACKAGE); }
+    // ---- 两件套导入（「放这里导入」）----
+
+    /** 「放这里导入」文件夹；外部存储拿不到时为 null（这时 GameLibrary 也不扫）。 */
+    private java.io.File dropDir() {
+        java.io.File[] media = getExternalMediaDirs();
+        return media == null || media.length == 0 || media[0] == null ? null : TwoFileImport.dropDir(media[0]);
+    }
+
+    private String folderShown() {
+        java.io.File[] media = getExternalMediaDirs();
+        return ImportFolder.shown(media == null || media.length == 0 ? null : media[0],
+            android.os.Environment.getExternalStorageDirectory(), getPackageName());
+    }
+
+    /** 「刷新」：马上再扫一遍导入文件夹（同回到前台时那一遍）。 */
+    private void refreshImports() {
+        status.setVisibility(android.view.View.GONE);
+        importLines.clear();
+        library.scanImports();
+        showImports();
+    }
+
+    /** 导入说明（空库「怎么拷进来」、App 设置「导入游戏…」、过场里的「怎么拷进来」同一页）：位置 + 几种拷法，附「刷新」。 */
+    private void showImportHelp() {
+        new android.app.AlertDialog.Builder(this)
+            .setTitle(R.string.import_how_title)
+            .setMessage(getString(R.string.import_how_text, folderShown()))
+            .setPositiveButton(R.string.import_refresh, (dialog, which) -> refreshImports())
+            .setNegativeButton(R.string.import_dismiss, null)
+            .show();
+    }
+
+    /** 状态行：这一轮各文件的玩家句，下面跟着「正在导入 X（大小）…」（导入文件夹里还有没导的同名一对时）。都没有就不动状态行。 */
+    private void showImports() {
+        java.io.File drop = dropDir();
+        java.io.File[] next = drop == null ? null : ImportFolder.next(drop);
+        importing = next == null ? null : getString(R.string.import_running, ImportFolder.gameName(next[0].getName()),
+            GameMods.size(next[0].length() + next[1].length()));
+        StringBuilder text = new StringBuilder();
+        for (String line : importLines.values()) text.append(text.length() == 0 ? "" : "\n").append(line);
+        if (importing != null) text.append(text.length() == 0 ? "" : "\n").append(importing);
+        if (text.length() > 0) show(text.toString());
+    }
+
+    /** 一个文件的结论：玩家句进状态行（不带码和 detail）；成功转到这款；是过场在等的那个文件就在过场上说。 */
+    private void importResult(TwoFileImport.Result result) {
+        String line = ImportNotice.text(this, result);
+        boolean ok = TwoFileImport.Code.OK.equals(result.code);
+        importLines.put(result.file, line);
+        if (ok) {
+            if (listed.contains(result.titleId)) shelf.select(result.titleId);   // 已在库里（换了新版本）：直接转过去
+            else focusTitle = result.titleId;                                     // 新款：上了库（onGameAvailable）再转
+        }
+        showImports();
+        if (openingFile == null || !openingFile.equalsIgnoreCase(result.file)) return;
+        if (ok) { hideOpening(); return; }
+        openingText.setText(line);
+        openingHelp.setVisibility(ImportNotice.missingHalf(result.code) ? android.view.View.VISIBLE : android.view.View.GONE);
+    }
+
+    /** 用 S2Arm 打开：先盖上「正在导入 X…」，等这个文件的结论（落进导入文件夹的名字同 TwoFileImport.receive）。 */
+    private void showOpening(String displayName) {
+        openingFile = ImportFolder.openedFile(displayName);
+        openingText.setText(getString(R.string.import_opening, ImportFolder.gameName(openingFile)));
+        openingHelp.setVisibility(android.view.View.GONE);
+        opening.setVisibility(android.view.View.VISIBLE);
+    }
+
+    private void hideOpening() {
+        openingFile = null;
+        opening.setVisibility(android.view.View.GONE);
+    }
+
+    /** 别的 App 给的文件名（同 GameLibrary.receiveOpened 的取法：OpenableColumns.DISPLAY_NAME，取不到为 null）。 */
+    private String openedName(android.net.Uri uri) {
+        try (android.database.Cursor c = getContentResolver().query(uri, new String[] {android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToNext()) return c.getString(0);
+        } catch (RuntimeException unnamed) {
+            android.util.Log.w("S2Arm", "Opened file has no display name", unnamed);
+        }
+        return null;
+    }
 
     // ---- 资源替换类 mod ----
 
@@ -652,6 +759,7 @@ public final class LibraryActivity extends Activity {
         fpsOverlay.setChecked(getSharedPreferences("display", MODE_PRIVATE).getBoolean("fps", false));
         // 回到页面先收起上一轮的状态行（启动中、切换等待、诊断已导出、导入结果…），再重新扫描。
         status.setVisibility(android.view.View.GONE);
+        importLines.clear();
         if (shelf != null) shelf.refreshPlaytime();   // 刚玩完回来：重读游玩时间
         if (library != null) {
             boolean receive = getIntent().hasExtra(EXTRA_IMPORT_RECEIVE);
@@ -664,8 +772,9 @@ public final class LibraryActivity extends Activity {
             if (in != openedHandled && (Intent.ACTION_VIEW.equals(in.getAction()) || Intent.ACTION_SEND.equals(in.getAction()))) {
                 openedHandled = in;
                 android.net.Uri opened = in.getData() != null ? in.getData() : in.getParcelableExtra(Intent.EXTRA_STREAM, android.net.Uri.class);
-                if (opened != null) library.receiveOpened(opened);
+                if (opened != null) { showOpening(openedName(opened)); library.receiveOpened(opened); }
             }
+            showImports();   // 导入文件夹里有同名一对：状态行先说「正在导入 X（大小）…」
         }
         checkLastSession();
     }
@@ -1002,15 +1111,6 @@ public final class LibraryActivity extends Activity {
     }
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request == PICK_PACKAGE && result == RESULT_OK && data != null && data.getData() != null) library.importTree(data.getData());
-        if (request == PICK_IN_PLACE && result == RESULT_OK && data != null && data.getData() != null) {
-            String path;
-            try { path = GameLibrary.inPlacePath(android.provider.DocumentsContract.getTreeDocumentId(data.getData()),
-                android.os.Environment.getExternalStorageDirectory()); }
-            catch (IllegalArgumentException notTree) { path = null; }
-            if (path == null) { status.setTextColor(0xFFFF5252); show(getString(R.string.in_place_not_local)); return; }
-            library.registerInPlace(new java.io.File(path));
-        }
         if ((request == PICK_MOD_ZIP || request == PICK_MOD_DIR) && result == RESULT_OK && data != null && data.getData() != null) {
             android.net.Uri picked = data.getData();
             mods(request == PICK_MOD_ZIP ? (home, id) -> importModZip(picked, home, id) : (home, id) -> importModTree(picked, home, id));
@@ -1037,38 +1137,6 @@ public final class LibraryActivity extends Activity {
             if (title != null && result == RESULT_OK && data != null && data.getData() != null)
                 inspectSave(title, data.getData());
         }
-    }
-
-    // 原地使用：读共享存储上别处来的文件要「所有文件访问」（安卓 11+）；没开就说明并带去系统设置页
-    //   （做法照 mamcjr/Swap2-Native MainActivity.needAccess / openAccessSettings，MIT）
-    private void useInPlace() {
-        if (!android.os.Environment.isExternalStorageManager()) {
-            new android.app.AlertDialog.Builder(this)
-                .setTitle(R.string.in_place_access_title)
-                .setMessage(getString(R.string.in_place_access_text))
-                .setPositiveButton(R.string.in_place_access_open, (dialog, which) -> openAllFilesAccess())
-                .setNegativeButton(R.string.library_switch_cancel, null)
-                .show();
-            return;
-        }
-        pickInPlace();
-    }
-
-    private void openAllFilesAccess() {
-        try {
-            startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                android.net.Uri.parse("package:" + getPackageName())));
-        } catch (RuntimeException noPerAppPage) {   // 个别系统没有按应用的那一页：打开总列表
-            startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
-        }
-    }
-
-    private void pickInPlace() {
-        Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-        if (new java.io.File(android.os.Environment.getExternalStorageDirectory(), IN_PLACE_DIR).isDirectory())
-            pick.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, android.net.Uri.parse(
-                "content://com.android.externalstorage.documents/document/primary%3A" + IN_PLACE_DIR.replace("/", "%2F")));
-        startActivityForResult(pick, PICK_IN_PLACE);
     }
 
     @Override protected void onDestroy() { if (library != null) library.close(); super.onDestroy(); }

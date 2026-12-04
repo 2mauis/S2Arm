@@ -31,15 +31,28 @@
     <string name="export_save_running_game">The game is running: this exports the last saved progress. %1$s</string>
     <string name="export_save_changed">The game is saving. Try exporting again in a moment.</string>
     <string name="export_save_failed">Save export failed. %1$s</string>
-    <string name="in_place_game">Use a game folder in place…</string>
-    <string name="in_place_access_title">All files access needed</string>
-    <string name="in_place_access_text">Using a game in place reads its files straight from your phone\'s storage instead of copying them into the app, which saves as much space as the game takes. In the system settings that open next, turn on \"Allow access to manage all files\" for this app, then come back and tap \"Use a game folder in place…\" again to pick the game folder.</string>
-    <string name="in_place_access_open">Open settings</string>
-    <string name="in_place_not_local">The picked location is not a folder on this phone (a cloud drive, for example), so it can\'t be used in place. Pick a game folder on the phone\'s storage or SD card.</string>
+    <!-- Two-file import (TwoFileImport): each game is <name>.s2arm + <name>.img dropped into the import folder; one player sentence per result code (what happened + what to do), never the code or the native detail -->
+    <string name="import_games">Import games…</string>
+    <string name="import_refresh">Refresh</string>
+    <string name="import_how">How to copy them in</string>
+    <string name="import_how_title">Import games</string>
+    <string name="import_how_text">Each game is two files: NAME.s2arm and NAME.img. Put both into this folder on your phone:\n%1$s\nCome back to S2Arm and they\'re imported automatically; the folder is emptied afterwards.\n\n• USB cable to a computer: on the phone choose \"File transfer\", open this folder on the computer and drag the two files in.\n• File manager on the phone: move the two downloaded files into this folder.\n• S2Arm on your computer: with the phone connected by cable, S2Arm can push the two files straight into this folder after exporting.\n• Tapping a .s2arm in a chat or download app and choosing \"Open with S2Arm\" works too; the .img still goes into this folder.</string>
+    <string name="import_dismiss">OK</string>
+    <string name="import_running">Importing %1$s (%2$s)…</string>
+    <string name="import_opening">Importing %1$s…</string>
+    <string name="import_missing_img">Still need %1$s.img: put it into the \"%2$s\" folder too. Come back here and the two pair up automatically.</string>
+    <string name="import_missing_s2arm">Still need %1$s.s2arm: put it into the \"%2$s\" folder too (or open it with S2Arm). Come back here and the two pair up automatically.</string>
+    <string name="import_pair_mismatch">%1$s: these two files aren\'t a pair. Use the .s2arm and .img from the same export.</string>
+    <string name="import_format_unsupported">%1$s: this file\'s format isn\'t recognized. Export the game again with the latest S2Arm on your computer.</string>
+    <string name="import_abi_mismatch">%1$s: this was exported for iPhone / iPad. In S2Arm on your computer, choose \"Android\" and export it again.</string>
+    <string name="import_app_too_old">%1$s: this S2Arm Android app is too old. Update it (download the latest S2Arm-Android installer from the GitHub releases page).</string>
+    <string name="import_no_space">%1$s: not enough space on this phone. Free up some space, then tap Refresh.</string>
+    <string name="import_bad_file">%1$s: the file is damaged or wasn\'t copied completely. Copy it again.</string>
+    <string name="import_failed_other">%1$s didn\'t import. Copy its .s2arm and .img in again, then tap Refresh.</string>
     <string name="player_err_all_files">The app has no \"All files access\", so it can\'t read the game files in place.</string>
     <string name="player_err_all_files_next">Turn on \"Allow access to manage all files\" for this app in the system settings, then try again.</string>
     <string name="player_err_in_place">The game files used in place were moved, deleted or changed.</string>
-    <string name="player_err_in_place_next">Put the game folder back as it was (or copy it from your computer again), then tap \"Use a game folder in place…\" in the library to register it again.</string>
+    <string name="player_err_in_place_next">Put the game folder back as it was, or put this game\'s .s2arm and .img into the import folder to import it again.</string>
     <string name="import_progress">Importing game: %1$s / %2$s</string>
     <string name="ldn_settings">Local wireless (LDN)…</string>
     <string name="ldn_auto">Automatic (existing LAN behavior)</string>
@@ -184,7 +197,7 @@
     <string name="library_your_games">YOUR GAMES</string>
     <string name="library_position">%1$d of %2$d</string>
     <string name="library_empty">No games yet</string>
-    <string name="library_empty_hint">Install a game from S2Arm on your computer and it will appear here. Already copied a game package to this phone? Import it here.</string>
+    <string name="library_empty_hint">Put each game\'s two files, NAME.s2arm and NAME.img, into the \"%1$s\" folder on this phone. Come back here and they\'re imported automatically.</string>
     <!-- Playtime line under the library card (Playtime.java): verbatim from launchers/shared/experience.v1.json library.playtime.*; {0} is the placeholder -->
     <string name="library_playtime_minutes">Played {0} min</string>
     <string name="library_playtime_hours">Played {0} h</string>
