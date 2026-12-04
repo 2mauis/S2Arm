@@ -722,7 +722,7 @@ int nvk_prog_warm_load(void) {
         nvn_plat_log(NVN_PLAT_LOG_WARN, "warm", m);
     }
     {
-        char m[256];
+        char m[512];   // 中文格式串 + 两段可选说明最长约 365 字节（256 时 -Werror=format-truncation 编不过）
         snprintf(m, sizeof m, "程序清单%s：可用 %u 条（上限 %u，过滤 %u 条，规范输入坏 %u 条），重算身份 %u 条 %llu 毫秒、与文件里记的不同 %u 条%s，热点优先；计算程序 %u 条排最前",
                  from_seed ? "（随包种子，本机还没有清单）" : "",
                  (unsigned)loaded, (unsigned)limit, (unsigned)filtered, (unsigned)input_bad, (unsigned)reident_n, (unsigned long long)reident_ms,
