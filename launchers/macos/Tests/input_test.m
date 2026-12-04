@@ -114,16 +114,25 @@ static void test_cheat_files(void) {
     NSString *(^enabled)(void) = ^NSString *{
         return [NSString stringWithContentsOfURL:[dir URLByAppendingPathComponent:@"enabled.txt"] encoding:NSUTF8StringEncoding error:nil];
     };
-    expect(write(@"matched.txt", @"[Guest register]\n40000000 00000000 00000001\n[Other entry]\n40000000 00000000 00000002\n")
-           && write(@"wrong.txt", @"[Fixture BID=0000000000000000]\n[Wrong version]\n40000000 00000000 00000003\n"), "write synthetic cheats only");
+    expect(write(@"matched.txt", @"[Fixture BID=aBcDeF0123456789AABBCCDDEEFF0011]\n[Guest register]\n40000000 00000000 00000001\n[Other entry]\n40000000 00000000 00000002\n")
+           && write(@"outdated.txt", @"[Fixture BID=0000000000000000]\n[Wrong library version]\n40000000 00000000 00000003\n")
+           && write(@"wrong.txt", @"[Fixture BID = 0000000000000000]\n[Wrong version]\n40000000 00000000 00000003\n")
+           && write(@"zz-unregistered.txt", @"[Fixture BID=0000000000000000]\n[Unregistered wrong version]\n40000000 00000000 00000003\n")
+           && write(@"sources.json", @"{\"matched.txt\":{\"from\":\"library\"},\"outdated.txt\":{\"from\":\"library\"},\"wrong.txt\":{\"from\":\"player\"}}"),
+           "write synthetic cheats and source metadata");
     NSView *container = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 450, 350)];
-    S2ACheatPanel *panel = [[S2ACheatPanel alloc] initWithDirectory:dir titleID:1 buildID:@"1111111111111111" close:^{}];
+    S2ACheatPanel *panel = [[S2ACheatPanel alloc] initWithDirectory:dir titleID:1 buildID:@"abcdef01234567890011223344556677" close:^{}];
     panel.frame = container.bounds;
     [container addSubview:panel];
     [panel layoutSubtreeIfNeeded];
     NSTableView *table = nil;
     for (NSView *child in panel.subviews) if ([child isKindOfClass:NSScrollView.class]) table = ((NSScrollView *)child).documentView;
-    expect(table.numberOfRows == 5 && table.selectedRow == 1, "two matching rows plus one wrong-version row");
+    expect(table.numberOfRows == 7, "wrong-build library file and its entries are hidden");
+    NSButton *(^switchAt)(NSInteger) = ^NSButton *(NSInteger row) {
+        return (NSButton *)[table viewAtColumn:0 row:row makeIfNecessary:YES];
+    };
+    expect(table.selectedRow == 1 && [switchAt(1).title isEqual:@"Guest register"] && switchAt(1).enabled,
+           "library entry matches the first 16 build ID digits regardless of case or suffix");
     [panel toggleSelection];
     expect(wait_cheat_ui(^BOOL{ return [enabled() isEqual:[activeKey stringByAppendingString:@"\n"]]; }), "game toggle writes the shared enabled.txt");
     NSTextField *(^statusAt)(NSInteger) = ^NSTextField *(NSInteger row) {
@@ -135,7 +144,7 @@ static void test_cheat_files(void) {
     // 启动器保留本条并另开一条；窗口一直开着，界面必须读到新的第二个开关。
     expect(write(@"enabled.txt", [NSString stringWithFormat:@"%@\n%@\n", activeKey, otherKey]), "simulate launcher adding another entry");
     expect(wait_cheat_ui(^BOOL{
-        return ((NSButton *)[table viewAtColumn:0 row:2 makeIfNecessary:YES]).state == NSControlStateValueOn;
+        return switchAt(2).state == NSControlStateValueOn;
     }), "open game panel reflects launcher changes");
     [panel toggleSelection];
     expect(wait_cheat_ui(^BOOL{ return [enabled() isEqual:[otherKey stringByAppendingString:@"\n"]]; }), "disabling one item preserves launcher selection");
@@ -143,10 +152,15 @@ static void test_cheat_files(void) {
     expect(wait_cheat_ui(^BOOL{ return [statusAt(1).stringValue isEqual:@"Off"]; }), "off acknowledgement is rendered");
     [table selectRowIndexes:[NSIndexSet indexSetWithIndex:4] byExtendingSelection:NO];
     [panel toggleSelection];
-    expect([statusAt(4).stringValue isEqual:@"Build mismatch"] && ![enabled() containsString:@"Wrong version"], "wrong build displays mismatch and cannot write a switch");
+    expect([switchAt(4).title isEqual:@"Wrong version"] && !switchAt(4).enabled &&
+           [statusAt(4).stringValue isEqual:@"Build mismatch"] && ![enabled() containsString:@"Wrong version"],
+           "manually imported wrong build is shown with a disabled switch and cannot turn on");
+    expect([switchAt(6).title isEqual:@"Unregistered wrong version"] && !switchAt(6).enabled &&
+           [statusAt(6).stringValue isEqual:@"Build mismatch"],
+           "unregistered wrong build is treated as a player file");
     [panel removeFromSuperview];
     [NSFileManager.defaultManager removeItemAtURL:dir error:nil];
-    puts("Mac cheat panel: 6 file, readback, and wrong-build assertions passed");
+    puts("Mac cheat panel: shared files, readback, build ID and source filtering passed");
 }
 
 static void test_cheat_navigation(void) {

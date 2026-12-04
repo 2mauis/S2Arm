@@ -91,12 +91,17 @@ static NSError *saveEnabled(NSURL *dir, NSString *key, BOOL on) {
 }
 
 static NSString *fileBuild(NSString *name, NSString *text) {
+    static NSRegularExpression *headerBuild;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        headerBuild = [NSRegularExpression regularExpressionWithPattern:@"BID\\s*=\\s*([0-9A-F]{16})"
+                                                               options:NSRegularExpressionCaseInsensitive error:nil];
+    });
     NSString *first = [[text componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet] firstObject];
-    NSRange marker = [first rangeOfString:@"BID=" options:NSCaseInsensitiveSearch];
-    NSString *candidate = marker.location == NSNotFound ? [name componentsSeparatedByString:@"."].firstObject
-                                                        : [first substringFromIndex:NSMaxRange(marker)];
-    if (candidate.length < 16 || (marker.location == NSNotFound && candidate.length != 16)) return nil;
-    NSString *bid = [[candidate substringToIndex:16] uppercaseString];
+    NSTextCheckingResult *match = [headerBuild firstMatchInString:first options:0 range:NSMakeRange(0, first.length)];
+    if (match) return [first substringWithRange:[match rangeAtIndex:1]].uppercaseString;
+    NSString *bid = [name componentsSeparatedByString:@"."].firstObject.uppercaseString;
+    if (bid.length != 16) return nil;
     NSCharacterSet *invalid = [[NSCharacterSet characterSetWithCharactersInString:@"0123456789ABCDEF"] invertedSet];
     return [bid rangeOfCharacterFromSet:invalid].location == NSNotFound ? bid : nil;
 }
@@ -208,13 +213,20 @@ static NSString *fileBuild(NSString *name, NSString *text) {
     NSMutableArray *rows = [NSMutableArray array];
     NSError *error = nil;
     NSArray *files = _dir ? [NSFileManager.defaultManager contentsOfDirectoryAtPath:_dir.path error:&error] : nil;
+    NSData *data = files ? [NSData dataWithContentsOfURL:[_dir URLByAppendingPathComponent:@"sources.json"]] : nil;
+    id metadata = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    NSDictionary *sources = [metadata isKindOfClass:NSDictionary.class] ? metadata : nil;
+    NSString *bid = _bid.length >= 16 ? [_bid substringToIndex:16] : nil;
     for (NSString *file in [files sortedArrayUsingSelector:@selector(localizedStandardCompare:)]) {
         if (![file.pathExtension.lowercaseString isEqual:@"txt"] || [file hasPrefix:@"."] ||
             [file isEqual:@"enabled.txt"] || [file isEqual:@"status.txt"]) continue;
         NSString *text = readText([_dir URLByAppendingPathComponent:file], NULL);
         if (!text) continue;
         NSString *want = fileBuild(file, text);
-        BOOL mismatch = want && _bid.length && ![_bid hasPrefix:want];
+        BOOL mismatch = want && bid && ![bid isEqualToString:want];
+        // 与启动器 listing() 同口径：隐藏公开库的错版本文件，玩家导入的保留并显示原因。
+        id source = sources[file];
+        if (mismatch && [source isKindOfClass:NSDictionary.class] && [source[@"from"] isEqual:@"library"]) continue;
         NSArray *entries = s2a_cheats_parse(text);
         if (!entries) {
             [rows addObject:@{@"label": file, @"notice": @"格式不对"}];
