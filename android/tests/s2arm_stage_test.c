@@ -121,6 +121,7 @@ int main(void) {
     snprintf(im, sizeof im, "%s/other.img", T); make_img(im, GID, "2222222222222222222222222222222222222222222222222222222222222222", 1, 0);
     rc = run("pid", s, im, g);
     CHECK(rc < 0 && !strcmp(s2a_s2arm_import_code(), "pair_mismatch"), "③ 资源包号不同：返回 %d、码 %s（期望 pair_mismatch）", rc, s2a_s2arm_import_code());
+    CHECK(!strcmp(s2a_s2arm_import_failure(), "这两个文件不是一对，请用同一次出包的 .s2arm 和 .img"), "③ 给玩家的原因：%s", s2a_s2arm_import_failure());
     snprintf(im, sizeof im, "%s/othergame.img", T); make_img(im, "0100FFFFF0000000", PID, 1, 0);
     rc = run("gid", s, im, g);
     CHECK(rc < 0 && !strcmp(s2a_s2arm_import_code(), "pair_mismatch"), "③ .img 是别的游戏：返回 %d、码 %s（期望 pair_mismatch）", rc, s2a_s2arm_import_code());

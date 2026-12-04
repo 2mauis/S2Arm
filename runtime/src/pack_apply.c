@@ -1361,6 +1361,7 @@ int s2a_s2arm_import(const char *proc_docs, const char *src, char *gid_out, size
 //   ⑦ 配对：pack/index.tsv 里 game.img 那行第 3 列（缺了用 manifest.json 的 index_sha256，同 iOS s2arm_import 的口径）对 .img 头里的资源包号，对不上 → pair_mismatch
 //     （iOS 对不上只提示照常继续；安卓的 A0 索引把 game.img 的资源包号写进内容根，起局按它核 .img 头，配错的一对装上也起不来，所以在这里就报）
 //   返回 0 = 解好（码 ok）；1 = .s2arm 还没拷完（码 bad_file，文件原样留着）；负数 = 失败。码 / 原因：s2a_s2arm_import_code / _failure。stage 由调用方建、失败时由调用方删
+#define S2A_PAIR_MISMATCH_TEXT "这两个文件不是一对，请用同一次出包的 .s2arm 和 .img"   // 给玩家的原因（技术细节另打日志）
 static int s2arm_stage(const char *src, const char *img, const char *stage, const char *want_abi, const char *want_rewriter, char *gid_out, size_t gid_n) {
     g_s2arm_err[0] = g_s2arm_code[0] = 0; if (gid_out && gid_n) gid_out[0] = 0;
     static const s2arm_codes and_codes = {"bad_file", "no_space", "bad_file"};
@@ -1395,7 +1396,7 @@ static int s2arm_stage(const char *src, const char *img, const char *stage, cons
             if (ifmt == 2) { rc = s2arm_fail(-2, "format_unsupported", "%s 是着色器更新包，不是这一款的完整资源文件", img); break; }
             if (ifmt != 1) LOG("【黄】.s2arm 导入：%s 是格式号 %u 的资源文件，只认 1，按 1 照常读（同 iOS）", img, ifmt);
             char igid[17]; memcpy(igid, h + 16, 16); igid[16] = 0; for (int i = 0; i < 16; i++) if (igid[i] >= 'a' && igid[i] <= 'f') igid[i] -= 32;
-            if (strcmp(igid, gid)) { rc = s2arm_fail(-6, "pair_mismatch", "%s 是游戏 %s 的资源文件，.s2arm 是 %s 的", img, igid, gid); break; }
+            if (strcmp(igid, gid)) { LOG("【红】.s2arm 导入：%s 是游戏 %s 的资源文件，.s2arm 是 %s 的", img, igid, gid); rc = s2arm_fail(-6, "pair_mismatch", S2A_PAIR_MISMATCH_TEXT); break; }
             // ⑤ IMG 里的小文件先解：pack/ 里同名的派生件随后盖上
             unsigned nf = 0; uint64_t nb = 0; g_untar_err[0] = 0; g_fail_errno = 0;
             int x = img_extract_at(img, stage, &nf, &nb);
@@ -1413,13 +1414,16 @@ static int s2arm_stage(const char *src, const char *img, const char *stage, cons
     }
     close(out); unlink(tarp);
     if (rc) return rc;
-    // ⑦ 配对
+    // ⑦ 配对。对不上就停、不放行（为什么停）：安卓 A0 索引里 game.img 那行的第 3 列就是资源包号，算进内容根（index.tsv 的 SHA-256）；
+    //   起局 BootContract.validateRevision → requireImage → checkImage 按这一号核 .img 头，号不同一律拒。放行配错的一对，
+    //   安装事务暂存时同一处校验就拒（装不进），硬装上的版本起局也拒——实证见 android/tests/TwoFileImportTest.java 用例
+    //   pairMismatchCannotBoot（绕过这里的拦截强走暂存 / 安装 / 起局校验，断言被 requireImage 以资源包号不符拒掉）
     char pr[160] = "", ipd[80] = "", ip[2400];
     snprintf(ip, sizeof ip, "%s/index.tsv", stage);
     if (idx_img_pid(ip, pr, sizeof pr)) { snprintf(ip, sizeof ip, "%s/manifest.json", stage); if (manifest_sha(ip, pr, sizeof pr)) pr[0] = 0; }
     if (img_hdr_pid(img, ipd, sizeof ipd)) return s2arm_fail(-2, "bad_file", "%s 的头读不出来", img);
-    if (!pr[0]) return s2arm_fail(-6, "pair_mismatch", "%s 的 .s2arm 没带配对资源包号（pack/index.tsv 没有 game.img 那行），配不上 %s", gid, img);
-    if (strcmp(pr, ipd)) return s2arm_fail(-6, "pair_mismatch", "%s 和 .s2arm 不是同一次导出：资源包号 %s ≠ %s，两个文件要一起重新导出", img, ipd, pr);
+    if (!pr[0]) { LOG("【红】.s2arm 导入：%s 的 .s2arm 没带配对资源包号（pack/index.tsv 没有 game.img 那行），配不上 %s", gid, img); return s2arm_fail(-6, "pair_mismatch", S2A_PAIR_MISMATCH_TEXT); }
+    if (strcmp(pr, ipd)) { LOG("【红】.s2arm 导入：%s 和 .s2arm 不是同一次导出：资源包号 %s ≠ %s", img, ipd, pr); return s2arm_fail(-6, "pair_mismatch", S2A_PAIR_MISMATCH_TEXT); }
     snprintf(g_s2arm_code, sizeof g_s2arm_code, "ok");
     LOG(".s2arm 导入：%s 解开好：程序 %u 个文件、资源包派生件 %u 个，配对资源包号 %s 一致", gid, nprog, npack, pr);
     return 0;
