@@ -3936,6 +3936,10 @@
   "en": "Import the matching base-game NSP or XCI as well. An update or DLC alone cannot be packaged."
  },
  {
+  "source": "在导出工具里把这款连同提示里写的那一版更新一起导出（同一个 NUP 里要有更新包），再重新导入。",
+  "en": "In your export tool, export this game together with the update version named in the message (the update package must be in the same NUP), then import it again."
+ },
+ {
   "source": "这款游戏的 32 位 ARM 程序暂不支持，重试无法解决；请选择 64 位 ARM 游戏。",
   "en": "32-bit ARM game programs are not supported. Retrying will not fix this; choose a 64-bit ARM game."
  },

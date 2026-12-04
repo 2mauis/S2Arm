@@ -436,5 +436,47 @@ with tempfile.TemporaryDirectory() as t:
     r = run(NUP, s13b, os.path.join(t, 'dump-b'))
     chk('⑬ 反证：不带控制分区 → 按应用号 + 0x1000 判，拒收', (r.returncode != 0, '不是 0400E95004038001 的 DLC' in (r.stdout + r.stderr)), (True, True))
 
+# ⑭ 导出里只有本体、程序却已是更新版（12-03 Switch 2 导出起局必崩：本体包里是更新版程序、资源只有本体那层）→ 不组包、照报缺哪一版更新（不是校验不过就拒绝：组出来必崩）。
+#    判据任一：主程序构建号在版本表里对应非零版本；Switch 1 程序号（0100 号段）的本体包版本 ≠ 0。版本表用 S2A_GAME_VERSIONS_DIR 指到造的 game.tsv。
+#    负对照：a 构建号命中表里 v720896、b Switch 1 本体包版本 720896（构建号不在表里）、c 散文件导出（ns2_dump）同 a → 都拒、说明含「只有本体、没有更新包」、不留输出目录；
+#    正对照：d 本体 + 更新（更新的 main 命中表里 v720896）、e 纯本体 v0 且构建号不在表里、f Switch 2 程序号纯本体版本 65536、g 本体构建号命中表里 v0 → 都照常展开（不误拦）
+with tempfile.TemporaryDirectory() as t:
+    S1 = 0x0100F2C0115B6000
+    def nso(bid):   # 最小 NSO 头：0x40 处 16 字节构建号（ns2_dump.normalize_exefs 读这里），段全空、无压缩标志
+        b = bytearray(0x100); b[:4] = b'NSO0'; b[0x40:0x50] = bid; return bytes(b)
+    B_UPD, B_BASE, B_OTHER = bytes.fromhex('277178b7dba1b6d4949a84778d4abc58'), bytes.fromhex('11' * 16), bytes.fromhex('22' * 16)
+    gd = os.path.join(t, 'games', f'{S1:016X}'); os.makedirs(gd)
+    with open(os.path.join(gd, 'game.tsv'), 'w', encoding='utf-8') as f:
+        f.write(f'# 造的版本表\nbuild\tv0\t1.0.0\tmain={B_BASE.hex()}\tsdk=00\nbuild\tv720896\t1.4.3\tmain={B_UPD.hex()}\tsdk=00\n')
+    env = dict(os.environ, S2A_GAME_VERSIONS_DIR=os.path.join(t, 'games'))
+    def runv(*a):
+        return subprocess.run([PY, *a], capture_output=True, text=True, env=env)
+    def nup(name, pkgs):
+        src = os.path.join(t, name + '.nup'); build(src, pkgs); return src
+    def base(tid, ver, bid):
+        return (0, tid, ver, 0, {'main': nso(bid), 'main.npdm': npdm(tid)}, {'a.bin': b'base-a'}, {})
+    MISS = '只有本体、没有更新包'
+    for tag, pkgs, want_ver in (
+            ('a', [base(S1, 0, B_UPD)], '1.4.3（v720896）'),
+            ('b', [base(S1, 720896, B_OTHER)], 'v720896（v720896）')):
+        out = os.path.join(t, 'dump-' + tag)
+        r = runv(NUP, nup('neg-' + tag, pkgs), out)
+        chk(f'⑭{tag} 负对照：拒、说明缺更新包与版本、不留输出', (r.returncode != 0, MISS in r.stderr, want_ver in r.stderr, os.path.exists(out)), (True, True, True, False))
+    # c 散文件导出（不走 NUP）：base/exefs 里 main 构建号命中表里非零版本、没有 updates/ → ns2_dump 拒
+    dd = os.path.join(t, 'loose'); os.makedirs(os.path.join(dd, 'base', 'exefs')); os.makedirs(os.path.join(dd, 'base', 'romfs'))
+    open(os.path.join(dd, 'base', 'exefs', 'main'), 'wb').write(nso(B_UPD)); open(os.path.join(dd, 'base', 'exefs', 'main.npdm'), 'wb').write(npdm(S1))
+    open(os.path.join(dd, 'base', 'romfs', 'a.bin'), 'wb').write(b'base-a')
+    xc = os.path.join(t, 'extract-c')
+    r = runv(DUMP, dd, xc)
+    chk('⑭c 负对照（散文件导出）：ns2_dump 拒、说明缺更新包、不留解包目录', (r.returncode != 0, MISS in r.stderr, os.path.exists(xc)), (True, True, False))
+    for tag, pkgs in (
+            ('d', [base(S1, 0, B_BASE), (1, S1 | 0x800, 720896, 0, {'main': nso(B_UPD), 'main.npdm': npdm(S1)}, {'a.bin': b'upd-a'}, {})]),
+            ('e', [base(S1, 0, B_OTHER)]),
+            ('f', [base(APP, 65536, B_UPD)]),
+            ('g', [base(S1, 0, B_BASE)])):
+        out = os.path.join(t, 'dump-' + tag)
+        r = runv(NUP, nup('pos-' + tag, pkgs), out)
+        chk(f'⑭{tag} 正对照：照常展开（退出 0、有 base/exefs/main）', (r.returncode, os.path.isfile(os.path.join(out, 'base', 'exefs', 'main')), MISS in r.stderr), (0, True, False))
+
 print(f'{"✓" if not bad else "✗"} ns2_nup：{ok} 过 / {bad} 不过')
 sys.exit(1 if bad else 0)

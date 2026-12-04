@@ -46,6 +46,43 @@ def red(msg):
     sys.exit(1)
 
 
+def games_dir():   # 游戏版本表所在：graphics/nvn/games/<程序号>/game.tsv（发行引擎随包带 graphics/，bundle_engine.py INPUTS）；单测用 S2A_GAME_VERSIONS_DIR 指到造的表
+    return os.environ.get('S2A_GAME_VERSIONS_DIR') or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'graphics', 'nvn', 'games')
+
+
+def version_of_build(tid, main_build):
+    """版本表里主程序构建号对应的版本 → (版本号, 显示版本) 或 None。表 = game.tsv 的 build 行：build<TAB>v<版本><TAB><显示版本><TAB>main=<构建号> …"""
+    p = os.path.join(games_dir(), f'{tid:016X}', 'game.tsv')
+    try:
+        lines = open(p, encoding='utf-8').read().splitlines()
+    except OSError:
+        return None
+    want = (main_build or '').lower()
+    for ln in lines:
+        f = ln.split('\t')
+        if len(f) >= 4 and f[0] == 'build' and f[1][:1] == 'v' and f[1][1:].isdigit():
+            if any(x.lower() == 'main=' + want for x in f[3:]) and want:
+                return int(f[1][1:]), f[2]
+    return None
+
+
+def update_missing(tid, main_build, base_version=None):
+    """导出里没有更新包 / 更新目录时问：程序是不是已经是更新版 → 不配套的说明，配套返回 None。
+    组出来的包必崩（12-03 程序号 0100F2C0115B6000 的 Switch 2 导出：「本体」包里是 1.4.3 程序、资源却只有本体那层，少 36 个文件 819 MB，游戏起局分配拿到空）：
+    这是做不到照报，不是校验不过就拒绝。判据任一成立：
+      ① 主程序构建号在版本表里对应非零版本；
+      ② Switch 1 程序号（0100 号段）的本体包版本 ≠ 0（Switch 1 本体版本按系统规则恒为 0；Switch 2 原生本体可以是 65536 等，不按这条判）"""
+    v = version_of_build(tid, main_build)
+    if v and v[0] > 0:
+        ver, disp = v
+    elif base_version and (tid >> 56) == 0x01:
+        ver, disp = base_version, f'v{base_version}'
+    else:
+        return None
+    return (f'这份导出里只有本体、没有更新包，但程序已经是更新版 {disp}（v{ver}）：本体那层游戏资源和这一版程序对不上，组出来起局必崩。'
+            f'请在导出工具里把这款连同 {disp} 更新一起导出（同一个 NUP 里要有更新包），再导入。')
+
+
 def read_tid(npdm):
     with open(npdm, 'rb') as f:
         b = f.read()
@@ -406,6 +443,11 @@ def convert(dump, out, name=None, base=None, consume=False):
     except (OSError, ValueError, RuntimeError, struct.error) as e:
         shutil.rmtree(tmp, ignore_errors=True)   # 程序文件坏了等：不留半成品
         red(str(e))
+    if not upd:   # 没有更新：程序若已是更新版，本体资源和它对不上（update_missing）
+        miss = update_missing(tid, next((b.split(':', 1)[1] for b in builds if b.startswith('main:')), ''))
+        if miss:
+            shutil.rmtree(tmp, ignore_errors=True)
+            red(miss)
 
     # romfs
     rb = romfs_of(base)
