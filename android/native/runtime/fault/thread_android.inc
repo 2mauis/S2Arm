@@ -718,11 +718,13 @@ void s2a_android_guest_writers_end(void) {
 }
 int s2a_android_guest_writers_revoked(void) { return android_vm_revoked; }
 
-// Shutdown owner only, around a bounded host-state wait (Vulkan admitted drain)
-// that precedes any terminal epoch. The owner may itself be a guest thread
-// (ExitProcess / Break): while waiting it touches no guest memory, so publish
-// census-safe and free its virtual core for the frames being drained. End
-// revokes under G and passes the VM barrier before any later guest access.
+// A guest thread blocking in host code without touching guest memory: the
+// shutdown owner's bounded host-state wait (Vulkan admitted drain, ExitProcess /
+// Break), and a contended NVN submit-lock wait (hle_nvn.c xq_lock: the replaying
+// holder parks at host safepoints while still holding that lock, #2495). Publish
+// census-safe and free its virtual core while waiting. End revokes under G and
+// passes the VM barrier before any later guest access. Callers hold no G / VM /
+// tracker lock.
 static _Thread_local int android_host_wait_core;
 void s2a_android_guest_host_wait_begin(void) {
     thr_t *thread = pthread_getspecific(g_keythr);
