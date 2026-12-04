@@ -3,7 +3,7 @@
 //   s2a-devpush <udid> <包名> get <容器内路径> <本地文件>
 //   s2a-devpush <udid> <包名> ls <容器内目录>
 //   s2a-devpush <udid> <包名> put-tar <清单> <本地根> <容器内路径>   清单里的文件（每行一个相对路径，UTF-8）边读边打成 pax tar 直接写进手机，不落临时 tar
-//     S2A_DEVPUSH_CONNS 条连接（缺省 4）各写一段，先写 <容器内路径>.part，写完整才改名就位
+//     S2A_DEVPUSH_CONNS 条连接（缺省 2）各写一段，先写 <容器内路径>.part，写完整才改名就位
 //   s2a-devpush - - tar-local <清单> <本地根> <本地输出>          同一字节流写本地文件（单测 / 对照用，不连手机）
 //   s2a-devpush <udid> <包名> tar-ok <容器内路径>                 推送包写完整了吗（同 pack_apply.c 契约 ③：大小是 512 的整倍、≥ 1024、末尾 1024 字节全零）：打印 ok / bad
 //   s2a-devpush - - tar-ok-local <本地文件>                       同上，本地文件
@@ -240,10 +240,18 @@ enum Part { Bytes(Vec<u8>), File(usize, u64) }
 struct Layout { parts: Vec<(u64, Part)>, body: u64 }   // body：不含末尾 1024 字节全零归档尾（它最后由主连接写，见 put-tar）
 
 fn layout(list: &[String], root: &str) -> Result<Layout, String> {
+    // 各文件大小并行取（12-03 iPhone 实机：负载 70–90 的外接盘上一次元数据操作约 2 ms，1.1 万个文件逐个 stat + open 串起来约 40 秒，
+    //   比写手机（11 秒）和读内容（17 秒）都多）
+    let sizes = std::thread::scope(|sc| {
+        let per = list.len().div_ceil(STAT_THREADS).max(1);
+        let hs: Vec<_> = list.chunks(per).map(|ch| sc.spawn(move || ch.iter().map(|rel| {
+            let path = std::path::Path::new(root).join(rel);
+            std::fs::metadata(&path).map(|m| m.len()).map_err(|e| format!("读不了 {}：{e}", path.display()))
+        }).collect::<Result<Vec<u64>, String>>())).collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect::<Result<Vec<Vec<u64>>, String>>()
+    })?.concat();
     let (mut parts, mut at, mut head) = (Vec::with_capacity(list.len() * 2), 0u64, Vec::new());
-    for (i, rel) in list.iter().enumerate() {
-        let path = std::path::Path::new(root).join(rel);
-        let size = std::fs::metadata(&path).map_err(|e| format!("读不了 {}：{e}", path.display()))?.len();
+    for (i, (rel, &size)) in list.iter().zip(&sizes).enumerate() {
         let mut pax = pax_record("path", rel.as_bytes());
         if size >= 0o77777777777 { pax.extend(pax_record("size", size.to_string().as_bytes())); }
         head.extend_from_slice(&hdr(b"PaxHeader", pax.len() as u64, b'x')); head.extend_from_slice(&pax); head.resize(head.len() + (512 - pax.len() % 512) % 512, 0);
@@ -280,15 +288,44 @@ const SINK: usize = 4 << 20;
 /// 写流里 [lo, hi) 这一段（调用方已把 w 定位到 lo）→ 写的字节数
 async fn write_range<W: AsyncWrite + Unpin>(w: W, lay: &Layout, list: &[String], root: &str, lo: u64, hi: u64, flushed: &AtomicU64) -> Result<u64, String> {
     let mut s = Sink { w, buf: Vec::with_capacity(SINK + (1 << 20)), pending: 0, flushed };
-    let first = lay.parts.partition_point(|(at, p)| at + match p { Part::Bytes(b) => b.len() as u64, Part::File(_, n) => *n } <= lo);
+    let len = |p: &Part| match p { Part::Bytes(b) => b.len() as u64, Part::File(_, n) => *n };
+    let first = lay.parts.partition_point(|(at, p)| at + len(p) <= lo);
+    let end = lay.parts.partition_point(|(at, _)| *at < hi);
+    let cut = |at: u64, n: u64| (lo.max(at) - at, hi.min(at + n) - at);   // 这一部分落在 [lo, hi) 里的那截
+    // 小文件预读：同时打开、读入后面至多 AHEAD_FILES 个（合计至多 AHEAD_BYTES）小文件，写的一侧照原顺序取——
+    //   每个文件的打开等元数据延迟彼此重叠，不再按文件个数串行叠加
+    let small = |j: usize| matches!(lay.parts[j].1, Part::File(_, n) if n <= SMALL);
+    let (mut ahead, mut next, mut inflight) = (std::collections::VecDeque::new(), first, 0u64);
     let mut buf = vec![0u8; 1 << 20];
-    for (at, p) in &lay.parts[first..] {
-        if *at >= hi { break; }
+    for j in first..end {
+        while next < end && ahead.len() < AHEAD_FILES && inflight < AHEAD_BYTES {
+            if small(next) {
+                let (at, Part::File(i, n)) = &lay.parts[next] else { unreachable!() };
+                let (a, z) = cut(*at, *n);
+                let (rel, path) = (list[*i].clone(), std::path::Path::new(root).join(&list[*i]));
+                ahead.push_back(tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
+                    use std::io::{Read, Seek};
+                    let mut f = std::fs::File::open(&path).map_err(|e| format!("读不了 {}：{e}", path.display()))?;
+                    if a > 0 { f.seek(std::io::SeekFrom::Start(a)).map_err(|e| format!("读 {rel} 定位失败：{e}"))?; }
+                    let mut v = vec![0u8; (z - a) as usize];
+                    f.read_exact(&mut v).map_err(|e| format!("读 {rel} 失败（清单之后文件变短了？）：{e}"))?;
+                    Ok(v)
+                }));
+                inflight += z - a;
+            }
+            next += 1;
+        }
+        let (at, p) = &lay.parts[j];
         match p {
-            Part::Bytes(b) => { let (a, z) = ((lo.max(*at) - at) as usize, (hi.min(at + b.len() as u64) - at) as usize); s.put(&b[a..z], false).await?; }
-            Part::File(i, n) => {
+            Part::Bytes(b) => { let (a, z) = cut(*at, b.len() as u64); s.put(&b[a as usize..z as usize], false).await?; }
+            Part::File(..) if small(j) => {
+                let v = ahead.pop_front().unwrap().await.map_err(|e| e.to_string())??;
+                inflight -= v.len() as u64;
+                s.put(&v, true).await?;
+            }
+            Part::File(i, n) => {   // 大文件：边读边写
                 let rel = &list[*i]; let path = std::path::Path::new(root).join(rel);
-                let (a, z) = (lo.max(*at) - at, hi.min(at + n) - at);
+                let (a, z) = cut(*at, *n);
                 let mut f = tokio::fs::File::open(&path).await.map_err(|e| format!("读不了 {}：{e}", path.display()))?;
                 if a > 0 { f.seek(std::io::SeekFrom::Start(a)).await.map_err(|e| format!("读 {rel} 定位失败：{e}"))?; }
                 let mut left = z - a;
@@ -304,6 +341,11 @@ async fn write_range<W: AsyncWrite + Unpin>(w: W, lay: &Layout, list: &[String],
     Ok(hi - lo)
 }
 
+const STAT_THREADS: usize = 16;
+const SMALL: u64 = 4 << 20;            // 不超过它的文件整个预读进内存
+const AHEAD_FILES: usize = 128;
+const AHEAD_BYTES: u64 = 64 << 20;
+
 /// 把 [0, body) 切成至多 conns 段（每段至少 MIN_SPAN，小批不多开连接）
 fn spans(body: u64, conns: usize) -> Vec<(u64, u64)> {
     let k = (conns.max(1) as u64).min(body.div_ceil(MIN_SPAN)).max(1);
@@ -312,7 +354,7 @@ fn spans(body: u64, conns: usize) -> Vec<(u64, u64)> {
 }
 
 const MIN_SPAN: u64 = 32 << 20;
-const CONNS: usize = 4;   // put-tar 同时写手机的连接数；S2A_DEVPUSH_CONNS 可改（1 = 单连接，同改前）
+const CONNS: usize = 2;   // put-tar 同时写手机的连接数（12-03 iPhone 实机：单连接 1 包在途 111 MB/s、2 包在途 147 MB/s，再多不涨）；S2A_DEVPUSH_CONNS 可改
 
 fn conns() -> usize { std::env::var("S2A_DEVPUSH_CONNS").ok().and_then(|v| v.parse().ok()).filter(|v: &usize| *v > 0).unwrap_or(CONNS) }
 
@@ -371,6 +413,21 @@ mod tar_tests {
         let st = std::process::Command::new("tar").arg("-xf").arg(root.join("out1.tar")).arg("-C").arg(&x).status().unwrap();
         assert!(st.success());
         for rel in &list { assert_eq!(std::fs::read(x.join(rel)).unwrap(), std::fs::read(root.join(rel)).unwrap(), "{rel} 解出来不对"); }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn any_cut_of_the_stream_matches_the_whole() {
+        // 预读跨段：任意 [lo, hi)（切在小文件中间、头里、补齐里）写出的字节 = 整条流的同一截
+        let (root, mut list) = fixture("cut");
+        for i in 0..400 { let n = format!("s/{i:03}.bin"); std::fs::create_dir_all(root.join("s")).unwrap(); std::fs::write(root.join(&n), vec![(i % 251) as u8; i * 37]).unwrap(); list.insert(1, n); }
+        let lay = layout(&list, root.to_str().unwrap()).unwrap(); let f = AtomicU64::new(0);
+        let mut whole = Vec::new(); write_range(&mut whole, &lay, &list, root.to_str().unwrap(), 0, lay.body, &f).await.unwrap();
+        assert_eq!(whole.len() as u64, lay.body);
+        for (lo, hi) in [(0, 1), (511, 513), (1000, 3_000_000), (2_999_999, 3_000_123), (12_345, lay.body), (lay.body - 1, lay.body)] {
+            let mut got = Vec::new(); write_range(&mut got, &lay, &list, root.to_str().unwrap(), lo, hi, &f).await.unwrap();
+            assert!(got == whole[lo as usize..hi as usize], "[{lo}, {hi}) 不对");
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -598,8 +655,9 @@ async fn run(a: &[String]) -> Result<(), String> {
             let mut parts: Vec<&str> = remote.split('/').collect(); parts.pop();
             let mut cur = String::new();
             for p in parts { if p.is_empty() { continue; } cur = if cur.is_empty() { p.to_string() } else { format!("{cur}/{p}") }; let _ = afc.mk_dir(cur.clone()).await; }
-            // 多条连接并行写（12-03：一条 AFC 连接一问一答，每包往返被本机负载 / 手机忙拉长时只剩 2–6 MB/s，同一工具空闲时 80–100 MB/s）：
-            //   整条 tar 按字节切成几段，每段一条 house_arrest 连接各自定位到自己的偏移写；先写到 <名>.part（手机只解 .tar），
+            // 12-03 iPhone 实机拆账：裸 AFC 单连接 111 MB/s（1 包在途）/ 147 MB/s（2 包在途）、手机等回包 < 1 ms；改前推 1.1 万个小文件只有 20 MiB/s，
+            //   慢在本机逐个文件串行 stat + open（负载高的外接盘上每次约 2 ms），已改成并行 stat + 小文件预读（layout / write_range）。
+            //   这里再开 2 条连接（2 包在途）：整条 tar 按字节切成几段，每段一条 house_arrest 连接各自定位到自己的偏移写；先写到 <名>.part（手机只解 .tar），
             //   各段都成了再由这条主连接补 1024 字节归档尾、改名就位——手机上看到的 .tar 一定是写完整的，中途断了留下的 .part 由推送端下次清掉
             let part = format!("{remote}.part");
             let lay = Arc::new(layout(&list, root)?); let (list, root) = (Arc::new(list), root.to_string());
