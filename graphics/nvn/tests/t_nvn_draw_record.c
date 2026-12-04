@@ -438,7 +438,7 @@ static void mesh_tasks(void) {
     API(nvnCommandBufferFinalize)(&cmd);
 }
 // 顶点属性 / 顶点流状态的设备字节：NVN2 按驱动真值（属性 8 + 4 × n，流 16 + 4 × n + 4 × m，n / m 各补成偶数，m = 最后一个除数非 0 的流号 + 1）；
-//   NVN1 仍按记录大小（属性 8 + 8 + 4 × n、流 8 + 8 + 8 × n，按 8 对齐）。平台标志由原生层读 NPDM 设（svc_mem.c s2a_npdm_ounce）：合成 NPDM 只填 META、
+//   NVN1 也按驱动真值（12-04 #1904：属性一律 68、流 64 + 4 × n、单个常量缓冲 20；期望取自玩家用游戏自带 NVN1 SDK 对同一批调用的逐笔复算）。平台标志由原生层读 NPDM 设（svc_mem.c s2a_npdm_ounce）：合成 NPDM 只填 META、
 //   ACID 偏移（+0x78）与 ACID 魔数（新一代平台在 ACID + 0x300，上一代在 + 0x200），同 vm_test.c case_npdm_ounce
 int s2a_npdm_ounce(const char *npdm);
 int s2a_platform_ounce(void);
@@ -457,8 +457,8 @@ static void vertex_state(void) {
         {1, 5, 3, -1, 32, 32},   // 五个属性补成六个；三个流补成四个
         {1, 4, 3, 1, 24, 40},    // 流 1 有除数：m = 2
         {1, 4, 3, 2, 24, 48},    // 流 2 有除数：m = 3，补成 4
-        {0, 4, 2, -1, 32, 32},   // NVN1：记录大小
-        {0, 5, 3, 2, 40, 40},
+        {0, 4, 2, -1, 68, 72},   // NVN1：属性 68（与个数无关）、两个流 64 + 8
+        {0, 5, 3, 2, 68, 76},    // NVN1：三个流 64 + 12，除数不影响
     };
     for (size_t k = 0; k < sizeof cases / sizeof *cases; k++) {
         set_ounce(cases[k].ounce);
@@ -479,6 +479,26 @@ static void vertex_state(void) {
     }
     set_ounce(0);
 }
+// #1904 旷野之息石像的 81 份状态列表：四种组合（属性槽数 / 流数 / 绑顶点缓冲数 / 常量缓冲数）的命令字节，期望 = 玩家用游戏 1.9.0 自带 NVN1 SDK 逐笔复算的值
+//   （改前 S2Arm 报 72 / 152 / 184 / 136，合计少报 4308 B，游戏多建命令池管理表、挤掉纹理登记那一页）
+static void nvn1_sdk_totals(void) {
+    NVNvertexAttribState a[16]; NVNvertexStreamState s[2];
+    for (int i = 0; i < 16; i++) API(nvnVertexAttribStateSetDefaults)(&a[i]);
+    for (int i = 0; i < 2; i++) { API(nvnVertexStreamStateSetDefaults)(&s[i]); API(nvnVertexStreamStateSetStride)(&s[i], 12 + 8 * i); }
+    const struct { int na, ns, nvb, nubo; size_t sdk; } combos[] = {{1, 1, 1, 0, 160}, {13, 2, 2, 0, 188}, {13, 2, 2, 1, 208}, {9, 2, 2, 0, 188}};
+    set_ounce(0);
+    for (size_t k = 0; k < sizeof combos / sizeof *combos; k++) {
+        NVNcommandBuffer cmd; start(&cmd, 512);
+        API(nvnCommandBufferBindVertexAttribState)(&cmd, combos[k].na, a);
+        API(nvnCommandBufferBindVertexStreamState)(&cmd, combos[k].ns, s);
+        for (int v = 0; v < combos[k].nvb; v++) API(nvnCommandBufferBindVertexBuffer)(&cmd, v, 0x123456780ull + 0x1000 * (uint64_t)v, 0x100);
+        for (int u = 0; u < combos[k].nubo; u++) API(nvnCommandBufferBindUniformBuffer)(&cmd, NVN_SHADER_STAGE_VERTEX, u, 0x223456780ull, 0x100);
+        size_t used = API(nvnCommandBufferGetCommandMemoryUsed)(&cmd);
+        if (used != combos[k].sdk) printf("✗ #1904 组合 %d/%d/%d/%d：已用 %zu，原版 SDK %zu\n", combos[k].na, combos[k].ns, combos[k].nvb, combos[k].nubo, used, combos[k].sdk);
+        CHECK(used == combos[k].sdk);
+        records(API(nvnCommandBufferEndRecording)(&cmd)); untouched(0, 512); API(nvnCommandBufferFinalize)(&cmd);
+    }
+}
 int main(void) {
     // 空着色器映射表：SetShaders 算出的键都查不到、不现译（本测只核记录与快照表，不建管线）
     char map[1024]; const char *td = getenv("TMPDIR"); snprintf(map, sizeof map, "%s/t_nvn_draw_record_XXXXXX", td && *td ? td : "/tmp");
@@ -491,7 +511,7 @@ int main(void) {
     API(nvnMemoryPoolBuilderSetFlags)(&pb, NVN_MEMORY_POOL_FLAGS_CPU_UNCACHED | NVN_MEMORY_POOL_FLAGS_GPU_CACHED);
     API(nvnMemoryPoolBuilderSetStorage)(&pb, memory, 65536);
     CHECK(API(nvnMemoryPoolInitialize)(&pool, &pb));
-    mixed(); large_mdi(); tight(); vertex_buffers(); viewports(); render_targets(); exact_grant(); program_bind(); program_builder(); memory_size(); memory_size_concurrent(); mesh_tasks(); vertex_state();
+    mixed(); large_mdi(); tight(); vertex_buffers(); viewports(); render_targets(); exact_grant(); program_bind(); program_builder(); memory_size(); memory_size_concurrent(); mesh_tasks(); vertex_state(); nvn1_sdk_totals();
     API(nvnMemoryPoolFinalize)(&pool); API(nvnDeviceFinalize)(&device); free(memory); unlink(map);
     printf("✓ t_nvn_draw_record：%u 条断言，记录在宿主块、游戏命令内存不动、已用按设备字节，混合draw/VB解码与72B正好用满、视口与渲染目标按实际内容录；回调按设备字节正好补所需不借窗口；BindProgram 32B 身份记录按序号还原、重设 / 终结 / 300 个新序号后仍取绑定当时快照；命令内存 Size 录制 / 换段 / 借窗口 / 并发读中恒为最近一次 AddCommandMemory 的段长\n", checks);
     return 0;

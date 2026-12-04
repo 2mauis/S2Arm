@@ -2607,19 +2607,23 @@ NVN(nvnCommandBufferBindChannelMaskState, void, NVNcommandBuffer *c, const NVNch
 NVN(nvnCommandBufferBindMultisampleState, void, NVNcommandBuffer *c, const NVNmultisampleState *st) { bind_state(c, 3, st, sizeof(ms_st)); }
 NVN(nvnCommandBufferBindPolygonState, void, NVNcommandBuffer *c, const NVNpolygonState *st) { bind_state(c, 4, st, sizeof(poly_st)); }
 NVN(nvnCommandBufferBindDepthStencilState, void, NVNcommandBuffer *c, const NVNdepthStencilState *st) { bind_state(c, 5, st, sizeof(ds_st)); }
-// 设备字节：NVN2 按驱动真值（SDK 22 的 sdk 反汇编 cmd[0] 的推进），NVN1 仍按记录大小（NVN1 驱动这两条比宿主记录还大，四个属性 68、两个流 72，不往上调）。
+// 设备字节：NVN2 按驱动真值（SDK 22 的 sdk 反汇编 cmd[0] 的推进）；NVN1 也按驱动真值（12-04 #1904）：属性一律 68（写满 16 个属性槽：4 + 16 × 4，与个数无关）、
+//   流 64 + 4 × n、单个常量缓冲 20。原先 NVN1 按宿主记录大小报（「宁可估低」），#1904 旷野之息一尊石像 81 份状态列表少报 4308 B（属性 −1068、流 −3348、
+//   常量缓冲 +108；玩家用游戏 1.9.0 自带 SDK 对同一批调用逐笔复算），游戏据此给 16 KiB 命令池建 32 项管理表（准确计数只 1 项），多占一页，
+//   挤掉纹理登记的 120 字节、读档闪退。估低和估高一样会错，照驱动真值报
+//   NVN2：
 //   属性：一条方法 = 8 字节头 + 每个属性 4 字节，个数补成偶数。宿主记录多 first / n 两个字段，一律多报 8（四个属性 32 → 24）。
 //   流：步长一条方法（8 + 每个流 4，补成偶数）+ 除数一条方法（8 + 前 m 个流各 4，补成偶数；m = 最后一个除数非 0 的流号 + 1，没有则 0）。两个流、除数全 0 时 32 → 24。
 //   游戏会用这个读数定堆：一款体育游戏给每个 shape 录最多 23 种顶点状态（属性 + 流 + 每个流一次 BindVertexBuffer），把各次 GetCommandMemoryUsed 加进 shape 的预录命令大小，
 //   再算进 GPU 块的提示大小，按 4 KB 进位后从按真机校准的模型堆里取；多报让块多占一页，模型堆放不下块描述，比赛中途拿空内存池建的 buffer 崩溃
 NVN(nvnCommandBufferBindVertexAttribState, void, NVNcommandBuffer *c, int n, const NVNvertexAttribState *st) {
     if (n < 0 || n > 16) { LOG("【红】 BindVertexAttribState n=%d", n); return; }
-    uint32_t drv = nvn2_on() ? 8 + 4 * (uint32_t)(n + (n & 1)) : 0;
+    uint32_t drv = nvn2_on() ? 8 + 4 * (uint32_t)(n + (n & 1)) : 68;
     DEV_EXACT(OP_BIND_VATTR, drv, p_bind_vattr *r = RECN(c, OP_BIND_VATTR, p_bind_vattr, st, n); r->first = 0; r->n = n; memcpy(r->st, st, 4 * n));
 }
 NVN(nvnCommandBufferBindVertexStreamState, void, NVNcommandBuffer *c, int n, const NVNvertexStreamState *st) {
     if (n < 0 || n > 16) { LOG("【红】 BindVertexStreamState n=%d", n); return; }
-    uint32_t drv = 0;
+    uint32_t drv = 64 + 4 * (uint32_t)n;   // NVN1 驱动真值（#1904）
     if (nvn2_on()) {
         int m = 0; for (int i = 0; i < n; i++) if (((const vs_st *)st)[i].divisor) m = i + 1;
         drv = 16 + 4 * (uint32_t)(n + (n & 1)) + 4 * (uint32_t)(m + (m & 1));
@@ -2636,7 +2640,7 @@ NVN(nvnCommandBufferBindVertexBuffers, void, NVNcommandBuffer *c, int first, int
     p_bind_vbuf *r = RECN(c, OP_BIND_VBUF, p_bind_vbuf, r, n); r->first = first; r->n = n; memcpy(r->r, rg, sizeof *rg * n);
 }
 NVN(nvnCommandBufferBindUniformBuffer, void, NVNcommandBuffer *c, NVNshaderStage st, int i, NVNbufferAddress a, size_t n) { st = nvn2_stage_host(st);
-    *REC(c, OP_BIND_UBO, p_bind_buf) = (p_bind_buf){st, i, GA(a), n};
+    DEV_EXACT(OP_BIND_UBO, nvn2_on() ? 0 : 20, *REC(c, OP_BIND_UBO, p_bind_buf) = (p_bind_buf){st, i, GA(a), n});   // NVN1 驱动真值 20（#1904，原先按记录 32 多报 12）
 }
 NVN(nvnCommandBufferBindUniformBuffers, void, NVNcommandBuffer *c, NVNshaderStage st, int first, int n, const NVNbufferRange *rg) { st = nvn2_stage_host(st);
     for (int i = 0; i < n; i++) *REC(c, OP_BIND_UBO, p_bind_buf) = (p_bind_buf){st, first + i, GA(rg[i].address), rg[i].size};
