@@ -362,7 +362,7 @@ struct HeroUpdateLines: View {
         let failure = run.flatMap { $0.running ? nil : $0.failure }
         // 更新只改电脑上这份：这款装到过设备的，做完说一句手机上那份要再导一次（不然玩家以为手机上已经是新的）
         let sendAgain = run.map { !$0.running && $0.failure == nil } == true && game.iphoneInstalledAt != nil
-        // #1961：要整款重新出包（宿主约定号变了，或上一次更新回的就是要重出）→ 就在按钮下写一句，别让玩家以为点一下就好
+        // #1961：要整款重新出包（宿主约定号变了、上一次更新回的就是要重出、或刚找回原件）→ 按钮下写建议 + 给「重新出包」，玩家点了才排
         let repackNote = model.repackNoteNeeded(game)
         if game.iphoneReady, !reasons.isEmpty || !incomplete.isEmpty || failure != nil || sendAgain || repackNote || run?.running == true {
             VStack(alignment: .leading, spacing: 3) {
@@ -385,21 +385,26 @@ struct HeroUpdateLines: View {
                     Label(loc.backend(line), systemImage: "exclamationmark.triangle.fill")
                         .font(.manrope(12, .medium)).foregroundStyle(.yellow).fixedSize(horizontal: false, vertical: true)
                 }
-                // #1961：这款要整款重新出包（已排进批量出包）：说清要多久，别让玩家以为再点一下「更新这款」就行
+                if let run, !run.running, run.relinked {
+                    Label(txt("update.relink.done"), systemImage: "checkmark.circle")
+                        .font(.manrope(12, .medium)).foregroundStyle(.white.opacity(0.85)).fixedSize(horizontal: false, vertical: true)
+                }
+                // #1961：建议重新出包（不自动排）：说清为什么、时间较长、不点也照旧能玩；玩家点「重新出包」才排进整款重出（repackWholeGame）
                 if repackNote {
                     Label(txt("update.repackNote"), systemImage: "shippingbox")
                         .font(.manrope(12, .medium)).foregroundStyle(.white.opacity(0.85)).fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("update.repackNote." + game.id)
+                    if run?.running != true {
+                        Button(txt("update.repackButton")) { model.repackWholeGame(game) }
+                            .controllerButtonStyle(LauncherSecondaryButtonStyle())
+                            .accessibilityIdentifier("update.repackButton." + game.id)
+                    }
                 }
-                // #1961：原料和原件都不在 → 就在黄字下补原件（选错了作业层拒、不改记录）；找回后自动接着整款重出（见 repackWholeGame）
+                // #1961：原料和原件都不在 → 就在黄字下补原件（选错了作业层拒、不改记录）；找回后给建议重新出包，不自动排
                 if let run, !run.running, run.relinkSource {
                     Button(txt(run.relinking ? "update.relink.checking" : "update.relink")) { pickSource() }
                         .controllerButtonStyle(LauncherSecondaryButtonStyle()).disabled(run.relinking)
                         .accessibilityIdentifier("update.relink." + game.id)
-                }
-                if let run, !run.running, run.relinked {
-                    Label(txt("update.relink.done"), systemImage: "checkmark.circle")
-                        .font(.manrope(12, .medium)).foregroundStyle(.white.opacity(0.85)).fixedSize(horizontal: false, vertical: true)
                 }
                 if sendAgain {
                     Label(txt("update.hint.sendAgain"), systemImage: "iphone.and.arrow.forward")
