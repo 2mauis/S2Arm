@@ -22,6 +22,8 @@ import java.util.Map;
  *   ⑦ 装好后把媒体目录里的 game.img 换成别的一份（资源包号不同）/ 截短 → 起局校验拒；版本目录根上别的链接 → 指纹核对拒（放行只认 game.img）
  *   ⑧ pairMismatchCannotBoot：配错的一对（.s2arm 钉资源包号 A、.img 是 B）绕过原生 pair_mismatch 拦截强走暂存 / 安装 / 起局校验，
  *     断言一定起不来、且是起局校验（BootContract.requireImage）以资源包号不符拒的；负对照照常走拦截，结论同样是起不来，但拒在导入拦截、没走到起局校验
+ *   ⑩ 暂存目录装进游戏库是改名不是复制（12-04 导入效率，GameInstall.staged）：对象库里那份与暂存时是同一个 inode；
+ *     负对照：同一份暂存走 GameInstall.directory（原先的复制）→ inode 不同。暂存的文件被改过（大小不变、SHA-256 不对）→ bad_file，不装
  */
 public final class TwoFileImportTest {
     private static int failures, checks;
@@ -224,6 +226,59 @@ public final class TwoFileImportTest {
         return log;
     }
 
+    static Object inode(File f) throws IOException { return Files.getAttribute(f.toPath(), "unix:ino"); }
+
+    /** ⑩：暂存目录里的 modules/main.patched.bin 在对象库里还是同一个 inode（改名）；复制的负对照、改坏的暂存各一遍 */
+    static void stagedIsRenamed() throws Exception {
+        Path root = Files.createTempDirectory("s2a-staged");
+        File media = root.resolve("media").toFile(), priv = root.resolve("files").toFile(), games = new File(priv, "games");
+        File drop = TwoFileImport.dropDir(media);
+        priv.mkdirs();
+        Files.createDirectories(drop.toPath());
+        Object[] stagedIno = {null};
+        TwoFileImport.Stager remember = (a, b, st) -> {
+            String[] r = FAKE.stage(a, b, st);
+            stagedIno[0] = inode(new File(st, "modules/main.patched.bin"));
+            return r;
+        };
+        Files.writeString(new File(drop, "Move.s2arm").toPath(), "ok " + PID_A + " 20000 move");
+        writeImg(new File(drop, "Move.img"), GID, PID_A, 20000);
+        scan(media, priv, remember);
+        File revision = new File(new File(games, GID), BootContract.readCurrent(new File(games, GID)).revisionDir);
+        Object installedIno = inode(new File(revision, "modules/main.patched.bin"));   // 版本目录里是指向对象的链接，getAttribute 跟着读到对象
+        check(codes().equals("ok:Move.s2arm") && stagedIno[0] != null && stagedIno[0].equals(installedIno) && boots(games),
+            "⑩ 暂存文件改名进对象库（同一个 inode " + stagedIno[0] + " = " + installedIno + "），照常起局（" + codes() + "）");
+
+        // 负对照：同样的暂存走原先的复制来源（GameInstall.directory）→ 对象是新写的一份，inode 不同
+        File stage = root.resolve("copy-stage").toFile(), games2 = root.resolve("files2/games").toFile();
+        File img2 = root.resolve("media2/game.img").toFile();
+        writeImg(img2, GID, PID_A, 20000);
+        writeStage(stage, PID_A, 20000, "copy");
+        Object copyStaged = inode(new File(stage, "modules/main.patched.bin"));
+        games2.mkdirs();
+        GameInstall.install(games2, GameInstall.withImage(GameInstall.directory(stage), img2), null);
+        File rev2 = new File(new File(games2, GID), BootContract.readCurrent(new File(games2, GID)).revisionDir);
+        Object copyInstalled = inode(new File(rev2, "modules/main.patched.bin"));
+        check(!copyStaged.equals(copyInstalled) && new File(stage, "modules/main.patched.bin").isFile(),
+            "⑩ 负对照：复制来源装进去是另一个 inode（" + copyStaged + " ≠ " + copyInstalled + "），暂存那份原样还在");
+
+        // 暂存被改过（大小不变、SHA-256 不对）：改名前要先核，核不上退回复制并核对 → 照样报包坏，不装
+        String was = BootContract.readCurrent(new File(games, GID)).contentRoot;
+        TwoFileImport.Stager tamper = (a, b, st) -> {
+            String[] r = FAKE.stage(a, b, st);
+            // 改这一版独有的那个文件（别的文件对象库里已有同 SHA 的一份，直接用对象库那份，不读暂存）
+            Files.write(new File(st, "shaders/direct/lib.pak").toPath(), "TAMPERED".getBytes(StandardCharsets.UTF_8));
+            return r;
+        };
+        Files.writeString(new File(drop, "Bad.s2arm").toPath(), "ok " + PID_B + " 20000 tampered");
+        writeImg(new File(drop, "Bad.img"), GID, PID_B, 20000);
+        scan(media, priv, tamper);
+        check(codes().equals("bad_file:Bad.s2arm") && results.get(0).detail.contains("does not match index.tsv")
+            && BootContract.readCurrent(new File(games, GID)).contentRoot.equals(was),
+            "⑩ 暂存文件被改过 → " + codes() + "（" + (results.isEmpty() ? "" : results.get(0).detail) + "），当前版本没动");
+        GameInstall.deleteTree(root.toFile());
+    }
+
     public static void main(String[] args) throws Exception {
         Path root = Files.createTempDirectory("s2a-two-file");
         File media = root.resolve("media").toFile(), priv = root.resolve("files").toFile(), games = new File(priv, "games");
@@ -363,6 +418,8 @@ public final class TwoFileImportTest {
         Files.delete(other);
 
         GameInstall.deleteTree(root.toFile());
+
+        stagedIsRenamed();
 
         // ⑧ pairMismatchCannotBoot：绕过拦截 / 负对照（照常拦截）各跑一遍，读数原文打出来
         System.out.println("—— pairMismatchCannotBoot（绕过 pair_mismatch 拦截）");

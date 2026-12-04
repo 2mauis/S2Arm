@@ -5,6 +5,9 @@
 //   ② 没给 .img → missing_img，游戏号照样给出 ③ 同一款、资源包号不同 → version_mismatch；.img 是别的游戏 → pair_mismatch（12-04 走查 P6：两种分开说）
 //   ④ host_abi 是 iPhone 的（数字 1）→ abi_mismatch ⑤ rewriter_id 比本 App 新 → app_too_old、比本 App 旧 → pack_too_old、前缀不同 → format_unsupported ⑥ format 不是 s2arm → format_unsupported
 //   ⑦ 截断（帧没到尾）→ 1 / bad_file；魔数坏 → bad_file；.img 截短 → bad_file ⑧ .img 是着色器更新包（格式号 2）→ format_unsupported
+//   ⑨ 流式解开（12-04 导入效率）：2.5 MB 的条目跨过多次解压输出照样逐字节对；不写临时 tar——负对照：先把 <stage>.tar 占成目录，
+//     旧实现（解压到临时 tar 再拷出）在这里建临时文件失败报 bad_file，流式解开不碰它照常 ok；不留 .part
+//   ⑩ zstd 帧完整、tar 没有结束块（条目边界截断）→ bad_file「tar 截短了」
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -78,12 +81,14 @@ static void make_s2arm(const char *p, const char *format, const char *abi, const
     buf t = {0};
     tar_add(&t, "s2arm.json", j, strlen(j));
     tar_add(&t, "program/catalogue.json", "{}", 2);
-    tar_add(&t, "program/main.patched.bin", "M", 1);
+    if (mode == 3) { size_t n = 2621440 + 3; char *big = malloc(n); for (size_t i = 0; i < n; i++) big[i] = (char)(i * 7 % 251);
+        tar_add(&t, "program/main.patched.bin", big, n); free(big); }
+    else tar_add(&t, "program/main.patched.bin", "M", 1);
     tar_add(&t, "pack/index.tsv", ix, strlen(ix));
     tar_add(&t, "pack/manifest.json", "{\"version\": 2}", 14);
     tar_add(&t, "pack/shaders/a", "S", 1);
     tar_add(&t, "pack/exefs/main.npdm", "PACK", 4);   // pack/ 的同名件盖过 IMG 里解出的
-    zeros(&t, 1024);
+    if (mode != 4) zeros(&t, 1024);   // 4：没有结束块
     buf z = {0}; zstd_raw(&z, &t);
     if (mode == 1) z.n -= 7;           // 截断：最后一块没拷完
     if (mode == 2) z.b[0] ^= 0xFF;     // 魔数坏
@@ -163,6 +168,20 @@ int main(void) {
     snprintf(im, sizeof im, "%s/upd.img", T); make_img(im, GID, PID, 2, 0);
     rc = run("upd", s, im, g);
     CHECK(rc < 0 && !strcmp(s2a_s2arm_import_code(), "format_unsupported"), "⑧ 着色器更新包当本体：返回 %d、码 %s（期望 format_unsupported）", rc, s2a_s2arm_import_code());
+
+    snprintf(im, sizeof im, "%s/ok.img", T);
+    snprintf(s, sizeof s, "%s/big.s2arm", T); make_s2arm(s, "s2arm", ABI, RW, PID, 3);
+    snprintf(p, sizeof p, "%s/big.stage.tar", T); mkdir(p, 0755);   // 负对照：临时 tar 的位置被目录占着
+    rc = run("big", s, im, g);
+    CHECK(rc == 0 && !strcmp(s2a_s2arm_import_code(), "ok"), "⑨ 临时 tar 的位置被占着照样解开（不写临时 tar）：返回 %d、码 %s %s", rc, s2a_s2arm_import_code(), s2a_s2arm_import_failure());
+    { snprintf(p, sizeof p, "%s/big.stage/modules/main.patched.bin", T); FILE *f = fopen(p, "rb"); size_t n = 0, bad = 0; int ch;
+      if (f) { while ((ch = fgetc(f)) != EOF) { if ((uint8_t)ch != (uint8_t)(n * 7 % 251)) bad++; n++; } fclose(f); }
+      CHECK(n == 2621440 + 3 && !bad, "⑨ 2.5 MB 条目跨多次解压输出逐字节对：%zu 字节、%zu 处不对（期望 2621443 / 0）", n, bad); }
+    { char cmd[900]; snprintf(cmd, sizeof cmd, "test -z \"$(find '%s/big.stage' -name '*.part')\"", T);
+      CHECK(system(cmd) == 0, "⑨ 不留 .part 临时文件"); }
+    snprintf(s, sizeof s, "%s/noend.s2arm", T); make_s2arm(s, "s2arm", ABI, RW, PID, 4);
+    rc = run("noend", s, im, g);
+    CHECK(rc < 0 && !strcmp(s2a_s2arm_import_code(), "bad_file") && strstr(s2a_s2arm_import_failure(), "截短"), "⑩ tar 没有结束块：返回 %d、码 %s、%s（期望 bad_file / 截短）", rc, s2a_s2arm_import_code(), s2a_s2arm_import_failure());
 
     char c[700]; snprintf(c, sizeof c, "rm -rf '%s'", T); if (system(c)) {}
     printf("%s s2arm_stage：%d 处不符\n", g_bad ? "✗" : "✓", g_bad);

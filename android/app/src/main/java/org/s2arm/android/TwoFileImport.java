@@ -17,8 +17,9 @@ import java.util.Set;
 /**
  * 两件套导入（通用 App，与 iOS 同一份格式）：玩家把 &lt;名字&gt;.s2arm + &lt;名字&gt;.img 放进
  * getExternalMediaDirs()[0]/放这里导入/（文件管理器、电脑 USB 都看得到，App 读写免权限），App 启动 / 回前台时扫。
- * 一对配上：.s2arm 由原生 s2a_s2arm_stage（runtime/src/pack_apply.c，与 iOS 共用解压 / tar / IMG 目录表）解进私有暂存目录并与 .img 配对；
- * .img 同卷改名到 &lt;media&gt;/games/&lt;程序号&gt;/game.img（不拷字节）；暂存目录按 A0 安装事务（GameInstall）装进 files/games/&lt;程序号&gt;/revisions/，
+ * 一对配上：.s2arm 由原生 s2a_s2arm_stage（runtime/src/pack_apply.c，与 iOS 共用解压 / IMG 目录表）流式解进私有暂存目录并与 .img 配对；
+ * .img 同卷改名到 &lt;media&gt;/games/&lt;程序号&gt;/game.img（不拷字节）；暂存目录按 A0 安装事务（GameInstall）装进 files/games/&lt;程序号&gt;/revisions/
+ * （暂存目录与 games/ 同卷：逐个核过大小与 SHA-256 就改名进对象库，不复制，GameInstall.staged——解压出来的字节全程只落盘一遍），
  * 版本目录里的 game.img 是指向媒体目录那份的链接（GameInstall.linkImage）。成功后 .s2arm 删掉，导入文件夹清空；失败两件都原样留着。
  * 结果码见 {@link Code}。没有安卓类型，宿主 JDK 单测直接跑。
  */
@@ -146,7 +147,7 @@ final class TwoFileImport {
         }
         try {
             GameInstall.Result installed = GameInstall.install(new File(privateFiles, "games"),
-                GameInstall.withImage(GameInstall.directory(stage), target), progress);
+                GameInstall.withImage(GameInstall.staged(stage), target), progress);   // 暂存目录与 games/ 同卷：核过就改名，不复制
             if (!pack.delete()) System.err.println("S2Arm: imported " + pack + " but could not delete it");
             previous.delete();
             failed.remove(pack.getPath());
