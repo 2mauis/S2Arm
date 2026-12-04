@@ -18,6 +18,7 @@ __attribute__((weak)) int s2a_ui_zh(void) { return 1; }   // 界面语言（s2a_
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <time.h>
 #include <unistd.h>
 static int img_whole_or_absent(const char *root);   // 本体 game.img 在就核长度（定义在游戏库快判旁）
@@ -1188,6 +1189,10 @@ static int img_place(const char *proc_docs, const char *path, int pass) {   // 0
 //   签名不在这里做：清单 team 为空，起局时 ios/program_resign.m 用手机上的身份签这一款。派生件逐个临时名改名写进 资源包/。
 //   返回 0 = 导入好（gid 写这一款的游戏号）；1 = 文件还在拷（zstd 帧没到尾，原样留着下次再看）；负数 = 失败，s2a_s2arm_import_code / _failure 给码与原因
 static char g_s2arm_err[1600], g_s2arm_code[48];
+// 空间不够（no_space）时还差多少字节（安卓两件套导入结果第 4 列，界面说「要腾出多少」）：按 .s2arm 解开字节数 ×2（临时 tar + 落盘）+ IMG 里要解出的小文件
+//   估这次要多少，减去开始时暂存卷的可用空间；估算说够却还是写满（别的进程同时在写）给 64 MiB；还没读到 s2arm.json 就满了 = 0（不知道）。只在真写满后算，不做预检拦截
+static unsigned long long g_s2arm_short;
+unsigned long long s2a_s2arm_import_short(void) { return g_s2arm_short; }
 const char *s2a_s2arm_import_failure(void) { return g_s2arm_err; }
 const char *s2a_s2arm_import_code(void) { return g_s2arm_code; }
 static int s2arm_fail(int rc, const char *code, const char *fmt, ...) {
@@ -1352,6 +1357,15 @@ int s2a_s2arm_import(const char *proc_docs, const char *src, char *gid_out, size
     return rc;
 }
 #if defined(__ANDROID__) || defined(S2A_UNIT_TEST)
+static unsigned long long g_s2arm_need, g_s2arm_free0;   // 估这次要多少 / 开始时暂存卷可用（见 g_s2arm_short）
+// 改写约定号「<前缀>-v<N>」：同前缀 → 比 N（包旧 = pack_too_old 回电脑端重出；包新 = app_too_old 更新 App）；前缀不同或认不出 → format_unsupported
+static const char *s2arm_rewriter_code(const char *pack, const char *app) {
+    const char *pv = strrchr(pack, 'v'), *av = strrchr(app, 'v');
+    if (!pv || !av || pv == pack || av == app || pv[-1] != '-' || av[-1] != '-' || (size_t)(pv - pack) != (size_t)(av - app) || strncmp(pack, app, (size_t)(pv - pack))) return "format_unsupported";
+    char *e1, *e2; unsigned long a = strtoul(pv + 1, &e1, 10), b = strtoul(av + 1, &e2, 10);
+    if (e1 == pv + 1 || e2 == av + 1 || *e1 || *e2) return "format_unsupported";
+    return a < b ? "pack_too_old" : "app_too_old";
+}
 // ---- 安卓通用 App 的两件套导入（<名字>.s2arm + <名字>.img，与 iOS 同一份格式）：解开一步 ----
 //   只做平台无关的部分，落盘 / 换版本交给 App 的 A0 安装事务（GameInstall）：
 //   ① .s2arm 解压（s2arm_inflate，同 iOS）② 首条 s2arm.json：format 不是 s2arm → format_unsupported；host_abi 不是 want_abi（如拿了 iPhone 的包）→ abi_mismatch；
@@ -1366,7 +1380,9 @@ static int s2arm_stage(const char *src, const char *img, const char *stage, cons
     g_s2arm_err[0] = g_s2arm_code[0] = 0; if (gid_out && gid_n) gid_out[0] = 0;
     static const s2arm_codes and_codes = {"bad_file", "no_space", "bad_file"};
     char tarp[2200]; snprintf(tarp, sizeof tarp, "%s.tar", stage);
+    g_s2arm_need = g_s2arm_free0 = g_s2arm_short = 0;
     { char t[2300]; snprintf(t, sizeof t, "%s/x", stage); if (mkdirs(t)) return s2arm_fail(-4, g_fail_errno == ENOSPC || g_fail_errno == EDQUOT ? "no_space" : "bad_file", "建暂存目录 %s 失败", stage); }
+    { struct statvfs v; if (!statvfs(stage, &v)) g_s2arm_free0 = (unsigned long long)v.f_bavail * v.f_frsize; }
     int out = -1, rc = s2arm_inflate(src, tarp, &out, &and_codes);
     if (rc == 1) { s2arm_fail(1, "bad_file", "%s 还没拷完（zstd 帧没到尾）或被截断了", src); return 1; }
     if (rc) return rc;
@@ -1386,7 +1402,12 @@ static int s2arm_stage(const char *src, const char *img, const char *stage, cons
             if (gid_out && gid_n) snprintf(gid_out, gid_n, "%s", gid);
             if (strstr(j, "\"schema\": 1") == NULL && strstr(j, "\"schema\":1") == NULL) LOG("【黄】.s2arm 导入：%s 的 schema 不是 1，按 1 的布局照常导入（同 iOS）", gid);
             if (s2arm_json_str(j, "host_abi", abi, sizeof abi) || strcmp(abi, want_abi)) { rc = s2arm_fail(-7, "abi_mismatch", "%s 的 .s2arm 是给「%s」出的，本机要「%s」的：在电脑上按安卓重新出这一款", gid, abi[0] ? abi : "（非安卓）", want_abi); break; }
-            if (want_rewriter && *want_rewriter && (s2arm_json_str(j, "rewriter_id", rw, sizeof rw) || strcmp(rw, want_rewriter))) { rc = s2arm_fail(-8, "app_too_old", "%s 的程序按改写约定「%s」出，本 App 是「%s」：更新 S2Arm 或用同版本的电脑端重新出包", gid, rw, want_rewriter); break; }
+            if (want_rewriter && *want_rewriter && (s2arm_json_str(j, "rewriter_id", rw, sizeof rw) || strcmp(rw, want_rewriter))) {
+                const char *code = s2arm_rewriter_code(rw, want_rewriter);
+                rc = s2arm_fail(-8, code, "%s 的程序按改写约定「%s」出，本 App 是「%s」：%s", gid, rw[0] ? rw : "（没写）", want_rewriter,
+                                !strcmp(code, "pack_too_old") ? "用新版电脑端重新出这一款" : !strcmp(code, "app_too_old") ? "更新 S2Arm App" : "认不出这个改写约定，用同版本的电脑端按安卓重新出包");
+                break; }
+            g_s2arm_need = 2 * s2arm_json_u64(j, "bytes");
             if (!img || !*img) { rc = s2arm_fail(-5, "missing_img", "%s 缺资源文件：把同名的 .img 也放进「放这里导入」", gid); break; }
             // ④ .img 头：魔数、长度、格式号、游戏号
             int fd = open(img, O_RDONLY); uint8_t h[136]; struct stat st; int hd = fd >= 0 && pread(fd, h, sizeof h, 0) == (ssize_t)sizeof h && !fstat(fd, &st); if (fd >= 0) close(fd);
@@ -1395,6 +1416,7 @@ static int s2arm_stage(const char *src, const char *img, const char *stage, cons
             if (total != (uint64_t)st.st_size) { rc = s2arm_fail(-2, "bad_file", "%s 还没拷完或被截断了（%llu / %llu 字节）", img, (unsigned long long)st.st_size, (unsigned long long)total); break; }
             if (ifmt == 2) { rc = s2arm_fail(-2, "format_unsupported", "%s 是着色器更新包，不是这一款的完整资源文件", img); break; }
             if (ifmt != 1) LOG("【黄】.s2arm 导入：%s 是格式号 %u 的资源文件，只认 1，按 1 照常读（同 iOS）", img, ifmt);
+            { uint64_t rl; memcpy(&rl, h + 104, 8); if (g_s2arm_need && total > rl) g_s2arm_need += total - rl; }   // 头 104：RomFS 段长；其余是要解出的小文件
             char igid[17]; memcpy(igid, h + 16, 16); igid[16] = 0; for (int i = 0; i < 16; i++) if (igid[i] >= 'a' && igid[i] <= 'f') igid[i] -= 32;
             if (strcmp(igid, gid)) { LOG("【红】.s2arm 导入：%s 是游戏 %s 的资源文件，.s2arm 是 %s 的", img, igid, gid); rc = s2arm_fail(-6, "pair_mismatch", S2A_PAIR_MISMATCH_TEXT); break; }
             // ⑤ IMG 里的小文件先解：pack/ 里同名的派生件随后盖上
@@ -1431,6 +1453,8 @@ static int s2arm_stage(const char *src, const char *img, const char *stage, cons
 int s2a_s2arm_stage(const char *src, const char *img, const char *stage, const char *want_abi, const char *want_rewriter, char *gid_out, size_t gid_n) {
     pthread_mutex_lock(&g_apply_mu);   // s2arm_inflate / s2arm_copy_out 的缓冲是静态的：与 iOS 导入同一把锁串行
     int rc = s2arm_stage(src, img, stage, want_abi, want_rewriter, gid_out, gid_n);
+    if (rc && !strcmp(g_s2arm_code, "no_space") && g_s2arm_need)
+        g_s2arm_short = g_s2arm_need > g_s2arm_free0 ? g_s2arm_need - g_s2arm_free0 : 64ULL << 20;
     pthread_mutex_unlock(&g_apply_mu);
     return rc;
 }

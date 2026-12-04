@@ -103,9 +103,14 @@ public final class TwoFileImportTest {
     };
 
     static final List<TwoFileImport.Result> results = new ArrayList<>();
-    static void scan(File media, File priv) {
-        results.clear();
-        TwoFileImport.scan(media, priv, FAKE, null, (r, installed) -> results.add(r));
+    static final List<String> starts = new ArrayList<>();   // onImportStart：「s2arm名+img名=字节」
+    static void scan(File media, File priv) { scan(media, priv, FAKE); }
+    static void scan(File media, File priv, TwoFileImport.Stager stager) {
+        results.clear(); starts.clear();
+        TwoFileImport.scan(media, priv, stager, null, new TwoFileImport.Listener() {
+            @Override public void result(TwoFileImport.Result r, GameInstall.Result installed) { results.add(r); }
+            @Override public void onImportStart(String s2armName, String imgName, long bytes) { starts.add(s2armName + "+" + imgName + "=" + bytes); }
+        });
     }
     static String codes() {
         StringBuilder b = new StringBuilder();
@@ -229,8 +234,10 @@ public final class TwoFileImportTest {
         check(drop.isDirectory() && results.isEmpty(), "空扫：建出导入文件夹、不报结果");
         Files.writeString(new File(drop, "Game.s2arm").toPath(), "ok " + PID_A + " 20000 one");
         writeImg(new File(drop, "Game.img"), GID, PID_A, 20000);
+        long pairBytes = new File(drop, "Game.s2arm").length() + new File(drop, "Game.img").length();
         scan(media, priv);
         check(codes().equals("ok:Game.s2arm"), "① 同名一对：" + codes());
+        check(starts.equals(List.of("Game.s2arm+Game.img=" + pairBytes)), "① 开始导入事件：一次、带两个文件名与合计字节 " + pairBytes + "（" + starts + "）");
         check(!new File(drop, "Game.s2arm").exists() && !new File(drop, "Game.img").exists(), "① 导入文件夹清空（.s2arm 删、.img 挪走）");
         check(gameImg.isFile() && gameImg.length() == 20000, "① .img 落在 media/games/<号>/game.img");
         File revision = new File(new File(games, GID), BootContract.readCurrent(new File(games, GID)).revisionDir);
@@ -256,6 +263,7 @@ public final class TwoFileImportTest {
         writeImg(new File(drop, "renamed.img"), GID, PID_B, 20000);
         scan(media, priv);
         check(codes().equals("ok:Lonely.s2arm"), "④ 按游戏号配上：" + codes());
+        check(starts.size() == 1 && starts.get(0).startsWith("Lonely.s2arm+renamed.img="), "④ 名字不同、按游戏号配上的一对也报开始导入：" + starts);
         check(boots(games), "④ 换成新一对后照常起局");
 
         // ⑤
@@ -265,6 +273,18 @@ public final class TwoFileImportTest {
         check(codes().equals("abi_mismatch:Phone.s2arm"), "⑤ 原生码照传：" + codes());
         check(new File(drop, "Phone.s2arm").exists() && new File(drop, "Phone.img").exists(), "⑤ 两件都留着");
         new File(drop, "Phone.s2arm").delete(); new File(drop, "Phone.img").delete();
+
+        // ⑤b 原生第 4 列：no_space 带「还差字节」→ needBytes；别的码即使带了也不算；包旧 → pack_too_old 照传
+        for (String[] c : new String[][] {{TwoFileImport.Code.NO_SPACE, "123456789", "123456789"}, {TwoFileImport.Code.PACK_TOO_OLD, "777", "0"},
+                {TwoFileImport.Code.APP_TOO_OLD, "", "0"}}) {
+            File cs = new File(drop, "Full.s2arm"), ci = new File(drop, "Full.img");
+            Files.writeString(cs.toPath(), c[0] + " " + System.nanoTime()); writeImg(ci, GID, PID_A, 20000);
+            TwoFileImport.Stager native4 = (a, b, st) -> c[1].isEmpty() ? new String[] {c[0], GID, "fake"} : new String[] {c[0], GID, "fake", c[1]};
+            scan(media, priv, native4);
+            check(codes().equals(c[0] + ":Full.s2arm") && results.get(0).needBytes == Long.parseLong(c[2]),
+                "⑤b " + c[0] + " 第 4 列「" + c[1] + "」→ needBytes " + (results.isEmpty() ? "?" : results.get(0).needBytes) + "（期望 " + c[2] + "）");
+            cs.delete(); ci.delete();
+        }
 
         // ⑥ .img 的资源包号不是包里钉住的那个：安装事务拒，什么都换回去
         String before = BootContract.readCurrent(new File(games, GID)).contentRoot;

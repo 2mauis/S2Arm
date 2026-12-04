@@ -211,8 +211,8 @@ final class GameLibrary {
         catch (RuntimeLibrary.Rejected rejected) { throw new IOException("native library unavailable: " + rejected.getMessage(), rejected); }
         byte[] out = NativeBridge.stageS2arm(bytes(s2arm), img == null ? null : bytes(img), bytes(stage),
             TwoFileImport.HOST_ABI, BootContract.REWRITE_ABI);
-        String[] r = new String(out, java.nio.charset.StandardCharsets.UTF_8).split("\t", 3);
-        return r.length == 3 ? r : new String[] {TwoFileImport.Code.BAD_FILE, "", "native result unreadable"};
+        String[] r = new String(out, java.nio.charset.StandardCharsets.UTF_8).split("\t", 4);   // 码、游戏号、原因、还差字节（no_space）
+        return r.length == 4 ? r : new String[] {TwoFileImport.Code.BAD_FILE, "", "native result unreadable", "0"};
     }
 
     private static byte[] bytes(File f) { return f.getAbsolutePath().getBytes(java.nio.charset.StandardCharsets.UTF_8); }

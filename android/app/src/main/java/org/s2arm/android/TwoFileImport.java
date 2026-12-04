@@ -31,22 +31,30 @@ final class TwoFileImport {
     static final class Code {
         static final String OK = "ok", MISSING_IMG = "missing_img", MISSING_S2ARM = "missing_s2arm", PAIR_MISMATCH = "pair_mismatch",
             FORMAT_UNSUPPORTED = "format_unsupported", ABI_MISMATCH = "abi_mismatch", APP_TOO_OLD = "app_too_old",
+            PACK_TOO_OLD = "pack_too_old",   // 包的改写约定比 App 旧：回电脑端用新版重出（更新 App 没用）
             NO_SPACE = "no_space", BAD_FILE = "bad_file";
         private Code() { }
     }
 
     static final class Result {
         final String code, titleId, file, detail;
-        Result(String code, String titleId, String file, String detail) {
+        final long needBytes;   // no_space：还差多少字节（界面说「要腾出多少」）；0 = 不知道 / 不是空间不够
+        Result(String code, String titleId, String file, String detail) { this(code, titleId, file, detail, 0); }
+        Result(String code, String titleId, String file, String detail, long needBytes) {
             this.code = code; this.titleId = titleId == null ? "" : titleId; this.file = file; this.detail = detail == null ? "" : detail;
+            this.needBytes = Math.max(0, needBytes);
         }
         @Override public String toString() { return "Two-file import " + code + " " + titleId + " " + file + (detail.isEmpty() ? "" : ": " + detail); }
     }
 
-    /** 原生解开一步（NativeBridge.stageS2arm）：返回 {码, 游戏号, 原因}。img 为 null = 还没找到 .img。 */
+    /** 原生解开一步（NativeBridge.stageS2arm）：返回 {码, 游戏号, 原因[, 还差字节]}。img 为 null = 还没找到 .img。 */
     interface Stager { String[] stage(File s2arm, File img, File stageDir) throws IOException; }
 
-    interface Listener { void result(Result result, GameInstall.Result installed); }
+    interface Listener {
+        void result(Result result, GameInstall.Result installed);
+        /** 配上一对、开始解开之前（界面「正在导入 X」）：两个文件名与合计字节数。名字不同、按游戏号配上的一对也报。 */
+        default void onImportStart(String s2armName, String imgName, long bytes) { }
+    }
 
     // 失败过的文件（路径 → 大小:修改时间）：没变就不再整份解压 / 再报一次（同 iOS pack_apply.c scan_failed_*）；换了文件或还在拷而变大照常再试
     private static final Map<String, String> failed = new HashMap<>();
@@ -79,14 +87,18 @@ final class TwoFileImport {
             File stage = new File(new File(privateFiles, STAGE), "stage");
             GameInstall.deleteTree(stage);
             try {
+                if (img != null) listener.onImportStart(pack.getName(), img.getName(), pack.length() + img.length());
                 String[] r = stager.stage(pack, img, stage);
                 if (Code.MISSING_IMG.equals(r[0]) && img == null) {   // 名字对不上：按头里的游戏号找一份没人认领的
                     for (File other : images)
                         if (!claimed.contains(other) && r[1].equals(imageTitle(other))) { img = other; break; }
-                    if (img != null) { GameInstall.deleteTree(stage); r = stager.stage(pack, img, stage); }
+                    if (img != null) {
+                        listener.onImportStart(pack.getName(), img.getName(), pack.length() + img.length());
+                        GameInstall.deleteTree(stage); r = stager.stage(pack, img, stage);
+                    }
                 }
                 if (img != null) claimed.add(img);
-                if (!Code.OK.equals(r[0])) { fail(listener, pack, with, r[0], r[1], r[2]); continue; }
+                if (!Code.OK.equals(r[0])) { fail(listener, pack, with, r[0], r[1], r[2], r.length > 3 ? parseBytes(r[3]) : 0); continue; }
                 install(media, privateFiles, pack, img, with, stage, r[1], progress, listener);
             } catch (IOException | RuntimeException error) {
                 if (img != null) claimed.add(img);
@@ -124,7 +136,10 @@ final class TwoFileImport {
             if (!target.renameTo(img)) System.err.println("S2Arm: could not move " + target + " back to " + img);
             if (hadOld) previous.renameTo(target);
             String message = String.valueOf(error.getMessage());
-            fail(listener, pack, with, noSpace(error) ? Code.NO_SPACE : Code.BAD_FILE, titleId, message);
+            boolean full = noSpace(error);
+            // 装进游戏库这步写满：要的是暂存目录这么多，减去现在的可用空间；估算说够（别的进程同时在写）给 64 MiB
+            long need = full ? treeBytes(stage) - new File(privateFiles, "games").getUsableSpace() : 0;
+            fail(listener, pack, with, full ? Code.NO_SPACE : Code.BAD_FILE, titleId, message, full ? Math.max(need, 64L << 20) : 0);
         }
     }
 
@@ -136,8 +151,26 @@ final class TwoFileImport {
 
     // with：这次和它一起试的 .img 的身份（同名那份；没有同名的 = 导入文件夹里全部 .img）
     private static void fail(Listener listener, File file, String with, String code, String titleId, String detail) {
+        fail(listener, file, with, code, titleId, detail, 0);
+    }
+
+    private static void fail(Listener listener, File file, String with, String code, String titleId, String detail, long needBytes) {
         failed.put(file.getPath(), stamp(file) + "|" + with);
-        listener.result(new Result(code, titleId, file.getName(), detail), null);
+        listener.result(new Result(code, titleId, file.getName(), detail, Code.NO_SPACE.equals(code) ? needBytes : 0), null);
+    }
+
+    private static long parseBytes(String s) {
+        try { return Long.parseLong(s.trim()); } catch (NumberFormatException bad) { return 0; }
+    }
+
+    private static long treeBytes(File dir) {
+        long[] sum = {0};
+        try (java.util.stream.Stream<java.nio.file.Path> walk = Files.walk(dir.toPath())) {
+            walk.filter(Files::isRegularFile).forEach(p -> sum[0] += p.toFile().length());
+        } catch (IOException | RuntimeException unreadable) {
+            return 0;
+        }
+        return sum[0];
     }
 
     private static boolean unchangedFailure(File file, String with) {

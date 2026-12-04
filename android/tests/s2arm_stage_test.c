@@ -3,7 +3,7 @@
 //   期望都按格式手写（不跑被测实现推）：
 //   ① 一对配上 → 0 / ok、游戏号大写、program/* 进 modules/、pack/* 进根、IMG 里的 exefs / ctl 解出、program/catalogue.json 不落盘、临时 tar 不留
 //   ② 没给 .img → missing_img，游戏号照样给出 ③ 资源包号不同 → pair_mismatch；.img 是别的游戏 → pair_mismatch
-//   ④ host_abi 是 iPhone 的（数字 1）→ abi_mismatch ⑤ rewriter_id 不是本 App 的 → app_too_old ⑥ format 不是 s2arm → format_unsupported
+//   ④ host_abi 是 iPhone 的（数字 1）→ abi_mismatch ⑤ rewriter_id 比本 App 新 → app_too_old、比本 App 旧 → pack_too_old、前缀不同 → format_unsupported ⑥ format 不是 s2arm → format_unsupported
 //   ⑦ 截断（帧没到尾）→ 1 / bad_file；魔数坏 → bad_file；.img 截短 → bad_file ⑧ .img 是着色器更新包（格式号 2）→ format_unsupported
 #include <stdint.h>
 #include <stdio.h>
@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 int s2a_s2arm_stage(const char *src, const char *img, const char *stage, const char *want_abi, const char *want_rewriter, char *gid_out, size_t gid_n);
+unsigned long long s2a_s2arm_import_short(void);
 const char *s2a_s2arm_import_code(void);
 const char *s2a_s2arm_import_failure(void);
 
@@ -133,7 +134,14 @@ int main(void) {
 
     snprintf(s, sizeof s, "%s/newer.s2arm", T); make_s2arm(s, "s2arm", ABI, "android-sp-safe-v2", PID, 0);
     rc = run("rw", s, im, g);
-    CHECK(rc < 0 && !strcmp(s2a_s2arm_import_code(), "app_too_old"), "⑤ 改写约定不同：返回 %d、码 %s（期望 app_too_old）", rc, s2a_s2arm_import_code());
+    CHECK(rc < 0 && !strcmp(s2a_s2arm_import_code(), "app_too_old"), "⑤ 包的改写约定比 App 新（v2 对 v1）：返回 %d、码 %s（期望 app_too_old）", rc, s2a_s2arm_import_code());
+    snprintf(s, sizeof s, "%s/older.s2arm", T); make_s2arm(s, "s2arm", ABI, "android-sp-safe-v0", PID, 0);
+    rc = run("rw0", s, im, g);
+    CHECK(rc < 0 && !strcmp(s2a_s2arm_import_code(), "pack_too_old"), "⑤ 包的改写约定比 App 旧（v0 对 v1）：返回 %d、码 %s（期望 pack_too_old）", rc, s2a_s2arm_import_code());
+    snprintf(s, sizeof s, "%s/other.s2arm", T); make_s2arm(s, "s2arm", ABI, "ios-sp-safe-v1", PID, 0);
+    rc = run("rwx", s, im, g);
+    CHECK(rc < 0 && !strcmp(s2a_s2arm_import_code(), "format_unsupported"), "⑤ 改写约定前缀不同：返回 %d、码 %s（期望 format_unsupported）", rc, s2a_s2arm_import_code());
+    CHECK(s2a_s2arm_import_short() == 0, "⑤ 不是空间不够时缺口为 0：%llu", s2a_s2arm_import_short());
 
     snprintf(s, sizeof s, "%s/fmt.s2arm", T); make_s2arm(s, "zip", ABI, RW, PID, 0);
     rc = run("fmt", s, im, g);

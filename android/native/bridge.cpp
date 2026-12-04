@@ -1690,8 +1690,9 @@ extern "C" int s2a_s2arm_stage(const char *src, const char *img, const char *sta
                                const char *want_rewriter, char *gid_out, size_t gid_n);
 extern "C" const char *s2a_s2arm_import_code(void);
 extern "C" const char *s2a_s2arm_import_failure(void);
+extern "C" unsigned long long s2a_s2arm_import_short(void);
 #endif
-// 两件套导入（NativeBridge.stageS2arm）：路径进出都是标准 UTF-8 字节；结果「码\t游戏号\t原因」
+// 两件套导入（NativeBridge.stageS2arm）：路径进出都是标准 UTF-8 字节；结果「码\t游戏号\t原因\t还差字节」（第 4 列只在 no_space 时非 0）
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_org_s2arm_android_NativeBridge_stageS2arm(JNIEnv *env, jclass, jbyteArray s2arm, jbyteArray img, jbyteArray stage,
                                                jstring host_abi, jstring rewriter_id) {
@@ -1713,10 +1714,10 @@ Java_org_s2arm_android_NativeBridge_stageS2arm(JNIEnv *env, jclass, jbyteArray s
     std::string src = bytes(s2arm), image = bytes(img), dir = bytes(stage), abi = utf(host_abi), rewriter = utf(rewriter_id);
     char gid[17] = "";
     s2a_s2arm_stage(src.c_str(), img ? image.c_str() : nullptr, dir.c_str(), abi.c_str(), rewriter.c_str(), gid, sizeof gid);
-    out = std::string(s2a_s2arm_import_code()) + "\t" + gid + "\t" + s2a_s2arm_import_failure();
+    out = std::string(s2a_s2arm_import_code()) + "\t" + gid + "\t" + s2a_s2arm_import_failure() + "\t" + std::to_string(s2a_s2arm_import_short());
 #else
     (void)s2arm; (void)img; (void)stage; (void)host_abi; (void)rewriter_id;
-    out = "format_unsupported\t\tthis native library has no game runtime";
+    out = "format_unsupported\t\tthis native library has no game runtime\t0";
 #endif
     jbyteArray result = env->NewByteArray(static_cast<jsize>(out.size()));
     if (result) env->SetByteArrayRegion(result, 0, static_cast<jsize>(out.size()), reinterpret_cast<const jbyte *>(out.data()));
