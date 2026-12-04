@@ -806,23 +806,36 @@ def extract_nup(c, game, packages, extraction, env, logs):
         c.diagnostic("追加内容 %d 份在另一个 NUP 里，包里不含（%s）：同一款只留一个包含全部内容的 NUP" % (len(left), "、".join(left[:5])),
                      code="aoc_missing", severity="warning")
     # --name：没有控制分区时 ns2_dump 拿它当标题，用游戏库里的名字（导入时同样取自文件名）；S2A_NX_UNPACK：ns2_dump 解 ZBIC 压缩的 NSO 用
-    c.run(
-        [
-            sys.executable,
-            "-X",
-            "utf8",
-            c.engine / "pack/ns2_nup.py",
-            "--to-extract",
-            source,
-            extraction,
-            "--name",
-            game["name"],
-        ],
-        logs / "ns2_nup.log",
-        dict(env, S2A_NX_UNPACK=str(reader_program(c))),
-    )
+    try:
+        c.run(
+            [
+                sys.executable,
+                "-X",
+                "utf8",
+                c.engine / "pack/ns2_nup.py",
+                "--to-extract",
+                source,
+                extraction,
+                "--name",
+                game["name"],
+            ],
+            logs / "ns2_nup.log",
+            dict(env, S2A_NX_UNPACK=str(reader_program(c))),
+        )
+    except Failure as error:
+        # 导出里只有本体、程序却已是更新版（pack/ns2_dump.py update_missing）：组出来起局必崩，照报缺哪一版更新、怎么补，不归成笼统的解包失败
+        try:
+            text = (logs / "ns2_nup.log").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            text = ""
+        line = next((l for l in reversed(text.splitlines()) if "🔴" in l and NUP_UPDATE_MISSING in l), "")
+        if not line:
+            raise
+        said = line[line.index("这份导出"):].strip() if "这份导出" in line else line.split("🔴", 1)[1].strip()  # 非玩家句
+        raise Failure(said, code="input_update_missing", internal="NUP 展开拒绝：" + line.strip()) from error  # 非玩家句
 
 
+NUP_UPDATE_MISSING = "只有本体、没有更新包"   # pack/ns2_dump.py update_missing 说明里的固定一段（判是不是这一类失败）  # 非玩家句
 EXTRACTED_FORMATS = ("dump", "extract", "loose")
 
 

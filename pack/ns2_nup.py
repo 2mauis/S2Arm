@@ -452,6 +452,11 @@ def convert(src, out, say=print):
             say(f'🟢 NUP 没变（键 {key[:16]}），复用 {out}')
             return app
         ver = max(vers, default=0)
+        if base is not None and not vers and base.exefs != NO_DIR and (mi := n.child(base.exefs, b'main')) is not None:
+            from ns2_dump import update_missing   # 同目录；判据与散文件导出共用一份
+            miss = update_missing(app, n.read(mi)[0x40:0x50].hex(), base.version)
+            if miss:
+                raise Error(f'{os.path.basename(src)}：{miss}')
         say(f'NUP {os.path.basename(src)}：程序号 {app:016X}，本体 {"有" if base else "无"}，更新 {sorted(vers) or "无"}，DLC {len(dlc)} 个；展开本体'
             + (f' + 最新更新 v{ver}' if ver else '') + (f' + {len(dlc)} 个 DLC' if dlc else ''))
         if base is None:

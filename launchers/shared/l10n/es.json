@@ -4087,6 +4087,7 @@
   "游戏文件读不出来": "No se puede leer el archivo de juego",
   "游戏文件在原处，但读取时出错。": "El archivo de juego está en su lugar, pero la lectura ha fallado.",
   "缺少游戏本体": "Juego base no encontrado",
+  "导出里缺更新包": "Falta la actualización en la exportación",
   "只导入了更新或 DLC，没有随附本体。": "Solo se importó una actualización o DLC; falta el juego base.",
   "不支持 32 位游戏": "Juego de 32 bits no compatible",
   "这款游戏是 32 位 ARM 程序。": "Este juego es un programa ARM de 32 bits.",

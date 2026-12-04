@@ -197,6 +197,7 @@ AI_NEXT = {
     'content_truncated': ('human', '请玩家从原始位置重新复制完整的游戏文件'),
     'keys_outdated': ('human', '请玩家用系统版本更新的 Switch 重新导出 prod.keys，再 s2armctl keys <路径>'),
     'input_base_missing': ('ask', '只放了更新或 DLC：问玩家这款游戏本体（NSP / XCI）在哪，s2armctl games <本体所在文件夹>'),
+    'input_update_missing': ('human', 'Switch 2 导出只有本体、程序却是更新版：请玩家在导出工具里连同提示里那一版更新一起重新导出，再 s2armctl games <新导出>'),
     'input_empty': ('ask', '这个文件夹里没有 NSP / XCI：问玩家游戏文件在哪，s2armctl games <文件夹>'),
     'input_type_unsupported': ('ask', '不是 NSP / XCI：问玩家游戏文件在哪，s2armctl games <文件夹>'),
     'input_missing': ('ask', '游戏文件找不到了（磁盘没接上或被挪走）：请玩家接上磁盘或告诉你新位置，s2armctl games <文件夹>'),
