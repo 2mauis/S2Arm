@@ -647,7 +647,12 @@ static void graphics_high_handles(int st, uint64_t handles[8]) {
 // 编译器照实报缺、这笔照旧取不到——不猜类型。表只有提交线程读写（fill_facts / input_sig / work_run 现编段都在提交线程），rp_shader_reset 清。
 int rp_pool_find(uint64_t addr, uint64_t len, const uint8_t **mem, uint64_t *size);   // rp_entry.c
 static const uint8_t *stage_key(unsigned st);
-enum { UBO_NEED_SLOTS = 256, UBO_NEED_PROBE = 16, UBO_NEED_COORDS = 8 };
+// UBO_NEED_COORDS：一份着色器能学的坐标数。8 不够：真机 01006FE013472000 的片元着色器读十几个（c8 / c9 各一串），学满 8 个后其余永远缺事实、
+//   那批程序编不出来、引用它们的绘制全跳（未接 ubo_handle_need_coords_full）。
+// UBO_NEED_SLOTS / PROBE：按着色器记的表。256 项、探测 16 步也不够：真机 01007820196A6000 一局里几百份片元着色器都读句柄，
+//   表满（未接 ubo_handle_need_table_full）的那几份同样永远编不出来。4096 项 × 约 200 字节 ≈ 0.8 MB（静态区，换局清零）；
+//   查找遇到空格就停，表稀疏时没登记的着色器探测一两步就返回
+enum { UBO_NEED_SLOTS = 4096, UBO_NEED_PROBE = 64, UBO_NEED_COORDS = 64 };
 struct ubo_need { uint8_t key[8], st, used, n; struct { uint16_t word; uint8_t cbuf; } c[UBO_NEED_COORDS]; };
 static struct ubo_need g_ubo_need[UBO_NEED_SLOTS];
 static unsigned g_ubo_need_n;     // 有坐标的项数：0 时 input_sig / fill_facts 一步不多走（绝大多数游戏）
@@ -689,7 +694,7 @@ static int ubo_need_learn(const char *summary, const uint8_t (*keys)[8], int nst
     struct ubo_need *e = ubo_need_at(st, keys[st], 1);
     if (!e) { red1("ubo_handle_need_table_full", "着色器的常量缓冲句柄坐标表满"); return 0; }
     for (unsigned i = 0; i < e->n; i++) if (e->c[i].word == word && e->c[i].cbuf == cbuf) return 0;
-    if (e->n == UBO_NEED_COORDS) { red1("ubo_handle_need_coords_full", "一份着色器读的常量缓冲句柄超过 8 个"); return 0; }
+    if (e->n == UBO_NEED_COORDS) { red1("ubo_handle_need_coords_full", "一份着色器读的常量缓冲句柄超过 64 个"); return 0; }
     e->c[e->n].word = (uint16_t)word; e->c[e->n].cbuf = (uint8_t)cbuf; e->n++;
     return 1;
 }
@@ -2987,7 +2992,7 @@ static int resolve_candidate(const struct rp_shader_req *q, const struct rp_prog
     // 失败标志在发布锁内读好带出来：发布之后 entry 已归缓存，会话收尾（rp_shader_reset）可能回收它。
     if (failed) {
         // 编译器报缺的是用户常量缓冲里的句柄事实、且刚学到这个坐标：带上它当场重建请求（身份随事实变，不撞上面这份失败项）。
-        // 每轮至少多学一个坐标、每份着色器至多 8 个，深度有界；同一笔绘制就能画出来，不必等下一帧。
+        // 每轮至少多学一个坐标、每份着色器至多 UBO_NEED_COORDS 个，深度有界（facts 是静态的，递归不占大栈）；同一笔绘制就能画出来，不必等下一帧。
         static int depth;
         if (!g_ubo_learned || depth >= UBO_NEED_COORDS) return -1;
         g_ubo_learned = 0; depth++;
@@ -3194,7 +3199,7 @@ static int resolve_compute_slow(const struct rp_prog **out, const struct s2a_dir
     { uint32_t m = 0; for (int i = 0; i < 16; i++) if (rp_S.ubo[5][i].size) m |= 1u << i; st.ubo_use[5] = m << 3; }   // 用户常量缓冲从 c3 起
     st.tex_pool_n = (uint32_t)rp_S.tex_pool_n; st.samp_pool_n = (uint32_t)rp_S.samp_pool_n; st.tex_pool_seen = rp_S.tex_pool_n > 0; st.samp_pool_seen = rp_S.samp_pool_n > 0; st.tex_pool_base = rp_S.tex_base;
     // 贴图事实：计算阶段的 32 个组合槽，取法同图形（没绑过的槽读作池里的第 0 项）
-    // 168 = 32 组合 + 128 分离 + 8 图像；再留 UBO_NEED_COORDS 项给句柄在用户常量缓冲里的贴图（ubo_need_learn 学到的坐标，每份着色器至多 8 个）
+    // 168 = 32 组合 + 128 分离 + 8 图像；再留 UBO_NEED_COORDS 项给句柄在用户常量缓冲里的贴图（ubo_need_learn 学到的坐标，每份着色器至多 UBO_NEED_COORDS 个）
     enum { CS_TEX_N = 168 + UBO_NEED_COORDS };
     static struct s2a_compile_texture_src tex[CS_TEX_N]; static char tfmt[CS_TEX_N][S2A_TEX_FORMAT_MAX], tsmp[CS_TEX_N][S2A_TEX_SAMPLER_MAX]; int ntex = 0;
     for (int slot = 0; slot < 32; slot++) {

@@ -174,6 +174,7 @@ int rp_pool_find(uint64_t addr, uint64_t len, const uint8_t **mem, uint64_t *siz
 }
 static int fake_ubo_missing;   // 1：请求里没有 (fs, 92, c3) 的事实就照真编译器报 MISSING_FACT
 static int fake_cs_ubo_missing;   // 1：计算请求里没有 (cs, 40, c6) 的事实就照真机那条报 MISSING_FACT（#1594 片 9）
+static int fake_cs_ubo_many;      // N > 0：计算请求要 (cs, 40 .. 40+N−1, c6) 全部 N 个事实，缺哪个先报哪个（真机编译器一次只报第一个缺的）
 static uint64_t fake_reg_generation;
 static int fake_reg_changes = 1, gs_sep_hash_calls;
 uint64_t rp_tex_reg_gen(void) { return fake_reg_changes ? ++fake_reg_generation : fake_reg_generation; }
@@ -213,6 +214,15 @@ static int32_t fake_compile(uint64_t session, uint64_t gen, s2a_direct_bytes req
         s2a_direct_bytes payload = {(const uint8_t *)err, sizeof err - 1};
         (void)emit(sink, payload); return -1;
     }
+    if (fake_cs_ubo_many && strstr(captured, "\"program\":{\"kind\":\"compute\""))
+        for (int w = 40; w < 40 + fake_cs_ubo_many; w++) {
+            char pat[64]; snprintf(pat, sizeof pat, "\"stage\":\"cs\",\"handle\":%d,\"cbufSlot\":6,", w);
+            if (strstr(captured, pat)) continue;
+            static char err[200];
+            int n = snprintf(err, sizeof err, "{\"schema\":\"s2a-direct-error-v1\",\"code\":\"MISSING_FACT\",\"message\":\"QueryS2ASampledTextureFormat has no source (stage=cs,handle=%d,cbufSlot=6)\"}", w);
+            s2a_direct_bytes payload = {(const uint8_t *)err, (uint64_t)n};
+            (void)emit(sink, payload); return -1;
+        }
     if (capture_output) {
         FILE *f = fopen(capture_output, "wb");
         CHECK(f != NULL, "real compiler request output opens");
@@ -774,6 +784,29 @@ static void compute_ubo_handle_fact_test(void) {
     CHECK(rp_shader_resolve_compute(&b) == -1 && !b && compiler_calls == 1 && nvn_unimpl_count("shader", "compute_compile_failed") == 1,
           "a missing fact for another stage is not learned by a compute dispatch (calls=%d)", compiler_calls);
     fake_compile_error = NULL; fake_cs_success = 0; separate_fixture = 0; fake_reg_changes = 1; fake_cs_ubo_missing = 0;
+    memset(rp_S.ubo[5], 0, sizeof rp_S.ubo[5]); memset(rp_S.ssbo[5], 0, sizeof rp_S.ssbo[5]); memset(rp_S.tex[5], 0, sizeof rp_S.tex[5]);
+    rp_shader_reset();
+}
+// 一份着色器读的常量缓冲句柄多于 8 个（真机：01006FE013472000 的片元着色器在 c8 / c9 各读一串，旧表每份只学 8 个，学满后其余永远缺事实、
+//   程序编不出来、引用它的绘制全跳，红行「超过 8 个」）。20 个坐标：编译器每次只报第一个缺的，学一个重编一次 → 20 次学习 + 1 次成功 = 21 次编译，
+//   同一笔派发就出程序；最后那份请求里 20 个坐标的事实都在；不记 ubo_handle_need_coords_full。
+static void compute_ubo_many_coords_test(void) {
+    const struct rp_prog *a = NULL;
+    rp_shader_reset(); s2a_source_clear(); rp_state_reset(); nvn_unimpl_reset(); source();
+    fake_cs_success = 1; separate_fixture = 1; fake_reg_changes = 0; fake_cs_ubo_many = 20; fake_compile_error = NULL;
+    compiler_calls = cs_loads = 0; captured[0] = last_red[0] = 0; reject_lines[0] = 0;
+    bind_pools(100);
+    memset(ubo_mem, 0, sizeof ubo_mem); for (int w = 40; w < 60; w++) ubo_mem[w] = 78;
+    rp_S.ubo[5][3].addr = (uint64_t)(uintptr_t)ubo_mem; rp_S.ubo[5][3].size = sizeof ubo_mem;
+    const int rc = rp_shader_resolve_compute(&a);
+    CHECK(rc == 0 && a && compiler_calls == 21 && cs_loads == 1,
+          "a compute shader reading 20 user-UBO handles learns all 20 and compiles in the same dispatch: rc=%d calls=%d loads=%d red=%s", rc, compiler_calls, cs_loads, last_red);
+    int have = 0;
+    for (int w = 40; w < 60; w++) have += fact_matches_at("cs", w, 6, "2d", 1);
+    CHECK(have == 20, "the successful request carries all 20 (cs, word, c6) facts (%d present)", have);
+    CHECK(nvn_unimpl_count("shader", "ubo_handle_need_coords_full") == 0, "20 coordinates do not hit the per-shader coordinate cap (count=%llu)",
+          (unsigned long long)nvn_unimpl_count("shader", "ubo_handle_need_coords_full"));
+    fake_cs_ubo_many = 0; fake_cs_success = 0; separate_fixture = 0; fake_reg_changes = 1;
     memset(rp_S.ubo[5], 0, sizeof rp_S.ubo[5]); memset(rp_S.ssbo[5], 0, sizeof rp_S.ssbo[5]); memset(rp_S.tex[5], 0, sizeof rp_S.tex[5]);
     rp_shader_reset();
 }
@@ -3143,6 +3176,7 @@ int main(int argc, char **argv) {
     compute_fast_path_test();
     compute_default_fact_test();
     compute_ubo_handle_fact_test();
+    compute_ubo_many_coords_test();
     last_table_test();
     gs_request_test();
     rp_shader_reset(); s2a_source_clear();
