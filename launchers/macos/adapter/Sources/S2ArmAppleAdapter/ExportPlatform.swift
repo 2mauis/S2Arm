@@ -8,8 +8,9 @@ public enum ExportPlatform: String, CaseIterable, Identifiable {
 
     public var id: String { rawValue }
 
-    /// 安卓出包开没开：作业层 androidDevices 回报的 enabled（开关只在后端读一处：S2A_ANDROID_EXPORT，pack/jobs/android_export.py，缺省开、=0 关）。
-    nonisolated(unsafe) public static var androidEnabled = false
+    /// 安卓出包开没开：开关只在后端读一处（S2A_ANDROID_EXPORT，pack/jobs/android_export.py，缺省开、=0 关）。前端同样缺省开，
+    /// 只有作业层 androidDevices 明说 enabled = false 才关；探测失败（没网下不到 adb、adb devices 报错）不算关——出两个文件用不到 adb。
+    nonisolated(unsafe) public static var androidEnabled = true
 
     /// 对玩家开放的平台（安卓在开关后：出包是作业层 android，不走 EngineTarget）。
     public var released: Bool { self == .android ? Self.androidEnabled : target != nil }

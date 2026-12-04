@@ -1364,7 +1364,7 @@ public final class S2ArmLauncherModel: ObservableObject {
     var phoneAutoFails: [String: Int] = [:]   // 自动更新后台作业连续失败次数（notePhoneAuto，+PhoneBanner.swift）
     /// Apple TV（tvOS 版，S2ArmLauncherModel+AppleTV）：配对过的电视、出包页选的那台、存档自动备份循环起没起
     /// 安卓（开关后，S2ArmLauncherModel+Android.swift）：androidDevices 作业回报的开关与已连接手机、玩家选的那台（nil = 只连一台就用它）
-    @Published var androidEnabled = false
+    @Published var androidEnabled = true   // 同后端缺省开；只有 androidDevices 明说关才关（S2ArmLauncherModel+Android）
     @Published var androidPhones: [[String: Any]] = []
     @Published var androidPhoneChoice: String?
     @Published var appleTVs: [[String: Any]] = []
