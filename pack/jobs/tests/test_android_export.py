@@ -53,6 +53,24 @@ class SwitchTests(unittest.TestCase):
         self.assertIn("installSerial", export_plan.CHILD_KEYS_DROPPED, "父请求的序列号不能漏给苹果平台的子作业")
 
 
+class BannerTests(unittest.TestCase):
+    def test_build_passes_library_banner(self):
+        # 游戏库这款文件夹里有商店横图 → 交给安卓出包（S2A_ANDROID_BANNER）；没有就不交
+        with tempfile.TemporaryDirectory() as tmp:
+            banner = Path(tmp) / "banner.jpg"
+            c = mock.Mock(engine=Path(tmp), r={"gameId": "0100000000ABCDEF"})
+            seen = []
+            fake = mock.Mock(build=lambda c, extra_env=None: seen.append(dict(extra_env)) or {})
+            with mock.patch.dict(os.environ, {"S2A_ANDROID_EXPORT": "1"}), \
+                    mock.patch.dict(sys.modules, {"pack.targets.android": mock.Mock(adapter=fake), "pack.targets.android.adapter": fake}), \
+                    mock.patch.object(android_export, "engine_dir", return_value=None), \
+                    mock.patch.object(android_export.layout, "path", return_value=banner):
+                android_export.build_job(c)
+                banner.write_bytes(b"jpg")
+                android_export.build_job(c)
+            self.assertNotIn("S2A_ANDROID_BANNER", seen[0])
+            self.assertEqual(seen[1]["S2A_ANDROID_BANNER"], str(banner))
+
 class DevicesTests(unittest.TestCase):
     def test_parse_adb_devices(self):
         out = ("List of devices attached\n"
@@ -382,7 +400,8 @@ class BuildJobTests(unittest.TestCase):
             c = types.SimpleNamespace(r=dict(installSerial=serial) if serial else {}, engine=ROOT, begin=lambda *_: None)
             with mock.patch.dict(os.environ, {"S2A_ANDROID_EXPORT": "1"}), mock.patch.object(adapter, "build", return_value=dict(made)), \
                     mock.patch.object(android_export, "fetch_adb", return_value="adb"), \
-                    mock.patch.object(android_export, "push_to_phone") as push:
+                    mock.patch.object(android_export, "push_to_phone") as push, \
+                    mock.patch.object(android_export.layout, "path", return_value=Path("/nonexistent/banner.jpg")):   # 横图另测（BannerTests）
                 result = android_export.build_job(c)
             self.assertEqual(result, dict(made, installedSerial=serial))
             if serial:

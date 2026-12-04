@@ -77,7 +77,7 @@ def deliver(c, gid, game, out, program, pack):
 
 
 def build(c, extra_env=None):
-    """extra_env：作业层给的少数 S2A_* 设置（c.env() 会清掉它们）：S2A_ANDROID_ENGINE 预编引擎目录（取 identity.json）。
+    """extra_env：作业层给的少数 S2A_* 设置（c.env() 会清掉它们）：S2A_ANDROID_ENGINE 预编引擎目录（取 identity.json）、S2A_ANDROID_BANNER 游戏库商店横图。
     → {target, s2arm, img, folder, outputBytes}；装到手机由作业层（pack/jobs/android_export.py build_job）接着做"""
     from core import Failure, contained
     from library import require_game, selected_packages
@@ -118,7 +118,7 @@ def build(c, extra_env=None):
             if packaged and os.name != 'nt':   # Mac 发版应用：自带读取器（NativeAOT 单文件，同 ipa.py），oneclick.sh 见它与 S2A_PREBUILT_TOOLS 就不找 .NET SDK
                 from toolchain import reader
                 env['S2A_NX_UNPACK'] = str(reader(c))
-            env.update({k: v for k, v in (extra_env or {}).items() if k == 'S2A_ANDROID_ENGINE'})
+            env.update({k: v for k, v in (extra_env or {}).items() if k in ('S2A_ANDROID_ENGINE', 'S2A_ANDROID_BANNER')})
             log = c.private / 'logs' / (c.task + '-android.log')
             if os.name == 'nt':   # Windows：同 iPhone 的 win_oneclick，原生 Python 编排（pack/orch/oneclick_win.py --target android），从引擎根按包起
                 env.update(S2A_FONTS=str(fonts), S2A_KEYS=str(c.keys))

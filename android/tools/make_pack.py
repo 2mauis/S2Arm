@@ -438,6 +438,9 @@ def game_resource_entries(root, staging, sysdata=None):
             out.append((name, caps_path))
         elif os.path.exists(os.path.join(root, name)):
             out.append((name, os.path.join(root, name)))
+        elif name == 'banner.jpg' and os.path.isfile(os.environ.get('S2A_ANDROID_BANNER', '')):
+            # 产物根里没有横图时，用启动器交来的游戏库商店横图（pack/jobs/android_export.py → S2A_ANDROID_BANNER，同 iOS 的 --banner）
+            out.append((name, os.environ['S2A_ANDROID_BANNER']))
     return out
 
 

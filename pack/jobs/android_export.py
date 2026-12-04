@@ -27,6 +27,7 @@ import zipfile
 
 from errors import Failure
 import filelock
+import layout
 
 ON_BY_DEFAULT = True   # 12-04 维护者定 0.7.0 开放（Beta）；S2A_ANDROID_EXPORT=0 仍可关，只读这一处
 PLATFORM_TOOLS_URL = "https://dl.google.com/android/repository/platform-tools-latest-{os}.zip"
@@ -202,6 +203,11 @@ def build_job(c):
     engine = engine_dir(c)
     if engine:
         extra["S2A_ANDROID_ENGINE"] = str(engine)
+    # 商店横图（游戏库元数据，导入时抓好放在这款文件夹，同 iOS ipa.py 的 --banner）：交给安卓出包放进包里的 banner.jpg，
+    #   手机上游戏库页（GameLibrary.java）横图优先、没有才退回 icon.jpg
+    banner = layout.path(c, c.r.get("gameId") or "", "banner.jpg", create=False)
+    if banner.is_file():
+        extra["S2A_ANDROID_BANNER"] = str(banner)
     serial = c.r.get("installSerial") or None
     adb = fetch_adb(c) if serial else None   # 先备好 adb（要下载就在出包前下，出完包再失败白等一场）
     result = adapter.build(c, extra_env=extra)
