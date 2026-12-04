@@ -55,7 +55,7 @@ int main(int argc, char **argv) {
         assert(t->app_pool == 0x12340000); assert(t->render_cond == 0);
         assert(t->fps_hold == 0); assert(t->tex_flush_upload == 0 && t->tex_dirty_upload == 0);
         assert(t->tex_dyn_slots == 0 && t->gpu_ts_segment == 0);
-        assert(t->vconv_range == 1 && t->draw_barriers_game == 1);
+        assert(t->vconv_range == 1);
         assert(t->present_display == 1);
         assert(!strcmp(t->alpha_from_red, "abc def"));
         assert(!strcmp(t->feedback_snap, "123")); assert(!strcmp(t->zero_skip, "abc:0:1:2"));

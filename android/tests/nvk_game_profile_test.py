@@ -36,7 +36,7 @@ class ProfileTest(unittest.TestCase):
             (temp / 'unreadable/shaders/direct/game.tsv').mkdir(parents=True)
             valid = ('app_pool\t0x12340000\nrender_cond\toff\nfps_hold\toff\n'
                      'tex_flush_upload\toff\ntex_dirty_upload\ton\ntex_dyn_slots\toff\n'
-                     'gpu_timestamps\tsubmission\nvconv_range\ton\ndraw_barriers\tgame\n'
+                     'gpu_timestamps\tsubmission\nvconv_range\ton\n'
                      'present_interval\tdisplay\nalpha_from_red\tabc\tdef\n'
                      'feedback_snap\t123\nzero_skip\tabc:0:1:2\n')
             for case, text, expected, diagnosis in [
