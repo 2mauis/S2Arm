@@ -38,7 +38,7 @@
     <string name="import_opening">Importation de %1$s…</string>
     <string name="import_missing_img">Il manque %1$s.img : mettez-le aussi dans le dossier « %2$s ». Revenez ici et les deux seront associés automatiquement.</string>
     <string name="import_missing_s2arm">Il manque %1$s.s2arm : mettez-le aussi dans le dossier « %2$s » (ou ouvrez-le avec S2Arm). Revenez ici et les deux seront associés automatiquement.</string>
-    <string name="import_pair_mismatch">%1$s : ces deux fichiers ne vont pas ensemble. Utilisez le .s2arm et le .img issus du même export.</string>
+    <string name="import_pair_mismatch">%1$s : ces deux fichiers viennent de jeux différents. Mettez le .s2arm et le .img du même jeu.</string>
     <string name="import_format_unsupported">%1$s : le format de ce fichier n\'est pas reconnu. Exportez à nouveau le jeu avec la dernière version de S2Arm sur votre ordinateur.</string>
     <string name="import_abi_mismatch">%1$s : ce fichier a été exporté pour iPhone / iPad. Dans S2Arm sur votre ordinateur, choisissez « Android » et exportez-le à nouveau.</string>
     <string name="import_app_too_old">%1$s : cette app S2Arm Android est trop ancienne. Mettez-la à jour (téléchargez le dernier installateur S2Arm-Android sur la page des versions GitHub).</string>
@@ -328,4 +328,9 @@
     <string name="settings_game_section">Réglages du jeu</string>
     <string name="controllers_title">Manettes</string>
     <string name="controllers_none">Aucune manette connectée</string>
+    <string name="import_game_running">%1$s est en cours d\'exécution. Quittez le jeu et revenez ici : l\'importation se fera automatiquement.</string>
+    <string name="import_version_mismatch">%1$s : le .s2arm et le .img ont été exportés depuis des versions différentes de ce jeu (jeu de base ou mise à jour différents). Utilisez une paire exportée depuis la même version.</string>
+    <string name="library_image_missing_title">Données du jeu manquantes</string>
+    <string name="library_image_missing_text">Les données de %1$s (son .img) ont disparu : elles ont peut-être été déplacées ou supprimées. Remettez %1$s.s2arm et %1$s.img depuis votre ordinateur dans le dossier \"%2$s\" ; l\'importation recommencera à votre retour ici.</string>
+    <string name="ingame_settings">Réglages</string>
 </resources>

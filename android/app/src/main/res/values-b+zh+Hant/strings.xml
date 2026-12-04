@@ -38,7 +38,7 @@
     <string name="import_opening">正在匯入 %1$s…</string>
     <string name="import_missing_img">還差 %1$s.img：把它也放進「%2$s」，回到這裡會自動配對。</string>
     <string name="import_missing_s2arm">還差 %1$s.s2arm：把它也放進「%2$s」（或用 S2Arm 開啟它），回到這裡會自動配對。</string>
-    <string name="import_pair_mismatch">%1$s：這兩個檔案不是一對，請用同一次出包的 .s2arm 和 .img。</string>
+    <string name="import_pair_mismatch">%1$s：這兩個檔案不是同一款遊戲的，請把同一款的 .s2arm 和 .img 放進來。</string>
     <string name="import_format_unsupported">%1$s：無法辨識格式，請用電腦上最新的 S2Arm 重新出包。</string>
     <string name="import_abi_mismatch">%1$s：這是給 iPhone / iPad 出的包，安卓要在電腦 S2Arm 裡選「安卓」重新出包。</string>
     <string name="import_app_too_old">%1$s：S2Arm 安卓 App 版本太舊，請更新（從 GitHub 發布頁下載最新的 S2Arm-Android 安裝檔）。</string>
@@ -328,4 +328,9 @@
     <string name="settings_game_section">遊戲設定</string>
     <string name="controllers_title">手把</string>
     <string name="controllers_none">未連線手把</string>
+    <string name="import_game_running">%1$s 正在執行，結束遊戲回到這裡會自動匯入。</string>
+    <string name="import_version_mismatch">%1$s：.s2arm 和 .img 是這款遊戲不同版本匯出的（本體或更新不同），請用同一版本匯出的一對。</string>
+    <string name="library_image_missing_title">需要遊戲資料</string>
+    <string name="library_image_missing_text">%1$s 的遊戲資料（.img）不見了，可能被移走或刪掉了。把電腦上匯出的 %1$s.s2arm 和 %1$s.img 一起放回「%2$s」資料夾，回到這裡會重新匯入。</string>
+    <string name="ingame_settings">設定</string>
 </resources>

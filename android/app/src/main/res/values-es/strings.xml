@@ -38,7 +38,7 @@
     <string name="import_opening">Importando %1$s…</string>
     <string name="import_missing_img">Falta %1$s.img: ponlo también en la carpeta \"%2$s\". Vuelve aquí y los dos se emparejarán automáticamente.</string>
     <string name="import_missing_s2arm">Falta %1$s.s2arm: ponlo también en la carpeta \"%2$s\" (o ábrelo con S2Arm). Vuelve aquí y los dos se emparejarán automáticamente.</string>
-    <string name="import_pair_mismatch">%1$s: estos dos archivos no son pareja. Usa el .s2arm y el .img de la misma exportación.</string>
+    <string name="import_pair_mismatch">%1$s: estos dos archivos son de juegos distintos. Pon el .s2arm y el .img del mismo juego.</string>
     <string name="import_format_unsupported">%1$s: no se reconoce el formato de este archivo. Exporta el juego de nuevo con la última versión de S2Arm en tu ordenador.</string>
     <string name="import_abi_mismatch">%1$s: esto se exportó para iPhone / iPad. En S2Arm en tu ordenador, elige \"Android\" y vuelve a exportarlo.</string>
     <string name="import_app_too_old">%1$s: esta app S2Arm para Android es demasiado antigua. Actualízala (descarga el instalador más reciente de S2Arm-Android desde la página de versiones de GitHub).</string>
@@ -328,4 +328,9 @@
     <string name="settings_game_section">Ajustes del juego</string>
     <string name="controllers_title">Mandos</string>
     <string name="controllers_none">Sin mandos conectados</string>
+    <string name="import_game_running">%1$s se está ejecutando ahora. Sal del juego y vuelve aquí; se importará automáticamente.</string>
+    <string name="import_version_mismatch">%1$s: el .s2arm y el .img se exportaron desde versiones distintas de este juego (juego base o actualización distintos). Usa un par exportado desde la misma versión.</string>
+    <string name="library_image_missing_title">Faltan datos del juego</string>
+    <string name="library_image_missing_text">Los datos de %1$s (su .img) ya no están: puede que se hayan movido o borrado. Vuelve a poner %1$s.s2arm y %1$s.img de tu ordenador en la carpeta \"%2$s\"; se importarán de nuevo cuando vuelvas aquí.</string>
+    <string name="ingame_settings">Ajustes</string>
 </resources>

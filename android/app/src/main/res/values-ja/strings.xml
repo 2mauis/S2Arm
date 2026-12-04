@@ -38,7 +38,7 @@
     <string name="import_opening">%1$s を取り込み中…</string>
     <string name="import_missing_img">%1$s.img がまだありません。これも「%2$s」に入れてください。ここに戻ると自動でペアになります。</string>
     <string name="import_missing_s2arm">%1$s.s2arm がまだありません。これも「%2$s」に入れてください（S2Arm で開いても構いません）。ここに戻ると自動でペアになります。</string>
-    <string name="import_pair_mismatch">%1$s：この 2 つのファイルは組になっていません。同じ書き出しで作った .s2arm と .img を使ってください。</string>
+    <string name="import_pair_mismatch">%1$s：この 2 つのファイルは別々のゲームのものです。同じゲームの .s2arm と .img を入れてください。</string>
     <string name="import_format_unsupported">%1$s：このファイルの形式を認識できません。パソコンの最新の S2Arm で書き出し直してください。</string>
     <string name="import_abi_mismatch">%1$s：これは iPhone / iPad 向けに書き出されたものです。パソコンの S2Arm で「Android」を選んで書き出し直してください。</string>
     <string name="import_app_too_old">%1$s：この S2Arm Android アプリは古すぎます。更新してください（GitHub のリリースページから最新の S2Arm-Android インストーラをダウンロード）。</string>
@@ -328,4 +328,9 @@
     <string name="settings_game_section">ゲーム設定</string>
     <string name="controllers_title">コントローラー</string>
     <string name="controllers_none">コントローラーが接続されていません</string>
+    <string name="import_game_running">%1$s は実行中です。ゲームを終了してここに戻ると、自動でインポートされます。</string>
+    <string name="import_version_mismatch">%1$s：.s2arm と .img がこのゲームの別々のバージョン（本体または更新が違う）から書き出されています。同じバージョンから書き出した組を使ってください。</string>
+    <string name="library_image_missing_title">ゲームデータが必要です</string>
+    <string name="library_image_missing_text">%1$s のゲームデータ（.img）が見つかりません。移動または削除された可能性があります。パソコンで書き出した %1$s.s2arm と %1$s.img を「%2$s」フォルダに戻すと、ここに戻ったときに再インポートされます。</string>
+    <string name="ingame_settings">設定</string>
 </resources>
