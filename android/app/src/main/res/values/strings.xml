@@ -251,4 +251,38 @@
     <string name="game_language_restart">Takes effect the next time you open this game.</string>
     <string name="game_language_fallback">This game doesn\'t have %1$s; it starts in %2$s.</string>
     <string name="game_language_got_it">Got it</string>
+    <!-- 金手指面板（CheatsPanel，同 iOS ios/vpad_cheats.m）：逐字同 iOS ios/l10n 的 cheats.*（%@ 写成 %1$s、%2$s），cheats_delete 同 common.delete -->
+    <string name="cheats_title">Cheats</string>
+    <string name="cheats_import">Import .txt</string>
+    <string name="cheats_footer">Turn entries on one by one; each takes effect in about a second, no restart. Cheats can affect saves, so back up first.</string>
+    <string name="cheats_footer_build_id">This game’s version (first 16 digits of the build ID): %1$s. Cheat files are usually named after it; files with other names won’t take effect.</string>
+    <string name="cheats_delete_file">Delete this file</string>
+    <string name="cheats_delete_title">Delete “%1$s”?</string>
+    <string name="cheats_delete_message">Entries that are on in this file will be turned off too.</string>
+    <string name="cheats_delete">Delete</string>
+    <string name="cheats_error_delete_failed">Couldn’t delete</string>
+    <string name="cheats_error_toggle_not_saved">Couldn’t save the switch</string>
+    <string name="cheats_fixed_address">Fixed address, may not work</string>
+    <string name="cheats_unnamed">Untitled</string>
+    <string name="cheats_import_bad_item">%1$s (%2$s)</string>
+    <string name="cheats_import_failed">Some files weren’t imported</string>
+    <string name="cheats_status_active">Active</string>
+    <string name="cheats_status_packed">Active</string>
+    <string name="cheats_status_address_not_ready">Address not ready</string>
+    <string name="cheats_status_exec_error">Execution error</string>
+    <string name="cheats_status_not_packed">Changes game code and wasn\'t built into this package (too many patches for the module, etc.; see the export results on your computer)</string>
+    <string name="cheats_status_bad_format">Invalid format</string>
+    <string name="cheats_status_version_mismatch">Doesn’t match this game version, turned off</string>
+    <string name="cheats_status_version_mismatch_file">Doesn’t match this game version, turned off (the game plays normally)</string>
+    <string name="cheats_status_off">Off</string>
+    <string name="cheats_status_game_not_loaded">Game not loaded</string>
+    <string name="cheats_status_bad_instruction">Invalid instruction</string>
+    <string name="cheats_status_pending">Waiting to take effect…</string>
+    <string name="cheats_shared_warn_title">Cheat shared by another player</string>
+    <string name="cheats_shared_warn_message">This cheat was shared by another player and hasn\'t been checked by S2Arm. It could make the game misbehave or damage your save. Turn it on anyway?</string>
+    <string name="cheats_shared_warn_on">Turn on anyway</string>
+    <!-- 安卓自己的三条：iOS 的 cheats.footer.empty 说「点右上角」、cheats.status.modifiesCode 教玩家重出 iPhone 包，在安卓上都不对；文件 · 状态的格式 iOS 写在代码里 -->
+    <string name="cheats_footer_empty">No cheat files yet. Tap “Import .txt”.</string>
+    <string name="cheats_status_modifies_code">Changes game code, so it can\'t run when imported on the phone</string>
+    <string name="cheats_file_status">%1$s · %2$s</string>
 </resources>

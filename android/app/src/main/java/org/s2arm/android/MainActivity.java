@@ -51,6 +51,8 @@ public class MainActivity extends Activity
     private GameSession gameSession;
     private PhoneFeedback phoneFeedback;   // game mode: phone six-axis + rumble (#528 item 10)
     private PadFeedback padFeedback;       // game mode: the physical controller's own rumble + six-axis (#528 item 10)
+    private java.io.File cheatsDir;        // game mode: this game's cheats directory (CheatsPanel, same as the iOS cheats panel)
+    private CheatsPanel cheats;
     private int faceDeviceId = Integer.MIN_VALUE;   // controller whose kind decided the auto face layout
     private boolean gameStopping;
     private GameAudioFocus gameAudioFocus;
@@ -412,6 +414,8 @@ public class MainActivity extends Activity
                 // 游戏库给这款选的游戏语言（库页起局时放进 intent）：选了才设 S2A_SYSTEM_LANGUAGE、记下语言标签，一个进程只设一次。
                 // 这一局的 BootSpec 由 onResume 里游戏库的 scanImports 起头去建（GameLibrary 里 applyTo 换标签），在这之后
                 GameLanguageSettings.apply(getIntent());
+                // 金手指（同 iOS 面板，四指菜单进入）：起宿主前登记金手指宿主、设这款的金手指目录；服务层 Cheats.cs 的线程只在登记过的宿主上起
+                cheatsDir = CheatsPanel.configure(getFilesDir(), getIntent().getStringExtra(GameActivity.TITLE_EXTRA));
             }
             // Last configuration before host creation; the shared services read this
             // same process environment on their normal startup path.
@@ -824,8 +828,80 @@ public class MainActivity extends Activity
             }
             return;
         }
+        if (request == CheatsPanel.PICK) {
+            if (cheatsDir == null) return;
+            java.util.List<android.net.Uri> picked = new java.util.ArrayList<>();
+            if (result == RESULT_OK && data != null) {
+                if (data.getClipData() != null)
+                    for (int i = 0; i < data.getClipData().getItemCount(); i++) picked.add(data.getClipData().getItemAt(i).getUri());
+                else if (data.getData() != null) picked.add(data.getData());
+            }
+            importCheats(picked);
+            return;
+        }
         if (request == PICK_PACKAGE && result == RESULT_OK && data != null && data.getData() != null)
             library.importTree(data.getData());
+    }
+
+    // ---- 金手指面板（CheatsPanel）：四指菜单进入；导入走系统文件选择器（可多选），选完回到面板 ----
+    private void showCheats() {
+        if (cheatsDir == null || isFinishing()) return;
+        if (cheats == null) cheats = new CheatsPanel(this, cheatsDir, this::pickCheats);
+        cheats.show();
+    }
+
+    private void pickCheats() {
+        android.content.Intent intent = new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(android.content.Intent.CATEGORY_OPENABLE);
+        intent.putExtra(android.content.Intent.EXTRA_ALLOW_MULTIPLE, true);
+        intent.setType("text/*");
+        try {
+            try {
+                startActivityForResult(intent, CheatsPanel.PICK);
+            } catch (android.content.ActivityNotFoundException noTextPicker) {
+                intent.setType("*/*");
+                startActivityForResult(intent, CheatsPanel.PICK);
+            }
+        } catch (android.content.ActivityNotFoundException error) {
+            new android.app.AlertDialog.Builder(this).setTitle(R.string.cheats_import_failed)
+                .setMessage(String.valueOf(error.getMessage())).setPositiveButton(android.R.string.ok, null).show();
+        }
+    }
+
+    /** 选中的文件原样拷进这款的金手指目录（后台读写），然后回到面板；有没拷成的一并说。 */
+    private void importCheats(java.util.List<android.net.Uri> picked) {
+        java.nio.file.Path dir = cheatsDir.toPath();
+        android.content.ContentResolver resolver = getContentResolver();
+        new Thread(() -> {
+            java.util.List<String> bad = new java.util.ArrayList<>();
+            for (android.net.Uri uri : picked) {
+                String name = displayName(resolver, uri), why;
+                try {
+                    why = Cheats.importFile(dir, name, resolver.openInputStream(uri));
+                } catch (java.io.IOException | SecurityException | IllegalArgumentException error) {
+                    why = String.valueOf(error.getMessage());
+                }
+                if (why != null) bad.add(getString(R.string.cheats_import_bad_item, name, why));
+                else Log.i("S2Arm", "Cheats: imported " + Cheats.importName(name));
+            }
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                showCheats();
+                if (!bad.isEmpty())
+                    new android.app.AlertDialog.Builder(this).setTitle(R.string.cheats_import_failed)
+                        .setMessage(String.join("\n", bad)).setPositiveButton(android.R.string.ok, null).show();
+            });
+        }, "s2a-cheats-import").start();
+    }
+
+    private static String displayName(android.content.ContentResolver resolver, android.net.Uri uri) {
+        try (android.database.Cursor c = resolver.query(uri, new String[] {android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst() && !c.isNull(0)) return c.getString(0);
+        } catch (RuntimeException ignored) {
+            // 取不到名字就用路径最后一段
+        }
+        String last = uri.getLastPathSegment();
+        return last != null ? last : "cheat";
     }
     @Override protected void onNewIntent(android.content.Intent intent) {
         DebugGate.scrub(intent);
@@ -1232,6 +1308,9 @@ public class MainActivity extends Activity
                 android.widget.Toast.makeText(this, live ? R.string.console_mode_switched : R.string.console_mode_saved,
                     android.widget.Toast.LENGTH_LONG).show();
             });
+        }
+        if (gameMode && cheatsDir != null) {   // 金手指（同 iOS 齿轮菜单「金手指」）：开着游戏逐条开关，约 1 秒生效
+            labels.add(getString(R.string.cheats_title)); actions.add(this::showCheats);
         }
         if (phoneFeedback != null) {   // 手机当掌机的六轴 / 震动（同 iOS 设置里的「手机陀螺仪」「手机震动」，缺省开，存下来下次照用）
             PhoneFeedback feedback = phoneFeedback;

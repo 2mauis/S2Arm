@@ -60,6 +60,29 @@ language is not in the game's list, a line says which one the game starts in
 (same fallback as the host: wanted, then English, then the game's first
 language). Takes effect at the next launch; not verified on a device.
 
+Cheats work as on iOS, from the in-game four-finger menu ("Cheats"); the library
+has no cheats entry (the maintainers keep the game page to Update and Export).
+Before the host starts, the `:game` process registers as a cheats host
+(`NativeBridge.configureCheats` → `s2a_cheats_host_enable`) and sets
+`S2A_CHEATS_DIR` to `cheats/` in this game's state directory, next to `mods/`;
+only then does the shared engine (`services/S2A.Services/Cheats.cs`) start its
+thread. The panel (`CheatsPanel`, logic in `Cheats`) only handles files: it
+imports `.txt` files as they are (system file picker, several at once), switches
+entries on and off in `enabled.txt` (applied in about a second, no restart),
+shows the engine's `status.txt` once a second, and deletes whole files. Entry
+splitting matches `Cheats.cs Parse`, and the version check is the engine's own
+(`Cheats.cs` `BuildMatches` and `HeaderMatches`, as `Load` combines them): a file
+whose name without its last extension is exactly 16 hex digits must start the
+running build ID; the first `BID=` on the first line (any case, hex right after
+`=`) with 16 or more digits must too; files without entries skip the first-line
+check; an unknown build ID fails any check that applies. Like the Mac launcher
+(#2489), files whose `sources.json` source is the public library
+(`from == "library"`) and that fail the check are not listed. A file the player
+imported for another build is listed but cannot be switched on. Not done here: sharing
+uploads, seeding the cheat files a pack carries (the maintainers want that next,
+via the shared `seed_cheats`), and building code-changing cheats into packs.
+Not verified on a device.
+
 Shared shader-cache location, reset, write and periodic counter diagnostics are
 off by default on every platform. Set `S2A_SHADER_CACHE_DIAG=1` in the host
 process environment before starting it to enable them; failure reports remain

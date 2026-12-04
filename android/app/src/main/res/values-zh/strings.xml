@@ -249,4 +249,38 @@
     <string name="game_language_restart">下次打开这款游戏时生效。</string>
     <string name="game_language_fallback">这款不支持%1$s，起局用%2$s。</string>
     <string name="game_language_got_it">知道了</string>
+    <!-- 金手指面板（CheatsPanel，同 iOS ios/vpad_cheats.m）：逐字同 iOS ios/l10n 的 cheats.*（%@ 写成 %1$s、%2$s），cheats_delete 同 common.delete -->
+    <string name="cheats_title">金手指</string>
+    <string name="cheats_import">导入 txt</string>
+    <string name="cheats_footer">逐条打开，约 1 秒生效，不用重启。金手指可能影响存档，建议先备份。</string>
+    <string name="cheats_footer_build_id">本游戏版本号（构建号前 16 位）：%1$s。金手指文件名通常就是它，名字对不上的文件不会生效。</string>
+    <string name="cheats_delete_file">删除这份文件</string>
+    <string name="cheats_delete_title">删除「%1$s」？</string>
+    <string name="cheats_delete_message">这份文件里开着的条目会一起停用。</string>
+    <string name="cheats_delete">删除</string>
+    <string name="cheats_error_delete_failed">没删掉</string>
+    <string name="cheats_error_toggle_not_saved">开关没保存</string>
+    <string name="cheats_fixed_address">地址写死，可能不生效</string>
+    <string name="cheats_unnamed">未命名</string>
+    <string name="cheats_import_bad_item">%1$s（%2$s）</string>
+    <string name="cheats_import_failed">有文件没导入</string>
+    <string name="cheats_status_active">已生效</string>
+    <string name="cheats_status_packed">已生效</string>
+    <string name="cheats_status_address_not_ready">地址未就绪</string>
+    <string name="cheats_status_exec_error">执行出错</string>
+    <string name="cheats_status_not_packed">要改游戏代码，这次出包没编进去（同一模块的补丁太多等，原因见电脑上出包完成页）</string>
+    <string name="cheats_status_bad_format">格式不对</string>
+    <string name="cheats_status_version_mismatch">和当前游戏版本不符，已停用</string>
+    <string name="cheats_status_version_mismatch_file">和当前游戏版本不符，已停用（游戏照常玩）</string>
+    <string name="cheats_status_off">关</string>
+    <string name="cheats_status_game_not_loaded">游戏未装载</string>
+    <string name="cheats_status_bad_instruction">指令有误</string>
+    <string name="cheats_status_pending">等待生效…</string>
+    <string name="cheats_shared_warn_title">其他玩家分享的金手指</string>
+    <string name="cheats_shared_warn_message">这条是其他玩家分享的，S2Arm 没验证过，可能让游戏出错或弄坏存档。仍要打开吗？</string>
+    <string name="cheats_shared_warn_on">仍然打开</string>
+    <!-- 安卓自己的三条：iOS 的 cheats.footer.empty 说「点右上角」、cheats.status.modifiesCode 教玩家重出 iPhone 包，在安卓上都不对；文件 · 状态的格式 iOS 写在代码里 -->
+    <string name="cheats_footer_empty">还没有金手指文件，点「导入 txt」。</string>
+    <string name="cheats_status_modifies_code">要改游戏代码，手机上导入的用不了</string>
+    <string name="cheats_file_status">%1$s · %2$s</string>
 </resources>
