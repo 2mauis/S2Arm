@@ -44,6 +44,11 @@ hung_report() {
 }
 trap 'echo "原生层单测钩子被停（信号）：$(date +%T)"; hung_report; exit 143' TERM INT
 TF=${S2A_NATIVE_GATE_TIMES:-${S2A_RUN_ROOT:-$HOME/.s2arm/run}/s2arm/cache/native_gate_times}; mkdir -p "${TF%/*}" 2> /dev/null || TF=   # 各组上次耗时（派发排序用，见 run_groups）。放树外：门禁每步 git clean -fdx，放 build/ 下永远读不到、「慢组先派」退回按名字排；只影响派发顺序，不影响判红绿；写法是临时文件 + 原子 mv，多树并发写安全
+# 透过软链写到它指向的那份（12-03）：门禁槽 HOME 的 cache/native_gate_times 是指向门禁参照家目录共享那份的软链，
+#   原先 mv 到 $TF 本身把软链换成本槽的真文件，门禁准备下一步再链回、换下的真文件留成副本（12-03 一天 10 个）。
+#   读写都落到软链最终指向的真路径（最多跟 8 层），临时文件建在同一目录，mv 照旧原子；软链本身不动
+_n=0; while [ -n "$TF" ] && [ -L "$TF" ] && [ $_n -lt 8 ]; do _l=$(readlink "$TF"); case $_l in /*) TF=$_l;; *) TF=${TF%/*}/$_l;; esac; _n=$((_n + 1)); done
+[ -z "$TF" ] || mkdir -p "${TF%/*}" 2> /dev/null || TF=
 # 编译缓存（tools/cc_cache.sh）：门禁入口（tools/gate.sh）已开就不动；单独跑本钩子时这里开。一步编链的单测也经它逐源缓存（tools/ccshim/shim split_link）
 [ -n "${S2A_CCACHE_BIN:-}" ] || { [ -f tools/cc_cache.sh ] && { source tools/cc_cache.sh; s2a_ccache_on "$PWD"; }; }
 # 工具链目录解析一次传给每组的 make（11-14 门禁提速：没设时顶层 Makefile 每次解析都起 bash 跑 tools/toolchain.sh，350 组各一次）。
