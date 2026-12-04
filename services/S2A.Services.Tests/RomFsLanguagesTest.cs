@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using Ryujinx.HLE.HOS.Services.Am.AppletOE.ApplicationProxyService.ApplicationProxy;
 using Ryujinx.HLE.HOS.SystemState;
 
@@ -48,6 +49,44 @@ namespace S2A.Services.Tests
             check("推出的表选语言：0x1fbff + 泰语 / 0x1fbff + 简中 / 0x3fbff + 泰语",
                 "AmericanEnglish（第 3 步：英语） / SimplifiedChinese（第 1 步：宿主主语言） / Thai（第 1 步：宿主主语言）",
                 $"{Sel(SystemLanguage.Thai, 0x1FBFF)} / {Sel(SystemLanguage.SimplifiedChinese, 0x1FBFF)} / {Sel(SystemLanguage.Thai, 0x3FBFF)}");
+
+            // #2289 语言资源首读记录（RomFsLanguages.ReadProbe）：夹具 RomFS 由本测现建（LocalizedData/USen、JPja 各两个文件 + 软键盘 Swkbd/JPja + 无语言文件）。
+            //   期望不跑被测实现：读 USen 两个文件、无语言文件、Swkbd/JPja → 只记一行且是 USen 的第一个文件；再读 JPja → 多一行 JPja；没有语言资源的 RomFS → 原对象
+            {
+                string root = Path.Combine(Path.GetTempPath(), $"s2a_langprobe_{Environment.ProcessId}"), rom = Path.Combine(root, "romfs");
+                try
+                {
+                    foreach (string f in new[] { "LocalizedData/USen/a.szs", "LocalizedData/USen/b.szs", "LocalizedData/JPja/a.szs", "LocalizedData/JPja/b.szs", "Swkbd/JPja/k.bin", "ObjectData/x.szs" })
+                    {
+                        string full = Path.Combine(rom, f); Directory.CreateDirectory(Path.GetDirectoryName(full)); File.WriteAllBytes(full, new byte[64 + f.Length]);
+                    }
+                    string Lines(Action<LibHac.Fs.IStorage> read, LibHac.Fs.IStorage src)
+                    {
+                        TextWriter old = Console.Error; StringWriter w = new(); Console.SetError(w);
+                        try { LibHac.Fs.IStorage p = RomFsLanguages.ReadProbe(src); read(p); }
+                        finally { Console.SetError(old); }
+                        return string.Join(" | ", Array.FindAll(w.ToString().Split('\n'), l => l.Contains("游戏第一次读")).Select(l => l[(l.IndexOf("读 ") + 2)..l.IndexOf('（')]));
+                    }
+                    static void Rd(LibHac.Fs.IStorage s, string path)
+                    {
+                        LibHac.Tools.FsSystem.RomFs.RomFsFileSystem fs = new(s);
+                        using var f = new LibHac.Common.UniqueRef<LibHac.Fs.Fsa.IFile>();
+                        fs.OpenFile(ref f.Ref, LibHac.Common.U8StringHelpers.ToU8Span(path), LibHac.Fs.OpenMode.Read).ThrowIfFailure();
+                        f.Get.GetSize(out long n).ThrowIfFailure(); byte[] b = new byte[n]; f.Get.Read(out _, 0, b).ThrowIfFailure();
+                    }
+                    LibHac.Fs.IStorage off = S2A.Services.Application.RomFsFromDirectory(rom);
+                    check("语言资源首读：没开诊断码 DM_LANG_PROBE → 原对象（不列 RomFS）", "True", ReferenceEquals(off, RomFsLanguages.ReadProbe(off)).ToString());
+                    Environment.SetEnvironmentVariable("DM_LANG_PROBE", "1");
+                    check("语言资源首读：读 USen 两个 + 无语言文件 + Swkbd/JPja → 只记 USen 一行", "USen 的语言资源：LocalizedData/USen/a.szs",
+                        Lines(p => { Rd(p, "/LocalizedData/USen/a.szs"); Rd(p, "/LocalizedData/USen/b.szs"); Rd(p, "/ObjectData/x.szs"); Rd(p, "/Swkbd/JPja/k.bin"); }, S2A.Services.Application.RomFsFromDirectory(rom)));
+                    check("语言资源首读：再读 JPja → 各记一行", "USen 的语言资源：LocalizedData/USen/b.szs | JPja 的语言资源：LocalizedData/JPja/a.szs",
+                        Lines(p => { Rd(p, "/LocalizedData/USen/b.szs"); Rd(p, "/LocalizedData/JPja/a.szs"); Rd(p, "/LocalizedData/JPja/b.szs"); }, S2A.Services.Application.RomFsFromDirectory(rom)));
+                    Directory.Delete(Path.Combine(rom, "LocalizedData"), true); Directory.Delete(Path.Combine(rom, "Swkbd"), true);
+                    LibHac.Fs.IStorage plain = S2A.Services.Application.RomFsFromDirectory(rom);
+                    check("语言资源首读：RomFS 里没有语言资源 → 原对象", "True", ReferenceEquals(plain, RomFsLanguages.ReadProbe(plain)).ToString());
+                }
+                finally { Environment.SetEnvironmentVariable("DM_LANG_PROBE", null); if (Directory.Exists(root)) Directory.Delete(root, true); }
+            }
         }
     }
 }
