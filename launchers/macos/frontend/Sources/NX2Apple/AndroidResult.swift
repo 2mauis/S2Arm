@@ -1,61 +1,56 @@
-// S2Arm（不是上游文件）：安卓出包结果页的选法（成功页、装机失败页）。安卓结果单独一种写法，不复用 Mac / iPhone 的：
-// 安卓每款是手机上一个独立 App（包名 org.s2arm.game.t<程序号小写>），包是 APK 加单独的游戏资源，只能由启动器经 USB 调试装，
-// 不走 iOS 签名 / 描述文件那一套。文案都在共享体验表 launcher.items（export.done.android.* / export.fail.android.*）。
+// S2Arm（不是上游文件）：安卓出包结果页的选法（成功页、推到手机失败页）。安卓结果单独一种写法，不复用 Mac / iPhone 的：
+// 手机上装一次通用 S2Arm 安卓 App，每款游戏只出两个文件 <名字>.s2arm + <名字>.img，拷进手机的「放这里导入」文件夹就能玩；
+// 启动器可选经 USB 调试把两个文件推过去。不走 iOS 签名 / 描述文件那一套。文案都在共享体验表 launcher.items（export.done.android.* / export.fail.android.*）。
 import Foundation
 import S2ArmAppleAdapter
 
 enum AndroidResult {
-    /// 装机失败码（作业层 pack/targets/android/adapter.py：只在请求带 installSerial、且确实是装机那步失败时出；出包本身失败的照旧原码）
-    static let installFailedCode = "android_install_failed"
-    /// 作业层 facts.reason 的取值；认不出的按 other
-    static let reasons = ["rejected", "unauthorized", "offline", "storage", "signature", "other"]
+    /// 推到手机失败码（作业层：只在请求带 installSerial、且确实是推送那步失败时出；出包本身失败的照旧原码）
+    static let pushFailedCode = "android_install_failed"
+    /// 「打开下载页」：通用 S2Arm 安卓 App（S2Arm-Android-<版本>.apk）挂在仓库发布页
+    static let downloadPage = EnvironmentService.releases
+    /// 作业层 facts.reason 的取值（推到手机失败）；认不出的按 other
+    static let reasons = ["unauthorized", "offline", "storage", "app_missing", "other"]
 
-    /// 成功页副标题：装上了 →「已装到你的安卓手机」（认得出型号就带型号）；没装 →「安卓包出好了」。返回（文案键, 型号）
-    static func subtitle(installedSerial: String?, phones: [[String: Any]]) -> (id: String, model: String?) {
-        guard let serial = installedSerial, !serial.isEmpty else { return ("done.android.built", nil) }
-        let model = phones.first { ($0["serial"] as? String) == serial }?["model"] as? String
-        return model.map { $0.isEmpty ? ("done.android.installed", nil) : ("done.android.installedModel", $0) } ?? ("done.android.installed", nil)
+    /// 成功页副标题：推到手机了 →「已推到你的安卓手机」（打开 S2Arm 自动导入那句在正文）；没推 →「安卓包出好了」
+    static func subtitle(installedSerial: String?) -> String {
+        guard let serial = installedSerial, !serial.isEmpty else { return "done.android.built" }
+        return "done.android.pushed"
     }
 
-    /// 装机失败页按 facts.reason 给的下一步（文案键，不带 export. 前缀）；没有 reason（作业层没给 facts）也按 other
+    /// 推到手机失败页按 facts.reason 给的下一步（文案键，不带 export. 前缀）；没有 reason（作业层没给 facts）也按 other
     static func reasonKey(_ reason: String?) -> String {
         "fail.android.reason." + (reasons.contains(reason ?? "") ? reason! : "other")
     }
 
-    /// 装机失败页「APK 在哪」：作业层 facts.apk（本次出包开始后写出的最新 game.apk 绝对路径）非空就直接用它；
-    /// 为 null / 没这个字段时退回按出包目录找（latestApk）；再找不到 nil（页面写「在游戏库的 Android 文件夹里」）
-    static func failedApk(factsApk: String?, library: String, gameId: String) -> String? {
-        if let apk = factsApk, !apk.isEmpty { return apk }
-        return latestApk(library: library, gameId: gameId)
+    /// 两个文件的文件名（成功结果 / 失败 facts 的 s2arm、img 路径取末段）；缺一个就 nil（不写半句）
+    static func fileNames(s2arm: String?, img: String?) -> (s2arm: String, img: String)? {
+        guard let s = s2arm, !s.isEmpty, let i = img, !i.isEmpty else { return nil }
+        return ((s as NSString).lastPathComponent, (i as NSString).lastPathComponent)
     }
 
-    /// 装机失败时 APK 在哪（退路）：失败结果没给 facts.apk 时，按出包目录（<游戏库>/Android/<程序号>/android-releases/<随机目录>/game.apk，
-    /// pack/targets/android/adapter.py 的 out、package.py 的 releases）找最新的一份；找不到 nil
-    static func latestApk(library: String, gameId: String) -> String? {
-        guard !library.isEmpty, !gameId.isEmpty else { return nil }
-        let releases = URL(fileURLWithPath: library).appendingPathComponent("Android").appendingPathComponent(gameId).appendingPathComponent("android-releases")
-        let fm = FileManager.default
-        let dirs = (try? fm.contentsOfDirectory(at: releases, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles])) ?? []
-        let apks = dirs.map { $0.appendingPathComponent("game.apk") }.filter { fm.fileExists(atPath: $0.path) }
-        func date(_ u: URL) -> Date { ((try? fm.attributesOfItem(atPath: u.path))?[.modificationDate] as? Date) ?? .distantPast }
-        return apks.max { date($0) < date($1) }?.path
+    /// 两个文件所在的文件夹：作业层 folder；没给就取 s2arm 所在目录；都没有 nil
+    static func folder(folder: String?, s2arm: String?) -> String? {
+        if let f = folder, !f.isEmpty { return f }
+        if let s = s2arm, !s.isEmpty { return (s as NSString).deletingLastPathComponent }
+        return nil
     }
 }
 
 extension ExportSessionView {
-    /// 成功页底栏 / 平台卡的主动作：iPhone「导出…」、Apple TV「装到 Apple TV」、安卓「在访达中显示 APK」、Mac「开始游戏」
-    enum PrimaryAction: Equatable { case exportIOS, installAppleTV, revealApk, play }
+    /// 成功页底栏 / 平台卡的主动作：iPhone「导出…」、Apple TV「装到 Apple TV」、安卓「在访达中显示」（两个文件所在文件夹）、Mac「开始游戏」
+    enum PrimaryAction: Equatable { case exportIOS, installAppleTV, revealAndroidFiles, play }
 
     static func primaryAction(_ platform: ExportPlatform) -> PrimaryAction {
         switch platform {
         case .ios: return .exportIOS
         case .tvos: return .installAppleTV
-        case .android: return .revealApk
+        case .android: return .revealAndroidFiles
         case .mac, .ohos: return .play
         }
     }
 
-    /// 成功页副标题选哪种写法（有 iPhone 先写 iPhone，再 Apple TV，再 Mac；只有安卓成了才写安卓）。安卓返回 nil：由 AndroidResult.subtitle 按装没装上写
+    /// 成功页副标题选哪种写法（有 iPhone 先写 iPhone，再 Apple TV，再 Mac；只有安卓成了才写安卓）。安卓返回 nil：由 AndroidResult.subtitle 按推没推写
     static func subtitleID(_ succeeded: [ExportPlatform]) -> String? {
         if succeeded.contains(.ios) { return "done.ios" }
         if succeeded.contains(.tvos) { return "done.tvos" }
