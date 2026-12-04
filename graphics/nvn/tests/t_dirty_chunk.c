@@ -15,7 +15,8 @@ void dm_fault_hook_register(int (*fn)(void *addr, int is_write, void *uc)) { g_h
 void dm_guest_write_prep_register(void (*fn)(void *addr, size_t len)) { g_prep = fn; }
 static void host_prepare(void *addr, size_t len) { if (g_prep) g_prep(addr, len); }   // 宿主写前解保护入口（生产是 dm_guest_write_prepare）
 void dm_log(const char *fmt, ...) { (void)fmt; }
-static void on_sig(int s, siginfo_t *si, void *uc) { if (g_hook && g_hook(si->si_addr, 1, uc)) return; signal(s, SIG_DFL); }
+static volatile sig_atomic_t fault_count;
+static void on_sig(int s, siginfo_t *si, void *uc) { if (g_hook && g_hook(si->si_addr, 1, uc)) { fault_count++; return; } signal(s, SIG_DFL); }
 
 extern int (*nvn_dirty_mp_hook)(void *addr, size_t len, int prot);
 
@@ -34,12 +35,50 @@ static int rec_hook(void *addr, size_t len, int prot) {
     return 0;
 }
 
+// A 的第 63 页与 B 的第 0 页是同一宿主页，两池的客体字节相邻、不重叠。
+static void shared_boundary(size_t pg, int via_fault) {
+    uint8_t *a = mmap(NULL, 128 * pg, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    if (a == MAP_FAILED) { CK(0, "分配相邻池"); return; }
+    uint8_t *b = a + 63 * pg + pg / 2;
+    nvn_dirty_set_chunk_pages(64);
+    nvn_dirty_add_range(a, b - a);
+    nvn_dirty_add_range(b, 32 * pg);
+    const void *bs = nvn_dirty_span(b, 32 * pg);
+    nvn_dirty_protect(a, b - a);
+    nvn_dirty_protect(b, 32 * pg);
+    CK(bs && nvn_dirty_page_armed(bs, b), "B 的边界页已保护");
+    if (!via_fault) host_prepare(a + pg, 1);
+    sig_atomic_t faults = fault_count;
+    a[pg] = 1;
+    CK(fault_count == faults + via_fault, "A 的写入经过预期入口");
+    uint64_t stamp = nvn_dirty_now();
+    faults = fault_count;
+    *(volatile uint8_t *)b = 2;
+    CK(fault_count == faults + 1, "A 从%s解保护后，写 B 边界字节仍触发缺页", via_fault ? "缺页" : "宿主");
+    CK(nvn_dirty_since_span(bs, b, 1, stamp), "B 看见自己边界页的新写入");
+    CK(!nvn_dirty_tracking_unreliable(), "跟踪保持可靠");
+    nvn_dirty_remove_range(b);
+    nvn_dirty_protect(a, b - a);
+    stamp = nvn_dirty_now();
+    if (via_fault) a[pg] = 3; else host_prepare(a + pg, 1);
+    CK(nvn_dirty_since(a + 32 * pg, 1, stamp), "最后一个邻池注销后 A 恢复整块解保护");
+    nvn_dirty_remove_range(a);
+    munmap(a, 128 * pg);
+}
+
 int main(void) {
     struct sigaction sa = {0}; sa.sa_sigaction = on_sig; sa.sa_flags = SA_SIGINFO;
     sigaction(SIGBUS, &sa, NULL); sigaction(SIGSEGV, &sa, NULL);
     nvn_dirty_mp_hook = rec_hook;
 
     const size_t pg = (size_t)getpagesize();
+    for (int log = 0; log <= 1; log++) {
+        CK(nvn_dirty_log_configure(log), "设置共享页用例的日志模式");
+        shared_boundary(pg, 0);
+        shared_boundary(pg, 1);
+    }
+    CK(nvn_dirty_log_configure(0), "还原日志模式");
+    rec_n = 0;
     // 分块 = 4 页（测试用小值；安卓生产默认 1 MiB，共享默认 0 = 逐页）
     nvn_dirty_set_chunk_pages(4);
     CK(nvn_dirty_chunk_pages() == 4, "分块页数可设置");

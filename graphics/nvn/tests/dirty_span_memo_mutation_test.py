@@ -38,6 +38,9 @@ HIT_GUARD = 'if (!(epoch & 1) && !atomic_load_explicit(&g_span_off, memory_order
 VALIDATE = 'if (atomic_load_explicit(&g_table_epoch, memory_order_relaxed) == epoch) {   // 整个查询期间表没变：答案（含「没有」）与线性扫在这张表上的逐位相同'
 LEN_GUARD = 'if (len && a + len >= a) {'
 SM_ROW = 'atomic_store_explicit(&g_span_n, n - 1, memory_order_release);\n    span_sm_build(0, n - 1);'
+# 用注销函数结尾作锚，允许注销后还有共享页状态维护。
+REMOVE_TAIL = '    pthread_mutex_unlock(&g_slot_mu);\n}\nint nvn_dirty_tracked('
+REMOVE_END_EDIT = ('    table_write_end();\n' + REMOVE_TAIL, REMOVE_TAIL)
 INDEX_BAD = '索引与槽位表对不上'
 WRONG_ANSWER = '答案与线性扫不一致'
 dirty_mutations = [
@@ -62,7 +65,7 @@ dirty_mutations = [
     ('左子树不看', [('hi = mid;   // 左子树的起点都 ≤ 根的起点 ≤ a，继续往左', 'lo = hi;   // 变异：不看左子树')], WRONG_ANSWER),
     # 写者：索引的增删
     ('登记不入索引', [('    span_insert(base, end, (uint32_t)slot);\n', '')], (INDEX_BAD, WRONG_ANSWER)),
-    ('注销不出索引', [('span_remove(r->base, (uint32_t)slot); }\n', '}\n')], INDEX_BAD),
+    ('注销不出索引', [('        span_remove(r->base, (uint32_t)slot);\n', '')], INDEX_BAD),
     ('排序不看槽号（同起点的顺序乱）', [('if (eb < base || (eb == base && span_slot(e) < slot)) lo = mid + 1; else hi = mid;', 'if (eb < base) lo = mid + 1; else hi = mid;')], INDEX_BAD),
     ('插入位置总在末尾', [('const int p = span_lower(base, slot, n);\n    for (int i = n; i > p; i--)', 'const int p = n;\n    for (int i = n; i > p; i--)')], INDEX_BAD),
     ('挪条目时漏拷槽号', [('    atomic_store_explicit(&to->slot, span_slot(from), memory_order_relaxed);\n', '')], INDEX_BAD),
@@ -78,7 +81,7 @@ dirty_mutations = [
     ('重置会话不恢复停用', [('atomic_store(&g_span_n, 0); atomic_store(&g_span_off, 0);', 'atomic_store(&g_span_n, 0);')], '重置会话：索引恢复、清空'),
     # 写者纪律：开工 / 收工的代际括号
     ('登记收工不加代际', [('span_insert(base, end, (uint32_t)slot);\n    table_write_end();', 'span_insert(base, end, (uint32_t)slot);')], '写者「登记」收工后代际'),
-    ('注销收工不加代际', [('span_remove(r->base, (uint32_t)slot); }\n    table_write_end();', 'span_remove(r->base, (uint32_t)slot); }')], '写者「注销」收工后代际'),
+    ('注销收工不加代际', [REMOVE_END_EDIT], '写者「注销」收工后代际'),
     ('重置会话收工不加代际', [('atomic_store(&g_hooks_on, 0);\n    table_write_end();', 'atomic_store(&g_hooks_on, 0);')], '写者「重置会话」收工后代际'),
     ('原地换底收工不加代际',
      [('    table_write_end();\n    pthread_mutex_unlock(&g_slot_mu);\n    return 1;\n}\nuint64_t nvn_dirty_mapping_generation',
@@ -87,7 +90,7 @@ dirty_mutations = [
                           ('span_insert(base, end, (uint32_t)slot);\n    table_write_end();', 'span_insert(base, end, (uint32_t)slot);')],
      '写者「登记」收工后代际'),
     ('注销完全不动代际', [('pthread_mutex_lock(&g_slot_mu);\n    table_write_begin();\n    range_t *r = NULL; int n = atomic_load(&g_nr), slot = -1;', 'pthread_mutex_lock(&g_slot_mu);\n    range_t *r = NULL; int n = atomic_load(&g_nr), slot = -1;'),
-                          ('span_remove(r->base, (uint32_t)slot); }\n    table_write_end();', 'span_remove(r->base, (uint32_t)slot); }')],
+                          REMOVE_END_EDIT],
      '写者「注销」收工后代际'),
 ]
 
