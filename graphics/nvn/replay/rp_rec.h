@@ -5,14 +5,19 @@
 // 边界（与 t_rp_state 一起构成不变量）：
 //   · 跨提交长期状态（rp_S 绑定与参数、提交 / 段序号、通道上下文 P、影子附件、待折清除表、绘制计数）
 //     仍是全局——游戏可以用两个队列、两个线程交替提交，状态必须延续；
+//   · 跨提交累计量（本帧首用等待总账 g_fu_budget、首用跳过计数 g_fu_skip、hazard 归因 g_sp_hz）也不进这里：
+//     一帧跨多次提交、计数一直累加供日志读，每个 worker 一份会把帧预算拆碎、计数清零。
+//     并行时多线程写的计数放单独的统计结构、用原子量（rp_draw.c g_fu_skip）；
 //   · 本文件里的东西只在「这一次提交的录制」期间有意义：换线程接手续提交时从零开始是对的，
 //     并行录制时每个 worker 各持一份也是对的。
-// 缺省上下文 g_rec_def 供串行路径用（单线程行为与没有上下文时逐位相同）。
+// 缺省上下文 g_rec_def 供串行路径用：所有没装上下文的线程共用这一份（原来 __thread 的 skip_defer、sp_* 也由
+// 「每线程一份」改成了「缺省共享」；产品里提交在提交锁下串行，眼下没有行为差别）。
+// 只该由 worker 设的量（skip_defer）在缺省实例上设会直接终止（rp_exec.c rec_worker_only），免得漏给主线程。
+// 定义在 rp_draw.c（只链 rp_draw.c 的 Vulkan 夹具也要有它）。
 #ifndef S2A_RP_REC_H
 #define S2A_RP_REC_H
 #include <stdint.h>
 #include "nvn_backend.h"
-#include "nvn_first_use.h"   // struct s2a_fu_budget
 #include "rp_shader.h"        // struct rp_prog / RP_PROG_STAGES / RP_PROG_ENT_MAX
 #include "rp_split.h"
 
@@ -45,7 +50,6 @@ struct rp_rec {
     unsigned sp_nb, sp_passes, sp_steps, sp_last_bound, sp_depth;
     int sp_stop, sp_defer;
     uint64_t sp_seen;
-    uint32_t sp_hz[64];
     rp_split_plan sp_plan;
     unsigned sp_plan_n;
     // ---- 每笔绘制 / 每段（rp_draw.c）----
@@ -55,8 +59,6 @@ struct rp_rec {
     uint64_t pipe_seg;            // 段号：段换了这个管线要重建
     uint32_t prim; int quads, raster;   // 原始图元 / 索引展开方式 / 光栅化开关
     int ms_off;                   // 多重采样目标上关了多重采样
-    struct s2a_fu_budget fu_budget;   // 本帧首用等待总账
-    uint64_t fu_skip_n, fu_skip_budget, fu_skip_late, fu_skip_stuck;
     uint64_t sbo_lo[RP_SBO_MAX], sbo_hi[RP_SBO_MAX];
     uint8_t sbo_w[RP_SBO_MAX];
     int sbo_n, sbo_wany;
@@ -73,4 +75,6 @@ void rp_rec_init(struct rp_rec *r);
 struct rp_rec *rp_rec_current(void);
 // 换上下文：返回原来的，传 NULL 表示回到缺省。并行执行器在 worker 入口 install、退出前还原。
 struct rp_rec *rp_rec_install(struct rp_rec *r);
+// 当前线程还在缺省实例上（没装自己那份）。
+int rp_rec_on_default(void);
 #endif

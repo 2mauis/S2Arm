@@ -6,6 +6,7 @@
 #define main replay_other_tests_main
 #include "t_nvn_replay.c"
 #undef main
+#include "rp_rec.h"
 
 void rp_prefix_walk(const uint8_t *q);
 void rp_exec_set_skip_defer(int on);
@@ -80,6 +81,9 @@ int main(void) {
     stream b = {0};
     build(&b, &rt);
     rp_prefix_test_bind_sync(&g_sy);
+    static struct rp_rec w;   // 并行录制者用自己那份录制上下文（skip_defer 只许 worker 设，缺省实例上设会终止）
+    rp_rec_init(&w);
+    rp_rec_install(&w);
     nvn_be_sub_begin();
     rp_prefix_walk(b.b);
     rp_exec_set_skip_defer(1);
@@ -90,6 +94,7 @@ int main(void) {
     uint32_t bnp, bocc;
     snap(&sb, &bskip, &bact, &bnp, &bocc, &bn, &bnoe, &bngw);
     uint64_t bfence = nvn_be_sub_commit();
+    rp_rec_install(NULL);
     uint64_t bpub = 0;
     rp_prefix_test_sync(&bpub);
 

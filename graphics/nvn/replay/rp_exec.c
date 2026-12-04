@@ -138,20 +138,16 @@ static uint64_t g_bad_readback_fence;   // 后端违背借用契约时，不发�
 static uint64_t g_done_fence;  // 已完成的最大围栏值（完成回调写，提交线程读）
 static uint64_t g_occ_acc;     // 遮挡计数：自上次复位以来已完成的各槽之和（只在完成回调里动）
 int s2a_nvn_render_cond(void);  // 宿主：这一款的条件渲染开没开（每款参数 render_cond）
-// 录制上下文（并行录制时每个 worker 一份；缺省 = 串行路径）。边界见 rp_rec.h。
-static struct rp_rec g_rec_def = { .prim = ~0u, .quads = -1, .raster = -1 };
-__thread struct rp_rec *rp_rec_cur = &g_rec_def;
-void rp_rec_init(struct rp_rec *r) { if (!r) return; memset(r, 0, sizeof *r); r->prim = ~0u; r->quads = -1; r->raster = -1; }
-struct rp_rec *rp_rec_current(void) { return rp_rec_cur; }
-struct rp_rec *rp_rec_install(struct rp_rec *r) { struct rp_rec *o = rp_rec_cur; rp_rec_cur = r ? r : &g_rec_def; return o; }
-#define g_sub      (rp_rec_cur->sub)
-#define g_cmd      (rp_rec_cur->cmd)
-#define g_pre      (rp_rec_cur->pre)
-#define g_mid      (rp_rec_cur->mid)
-#define g_split_base (rp_rec_cur->split_base)
-#define g_ret_n    (rp_rec_cur->ret_n)
-#define g_pass_cuts (rp_rec_cur->pass_cuts)
-#define g_exec_skip_defer (rp_rec_cur->skip_defer)
+// 录制上下文（并行录制时每个 worker 一份；缺省 = 串行路径）。边界见 rp_rec.h，定义在 rp_draw.c。
+// 宏基于函数开头取的局部 `struct rp_rec *const R = rp_rec_cur;`（每个函数只解一次 __thread 指针，同 rp_draw.c）
+#define g_sub      (R->sub)
+#define g_cmd      (R->cmd)
+#define g_pre      (R->pre)
+#define g_mid      (R->mid)
+#define g_split_base (R->split_base)
+#define g_ret_n    (R->ret_n)
+#define g_pass_cuts (R->pass_cuts)
+#define g_exec_skip_defer (R->skip_defer)
 static uint64_t g_sub_serial;  // 第几次提交（资源按它判断「本次提交里已经用过」）
 uint64_t rp_sub_serial(void) { return g_sub_serial; }
 static uint64_t g_seg_serial;  // 第几个后端段（一次提交中途交过段就不止一个）。段里的暂存内容随段回收，按它判能不能复用
@@ -164,8 +160,17 @@ static uint64_t g_effect_fence, g_finish_prev;   // 见 nvn_be_finish_publish
 enum { EFX_RING = 32, EFX_TS = 1, EFX_FX = 2, EFX_GW = 4 };
 static uint64_t g_efx_ring[EFX_RING]; static uint32_t g_efx_head;
 enum { SUB_STEP = 64 };       // 一次提交在时间线上占 64 个值：最后一段（带回写）取 g_fence + 64，它前面的前置段 / 中途先交的段依次取 +1、+2…
-void rp_exec_set_skip_defer(int on) { g_exec_skip_defer = on; }
-int rp_exec_skip_defer(void) { return g_exec_skip_defer; }
+// 只该由并行录制 worker 设的量：没先 rp_rec_install 自己那份就设，会落进缺省实例、漏给主线程（串行路径）。
+// 违约直接终止（调用方是执行器自己的代码，不是玩家输入；漏出去是静默画错）。
+static void rec_worker_only(const char *who) {
+    if (!rp_rec_on_default()) return;
+    char b[200];
+    snprintf(b, sizeof b, "%s：当前线程没装录制上下文（只该由 worker 在 rp_rec_install 之后设）", who);
+    nvn_plat_log(NVN_PLAT_LOG_RED, "replay", b);
+    abort();
+}
+void rp_exec_set_skip_defer(int on) { struct rp_rec *const R = rp_rec_cur; rec_worker_only("rp_exec_set_skip_defer"); g_exec_skip_defer = on; }
+int rp_exec_skip_defer(void) { struct rp_rec *const R = rp_rec_cur; return g_exec_skip_defer; }
 int nvn_cmd_call_resolve(uint64_t h, uint64_t *to);
 int nvn_cmd_call_resolve_rec(const void *a, uint32_t size, uint64_t *to);   // hle_nvn.c：按整条 CALL 记录解析（#1783）   // hle_nvn.c：CALL 目标解析（0 照执行，2 跳到同设备地址的新录制，1 隔离中，-1 块已复用）
 
@@ -188,6 +193,7 @@ static void pre_done(void *user, const nvn_gpu_done *d) {
 // 例外是同一资源在本次提交里已经同步过又变了（命令流里按序的写、别的线程正在写下一帧）：那一次必须排在已录的绘制之后，
 // 于是结束当前通道、录进主段（通道在下一笔绘制时重开）。last_sub：该资源上次同步所在的提交序号，由调用方持有。
 nvn_gpu_cmd rp_xfer_cmd(uint64_t *last_sub) {
+    struct rp_rec *const R = rp_rec_cur;
     if (!g_cmd) return NULL;
     if (*last_sub == g_sub_serial) { if (rp_pass_is_open()) pf_add(RP_PERF_P_CUT_XFER, 1); rp_pass_end(g_cmd); rp_gpu_wr_gen++; return g_cmd; }
     *last_sub = g_sub_serial;
@@ -354,6 +360,7 @@ static void sub_release(struct sub *s) {
     ts_free(s); free(s->gw); free(s->oe); free(s->p); free(s->oc); free(s->cb); free(s);
 }
 int rp_sub_defer(void (*fn)(void *arg, int ok), void *arg) {
+    struct rp_rec *const R = rp_rec_cur;
     struct sub *s = g_sub;
     if (!s || !fn) return 0;
     if (s->ncb == s->cbcap) { int cap = s->cbcap ? 2 * s->cbcap : 8; struct sub_cb *n = realloc(s->cb, (size_t)cap * sizeof *n); if (!n) return 0; s->cb = n; s->cbcap = cap; }
@@ -373,6 +380,7 @@ static void sub_orphan(struct sub *s) {
 enum { OCC_SLOTS = 2048 };
 static int g_occ_used, g_occ_counting, g_occ_seg, g_occ_cur = -1, g_occ_pass; static uint32_t g_occ_next, g_occ_base;   // g_occ_base：当前这一段的第一个槽号（中途交段之后不是 0）
 static void occ_event(int report, uint64_t addr) {
+    struct rp_rec *const R = rp_rec_cur;
     struct sub *s = g_sub; if (!s) return;
     if (s->noe == s->oecap) { int cap = s->oecap ? s->oecap * 2 : 16; struct occ_ev *n = realloc(s->oe, (size_t)cap * sizeof *n); if (!n) { red("%s", "遮挡计数：事件表扩不了，这条复位 / 报告丢了"); return; } s->oe = n; s->oecap = cap; }
     s->oe[s->noe++] = (struct occ_ev){g_occ_next, (uint32_t)report, addr};
@@ -392,6 +400,7 @@ static void seg_cut(int next_occ);
 // 第一次复位落在没声明槽的段里（开段时还不知道游戏用这个计数器）：就地交段，后半段开成带槽的新段，复位之后的绘制照计
 // （同 iOS nvn_mtl.m 第一次复位就地拆通道）。前半段没有槽，不进 mids。中间值用完交不了时具名记账，这一段复位后不计。
 static nvn_gpu_cmd occ_first_reset_cut(nvn_gpu_cmd c) {
+    struct rp_rec *const R = rp_rec_cur;
     if (g_occ_seg || !g_sub || !c || c != g_cmd) return c;
     if (g_mid >= SUB_STEP - 4) { nvn_unimpl("occl", "first_reset_not_counted", NULL); return c; }
     rp_pass_flush(c);
@@ -450,6 +459,7 @@ static void rc_cond(const p_render_cond *rc) {
 // Called only inside the replay submission lock. The returned pre segment
 // is recorded before the current main segment is sent to the same queue.
 int rp_cold_submit_scope(nvn_gpu_cmd cmd, nvn_gpu_cmd *pre) {
+    struct rp_rec *const R = rp_rec_cur;
     if (!g_sub || !cmd || cmd != g_cmd || g_rc_active || g_occ_counting || g_occ_seg) return 0;
     *pre = g_pre;
     return 1;
@@ -462,6 +472,7 @@ void rp_exec_reset(void) {   // 会话收尾：遮挡计数与条件渲染的账
 }
 
 void nvn_be_sub_begin(void) {
+    struct rp_rec *const R = rp_rec_cur;
     rp_buf_hold_begin();   // 回放窗口开：到 nvn_be_sub_commit 收尾之前，别的线程销毁池不当场放镜像缓冲（rp_buf.c）
     g_sub = calloc(1, sizeof *g_sub);
     if (g_sub) g_sub->refs = 1;
@@ -498,6 +509,7 @@ static void mid_done(void *user, const nvn_gpu_done *d) {   // 中途交的段�
 // 调试开关 nvk_split 改每段的笔数，0 = 不交（整次提交只交一段）。
 int rp_split_draws = 300;   // 每段的笔数（用例改小了测）
 static void sub_split(void) {
+    struct rp_rec *const R = rp_rec_cur;
     int thr = nvn_plat_flag("nvk_split", rp_split_draws);
     if (thr <= 0 || !g_cmd || !g_sub || g_mid >= SUB_STEP - 4 || rp_pass_is_open()) return;
     uint64_t nd = 0, ns = 0; rp_draw_stats(&nd, &ns);
@@ -518,6 +530,7 @@ static void sub_split(void) {
 int rp_split_pass_draws = 600;   // 每段笔数（用例改小了测）
 int rp_split_pass_max = 8;       // 每次提交里通道中途最多切几次（防退化）
 static void pass_split(void) {
+    struct rp_rec *const R = rp_rec_cur;
     if (!g_cmd || !g_sub || g_mid >= SUB_STEP - 4 || g_pass_cuts >= rp_split_pass_max || g_occ_used || g_occ_seg) return;
     int thr = nvn_plat_flag("nvk_split_pass", rp_split_pass_draws);
     if (thr <= 0 || rp_pass_draws() < thr || !rp_pass_split_ok()) return;
@@ -528,6 +541,7 @@ static void pass_split(void) {
     seg_cut(0);
 }
 static void submit_pre(nvn_gpu_err *err) {
+    struct rp_rec *const R = rp_rec_cur;
     if (!g_pre) return;
     nvn_gpu_cmd pc = g_pre;
     g_pre = NULL;
@@ -541,6 +555,7 @@ static void submit_pre(nvn_gpu_err *err) {
 // 中途交段本体（sub_split、pass_split 与第一次遮挡复位共用）：先交当前段，再开新段。交出去的这一段进不进 mids 看它自己声明没声明槽（g_occ_seg），
 // next_occ 是新段要不要声明槽。调用方保证 g_cmd / g_sub 在、通道已收、中间值没用完。
 static void seg_cut(int next_occ) {
+    struct rp_rec *const R = rp_rec_cur;
     struct mid *m = calloc(1, sizeof *m);
     if (!m) { nvn_unimpl("timestamp", "segment_context_oom", NULL); return; } // 保留当前段，不丢捕获入口
     nvn_gpu_err err = {0};
@@ -570,6 +585,7 @@ uint64_t nvn_be_sub_commit(void) {
     return f;
 }
 static uint64_t sub_commit_body(void) {
+    struct rp_rec *const R = rp_rec_cur;
     struct sub *s = g_sub; g_sub = NULL;
     rp_pass_flush(g_cmd);   // 打开的通道与待折清除不跨提交
     g_sub = s; rp_tex_flush_linear_writes(g_cmd); g_sub = NULL;   // 线性小渲染目标回写：拷进池镜像、登记 GPU 写（登记要 g_sub），做完由缓冲落地写回游戏内存
@@ -633,6 +649,7 @@ static void side_done(void *user, const nvn_gpu_done *d) {
     uint64_t done = __atomic_load_n(&g_done_fence, __ATOMIC_RELAXED); if (f > done) __atomic_store_n(&g_done_fence, f, __ATOMIC_RELEASE);
 }
 nvn_gpu_cmd rp_side_begin(const char *label) {
+    struct rp_rec *const R = rp_rec_cur;
     if (g_in_submit || g_sub || g_cmd) { nvn_unimpl("be", "side_segment_inside_submit", NULL); return NULL; }
     nvn_gpu_err err = {0}; nvn_gpu_cmd_desc d = {0, label}; nvn_gpu_cmd c = NULL;
     if (!nvn_gpu_ok(nvn_gpu_cmd_begin(&d, &c, &err)) || !c) { static int said; if (!said++) red("开旁路段失败（之后同样的失败不再逐条报）：%s", err.why); return NULL; }
@@ -745,6 +762,7 @@ int nvn_be_wait(uint64_t fence, uint64_t timeout_ns) {
 static uint64_t g_fx_types;
 uint64_t rp_fx_report_types(void) { return __atomic_exchange_n(&g_fx_types, 0, __ATOMIC_RELAXED); }
 static void post_event(volatile uint32_t *val, uint32_t mode, uint32_t v) {
+    struct rp_rec *const R = rp_rec_cur;
     struct sub *s = g_sub; if (!s || !val) return;
     if (s->n == s->cap) { int cap = s->cap ? s->cap * 2 : 8; struct post *np = realloc(s->p, (size_t)cap * sizeof *np); if (!np) { red("%s", "回写表扩不了，这条事件 / 计数器回写丢了"); return; } s->p = np; s->cap = cap; }
     s->p[s->n++] = (struct post){.val=val, .mode=mode, .v=v}; s->nfx++; pf_add(RP_PERF_FX_EVENT, 1);
@@ -758,6 +776,7 @@ int s2a_test_fail_gw_alloc;
 #endif
 static int post_gpu_write_rows(uint64_t addr, uint64_t bytes, uint64_t copy_bytes, uint64_t row, uint64_t image,
                                uint32_t rows, uint32_t images, unsigned source, nvn_gpu_buf mirror, uint64_t mirror_off) {
+    struct rp_rec *const R = rp_rec_cur;
     __atomic_store_n(&g_wrote_since_wait, 1, __ATOMIC_RELEASE);
     struct sub *s = g_sub; uint64_t count = (uint64_t)rows * images;
     if (!s) return 0;
@@ -815,6 +834,7 @@ int rp_post_gpu_write_ssbo(uint64_t addr, uint64_t len, uint64_t copy_len, nvn_g
 int rp_post_gpu_write(uint64_t addr, uint64_t len) { return rp_post_gpu_write_source(addr, len, NVN_GPU_LAND_COPY); }
 
 static void post_report(uint64_t addr, uint32_t type) {
+    struct rp_rec *const R = rp_rec_cur;
     struct sub *s = g_sub; if (!s || !addr) return;
     if (s->n == s->cap) { int cap = s->cap ? s->cap * 2 : 8; struct post *np = realloc(s->p, (size_t)cap * sizeof *np); if (!np) { red("%s", "回写表扩不了，这条事件 / 计数器回写丢了"); return; } s->p = np; s->cap = cap; }
     struct post p = {.report = addr, .type = type};
@@ -902,6 +922,7 @@ int rp_hitch_line(char *b, size_t n, uint64_t gap_ns, uint64_t exec_ns, uint64_t
 // #658：仅保存正式解码后的第一条及标量元数据，不读取 GPU 参数/count 内容。
 struct rp_count_group { p_draw dr; p_draw_idx di; const void *rec; uint32_t n; int indexed; uint64_t stride; };
 static void count_flush(struct rp_count_group *g, int tm) {
+    struct rp_rec *const R = rp_rec_cur;
     if (!g->n) return;
     uint64_t t = tm ? now_ns() : 0;
     rp_draw_count_batch(g_cmd, g->indexed ? NULL : &g->dr, g->indexed ? &g->di : NULL, g->rec, g->n, g->stride);
@@ -909,6 +930,7 @@ static void count_flush(struct rp_count_group *g, int tm) {
     g->n = 0;
 }
 static void count_feed(struct rp_count_group *g, const p_draw *dr, const p_draw_idx *di, const void *rec, int tm) {
+    struct rp_rec *const R = rp_rec_cur;
     (void)tm;
     int ix = di != NULL;
     uint64_t cnt = ix ? di->mdi_cnt : dr->mdi_cnt, ind = ix ? di->ind : dr->ind;
@@ -958,6 +980,7 @@ static int tex_clear_can_cross(uint32_t op) {
 }
 
 static uint64_t exec_list(const uint8_t *p) {
+    struct rp_rec *const R = rp_rec_cur;
     static int inited; if (!inited) { inited = 1; rp_state_reset(); }
     struct rp_count_group count_group = {0};
     if (!p) {
@@ -1105,21 +1128,22 @@ out:
 //   计数器报告的条件渲染注记）与状态类命令（rp_state_op）在主线程按流序做掉，供后续轮并行录制者以
 //   skip_defer 模式从快照起跑；录制侧命令（绘制 / 通道 / 时间戳查询 / 回写表项）一律不碰。
 static struct rp_split_stat { uint64_t subs, split, hazard, capped, passes, chunks, defer, calls; } g_spst;
-#define g_sp_b      (rp_rec_cur->sp_b)
-#define g_sp_nb     (rp_rec_cur->sp_nb)
-#define g_sp_passes (rp_rec_cur->sp_passes)
-#define g_sp_steps  (rp_rec_cur->sp_steps)
-#define g_sp_stop   (rp_rec_cur->sp_stop)
-#define g_sp_defer  (rp_rec_cur->sp_defer)
-#define g_sp_seen   (rp_rec_cur->sp_seen)
-#define g_sp_hz     (rp_rec_cur->sp_hz)   // 含该 hazard 命令的提交数（归因用）
-#define g_sp_plan   (rp_rec_cur->sp_plan)
-#define g_sp_plan_n (rp_rec_cur->sp_plan_n)
-#define g_sp_last_bound (rp_rec_cur->sp_last_bound)   // 上一个边界记到的累计通道数
-#define g_sp_depth  (rp_rec_cur->sp_depth)            // 当前递归深度（切点只记顶层）
-const rp_split_plan *rp_split_current_plan(void) { return g_sp_plan_n > 1 ? &g_sp_plan : NULL; }
+static uint32_t g_sp_hz[64];   // 含该 hazard 命令的提交数（归因用）：跨提交累计，与 g_spst 同属全局，只在提交线程的预扫里写
+#define g_sp_b      (R->sp_b)
+#define g_sp_nb     (R->sp_nb)
+#define g_sp_passes (R->sp_passes)
+#define g_sp_steps  (R->sp_steps)
+#define g_sp_stop   (R->sp_stop)
+#define g_sp_defer  (R->sp_defer)
+#define g_sp_seen   (R->sp_seen)
+#define g_sp_plan   (R->sp_plan)
+#define g_sp_plan_n (R->sp_plan_n)
+#define g_sp_last_bound (R->sp_last_bound)   // 上一个边界记到的累计通道数
+#define g_sp_depth  (R->sp_depth)            // 当前递归深度（切点只记顶层）
+const rp_split_plan *rp_split_current_plan(void) { struct rp_rec *const R = rp_rec_cur; return g_sp_plan_n > 1 ? &g_sp_plan : NULL; }
 static void rp_split_bound_at(const uint8_t *next);
 static void rp_split_walk(const uint8_t *q, unsigned depth) {
+    struct rp_rec *const R = rp_rec_cur;
     g_sp_depth = depth;
     for (;;) {
         if (++g_sp_steps > (1u << 20)) { g_sp_stop = 2; return; }   // 跳转链环保护（exec 本身也会死循环，这里只护预扫）
@@ -1153,6 +1177,7 @@ static void rp_split_walk(const uint8_t *q, unsigned depth) {
 }
 // 顶层切点：累计通道数自上一个切点涨过时记；嵌套层不记（切点只落顶层命令之间）。
 static void rp_split_bound_at(const uint8_t *next) {
+    struct rp_rec *const R = rp_rec_cur;
     if (g_sp_depth != 0) return;
     if (g_sp_passes == g_sp_last_bound) return;
     if (g_sp_nb >= RP_SPLIT_MAX_BOUNDS) { g_sp_stop = 2; return; }
@@ -1163,6 +1188,7 @@ static void rp_split_bound_at(const uint8_t *next) {
 }
 
 static void rp_split_prescan(const uint8_t *p) {
+    struct rp_rec *const R = rp_rec_cur;
     g_sp_plan_n = 0;
     const int k = nvn_plat_flag("nvk_par_chunks", 0);   // 注意：nvk_split 已被「中途交段每段笔数」占用（sub_split），并行 chunk 数另用本开关
     if (k <= 1 || !p) return;
@@ -1245,7 +1271,7 @@ void rp_prefix_walk(const uint8_t *q) {
 
 #ifdef S2A_RP_PREFIX_TEST
 void rp_prefix_test_rc(int *skip, int *active, uint32_t *npend, uint32_t *occ_n) { *skip = g_rc_skip; *active = g_rc_active; *npend = g_rc_npend; *occ_n = g_rc_on; }
-void rp_prefix_test_sub(int *n, int *noe, int *ngw) { *n = g_sub ? (int)g_sub->n : -1; *noe = g_sub ? (int)g_sub->noe : -1; *ngw = g_sub ? (int)g_sub->ngw : -1; }
+void rp_prefix_test_sub(int *n, int *noe, int *ngw) { struct rp_rec *const R = rp_rec_cur; *n = g_sub ? (int)g_sub->n : -1; *noe = g_sub ? (int)g_sub->noe : -1; *ngw = g_sub ? (int)g_sub->ngw : -1; }
 static const sync_t *g_test_sync_ref;   // 测试经 rp_prefix_test_bind_sync 登记要观察的同步对象（按指针：栅栏值存在对象里）
 void rp_prefix_test_bind_sync(void *s) { g_test_sync_ref = (const sync_t *)s; }
 void rp_prefix_test_sync(uint64_t *published) { *published = 0; if (g_test_sync_ref) sync_published(g_test_sync_ref, published); }
