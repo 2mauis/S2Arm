@@ -68,6 +68,7 @@ struct gl_vao { gl_attrib a[16]; GLuint ebo; };                    // gl_buf.m
 struct gl_rt;   // gl_prog.m：运行时兜底现编的一支（库里没有的源码，进程内常驻）
 typedef struct { char key[17]; GLenum type; char *src; size_t len; int compiled, attached, deleted; struct gl_rt *rt; } gl_shader;   // gl_prog.m：key = 源码 sha256 前 16 位；attached：挂着它的程序数；deleted：glDeleteShader 时还挂着，等最后一个程序分离 / 删除才真删（DELETE_STATUS）；rt：库里没有、交运行时兜底的那一支（否则 NULL）
 typedef struct { char name[64]; int off[2], count, stride; char type[8]; } gl_uniform;   // off[阶段]：在该阶段默认 uniform 块里的偏移（−1 = 该阶段没有）
+typedef struct { char name[64]; int blk, off, count, stride; char type[8]; } gl_bmember;   // 命名统一块的成员（库表 m:）：GL 名、块下标、块内偏移、数组长（0 = 非数组）、数组步长、GLSL 类型名
 struct gl_program {                                                // gl_prog.m
     GLuint sh[2]; int linked, validated;                           // validated：glValidateProgram 的结果（GL_VALIDATE_STATUS）
     __strong id<MTLFunction> fn[2];                                // 顶点 / 片元
@@ -77,6 +78,7 @@ struct gl_program {                                                // gl_prog.m
     gl_uniform *u; int nu;                                          // uniform 位置 = 下标
     int writes_depth;                                               // 片元着色器写 gl_FragDepth（库表 D）：目标没深度时挂假深度（gl_draw.m）
     struct { char name[64]; int slot[2], size; GLuint binding; } blk[8]; int nblk;   // 命名统一块：块下标 = glGetUniformBlockIndex，每阶段 Metal 槽（-1 = 不用）、反射大小、glUniformBlockBinding 的绑定点（链接后为 0）
+    gl_bmember *bm; int nbm;                                        // 命名统一块的成员（反射查询用，两阶段同块同名算一个）：活动 uniform 下标 = 默认块成员数 + 采样器数（数组算一个）+ 本表下标
     struct { char name[64]; int slot, loc; char type[8]; } attr[16]; int nattr;   // 顶点输入：Metal 属性号 slot（库表 a:）、GL 属性号 loc（glGetAttribLocation 回它、绘制按它取数组）；type 是反射的 GLSL 类型名
     struct { char name[64]; GLuint idx; } bind[16]; int nbind;     // glBindAttribLocation 记下的「名字 → GL 属性号」，下一次链接生效（GL 语义）
     __strong NSMutableDictionary *pso;                              // gl_draw.m：按「顶点布局 + 目标格式 + 混合」取的管线

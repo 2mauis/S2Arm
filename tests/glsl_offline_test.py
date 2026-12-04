@@ -325,7 +325,8 @@ def main():
             before.mkdir()
             same_row(row, baseline.one(str(spv), str(before), str(out)))
             before_after += 1
-    # Owner 的混合批：6 好 + 语法错 + 自定义命名统一块；语法错算 1 个失败，其余 7 个出库，命名统一块登记成 B:<块名>=<槽>:<大小>（宿主 glUniformBlockBinding 按它绑）。
+    # Owner 的混合批：6 好 + 语法错 + 自定义命名统一块；语法错算 1 个失败，其余 7 个出库，命名统一块登记成 B:<块名>=<槽>:<大小>（宿主 glUniformBlockBinding 按它绑），
+    #   成员登记成 m:<块名>:<GL 名>=<偏移>:<类型>:<数组长>:<步长>：有实例名 custom → GL 名「Custom.gain」，float 在 std140 块首偏移 0、非数组 0:0。
     mixed = out / "mixed-capture"
     mixed.mkdir()
     for index in range(3):
@@ -348,7 +349,7 @@ def main():
     ]
     assert len(lines) == 7 and len(report(mixed_out)["shaders"]) == 7
     assert report(mixed_out)["failed"] == 1
-    assert [line.split("\t")[2] for line in lines if line.endswith("/custom.vert")] == ["B:Custom=0:4"], lines
+    assert [line.split("\t")[2] for line in lines if line.endswith("/custom.vert")] == ["B:Custom=0:4 m:Custom:Custom.gain=0:float:0:0"], lines
     assert (mixed_out / "gl/gl_shaders.tsv").read_bytes() == (
         out / "mixed-ios/gl/gl_shaders.tsv"
     ).read_bytes()
