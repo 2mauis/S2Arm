@@ -85,8 +85,8 @@ static int child(int metal3) {
     MTL4RenderPassDescriptor *pass = pass_desc(); pass.renderTargetWidth = 1; pass.renderTargetHeight = 1; pass.defaultRasterSampleCount = 1;
     id<MTL4RenderCommandEncoder> encoder = enc_r_begin(pass);
     REQUIRE(encoder);
-    enc_r_pso(encoder, ps); bind_vbufs(encoder, vs, &direct_vconv, NULL);
-    vconv_bind(encoder, vs, 0, &direct_vconv, NULL);
+    enc_r_pso(encoder, ps); vc_range vr = VC_RANGE_INIT; bind_vbufs(encoder, vs, &direct_vconv, NULL, &vr);
+    vconv_bind(encoder, vs, 0, &direct_vconv, NULL, &vr);
     uint64_t vconv_gpu = 0; void *vconv_buf = NULL; uint64_t vconv_off = 0;
     uint64_t vconv_target = (uint64_t)(uintptr_t)(output + VCONV_PREFIX / sizeof(uint32_t));
     REQUIRE(mtl_gpu_addr(vconv_target, VCONV_COUNT * REC_BYTES, &vconv_buf, &vconv_off, &vconv_gpu));
