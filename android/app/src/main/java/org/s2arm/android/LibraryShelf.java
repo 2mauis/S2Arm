@@ -4,13 +4,16 @@ import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorMatrix;
 import android.graphics.ColorMatrixColorFilter;
+import android.graphics.Matrix;
 import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.RadialGradient;
+import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -366,14 +369,20 @@ final class LibraryShelf extends FrameLayout {
         ImageView image = new ImageView(c);
         if (art != null && art.getWidth() * 9 > art.getHeight() * 14) {   // 横图（商店封面）：铺满
             image.setScaleType(ImageView.ScaleType.CENTER_CROP); image.setImageBitmap(art);
-        } else if (art != null) {                                           // 方图标：模糊的自己做底、图标居中
-            ImageView under = new ImageView(c); under.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            under.setImageBitmap(Bitmap.createScaledBitmap(art, 24, 24, true)); under.setAlpha(0.8f);
+        } else if (art != null) {                                           // 方图标：照 iOS IconCard（ShellStyle.swift）——自己模糊压暗做底，图标完整居中
+            ImageView under = new ImageView(c); under.setScaleType(ImageView.ScaleType.CENTER_CROP); under.setImageBitmap(art);
+            ColorMatrix tone = new ColorMatrix(); tone.setSaturation(1.15f);               // .saturation(1.15)
+            tone.postConcat(new ColorMatrix(new float[] {0.7f, 0, 0, 0, 0, 0, 0.7f, 0, 0, 0, 0, 0, 0.7f, 0, 0, 0, 0, 0, 1, 0}));   // 盖 30% 黑
+            under.setColorFilter(new ColorMatrixColorFilter(tone));
+            under.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {           // blur(radius: max(8, 高 × 0.14))，按卡片实际高度
+                float radius = Math.max(8 * dp, (b - t) * 0.14f);
+                v.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP));
+            });
             card.addView(under, new LayoutParams(-1, -1));
-            image.setScaleType(ImageView.ScaleType.FIT_CENTER); image.setImageBitmap(art);
+            card.addView(new IconCard(c, art), new LayoutParams(-1, -1));
         }
         if (card.getChildCount() == 0) card.addView(new View(c), new LayoutParams(0, 0));   // 子视图固定：0 底 / 1 图 / 2 暗层 / 3 点
-        card.addView(image, new LayoutParams(-1, -1));
+        if (card.getChildCount() == 1) card.addView(image, new LayoutParams(-1, -1));
         View shade = new View(c); shade.setBackgroundColor(0xFF000000); shade.setAlpha(0);
         card.addView(shade, new LayoutParams(-1, -1));
         View dot = new View(c);
@@ -385,6 +394,26 @@ final class LibraryShelf extends FrameLayout {
         card.addView(dot, lp);
         card.setLayoutParams(new LayoutParams(1, 1));
         return card;
+    }
+
+    /** iOS IconCard 的前景：边长 = 卡片高 × 0.74 的方图标居中，圆角 = 边长 × 0.1，下方投影（黑 35%、半径边长 × 0.06、下移 × 0.03）。 */
+    private static final class IconCard extends View {
+        private final Bitmap icon; private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        private final Paint shadow = new Paint(Paint.ANTI_ALIAS_FLAG); private final RectF box = new RectF(); private final Matrix fit = new Matrix();
+        IconCard(Context c, Bitmap icon) {
+            super(c); this.icon = icon;
+            paint.setShader(new BitmapShader(icon, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
+            shadow.setColor(0xFF000000);
+        }
+        @Override protected void onDraw(Canvas k) {
+            float side = Math.min(getWidth(), getHeight()) * 0.74f, r = side * 0.1f;
+            box.set((getWidth() - side) / 2, (getHeight() - side) / 2, (getWidth() + side) / 2, (getHeight() + side) / 2);
+            shadow.setShadowLayer(side * 0.06f, 0, side * 0.03f, 0x59000000);
+            k.drawRoundRect(box, r, r, shadow);
+            fit.setRectToRect(new RectF(0, 0, icon.getWidth(), icon.getHeight()), box, Matrix.ScaleToFit.CENTER);
+            paint.getShader().setLocalMatrix(fit);
+            k.drawRoundRect(box, r, r, paint);
+        }
     }
 
     private TextView text(Context c, float sp, int style, int color) {
