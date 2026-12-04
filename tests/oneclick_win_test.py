@@ -883,7 +883,7 @@ class PythonPins(unittest.TestCase):
 class AndroidDirect(unittest.TestCase):
     """⑪ --target android 跑的阶段只来自一处清单（pack/targets/android/target.json「refresh」，Mac pack/refresh.sh 读同一份）：
     轻阶段（不在 direct 链上的）→ direct 链按清单逐段（windows=direct_lib 的由 direct() 一次做完，其余经 pack.orch.refresh 单跑）→ 组工作根 → package.py 收工作根；
-    链上一段失败打黄、后面不跑、照常出包；Vulkan 库不要 Metal；两端代码里都不写阶段名（负对照：任一端写死一个就红）。期望手写"""
+    链上一段失败打黄、后面不跑、照常出包；Vulkan 库不要 Metal；两端代码里都不写阶段名（任一端写死一个，这条断言就红）。期望手写"""
     IDS = None
     def setUp(self):
         self.t = Path(tempfile.mkdtemp()); x = self.t / 'ex'; (x / 'exefs').mkdir(parents=True); (x / 'exefs/main').write_bytes(b'm')
@@ -948,7 +948,7 @@ class AndroidDirect(unittest.TestCase):
         self.assertEqual(oneclick_win.android_light(), want)
         self.assertNotIn('uilayout', want.split(',')); self.assertNotIn('rewrite', want.split(','))
     def test_no_stage_names_written_in_either_side(self):
-        """两端代码里不写清单里的阶段名：Windows 的安卓函数与 Mac refresh.sh 安卓段（负对照：任一端写死一个就红）"""
+        """两端代码里不写清单里的阶段名：Windows 的安卓函数与 Mac refresh.sh 安卓段（任一端写死一个，这条断言就红）"""
         ids = [e['id'] for e in json.loads((R / 'pack/targets/android/target.json').read_text(encoding='utf-8'))['refresh']['stages']]
         src = (R / 'pack/orch/oneclick_win.py').read_text(encoding='utf-8')
         win = ''.join(src[src.index(f'def {f}('):].split('\ndef ', 1)[0] for f in ('android_light', 'refresh_stage', 'android_chain'))
