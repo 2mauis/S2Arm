@@ -311,6 +311,12 @@ class MakePackRewriterTest(unittest.TestCase):
         self.assertIn(f'modules/cheat-src.{build}.txt', index_rows)
         plain, _ = self.make(out=self.directory / 'package-player', S2A_CPATCH_DIRS=index, S2A_CHEATS_DIRS=str(cheats))
         self.assertEqual(list((plain / 'modules').glob('cheat-src.*')), [], '没设 S2A_COMMUNITY_PATCHES：门槛照旧，不带')
+        # 原文只在 plan 跑的时候带：要有补丁索引、S2A_CPATCH 不是 none（make_pack.community_patches 同苹果 stages.community_selection）
+        off, _ = self.make(out=self.directory / 'package-cpatch-none', S2A_CPATCH_DIRS=index, S2A_COMMUNITY_PATCHES='1', S2A_CPATCH='none',
+                           S2A_CHEATS_DIRS=str(cheats))
+        self.assertEqual(list((off / 'modules').glob('cheat-src.*')), [], 'S2A_CPATCH=none：plan 不跑，不带')
+        bare, _ = self.make(out=self.directory / 'package-no-index', S2A_COMMUNITY_PATCHES='1', S2A_CHEATS_DIRS=str(cheats))
+        self.assertEqual(list((bare / 'modules').glob('cheat-src.*')), [], '没有补丁索引：plan 不跑，不带')
 
     def test_selector_and_execution_failures_preserve_previous_output(self):
         for mode, settings in [('backend',dict(backend='invalid')),('missing',dict(S2A_REWRITER_C=str(self.directory/'absent'))),

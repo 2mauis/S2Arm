@@ -220,6 +220,7 @@ class CheatSeedTest(unittest.TestCase):
         self.assertFalse((mod.parent / 'evil.txt').exists())
         self.assertIn('【红】金手指：读随包原文 sp ace.txt 失败', out)   # 读面不认带空格的名字
         self.assertIn('【红】金手指：读随包原文 missing.txt 失败', out)   # 名单里有、包里没有 = 包坏了
+        self.assertIn('金手指：随包原文 ok.txt 放进 %s/' % target, out)   # 日志打实际目录（安卓是 S2A_CHEATS_DIR），不写死「文档根」
         print('source reader: list / same name / deleted / same content / S2A_CHEATS_DIR / no list / bad names')
 
     def test_directory_reader_ios(self):

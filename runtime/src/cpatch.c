@@ -289,7 +289,7 @@ static int cheat_seed_want(struct cheat_seed *s, const char *dn) {
     if (act == 2) return 0;   // 玩家删过：不再放
     if (act == 3) {   // 上次随包放的、现在没了 = 玩家在「文件」里删了：记下、不放回
         if (strlen(s->gone) + strlen(dn) + 2 < sizeof s->gone) { strcat(s->gone, dn); strcat(s->gone, "\n"); s->gone_changed = 1; }
-        LOG("金手指：随包那份 %s 被玩家删了，以后不再放回（文档根 cheats/.deleted）", dn); return 0; }
+        LOG("金手指：随包那份 %s 被玩家删了，以后不再放回（%s）", dn, s->drec); return 0; }
     if (act == 1) { LOG("金手指：%s 是玩家自己放的，随包那份不覆盖", dn); return 0; }
     if (strlen(s->list) + strlen(dn) + 2 < sizeof s->list) { strcat(s->list, dn); strcat(s->list, "\n"); }   // 只记随包放的（玩家的同名文件以后也不碰）
     return 1;
@@ -303,7 +303,7 @@ static void cheat_seed_put(struct cheat_seed *s, const char *dn, const void *buf
     }
     FILE *o = fopen(tmp, "wb"); if (!o) return;
     int ok = fwrite(buf, 1, len, o) == len; ok &= fclose(o) == 0;
-    if (ok && rename(tmp, dst) == 0) { s->n++; LOG("金手指：随包原文 %s 放进文档根 cheats/", dn); } else unlink(tmp);
+    if (ok && rename(tmp, dst) == 0) { s->n++; LOG("金手指：随包原文 %s 放进 %s/", dn, s->cd); } else unlink(tmp);   // 打实际目录：安卓是 S2A_CHEATS_DIR 指的这款私有目录
 }
 // 收尾：这次随包放的名单变了才写 .packed；新记了玩家删的才写 .deleted
 static void cheat_seed_end(struct cheat_seed *s) {
