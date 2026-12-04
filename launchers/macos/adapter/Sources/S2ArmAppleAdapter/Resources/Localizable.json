@@ -10444,6 +10444,10 @@
   "en": "Android export isn't open yet."
  },
  {
+  "source": "安卓包已出好，装到手机没成功。",
+  "en": "The Android build is ready, but installing it on the phone failed."
+ },
+ {
   "source": "下载安卓调试工具（adb）",
   "en": "Downloading the Android debugging tool (adb)"
  },

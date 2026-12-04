@@ -380,7 +380,7 @@ struct ExportSessionView: View {
                     LauncherHeadingLine {
                         Text(finished == .completed ? x("done.title") : statusText).font(.manrope(52, .heavy)).tracking(-1.6)
                     } subtitle: {
-                        let subtitle = x(succeeded.contains(.ios) ? "done.ios" : succeeded.contains(.tvos) ? "done.tvos" : "done.mac")
+                        let subtitle = Self.subtitleID(succeeded).map(x) ?? androidSubtitle   // 只有安卓成了：按装没装上写（不落进 Mac「开玩」的写法）
                         Text(subtitle).font(.manrope(18)).foregroundStyle(.secondary).help(subtitle)
                     }
                 }
@@ -388,7 +388,7 @@ struct ExportSessionView: View {
                     BoostBanner(boost: boost, text: { BackendText.launcherText($0, language: uiLanguage) })   // 自动配好了金手指 / 补丁：S 级加强生效（开不开玩家在启动设置里定）。横幅里的键已带「export.」前缀，不能再过 x（v0.4.0 候选完成页显示成 [export.export.boost.title]）
                 }
                 // 补丁打入结果（11-14）：逐条列打上 / 没打上（带原因）；两端都出了就分 Mac / iPhone 写
-                SGradeResultView(results: succeeded.compactMap { p in run.outcomes[p].map { o in var r = o.sgrade; r.cheats = 0; return SGradeGameResult(name: p == .ios ? "iPhone" : p == .tvos ? "Apple TV" : "Mac", outcome: r) } },   // 金手指条数横幅里已写
+                SGradeResultView(results: succeeded.compactMap { p in run.outcomes[p].map { o in var r = o.sgrade; r.cheats = 0; return SGradeGameResult(name: p == .ios ? "iPhone" : p == .tvos ? "Apple TV" : p == .android ? platformName(p) : "Mac", outcome: r) } },   // 金手指条数横幅里已写
                                  text: { BackendText.launcherText($0, language: uiLanguage) })
                 ForEach(succeeded, id: \.self) { platform in success(platform) }
             }
@@ -410,8 +410,8 @@ struct ExportSessionView: View {
             if run.platforms.count > 1 { Text(platformName(platform)).font(.manrope(15, .bold)) }
             HStack(alignment: .top, spacing: 52) {
                 bigStat(x("done.time"), clock(o.seconds))
-                if let bytes = o.appBytes { bigStat(x(platform == .mac ? "done.macSize" : "done.ipa"), size(bytes)) }
-                if platform != .mac, let bytes = o.packBytes { bigStat(x("done.pack"), size(bytes)) }
+                if let bytes = o.appBytes { bigStat(x(platform == .mac ? "done.macSize" : platform == .android ? "done.android.size" : "done.ipa"), size(bytes)) }   // 安卓：APK 加游戏资源（outputBytes）
+                if platform != .mac, platform != .android, let bytes = o.packBytes { bigStat(x("done.pack"), size(bytes)) }
                 Spacer(minLength: 0)
             }
             if !o.notes.isEmpty {   // 降级继续的玩家提示（作业层原句，按界面语言翻；#2408 繁体界面曾显示简体）：出成了照常给按钮，这里说清哪里用了兼容做法
@@ -426,9 +426,33 @@ struct ExportSessionView: View {
             if run.platforms.count > 1 {
                 successActions(platform).frame(maxWidth: .infinity, alignment: .trailing)
             }
+            if platform == .android { androidNext(o) }   // 安卓：装上了说去哪打开；没装上说怎么经 USB 调试装（不是 iOS 的签名 / 导出那一套）
             if platform == .ios {   // 出好 iPhone 版后下一步：导出确认页要接着做的写它接着做什么；单独出包的告诉玩家点「导出…」
                 Text(afterBuildNote).font(.manrope(13)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+        }
+    }
+
+    /// 只有安卓成了时的副标题：装上了「已装到你的安卓手机（型号）」，没装「安卓包出好了」
+    private var androidSubtitle: String {
+        let (id, phone) = AndroidResult.subtitle(installedSerial: run.outcomes[.android]?.installedSerial, phones: model.androidPhones)
+        return x(id).replacingOccurrences(of: "{0}", with: phone ?? "")
+    }
+
+    /// 安卓成功后的下一步：装上了一句去手机桌面找图标；没装上列怎么开 USB 调试、连好后再出一次（APK 不能单独拷到手机上装：游戏资源要由启动器推进手机）
+    @ViewBuilder private func androidNext(_ o: ExportRun.Outcome) -> some View {
+        if let serial = o.installedSerial, !serial.isEmpty {
+            Text(x("done.android.open")).font(.manrope(13)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(x("done.android.howto")).font(.manrope(14, .bold))
+                ForEach(1...5, id: \.self) { k in
+                    Text(x("done.android.howto.\(k)")).font(.manrope(13)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Text(x("done.android.howto.again")).font(.manrope(13, .semibold)).fixedSize(horizontal: false, vertical: true).padding(.top, 4)
+                Text(x("done.android.howto.usb3")).font(.manrope(12.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine).accessibilityIdentifier("result.android.howto")
         }
     }
 
@@ -438,20 +462,27 @@ struct ExportSessionView: View {
             if platform == .ios, let ipa = outcome?.ipa, !ipa.isEmpty {
                 finderButton(loc.t("s2arm.export.revealIpa")) { model.revealIpa(ipa) }
             }
-            if let game { finderButton(loc.t("s2arm.export.openGameFolder")) { model.reveal(game) } }
-            if platform == .ios {
+            if platform != .android, let game { finderButton(loc.t("s2arm.export.openGameFolder")) { model.reveal(game) } }   // 安卓的 APK 不在游戏文件夹里：主按钮直接显示 APK
+            switch Self.primaryAction(platform) {
+            case .revealApk:
+                Button { model.revealApk(outcome?.apk) } label: {
+                    Label(x("done.android.reveal"), systemImage: "folder")
+                }
+                .controllerButtonStyle(LauncherPrimaryButtonStyle(prominent: true)).keyboardShortcut(.defaultAction)
+                .controllerID("result.android.reveal").controllerShortcut(.rightTrigger, focused: run.platforms.count > 1)
+            case .exportIOS:
                 Button { install(session.gameID ?? "") } label: {   // 打开导出确认页（签名 → 出法 → 设备多选），不再直接推
                     Label(exportButtonTitle, systemImage: "square.and.arrow.up")
                 }
                 .controllerButtonStyle(LauncherPrimaryButtonStyle(prominent: true)).keyboardShortcut(.defaultAction)
                 .controllerID("result.ios.install").controllerShortcut(.rightTrigger, focused: run.platforms.count > 1)
-            } else if platform == .tvos {   // Apple TV：装到电视（tvInstall 作业）
+            case .installAppleTV:   // Apple TV：装到电视（tvInstall 作业）
                 Button { if let game { model.installAppleTV(game) } } label: {
                     Label(x("installAppleTV"), systemImage: "appletv")
                 }
                 .controllerButtonStyle(LauncherPrimaryButtonStyle(prominent: true))
                 .controllerID("result.tvos.install").controllerShortcut(.rightTrigger, focused: run.platforms.count > 1)
-            } else {
+            case .play:
                 Button { if let game { model.backToLibrary(); model.play(game, uiLanguage: uiLanguage) } } label: {
                     Label(loc.t("library.play"), systemImage: "play.fill")
                 }
@@ -493,6 +524,9 @@ struct ExportSessionView: View {
                             .disabled(game.map { !model.canPlay($0.id) } ?? true)
                             .controllerID("result.mac.play").controllerShortcut(.rightTrigger, focused: true)
                         if let game { Button(loc.t("s2arm.export.openGameFolder")) { model.reveal(game) } }
+                    } else if platform == .android {
+                        Button(x("done.android.reveal")) { model.revealApk(outcome?.apk) }
+                            .controllerID("result.android.reveal").controllerShortcut(.rightTrigger, focused: true)
                     } else if platform == .tvos {
                         Button(x("installAppleTV")) { if let game { model.installAppleTV(game) } }
                             .controllerID("result.tvos.install").controllerShortcut(.rightTrigger, focused: true)
@@ -515,10 +549,13 @@ struct ExportSessionView: View {
 
     /// 没成：人话原因、下一步、能重试；错误摘要带齐电脑和游戏信息，告诉玩家发到哪。
     private func failureRow(_ platform: ExportPlatform, name: String, outcome: ExportRun.Outcome) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let installFailed = platform == .android && outcome.code == AndroidResult.installFailedCode   // 包是好的、只有装机没成：不给整包重来，给「重新装到手机」
+        return VStack(alignment: .leading, spacing: 10) {
             Text(name).font(.manrope(14.5, .bold))
             Text(loc.backend(outcome.message.isEmpty ? JobOutcome.interruptedMessage : outcome.message)).font(.manrope(13.5)).fixedSize(horizontal: false, vertical: true)
-            if !outcome.suggestion.isEmpty { Text(loc.backend(outcome.suggestion)).font(.manrope(13)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+            if installFailed {
+                androidInstallFailure(outcome)
+            } else if !outcome.suggestion.isEmpty { Text(loc.backend(outcome.suggestion)).font(.manrope(13)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             ReportHint()
             HStack(spacing: 14) {
                 if outcome.code == "disk_full" {
@@ -529,11 +566,19 @@ struct ExportSessionView: View {
                 if let code = outcome.code, S2ArmLauncherModel.environmentCodes.contains(code) {
                     Button(loc.t("s2arm.env.title")) { model.showEnvironment = true }.controllerButtonStyle(LauncherSecondaryButtonStyle(prominent: true))
                 }
-                Button(x("fail.retry")) { if let game { model.export(game, platforms: [platform]) } }.controllerButtonStyle(LauncherPrimaryButtonStyle(prominent: true)).controllerShortcut(.rightTrigger, focused: true)
+                if installFailed {
+                    let apk = model.failedInstallApk(session.gameID ?? "")
+                    if apk != nil { Button(x("done.android.reveal")) { model.revealApk(apk) }.controllerButtonStyle(LauncherSecondaryButtonStyle(prominent: true)) }
+                    // 照原请求再出一次、带同一台手机（facts.serial；没给就按出包页当前选的那台）
+                    Button(x("fail.android.reinstall")) { if let game { model.export(game, platforms: [.android], androidSerial: outcome.installSerial) } }
+                        .controllerButtonStyle(LauncherPrimaryButtonStyle(prominent: true)).controllerShortcut(.rightTrigger, focused: true).controllerID("result.android.reinstall")
+                } else {
+                    Button(x("fail.retry")) { if let game { model.export(game, platforms: [platform]) } }.controllerButtonStyle(LauncherPrimaryButtonStyle(prominent: true)).controllerShortcut(.rightTrigger, focused: true)
+                }
                 Button(copied == platform ? loc.t("s2arm.export.copied") : loc.t("s2arm.export.copyError")) {
                     let fallback = S2ArmLauncherModel.reportUnavailable(loc.backend(outcome.message), code: outcome.code)
                     Task {
-                        await model.copyErrorReport(platform: name, gameID: session.gameID, operations: [platform == .mac ? "build" : "ipa"], fallback: fallback)
+                        await model.copyErrorReport(platform: name, gameID: session.gameID, operations: [Self.reportOperation(platform)], fallback: fallback)
                         copied = platform
                         try? await Task.sleep(for: .seconds(2))
                         if copied == platform { copied = nil }
@@ -550,6 +595,15 @@ struct ExportSessionView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)   // 每行按内容宽度居中会让上下两个平台错开
+    }
+
+    /// 安卓装机失败（android_install_failed）：APK 已出好在哪，按 facts.reason 给一句下一步（没给 facts 按 other）
+    @ViewBuilder private func androidInstallFailure(_ outcome: ExportRun.Outcome) -> some View {
+        let apk = model.failedInstallApk(session.gameID ?? "")
+        Text(apk.map { x("fail.android.apk").replacingOccurrences(of: "{0}", with: ($0 as NSString).abbreviatingWithTildeInPath) } ?? x("fail.android.apkFolder"))
+            .font(.manrope(13)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+        Text(x(AndroidResult.reasonKey(outcome.installReason))).font(.manrope(13, .semibold)).fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("result.android.reason")
     }
 
     // ---- log ----
