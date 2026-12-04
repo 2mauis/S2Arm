@@ -5,6 +5,13 @@
 #import <Foundation/Foundation.h>
 
 #define S2AL(key) [NSBundle.mainBundle localizedStringForKey:(key) value:nil table:@"S2ArmHost"]
+// 电视上要换说法的句子（#1758：电视上没有 iPhone / iPad，也没有「从后台划掉」这个操作）：表里另有 <键>.tv，电视取它，iPhone / iPad 取原键。
+//   参数必须是 @"键" 字面量（拼接 @".tv"）；tests/ios_l10n_test.py 把 S2AL_TV(@"键") 记作键与 <键>.tv 两个都用到
+#if TARGET_OS_TV
+#define S2AL_TV(key) S2AL(key @".tv")
+#else
+#define S2AL_TV(key) S2AL(key)
+#endif
 
 // 按 App 语言选中英（#316）：与游戏进程 / Mac 端共用的 C 宏文案（runtime/include/s2a_direct_prompt.h、s2a_selfcheck_page.h、s2a_dguard.h；初启失败页 12-02 起改走字符串表 initFail.*）
 //   只有中文原宏 + 英文 <宏>_EN 两份（规格里的由 launchers/shared/check_experience.py 核逐字一致），宿主显示处用 S2APICK(宏) 取一种。

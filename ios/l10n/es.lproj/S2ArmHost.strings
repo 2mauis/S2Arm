@@ -285,8 +285,10 @@
 "app.lowRam.title" = "Puede que falte memoria";
 "app.lowRam.body" = "Este juego necesita unos %1$@ GB de memoria y este dispositivo tiene %2$@ GB. El almacenamiento compensa la diferencia: puedes jugar, pero puede ir lento o cerrarse a mitad. Solo se muestra una vez.";
 "app.gpuStop.body" = "Cierra esta app desde el selector de apps y vuelve a abrirla; normalmente podrás seguir jugando desde el último guardado del juego. Para ayudarnos a encontrar la causa, toca «Informar de un problema» y envíanos el diagnóstico.";
+"app.gpuStop.body.tv" = "Pulsa dos veces el botón TV/Centro de control del mando para abrir el selector de apps, desliza esta app hacia arriba para cerrarla y vuelve a abrirla; normalmente podrás seguir jugando desde el último guardado del juego. Para ayudarnos a encontrar la causa, selecciona «Informar de un problema» y envíanos el diagnóstico.";
 "app.dataLost.title" = "No se puede leer la ubicación del juego, así que se detuvo de forma segura";
 "app.dataLost.body" = "Probablemente se desconectó el disco externo o se movió el archivo del juego. Tus partidas guardadas están en la app y no se han visto afectadas. Vuelve a conectar el disco, cierra esta app desde el selector de apps y ábrela de nuevo para seguir jugando.";
+"app.dataLost.body.tv" = "Ya no se puede leer el archivo del juego; puede que se haya movido o borrado. Tus partidas guardadas están en la app y no se han visto afectadas. Pulsa dos veces el botón TV/Centro de control del mando para abrir el selector de apps, desliza esta app hacia arriba para cerrarla y vuelve a abrirla. Si no se arregla, elige otra vez «Instalar en el Apple TV» para este juego en S2Arm en tu ordenador.";
 "app.gpuStop.title" = "El juego se quedó bloqueado y se detuvo de forma segura";
 "app.library.broken.title" = "Los archivos del juego están incompletos";
 "app.library.cantOpen" = "No se puede abrir este juego";
@@ -314,6 +316,7 @@
 "app.qp.widen.title" = "La pantalla completa adaptativa ha sido inestable durante los últimos %d segundos. ¿Cambiar a la relación de aspecto nativa?";
 "app.qp.widenRestart.message" = "Este juego dibuja su propia imagen panorámica. Desliza esta app en el selector de apps y ábrela de nuevo para cambiar a 16:9.";
 "app.renderFail.body" = "Desliza esta app en el selector de apps y ábrela de nuevo. Si sigue sin funcionar, toca \"Exportar diagnóstico\" abajo y envíanoslo.";
+"app.renderFail.body.tv" = "Pulsa dos veces el botón TV/Centro de control del mando para abrir el selector de apps, desliza esta app hacia arriba para cerrarla y vuelve a abrirla. Si sigue sin funcionar, selecciona «Informar de un problema» abajo para enviarnos el diagnóstico.";
 "app.renderFail.title" = "Los gráficos del juego no pudieron iniciarse";
 "app.restart.busy" = "El juego se está reiniciando. Por favor, espera.";
 "app.restart.failed" = "El juego no pudo reiniciarse. Comprueba el registro de diagnóstico.";
@@ -679,6 +682,7 @@
 "cert.source.pc" = "Desde tu ordenador";
 "addrshort.title" = "El sistema de este dispositivo no puede dar a las apps suficiente rango de direcciones para este juego";
 "addrshort.body" = "Este juego necesita al empezar un gran rango continuo de direcciones y el sistema de este dispositivo no puede dar tanto a las apps (no tiene nada que ver con el almacenamiento; liberar espacio no ayuda): puede ir muy lento o quedarse parado al principio. Puedes tocar «Iniciar de todos modos» para probar; para jugar con normalidad, usa un iPhone o iPad con más memoria (dan a las apps un rango de direcciones mayor) o espera a una versión posterior.";
+"addrshort.body.tv" = "Este juego necesita al empezar un gran rango continuo de direcciones y el sistema de este dispositivo no puede dar tanto a las apps (no tiene nada que ver con el almacenamiento; liberar espacio no ayuda): puede ir muy lento o quedarse parado al principio. Puedes seleccionar «Iniciar de todos modos» para probar; para jugar con normalidad, usa un dispositivo con más memoria (da a las apps un rango de direcciones mayor) o espera a una versión posterior.";
 "host.startAnyway" = "Iniciar de todos modos";
 /* iPad 外接键盘改键页（ios/keyboard_settings.m，#1869）：除菜单项 / 标题 / 说明外，文案同 Mac 启动器（launchers/shared input.*） */
 "kbd.menu" = "Teclado y ratón…";
@@ -796,17 +800,23 @@
 /* 初启失败页（ios/app.m s2a_ios_init_failed；码 id → 原因键见 launchers/shared/experience.v1.json init_fail_page） */
 "initFail.title" = "No se pudo iniciar el juego";
 "initFail.next" = "Cierra la app en el selector de apps y vuelve a abrirla. ¿Sigue fallando? Toca «%@» para enviarnos el diagnóstico.";
+"initFail.next.tv" = "Pulsa dos veces el botón TV/Centro de control del mando para abrir el selector de apps, desliza esta app hacia arriba para cerrarla y vuelve a abrirla. ¿Sigue fallando? Selecciona «%@» para enviarnos el diagnóstico.";
 "initFail.reason.service" = "No se pudieron preparar las funciones del sistema que necesita el juego.";
 "initFail.reason.runtime" = "Esta app no pudo prepararse para ejecutar el juego.";
 "initFail.reason.game" = "El programa del juego no pudo empezar a ejecutarse.";
 "initFail.reason.generic" = "Algo salió mal durante el inicio.";
 "initFail.reason.files" = "Faltan archivos del juego. Vuelve a importarlos: en S2Arm en tu ordenador, elige otra vez «Enviar al iPhone» para este juego.";
+"initFail.reason.files.tv" = "Faltan archivos del juego. Vuelve a importarlos: en S2Arm en tu ordenador, elige otra vez «Instalar en el Apple TV» para este juego.";
 "initFail.reason.shaders" = "El chip gráfico de este dispositivo no puede ejecutar S2Arm (necesita un chip A13 / M1 o posterior). Prueba con un iPhone o iPad más reciente.";
+"initFail.reason.shaders.tv" = "El chip gráfico de este dispositivo no puede ejecutar S2Arm (necesita un chip A13 / M1 o posterior). Prueba con un dispositivo más reciente.";
 "initFail.reason.heap" = "Este juego necesita más memoria. Ya quedó anotado: toca Iniciar otra vez y se ejecutará.";
 "initFail.reason.exec" = "El sistema no permite ejecutar el código de este juego: la firma del programa del juego no se acepta. En S2Arm en tu ordenador, elige «Enviar al iPhone» para este juego para reinstalarlo y vuelve a abrirlo.";
+"initFail.reason.exec.tv" = "El sistema no permite ejecutar el código de este juego: la firma del programa del juego no se acepta. En S2Arm en tu ordenador, elige «Instalar en el Apple TV» para este juego para reinstalarlo y vuelve a abrirlo.";
 "initFail.reason.execLc" = "El sistema no permite ejecutar el código de este juego: no se encontró un certificado de LiveContainer utilizable. Vuelve a importar el certificado en los ajustes de LiveContainer y ábrelo de nuevo.";
 "initFail.reason.execCert" = "Al certificado con el que se instaló este S2Arm le falta el permiso de depuración (get-task-allow), y sin él iOS no deja que los juegos se ejecuten. Pide a quien emitió el certificado un certificado Apple Development y un perfil de aprovisionamiento de desarrollo que lo incluyan (al importar el certificado en S2Arm en tu ordenador verás todo lo que falta y un mensaje listo para enviarle), o inicia sesión con un Apple ID en S2Arm en tu ordenador y vuelve a instalar.";
 "initFail.reason.device" = "Este dispositivo no tiene suficiente memoria ni rango de direcciones para la app como para ejecutar este juego (no tiene nada que ver con el espacio de almacenamiento). Prueba con un iPhone o iPad con más memoria; el diagnóstico muestra cuánto necesita y cuánto tiene este dispositivo.";
+"initFail.reason.device.tv" = "Este dispositivo no tiene suficiente memoria ni rango de direcciones para la app como para ejecutar este juego (no tiene nada que ver con el espacio de almacenamiento). Prueba con un dispositivo con más memoria; el diagnóstico muestra cuánto necesita y cuánto tiene este dispositivo.";
 "initFail.reason.device.numbers" = "El sistema de este dispositivo solo puede dar a la app %1$@ MB de rango de direcciones, y este juego necesita %2$@ MB (no tiene nada que ver con el espacio de almacenamiento; liberar espacio no sirve). Prueba con un iPhone o iPad con más memoria.";
+"initFail.reason.device.numbers.tv" = "El sistema de este dispositivo solo puede dar a la app %1$@ MB de rango de direcciones, y este juego necesita %2$@ MB (no tiene nada que ver con el espacio de almacenamiento; liberar espacio no sirve). Prueba con un dispositivo con más memoria.";
 "initFail.reason.deviceIml" = "Falta el permiso «Increased Memory Limit»: la app tiene muy pocas direcciones para este juego. En S2Arm en tu ordenador, haz clic en «Renovar S2Arm» en la tarjeta S2Arm para reinstalar (el permiso se añade solo), o reinstala con AltStore Classic 2.2+ / un equipo personal de Xcode, o actívalo con GetMoreRam.";
 "initFail.reason.deviceIml.numbers" = "Falta el permiso «Increased Memory Limit»: la app solo tiene %1$@ MB de direcciones y este juego necesita %2$@ MB. En S2Arm en tu ordenador, haz clic en «Renovar S2Arm» en la tarjeta S2Arm para reinstalar (el permiso se añade solo), o reinstala con AltStore Classic 2.2+ / un equipo personal de Xcode, o actívalo con GetMoreRam.";

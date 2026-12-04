@@ -834,22 +834,22 @@
     "source": "runtime/include/s2a_init_fail.h",
     "strings": "ios/l10n/<语言>.lproj/S2ArmHost.strings",
     "display": "ios/app.m",
-    "note": "iOS 人手局初启失败提示页（审计 #1534 P1-4）。上屏只放玩家话术：标题 + 按错误码映射的一句原因 + 下一步；内部摘要、错误码 id、构建号、翻译链、红行只进诊断。12-02 起文案只有一份：iOS 字符串表 ios/l10n/<语言>.lproj/S2ArmHost.strings 的 initFail.*（六种界面语言），C 层（runtime/include/s2a_init_fail.h）只交码 id 与「这款要多少、这次给了多少」两个数，ios/app.m init_fail_reason 按码 id 取键；numbers_key 是带数字的句子（%1$@ = 这次给了多少 MB、%2$@ = 这款要多少 MB），两个数都有时用它。items 只登记键，不抄文案。",
+    "note": "iOS 人手局初启失败提示页（审计 #1534 P1-4）。上屏只放玩家话术：标题 + 按错误码映射的一句原因 + 下一步；内部摘要、错误码 id、构建号、翻译链、红行只进诊断。12-02 起文案只有一份：iOS 字符串表 ios/l10n/<语言>.lproj/S2ArmHost.strings 的 initFail.*（六种界面语言），C 层（runtime/include/s2a_init_fail.h）只交码 id 与「这款要多少、这次给了多少」两个数，ios/app.m init_fail_reason 按码 id 取键；numbers_key 是带数字的句子（%1$@ = 这次给了多少 MB、%2$@ = 这款要多少 MB），两个数都有时用它。tv 为真的句子另有电视版 <键>.tv（带数字的也有 <numbers_key>.tv；#1758：电视上没有 iPhone / iPad、没有「从后台划掉」），ios/app.m 用 S2AL_TV 取，电视取电视版。items 只登记键，不抄文案。",
     "items": [
       {"id": "title", "key": "initFail.title"},
-      {"id": "next", "key": "initFail.next"},
+      {"id": "next", "key": "initFail.next", "tv": true},
       {"id": "msg_service", "key": "initFail.reason.service"},
       {"id": "msg_runtime", "key": "initFail.reason.runtime"},
       {"id": "msg_game", "key": "initFail.reason.game"},
       {"id": "msg_generic", "key": "initFail.reason.generic"},
-      {"id": "msg_files", "key": "initFail.reason.files"},
-      {"id": "msg_device", "key": "initFail.reason.device", "numbers_key": "initFail.reason.device.numbers"},
+      {"id": "msg_files", "key": "initFail.reason.files", "tv": true},
+      {"id": "msg_device", "key": "initFail.reason.device", "numbers_key": "initFail.reason.device.numbers", "tv": true},
       {"id": "msg_device_iml", "key": "initFail.reason.deviceIml", "numbers_key": "initFail.reason.deviceIml.numbers"},
-      {"id": "msg_exec", "key": "initFail.reason.exec"},
+      {"id": "msg_exec", "key": "initFail.reason.exec", "tv": true},
       {"id": "msg_exec_lc", "key": "initFail.reason.execLc"},
       {"id": "msg_exec_cert", "key": "initFail.reason.execCert"},
       {"id": "msg_heap", "key": "initFail.reason.heap"},
-      {"id": "msg_shaders", "key": "initFail.reason.shaders"}
+      {"id": "msg_shaders", "key": "initFail.reason.shaders", "tv": true}
     ],
     "codes": [
       {"id": "unknown", "enum": "S2A_INIT_FAIL_E_UNKNOWN", "message": "msg_generic"},

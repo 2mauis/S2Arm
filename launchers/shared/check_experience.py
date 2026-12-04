@@ -11,7 +11,8 @@
 5. 一致性：stage_labels 的键与 pack/contracts/protocol.py 的 STAGES 右值集合相同；
 6. 一致性：出包画面模式两句与 ios/settings.m 逐字相同；Mac 消费共享标签与资源，
    Localizable.json 不再复制共享文本；
-7. 一致性：init_fail_page（iOS 初启失败页）的文案只在 iOS 字符串表 initFail.*（六语齐、带数字句有两个占位），头文件不再有文案宏、
+7. 一致性：init_fail_page（iOS 初启失败页）的文案只在 iOS 字符串表 initFail.*（六语齐、带数字句有两个占位；tv 为真的另有电视版 <键>.tv，
+   六语齐、不含 iPhone / iPad、app.m 经 S2AL_TV 取），头文件不再有文案宏、
    codes 与头文件 S2A_INIT_FAIL_CODES 一一对应（码 id、枚举名），每个码归的原因键 ios/app.m 都按码 id 取到；
 8. 一致性：selfcheck_page（iOS 起局自检不过的提示页）的文案与 runtime/include/s2a_selfcheck_page.h 的宏逐字相同、
    宏集合一一对应，每句带中英文且不进 Localizable.json；英文落在头文件 <宏>_EN，与 en 逐字相同。
@@ -313,14 +314,21 @@ def main() -> int:
     by_id = {}
     for item in ifp["items"]:
         by_id[item["id"]] = item
+        tv = item.get("tv") is True   # 有电视版 <键>.tv（#1758），app.m 经 S2AL_TV 取
+        call = "S2AL_TV" if tv else "S2AL"
         for kk in [item["key"]] + ([item["numbers_key"]] if "numbers_key" in item else []):
-            for lang, tab in tables.items():
-                ok(tab.get(kk, "").strip() != "", f"init_fail_page {item['id']}: {lang} 字符串表缺键 {kk} 或为空")
-            ok(f'S2AL(@"{kk}")' in appm, f"init_fail_page {item['id']}: ios/app.m 没用到键 {kk}")
+            for k2 in [kk] + ([kk + ".tv"] if tv else []):
+                for lang, tab in tables.items():
+                    ok(tab.get(k2, "").strip() != "", f"init_fail_page {item['id']}: {lang} 字符串表缺键 {k2} 或为空")
+            if tv:
+                for lang, tab in tables.items():
+                    ok(not re.search(r"iPhone|iPad", tab.get(kk + ".tv", "")), f"init_fail_page {item['id']}: {lang} 的电视版 {kk}.tv 不该出现 iPhone / iPad")
+            ok(f'{call}(@"{kk}")' in appm, f"init_fail_page {item['id']}: ios/app.m 没用 {call} 取键 {kk}")
         if "numbers_key" in item:
             for lang, tab in tables.items():
-                v = tab.get(item["numbers_key"], "")
-                ok("%1$@" in v and "%2$@" in v, f"init_fail_page {item['id']}: {lang} 的带数字句要有 %1$@（给了多少）和 %2$@（要多少）")
+                for k2 in [item["numbers_key"]] + ([item["numbers_key"] + ".tv"] if tv else []):
+                    v = tab.get(k2, "")
+                    ok("%1$@" in v and "%2$@" in v, f"init_fail_page {item['id']}: {lang} 的带数字句 {k2} 要有 %1$@（给了多少）和 %2$@（要多少）")
     # 头文件码表：X(枚举名, "码 id", "内部摘要")；unknown（码表外）不在 X 表里，固定用通用句
     hcodes = set(re.findall(r'X\((S2A_INIT_FAIL_E_[A-Z0-9_]+),\s*"([a-z0-9_]+)",\s*"[^"]*"\)', ih))
     ok(len(hcodes) > 0, "s2a_init_fail.h 里找不到 S2A_INIT_FAIL_CODES 码表")
@@ -334,7 +342,7 @@ def main() -> int:
         scodes.add((c["enum"], c["id"]))
         if msg is not None and c["message"] != "msg_generic":
             # app.m 按码 id 取句：码 id 与它归的键都要在 init_fail_reason 里（通用句是兜底，码 id 可以不写）
-            m = re.search(r'@"' + re.escape(c["id"]) + r'"[^\n]*\n?[^\n]*S2AL\(@"' + re.escape(msg["key"]) + r'"\)', appm)
+            m = re.search(r'@"' + re.escape(c["id"]) + r'"[^\n]*\n?[^\n]*S2AL(?:_TV)?\(@"' + re.escape(msg["key"]) + r'"\)', appm)
             ok(m is not None, f"init_fail_page.codes {c['id']}: ios/app.m init_fail_reason 里没把它归到 {msg['key']}")
     ok(scodes == hcodes,
        "init_fail_page.codes 与头文件 S2A_INIT_FAIL_CODES 不一致\n  只在头文件: %s\n  只在规格: %s"
