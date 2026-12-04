@@ -44,6 +44,7 @@ uint64_t s2a_guest_next_budget(const char *e, uint64_t room, uint64_t margin, ui
 void s2a_heat_count(const unsigned char *vec, size_t np, uint64_t *dirty, uint64_t *out);
 int s2a_guest_heat_scan(uint64_t r[10], uint64_t top[3], uint64_t topi[3]);
 int s2a_heat_log_due(uint64_t last[10], const uint64_t r[10], int *logged);
+void s2a_pf_step(const unsigned char *vec, uint8_t *st, size_t np, uint64_t *reload, uint64_t *reload2, uint64_t *evict);
 // 单测不链图形层：强定义一份，按 g_alias_lo / g_alias_hi 假装这段被 GPU 缓冲指着（验证别名块不进换位上限）
 static uint64_t g_alias_lo, g_alias_hi;
 uint64_t nvn_be_pool_host_overlap(uint64_t lo, uint64_t hi) { uint64_t a = lo > g_alias_lo ? lo : g_alias_lo, c = hi < g_alias_hi ? hi : g_alias_hi; return c > a ? c - a : 0; }
@@ -110,6 +111,17 @@ int main(void) {
         CHECK(r[3] >= 1 && r[8] == r[3] && r[7] == 0, "⑤b C 被 GPU 缓冲指着：常热 %llu、其中被别名 %llu（期望相等）、换位上限 %llu MB（期望 0）",
               (unsigned long long)r[3], (unsigned long long)r[8], (unsigned long long)(r[7] >> 20));
         g_alias_lo = g_alias_hi = 0;
+        {   // ⑤d 按区读回 / 挤出（12-04 D-FPJC）纯函数：4 页、4 次扫，期望手算——
+            //   扫 1 在/不在/在/不在 → 首扫不计；扫 2 不在/在/在/不在 → 挤出 p0、读回 p1（第 1 次）；扫 3 在/不在/在/不在 → 读回 p0（第 1 次）、挤出 p1；
+            //   扫 4 不在/在/在/不在 → 挤出 p0、读回 p1（第 2 次，算再次读回）
+            const unsigned char s1[4] = {MINCORE_INCORE, 0, MINCORE_INCORE, 0}, s2[4] = {0, MINCORE_INCORE, MINCORE_INCORE, 0};
+            uint8_t st[4] = {0}; uint64_t r = 0, r2 = 0, e = 0; const unsigned char *seq[4] = {s1, s2, s1, s2};
+            uint64_t want[4][3] = {{0, 0, 0}, {1, 0, 1}, {1, 0, 1}, {1, 1, 1}};
+            for (int t = 0; t < 4; t++) { r = r2 = e = 0; s2a_pf_step(seq[t], st, 4, &r, &r2, &e);
+                CHECK(r == want[t][0] && r2 == want[t][1] && e == want[t][2], "⑤d 第 %d 次扫：读回 %llu / 再次读回 %llu / 挤出 %llu（期望 %llu / %llu / %llu）", t + 1,
+                      (unsigned long long)r, (unsigned long long)r2, (unsigned long long)e, (unsigned long long)want[t][0], (unsigned long long)want[t][1], (unsigned long long)want[t][2]); }
+            CHECK((st[1] & 0x3f) == 2 && (st[2] & 0x3f) == 0, "⑤d p1 读回 2 次、p2 一直在内存 0 次：%u / %u", st[1] & 0x3f, st[2] & 0x3f);
+        }
         {   // ⑤c 冷热行有界：同读数不打、脏页差 < 16 MB 不打、块数一变就打；一局最多 40 条（期望手算：1000 次心跳、每次都变 → 40）
             uint64_t last[10] = {0}, q[10] = {0}; int lg = 0, n = 0;
             q[0] = 5; q[1] = 100 * MB; n += s2a_heat_log_due(last, q, &lg);

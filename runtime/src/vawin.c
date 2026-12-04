@@ -1124,6 +1124,36 @@ void s2a_heat_count(const unsigned char *vec, size_t np, uint64_t *dirty, uint64
     *dirty = d; *out = o;
 }
 __attribute__((weak)) uint64_t nvn_be_pool_host_overlap(uint64_t lo, uint64_t hi) { (void)lo; (void)hi; return 0; }   // 弱定义：没链图形层（单测 / 安卓）= 没有 GPU 别名；宿主里 nvn_mtl.m 的强定义盖掉它
+// 按区读回 / 挤出（12-04 D-FPJC：8 GB 机文件后备局每 10 秒读盘 136–479 MB、缺页读入 1.2–3.9 万次，不知落在客体哪一区、是不是热页被挤回闪存）。
+//   搭在上面这遍 mincore 上（不另扫）：文件块每页一字节状态，相邻两次心跳比——上次不在内存、这次在 = 读回；上次在、这次不在 = 挤出；
+//   同一页第 2 次及以后的读回另记（挤出去又要用 = 热页）。按客体区分：堆区当前段、别名区（物理映射）、其余（代码 / 栈 / 共享内存等）。
+//   两次心跳之间被挤出又读回的看不到（10 秒采样），绝对量以内核「缺页读入」为准，本行给的是落在哪一区、是不是反复
+// 纯函数（t_guest_file_overflow ⑤d 测）：st 每页一字节，位 7 = 上次扫到在内存、位 6 = 扫过、低 6 位 = 读回次数（封顶 63）
+void s2a_pf_step(const unsigned char *vec, uint8_t *st, size_t np, uint64_t *reload, uint64_t *reload2, uint64_t *evict) {
+    for (size_t k = 0; k < np; k++) {
+        int in = vec[k] & MINCORE_INCORE; uint8_t s = st[k];
+        if (s & 0x40) {
+            if (!(s & 0x80) && in) { uint8_t c = s & 0x3f; if (c < 63) c++; (*reload)++; if (c >= 2) (*reload2)++; s = (uint8_t)((s & 0xc0) | c); }
+            else if ((s & 0x80) && !in) (*evict)++;
+        }
+        st[k] = (uint8_t)((s & 0x3f) | 0x40 | (in ? 0x80 : 0));
+    }
+}
+__attribute__((weak)) void s2a_mem_guest_split(uint64_t *heap_lo, uint64_t *heap_len, uint64_t *alias_lo, uint64_t *alias_len, uint64_t *phys) { *heap_lo = *heap_len = *alias_lo = *alias_len = *phys = 0; }   // 弱定义：没链 svc_mem.c（单测）= 不分区；宿主里 svc_mem.c 的强定义盖掉它
+__attribute__((weak)) int s2a_disk_io(uint64_t *rd, uint64_t *wr, uint64_t *pageins) { (void)rd; (void)wr; (void)pageins; return -1; }   // 弱定义：没链 energy.c（单测）= 读不到；宿主里 energy.c 的强定义盖掉它
+static uint8_t *g_pf_st; static uint64_t g_pf_n;   // 每页一字节（窗口基址起，按块 × 每块页数）；块表重建时重分配
+static uint64_t g_pf[3][3], g_pf_hot[3];   // [区：0 堆 1 物理映射 2 其余][0 读回 1 其中再次读回 2 挤出] 页数（本次心跳间隔）；全程再次读回页数
+static void pf_chunk(uint64_t cl, uint64_t ch, const unsigned char *vec, size_t pg, uint64_t hl, uint64_t he, uint64_t al, uint64_t ae) {
+    uint64_t cut[6] = {cl, ch, hl, he, al, ae}, b[6]; int nb = 0;   // 块内按区边界切段
+    for (int j = 0; j < 6; j++) if (cut[j] >= cl && cut[j] <= ch) { int k = nb++; while (k && b[k - 1] > cut[j]) { b[k] = b[k - 1]; k--; } b[k] = cut[j]; }
+    for (int j = 0; j + 1 < nb; j++) {
+        uint64_t lo = b[j], hi = b[j + 1]; if (hi <= lo) continue;
+        int rg = lo >= hl && lo < he ? 0 : lo >= al && lo < ae ? 1 : 2;
+        size_t k0 = (size_t)((lo - cl) / pg), k1 = (size_t)((hi - cl + pg - 1) / pg);
+        uint64_t r = 0, r2 = 0, e = 0; s2a_pf_step(vec + k0, g_pf_st + (cl - g_base) / pg + k0, k1 - k0, &r, &r2, &e);
+        g_pf[rg][0] += r; g_pf[rg][1] += r2; g_pf[rg][2] += e; g_pf_hot[rg] += r2;
+    }
+}
 static int g_heat_sync = -1;   // S2A_GUEST_HEAT_SYNC，首扫读一次
 static uint8_t *g_heat_hist; static uint64_t g_heat_n;   // 每块一字节：低 3 位 = 最近 3 次心跳是不是热块（文件块用）；块表重建（块数变）时重分配
 // 扫一遍：r[0] 文件块数、r[1] 文件脏字节、r[2] 热块、r[3] 常热块、r[4] 匿名块数、r[5] 已换出字节、r[6] 冷块、r[7] 可换位上限字节、
@@ -1133,9 +1163,11 @@ int s2a_guest_heat_scan(uint64_t r[10], uint64_t top[3], uint64_t topi[3]) {
     if (g_gfd < 0 || !g_gchunk || !g_gtouch) return 0;
     if (g_heat_n != g_gchunk_n) { free(g_heat_hist); g_heat_hist = calloc(g_gchunk_n ? g_gchunk_n : 1, 1); g_heat_n = g_heat_hist ? g_gchunk_n : 0; }
     if (!g_heat_hist) return 0;
+    { uint64_t want = g_gchunk_n * (GCHUNK / (uint64_t)getpagesize()); if (g_pf_n != want) { free(g_pf_st); g_pf_st = calloc(want ? want : 1, 1); g_pf_n = g_pf_st ? want : 0; } }
+    uint64_t hl = 0, hn = 0, al = 0, an = 0, ph = 0; s2a_mem_guest_split(&hl, &hn, &al, &an, &ph);
     if (g_heat_sync < 0) { const char *e = getenv("S2A_GUEST_HEAT_SYNC"); g_heat_sync = e && *e && strcmp(e, "0"); }
     size_t pg = (size_t)getpagesize(); static unsigned char vec[GCHUNK / 4096];   // 心跳在后台串行队列里调，不并发
-    uint64_t nf = 0, fdirty = 0, fhot = 0, fsteady = 0, na = 0, aout = 0, acold = 0, fs_alias = 0, ac_alias = 0;
+    uint64_t nf = 0, fdirty = 0, fhot = 0, fsteady = 0, na = 0, aout = 0, acold = 0, fs_alias = 0, ac_alias = 0, pf_pages = 0;
     for (uint64_t i = 0; i < g_gchunk_n; i++) {
         uint8_t st = gc_get(i) & 3; if (st != GC_FILE && st != GC_ANON) continue;
         if (!__atomic_load_n(&g_gtouch[i], __ATOMIC_RELAXED)) { g_heat_hist[i] = 0; continue; }
@@ -1146,12 +1178,15 @@ int s2a_guest_heat_scan(uint64_t r[10], uint64_t top[3], uint64_t topi[3]) {
         //   看不出谁在反复写；每 10 秒写回一次，下一次扫到的脏页就是这 10 秒里重新写过的——即「内核每 10 秒回收一遍」时的写回量上界。会多写盘，玩家局不开
         if (st == GC_FILE && g_heat_sync && d) msync((void *)(uintptr_t)cl, (size_t)(ch - cl), MS_ASYNC);
         if (st == GC_FILE) {
+            if (g_pf_st) { pf_chunk(cl, ch, vec, pg, hl, hl + hn, al, al + an); pf_pages += np; }
             nf++; fdirty += d; int hot = d * 8 >= np; fhot += hot;
             g_heat_hist[i] = (uint8_t)(((g_heat_hist[i] << 1) | hot) & 7);
             if (g_heat_hist[i] == 7) { fsteady++; fs_alias += nvn_be_pool_host_overlap(cl, ch) > 0; }
             for (int t = 0; t < 3; t++) if (d > top[t]) { for (int u = 2; u > t; u--) { top[u] = top[u - 1]; topi[u] = topi[u - 1]; } top[t] = d; topi[t] = i; break; }
         } else { na++; aout += o; if (o * 2 >= np) { acold++; ac_alias += nvn_be_pool_host_overlap(cl, ch) > 0; } }
     }
+    { static int said; if (pf_pages && !said++) LOG("[缺页分区] 开始逐页记文件块读回 / 挤出：本次扫 %llu 页（%llu MB）；区界 堆 %#llx +%llu MB、物理映射区 %#llx +%llu MB（有读回的心跳才打分区行）",
+        (unsigned long long)pf_pages, (unsigned long long)(pf_pages * pg >> 20), (unsigned long long)hl, (unsigned long long)(hn >> 20), (unsigned long long)al, (unsigned long long)(an >> 20)); }
     uint64_t fs_free = fsteady - fs_alias, ac_free = acold - ac_alias, swap = fs_free < ac_free ? fs_free : ac_free;
     r[0] = nf; r[1] = fdirty * pg; r[2] = fhot; r[3] = fsteady; r[4] = na; r[5] = aout * pg; r[6] = acold; r[7] = swap * GCHUNK; r[8] = fs_alias; r[9] = ac_alias;
     for (int t = 0; t < 3; t++) top[t] *= pg;
@@ -1195,6 +1230,18 @@ void s2a_guest_backing_log(void) {
         (unsigned long long)(sum[GC_FILE] >> 20), (unsigned long long)(sum[GC_CARVE] >> 20), (unsigned long long)(sum[GC_UNDEC] >> 20), g_hmin == UINT64_MAX ? -1ll : (long long)(g_hmin >> 20),
         (unsigned long long)g_flip_calls, g_flip_ns / 1e6, g_flip_ns_max / 1e6);
     s2a_guest_heat_log();
+    { static uint64_t lp; static int have, logged; uint64_t r = 0, w = 0, p = 0; int ok = !s2a_disk_io(&r, &w, &p);
+      uint64_t dp = ok && have && p >= lp ? p - lp : 0; if (ok) { lp = p; have = 1; }
+      uint64_t any = g_pf[0][0] + g_pf[1][0] + g_pf[2][0], pgsz = (uint64_t)getpagesize();
+      if (any && logged < 60) { logged++;
+          LOG("[缺页分区] 近一次心跳间隔：内核缺页读入 %llu 次；文件块 读回 / 其中再次读回 / 挤出：堆 %llu / %llu / %llu MB，物理映射区 %llu / %llu / %llu MB，其余 %llu / %llu / %llu MB；"
+              "全程再次读回（挤出去又要用）累计 堆 %llu MB、物理映射区 %llu MB、其余 %llu MB%s", (unsigned long long)dp,
+              (unsigned long long)(g_pf[0][0] * pgsz >> 20), (unsigned long long)(g_pf[0][1] * pgsz >> 20), (unsigned long long)(g_pf[0][2] * pgsz >> 20),
+              (unsigned long long)(g_pf[1][0] * pgsz >> 20), (unsigned long long)(g_pf[1][1] * pgsz >> 20), (unsigned long long)(g_pf[1][2] * pgsz >> 20),
+              (unsigned long long)(g_pf[2][0] * pgsz >> 20), (unsigned long long)(g_pf[2][1] * pgsz >> 20), (unsigned long long)(g_pf[2][2] * pgsz >> 20),
+              (unsigned long long)(g_pf_hot[0] * pgsz >> 20), (unsigned long long)(g_pf_hot[1] * pgsz >> 20), (unsigned long long)(g_pf_hot[2] * pgsz >> 20),
+              logged == 60 ? "（本局已打满 60 条，之后不再打）" : ""); }
+      memset(g_pf, 0, sizeof g_pf); }
 }
 int s2a_window_ok(void) { return g_ok; }
 void s2a_window_get(uint64_t *base, uint64_t *size) { *base = g_base; *size = g_size; }
