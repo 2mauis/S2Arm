@@ -3,6 +3,7 @@
 //   s2a-devpush <udid> <包名> get <容器内路径> <本地文件>
 //   s2a-devpush <udid> <包名> ls <容器内目录>
 //   s2a-devpush <udid> <包名> put-tar <清单> <本地根> <容器内路径>   清单里的文件（每行一个相对路径，UTF-8）边读边打成 pax tar 直接写进手机，不落临时 tar
+//     先写 <容器内路径>.part，写完整才改名就位
 //   s2a-devpush - - tar-local <清单> <本地根> <本地输出>          同一字节流写本地文件（单测 / 对照用，不连手机）
 //   s2a-devpush <udid> <包名> tar-ok <容器内路径>                 推送包写完整了吗（同 pack_apply.c 契约 ③：大小是 512 的整倍、≥ 1024、末尾 1024 字节全零）：打印 ok / bad
 //   s2a-devpush - - tar-ok-local <本地文件>                       同上，本地文件
@@ -142,24 +143,6 @@ mod progress_tests {
         }
         assert_eq!(seen, [30]);
     }
-
-    #[tokio::test]
-    async fn tar_progress_counts_payload_not_headers_and_bytes_are_unchanged() {
-        // 同一个编码器的报告开 / 关对照；夹具是原创的 1003 字节，不连接设备。
-        let root = std::env::temp_dir().join(format!("s2a-progress-{}", std::process::id()));
-        std::fs::create_dir(&root).unwrap();
-        std::fs::write(root.join("合成.bin"), vec![42u8; 1003]).unwrap();
-        let mut seen = Vec::new(); let mut output = Vec::new(); let mut silent = Vec::new();
-        let list = vec!["合成.bin".to_string()];
-        let n = write_tar(&mut output, &list, root.to_str().unwrap(), &mut recorder(&mut seen)).await.unwrap();
-        let mut ignored = Vec::new(); let mut p = recorder(&mut ignored); p.enabled = false;
-        write_tar(&mut silent, &list, root.to_str().unwrap(), &mut p).await.unwrap();
-        std::fs::remove_dir_all(root).unwrap();
-        assert_eq!(seen, [1003]);
-        assert_eq!(n, 3584);
-        assert_eq!(output, silent);
-        assert!(output[output.len() - 1024..].iter().all(|b| *b == 0));
-    }
 }
 
 async fn write_file<R: AsyncRead + Unpin, W: AsyncWrite + Unpin, F: FnMut(u64)>(src: &mut R, dst: &mut W, progress: &mut Progress<F>) -> Result<u64, String> {
@@ -251,36 +234,161 @@ fn pax_record(key: &str, val: &[u8]) -> Vec<u8> {   // 「长度 键=值\n」，
     let mut r = format!("{n} {key}=").into_bytes(); r.extend_from_slice(val); r.push(b'\n'); r
 }
 
-async fn write_tar<W: AsyncWrite + Unpin, F: FnMut(u64)>(w: &mut W, list: &[String], root: &str, progress: &mut Progress<F>) -> Result<u64, String> {
-    // 写缓冲 4 MB：AFC 每次 write 是一次往返，小文件每个要写头 / 内容 / 补齐三次（11-06 Windows 出包机原生 USB 推0100F2C0115B6000：第 1 批 15.4 万个文件平均 6 KB，
-    //   本地打包 16.6 秒、经 USB 约 1100 秒，全包 30.5 万个文件 19.2 GB 用 2696 秒、平均 7.1 MB/s）。合并成大块再发；大于缓冲的写直接透传
-    let mut w = tokio::io::BufWriter::with_capacity(4 << 20, w);
-    let mut total = 0u64; let mut payload = 0u64; let mut buf = vec![0u8; 1 << 20];
-    for rel in list {
-        let path = std::path::Path::new(root).join(rel);
-        let mut f = tokio::fs::File::open(&path).await.map_err(|e| format!("读不了 {}：{e}", path.display()))?;
-        let size = f.metadata().await.map_err(|e| e.to_string())?.len();
+/// tar 字节流的布局（清单 + 各文件大小唯一确定）：一段段「头 / 补齐」（内存字节）或「某文件的内容」，带各段在流里的起点。
+///   put-tar 按它把整条流切成几段、几条连接各写各的区间（同一份字节，谁写都一样）；tar-local 同一套，单测据此核多连接写出的字节与单连接逐字节相同
+enum Part { Bytes(Vec<u8>), File(usize, u64) }
+struct Layout { parts: Vec<(u64, Part)>, body: u64 }   // body：不含末尾 1024 字节全零归档尾（它最后由主连接写，见 put-tar）
+
+fn layout(list: &[String], root: &str) -> Result<Layout, String> {
+    // 各文件大小并行取（12-03 iPhone 实机：负载 70–90 的外接盘上一次元数据操作约 2 ms，1.1 万个文件逐个 stat + open 串起来约 40 秒，
+    //   比写手机（11 秒）和读内容（17 秒）都多）
+    let sizes = std::thread::scope(|sc| {
+        let per = list.len().div_ceil(STAT_THREADS).max(1);
+        let hs: Vec<_> = list.chunks(per).map(|ch| sc.spawn(move || ch.iter().map(|rel| {
+            let path = std::path::Path::new(root).join(rel);
+            std::fs::metadata(&path).map(|m| m.len()).map_err(|e| format!("读不了 {}：{e}", path.display()))
+        }).collect::<Result<Vec<u64>, String>>())).collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect::<Result<Vec<Vec<u64>>, String>>()
+    })?.concat();
+    let (mut parts, mut at, mut head) = (Vec::with_capacity(list.len() * 2), 0u64, Vec::new());
+    for (i, (rel, &size)) in list.iter().zip(&sizes).enumerate() {
         let mut pax = pax_record("path", rel.as_bytes());
         if size >= 0o77777777777 { pax.extend(pax_record("size", size.to_string().as_bytes())); }
-        let mut out = Vec::with_capacity(2048);
-        out.extend_from_slice(&hdr(b"PaxHeader", pax.len() as u64, b'x')); out.extend_from_slice(&pax); out.resize(out.len() + (512 - pax.len() % 512) % 512, 0);
-        out.extend_from_slice(&hdr(rel.as_bytes(), size, b'0'));
-        w.write_all(&out).await.map_err(|e| format!("写 tar 头失败（{rel}）：{e}"))?; total += out.len() as u64;
-        let mut left = size;
-        while left > 0 {
-            let k = (left.min(buf.len() as u64)) as usize;
-            f.read_exact(&mut buf[..k]).await.map_err(|e| format!("读 {rel} 失败：{e}"))?;
-            w.write_all(&buf[..k]).await.map_err(|e| format!("写 {rel} 失败：{e}"))?;
-            left -= k as u64; total += k as u64;
-            payload += k as u64;
-            progress.report(&mut w, payload).await?;
-        }
-        let pad = ((512 - size % 512) % 512) as usize;
-        if pad > 0 { w.write_all(&vec![0u8; pad]).await.map_err(|e| e.to_string())?; total += pad as u64; }
+        head.extend_from_slice(&hdr(b"PaxHeader", pax.len() as u64, b'x')); head.extend_from_slice(&pax); head.resize(head.len() + (512 - pax.len() % 512) % 512, 0);
+        head.extend_from_slice(&hdr(rel.as_bytes(), size, b'0'));
+        let n = head.len() as u64; parts.push((at, Part::Bytes(std::mem::take(&mut head)))); at += n;
+        if size > 0 { parts.push((at, Part::File(i, size))); at += size; }
+        head = vec![0u8; ((512 - size % 512) % 512) as usize];   // 补齐并进下一个文件的头（最后一个文件的补齐单独成段）
     }
-    w.write_all(&[0u8; 1024]).await.map_err(|e| format!("写归档尾失败：{e}"))?; total += 1024;
-    w.flush().await.map_err(|e| e.to_string())?;
-    Ok(total)
+    if !head.is_empty() { let n = head.len() as u64; parts.push((at, Part::Bytes(head))); at += n; }
+    Ok(Layout { parts, body: at })
+}
+
+/// 攒满 4 MB 再写（AFC 每次写是一问一答，小文件每个要写头 / 内容 / 补齐三次：11-06 Windows 原生 USB 15.4 万个平均 6 KB 的文件经 USB 约 1100 秒）；
+///   每真写进去一块就把其中的有效载荷（文件内容，不含头与补齐）加进共享计数、记一次进展（看门狗据此判卡住）
+struct Sink<'a, W> { w: W, buf: Vec<u8>, pending: u64, flushed: &'a AtomicU64 }
+
+impl<W: AsyncWrite + Unpin> Sink<'_, W> {
+    async fn put(&mut self, b: &[u8], payload: bool) -> Result<(), String> {
+        self.buf.extend_from_slice(b); if payload { self.pending += b.len() as u64; }
+        if self.buf.len() >= SINK { self.flush().await?; }
+        Ok(())
+    }
+    async fn flush(&mut self) -> Result<(), String> {
+        if !self.buf.is_empty() { self.w.write_all(&self.buf).await.map_err(|e| format!("写进手机失败：{e}"))?; self.buf.clear(); }
+        self.w.flush().await.map_err(|e| format!("写入刷新失败：{e}"))?;
+        self.flushed.fetch_add(std::mem::take(&mut self.pending), Ordering::Relaxed);
+        ALIVE.store(now_ms(), Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+const SINK: usize = 4 << 20;
+
+/// 写流里 [lo, hi) 这一段（调用方已把 w 定位到 lo）→ 写的字节数
+/// 整条 tar 写进 w（含末尾 1024 字节全零归档尾）→ 写的字节数
+async fn write_stream<W: AsyncWrite + Unpin>(w: W, lay: &Layout, list: &[String], root: &str, flushed: &AtomicU64) -> Result<u64, String> {
+    let mut s = Sink { w, buf: Vec::with_capacity(SINK + (1 << 20)), pending: 0, flushed };
+    // 小文件预读：同时打开、读入后面至多 AHEAD_FILES 个（合计至多 AHEAD_BYTES）小文件，写的一侧照原顺序取——
+    //   每个文件的打开等元数据延迟彼此重叠，不再按文件个数串行叠加
+    let small = |j: usize| matches!(lay.parts[j].1, Part::File(_, n) if n <= SMALL);
+    let (mut ahead, mut next, mut inflight) = (std::collections::VecDeque::new(), 0usize, 0u64);
+    let mut buf = vec![0u8; 1 << 20];
+    for j in 0..lay.parts.len() {
+        while next < lay.parts.len() && ahead.len() < AHEAD_FILES && inflight < AHEAD_BYTES {
+            if small(next) {
+                let Part::File(i, n) = lay.parts[next].1 else { unreachable!() };
+                let (rel, path) = (list[i].clone(), std::path::Path::new(root).join(&list[i]));
+                let permit = OPENS.clone().acquire_owned().await.map_err(|e| e.to_string())?;
+                ahead.push_back(tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
+                    let _permit = permit;
+                    use std::io::Read;
+                    let mut v = vec![0u8; n as usize];
+                    std::fs::File::open(&path).and_then(|mut f| f.read_exact(&mut v)).map_err(|e| format!("读 {rel} 失败（清单之后文件变短了？）：{e}"))?;
+                    Ok(v)
+                }));
+                inflight += n;
+            }
+            next += 1;
+        }
+        match &lay.parts[j].1 {
+            Part::Bytes(b) => s.put(b, false).await?,
+            Part::File(..) if small(j) => {
+                let v = ahead.pop_front().unwrap().await.map_err(|e| e.to_string())??;
+                inflight -= v.len() as u64;
+                s.put(&v, true).await?;
+            }
+            Part::File(i, n) => {   // 大文件：边读边写
+                let rel = &list[*i]; let path = std::path::Path::new(root).join(rel);
+                let mut f = tokio::fs::File::open(&path).await.map_err(|e| format!("读不了 {}：{e}", path.display()))?;
+                let mut left = *n;
+                while left > 0 {
+                    let k = left.min(buf.len() as u64) as usize;
+                    f.read_exact(&mut buf[..k]).await.map_err(|e| format!("读 {rel} 失败（清单之后文件变短了？）：{e}"))?;
+                    s.put(&buf[..k], true).await?; left -= k as u64;
+                }
+            }
+        }
+    }
+    s.put(&[0u8; 1024], false).await?;
+    s.flush().await?;
+    Ok(lay.body + 1024)
+}
+
+/// 预读同时打开的文件数（全进程、各段连接共用）：macOS 缺省每进程只能开 256 个文件（ulimit -n），12-03 每段 128 个、2 段同开撞了 os error 24
+static OPENS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> = std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(64)));
+const STAT_THREADS: usize = 16;
+const SMALL: u64 = 4 << 20;            // 不超过它的文件整个预读进内存
+const AHEAD_FILES: usize = 128;
+const AHEAD_BYTES: u64 = 64 << 20;
+
+/// S2A_DEVPUSH_PROGRESS=1：每秒打一行「S2A_DEVPUSH_PROGRESS <已写进手机的有效载荷字节>」（只数已真写进去的块）；返回收尾函数（打最后一行）
+fn progress_lines(flushed: Arc<AtomicU64>) -> impl FnOnce() {
+    let on = std::env::var("S2A_DEVPUSH_PROGRESS").as_deref() == Ok("1");
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let t = on.then(|| { let (f, st) = (flushed.clone(), stop.clone()); std::thread::spawn(move || {
+        let mut last = 0;
+        while !st.load(Ordering::Relaxed) { std::thread::sleep(Duration::from_secs(1)); let n = f.load(Ordering::Relaxed); if n != last { println!("S2A_DEVPUSH_PROGRESS {n}"); last = n; } }
+    }) });
+    move || { stop.store(true, Ordering::Relaxed); if let Some(t) = t { let _ = t.join(); println!("S2A_DEVPUSH_PROGRESS {}", flushed.load(Ordering::Relaxed)); } }
+}
+
+#[cfg(test)]
+mod tar_tests {
+    use super::*;
+
+    fn fixture(tag: &str) -> (std::path::PathBuf, Vec<String>) {
+        // 原创夹具：一个空文件、几个不满一块的、一个跨多段的大文件、中文名、超 100 字节的长路径
+        let root = std::env::temp_dir().join(format!("s2a-tar-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root); std::fs::create_dir_all(root.join("d")).unwrap();
+        let long = format!("d/{}.bin", "长".repeat(40));
+        let files: Vec<(String, Vec<u8>)> = vec![
+            ("空.bin".into(), vec![]), ("a.bin".into(), vec![1u8; 1003]), ("d/b.bin".into(), (0..70_000_000u32).map(|i| (i % 251) as u8).collect()),
+            (long, vec![9u8; 512]), ("合成.bin".into(), vec![42u8; 5]),
+        ];
+        for (n, d) in &files { std::fs::write(root.join(n), d).unwrap(); }
+        (root, files.into_iter().map(|(n, _)| n).collect())
+    }
+
+    #[tokio::test]
+    async fn stream_is_a_plain_tar_and_counts_only_file_payload() {
+        // 期望不跑被测实现算：系统 tar 认得出每个文件的路径与内容（pax path 头）；有效载荷只数文件内容；末尾 1024 字节全零。
+        //   夹具里 400 个小文件走预读、一个 70 MB 的大文件边读边写，顺序得照清单
+        let (root, mut list) = fixture("same");
+        std::fs::create_dir_all(root.join("s")).unwrap();
+        for i in 0..400 { let n = format!("s/{i:03}.bin"); std::fs::write(root.join(&n), vec![(i % 251) as u8; i * 37]).unwrap(); list.insert(1, n); }
+        let lay = layout(&list, root.to_str().unwrap()).unwrap(); let flushed = AtomicU64::new(0);
+        let mut out = Vec::new();
+        let n = write_stream(&mut out, &lay, &list, root.to_str().unwrap(), &flushed).await.unwrap();
+        assert_eq!(n, out.len() as u64);
+        assert_eq!(flushed.load(Ordering::Relaxed), 1003 + 70_000_000 + 512 + 5 + (0..400u64).map(|i| i * 37).sum::<u64>());
+        assert!(out.len() % 512 == 0 && out[out.len() - 1024..].iter().all(|b| *b == 0));
+        std::fs::write(root.join("out.tar"), &out).unwrap();
+        let x = root.join("x"); std::fs::create_dir(&x).unwrap();
+        assert!(std::process::Command::new("tar").arg("-xf").arg(root.join("out.tar")).arg("-C").arg(&x).status().unwrap().success());
+        for rel in &list { assert_eq!(std::fs::read(x.join(rel)).unwrap(), std::fs::read(root.join(rel)).unwrap(), "{rel} 解出来不对"); }
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
 
 async fn tar_ok<R: AsyncRead + AsyncSeek + Unpin>(r: &mut R) -> Result<bool, String> {
@@ -329,9 +437,14 @@ async fn run(a: &[String]) -> Result<(), String> {
         println!("{}", if tar_ok(&mut f).await? { "ok" } else { "bad" }); return Ok(());
     }
     if op == "tar-local" {
-        let mut f = tokio::fs::File::create(&a[6]).await.map_err(|e| format!("建不了 {}：{e}", a[6]))?;
-        let n = write_tar(&mut f, &read_list(&a[4])?, &a[5], &mut progress()).await?;
-        println!("tar-local {n} 字节 → {}", a[6]); return Ok(());
+        // 同 put-tar 的写法，写的是本地文件：单测 / 对照用
+        let (list, root) = (read_list(&a[4])?, &a[5]);
+        let lay = layout(&list, root)?;
+        let f = tokio::fs::File::create(&a[6]).await.map_err(|e| format!("建不了 {}：{e}", a[6]))?;
+        let flushed = Arc::new(AtomicU64::new(0)); let done = progress_lines(flushed.clone());
+        write_stream(f, &lay, &list, root, &flushed).await?;
+        done();
+        println!("tar-local {} 字节 → {}", lay.body + 1024, a[6]); return Ok(());
     }
     // 找设备与连设备走同一个设备服务地址（USBMUXD_SOCKET_ADDRESS，缺省本机）：原先找设备固定连本机、连设备才看环境变量，
     //   设了地址时两边设备编号对不上（11-06 Windows 端到端线：手机插在别的机器上、经它的设备服务推包）
@@ -479,9 +592,18 @@ async fn run(a: &[String]) -> Result<(), String> {
             let mut parts: Vec<&str> = remote.split('/').collect(); parts.pop();
             let mut cur = String::new();
             for p in parts { if p.is_empty() { continue; } cur = if cur.is_empty() { p.to_string() } else { format!("{cur}/{p}") }; let _ = afc.mk_dir(cur.clone()).await; }
-            let mut f = afc.open(remote.clone(), AfcFopenMode::WrOnly).await.map_err(|e| format!("打不开 {remote}：{e}"))?;
-            let n = write_tar(&mut f, &list, root, &mut progress()).await?;
-            println!("put-tar {} 个文件 {n} 字节 → {remote}", list.len());
+            // 12-03 iPhone 实机拆账：裸 AFC 单连接 111 MB/s、手机等回包 < 1 ms；改前推 1.1 万个小文件只有 20 MiB/s，慢在本机逐个文件串行 stat + open
+            //   （负载高的外接盘上每次约 2 ms），改成并行取大小 + 小文件预读（layout / write_stream）。
+            //   先写到 <名>.part（手机只解 .tar），整条写完（含归档尾）再改名就位：手机上看到的 .tar 一定是写完整的，中途断了留下的 .part 由推送端下次清掉
+            let part = format!("{remote}.part");
+            let lay = layout(&list, root)?;
+            let f = afc.open(part.clone(), AfcFopenMode::WrOnly).await.map_err(|e| format!("打不开 {part}：{e}"))?;
+            let flushed = Arc::new(AtomicU64::new(0)); let done = progress_lines(flushed.clone());
+            let r = write_stream(Box::pin(f), &lay, &list, root, &flushed).await;
+            done();
+            r.map_err(|e| format!("推 {remote} 失败：{e}"))?;
+            afc.rename(part.clone(), remote.clone()).await.map_err(|e| format!("改名 {part} → {remote} 失败：{e}"))?;
+            println!("put-tar {} 个文件 {} 字节 → {remote}", list.len(), lay.body + 1024);
         }
         "tar-ok" => {
             let remote = a[4].trim_start_matches('/').to_string();

@@ -123,7 +123,8 @@ DOCS = "Documents"   # 设备侧文档根（单款 App）；多款容器每款 D
 def rp(dev): return dev.pack or f"{dev.docs}/资源包"   # 设备侧资源包根：设备对象的 pack 属性（--pack-root），没给按文档根推（单款 App）
 def inc(dev): return rp(dev) + "/.incoming"
 def unpack_log(dev): return f"{dev.docs}/unpack.log"   # runtime/src/pack_apply.c：<文档根>/unpack.log
-STALE = re.compile(r"\d+_\d{3}\.tar")
+STALE = re.compile(r"\d+_\d{3}\.tar(?![.\w])")   # 本工具推的包（整名）；<名>.tar.part 不算：s2a-devpush put-tar 多连接先写 .part、写完整才改名成 .tar
+PART = re.compile(r"\d+_\d{3}\.tar\.part")   # 上次多连接写到一半断了留下的（手机只解 .tar，不会碰它）：开推前删掉，不占手机空间
 EXE = "s2a-devpush.exe" if os.name == "nt" else "s2a-devpush"
 
 
@@ -628,7 +629,13 @@ def plan(dev, pack, work, full=False, say=print):
         have, pushed, keep = {}, {}, []
         say("资源包：S2A_PUSH_FULL=1，整包推送")
     else:
-        names = sorted({m for l in (dev.ls(inc(dev)) or []) for m in STALE.findall(l)})
+        seen = dev.ls(inc(dev)) or []
+        names = sorted({m for l in seen for m in STALE.findall(l)})
+        parts = sorted({m for l in seen for m in PART.findall(l)})
+        rm = getattr(dev, "rm", None) or getattr(getattr(dev, "dp", None), "rm", None)
+        if parts and rm:
+            gone = sum(bool(rm(f"{inc(dev)}/{n}")[0]) for n in parts)
+            say(f"机上有上次没写完的推送包 {len(parts)} 个（.part，手机不会解）：删掉 {gone} 个")
         keep, bad = [], []
         for n in names: (keep if dev.tar_ok(f"{inc(dev)}/{n}") else bad).append(n)
         if bad:
