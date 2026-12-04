@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Text.RegularExpressions;
+using System.Threading;
 
 namespace S2A.Services
 {
@@ -83,6 +84,90 @@ namespace S2A.Services
             for (int b = 0; b <= (int)Ryujinx.HLE.HOS.SystemState.TitleLanguage.Thai; b++)
                 if ((bits >> b & 1) != 0) n.Add(((Ryujinx.HLE.HOS.SystemState.TitleLanguage)b).ToString());
             return string.Join(" ", n);
+        }
+
+        /// <summary>RomFS 内路径里的语言码（Codes 里的写法，如 JPja / USen）；不是语言资源返回 null。Excluded 下的不算</summary>
+        internal static string CodeOf(string path)
+        {
+            string p = path.TrimStart('/');
+            if (Array.Exists(Excluded, e => p.StartsWith(e, StringComparison.Ordinal))) return null;
+            Match m = Token.Match(p);
+            return m.Success ? m.Groups[1].Value : null;
+        }
+
+        // #2289（奥德赛玩家：交给游戏的语言是英语 / 简中，游戏内仍是日文；同原件我方 Mac / Windows 出包、main / 0.6.13 都是英文）：
+        //   诊断要看得出游戏自己最后读的是哪种语言的资源。交给游戏的本体 RomFS 包一层：每种语言码的资源第一次被读时记一行
+        //   「[S2A 语言] 游戏第一次读 <码> 的语言资源：<路径>（起局后 N ms）」。只记首读，之后每次读只做一次二分查找；RomFS 里没有语言资源的款原对象返回
+        internal static LibHac.Fs.IStorage ReadProbe(LibHac.Fs.IStorage s)
+        {
+            if (s == null) return s;
+            System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
+            List<(long Start, long Len, string Path, string Code)> spans = new();
+            int total = 0;
+            try
+            {
+                LibHac.Tools.FsSystem.RomFs.RomFsFileSystem fs = new(s);
+                List<string> files = new();
+                RomFsIndex.ListFiles(fs.FileTable, "", files);
+                total = files.Count;
+                foreach (string rel in files)
+                {
+                    string code = CodeOf(rel);
+                    if (code != null && fs.FileTable.TryOpenFile("/" + rel, out LibHac.Tools.FsSystem.RomFs.RomFileInfo info) && info.Length > 0)
+                        spans.Add((fs.Header.DataOffset + info.Offset, info.Length, rel, code));
+                }
+            }
+            catch (Exception e) { Console.Error.WriteLine($"[S2A 语言] 【黄】语言资源首读记录没开（列 RomFS 失败：{e.Message}）"); return s; }
+            if (spans.Count == 0) return s;
+            spans.Sort((a, b) => a.Start.CompareTo(b.Start));
+            Console.Error.WriteLine($"[S2A 语言] 语言资源首读记录已开：RomFS {total} 个文件里 {spans.Count} 个带语言码（{sw.ElapsedMilliseconds} ms）");
+            return new ProbeStorage(s, spans);
+        }
+
+        private sealed class ProbeStorage : LibHac.Fs.IStorage
+        {
+            private static readonly long T0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            private readonly LibHac.Fs.IStorage _s;
+            private readonly long[] _start, _len;
+            private readonly string[] _path, _code;
+            private readonly HashSet<string> _said = new(StringComparer.Ordinal);
+            private int _left;   // 还没读过的语言码种数：0 之后读不再查表
+
+            public ProbeStorage(LibHac.Fs.IStorage s, List<(long Start, long Len, string Path, string Code)> spans)
+            {
+                _s = s;
+                _start = spans.ConvertAll(x => x.Start).ToArray(); _len = spans.ConvertAll(x => x.Len).ToArray();
+                _path = spans.ConvertAll(x => x.Path).ToArray(); _code = spans.ConvertAll(x => x.Code).ToArray();
+                _left = new HashSet<string>(_code, StringComparer.Ordinal).Count;
+            }
+
+            public override LibHac.Result Read(long offset, Span<byte> destination)
+            {
+                LibHac.Result r = _s.Read(offset, destination);
+                if (Volatile.Read(ref _left) == 0 || destination.IsEmpty) return r;
+                long end = offset + destination.Length;
+                int i = Array.BinarySearch(_start, offset);
+                if (i < 0) i = Math.Max(0, ~i - 1);
+                for (; i < _start.Length && _start[i] < end; i++)
+                {
+                    if (_start[i] + _len[i] <= offset) continue;
+                    lock (_said)
+                    {
+                        if (!_said.Add(_code[i])) continue;
+                        _left--;
+                    }
+                    Console.Error.WriteLine($"[S2A 语言] 游戏第一次读 {_code[i]} 的语言资源：{_path[i]}（起局后 {(long)System.Diagnostics.Stopwatch.GetElapsedTime(T0).TotalMilliseconds} ms）");
+                }
+                return r;
+            }
+
+            public override LibHac.Result GetSize(out long size) => _s.GetSize(out size);
+            public override LibHac.Result Write(long offset, ReadOnlySpan<byte> source) => _s.Write(offset, source);
+            public override LibHac.Result Flush() => _s.Flush();
+            public override LibHac.Result SetSize(long size) => _s.SetSize(size);
+            public override LibHac.Result OperateRange(Span<byte> outBuffer, LibHac.Fs.OperationId operationId, long offset, long size, ReadOnlySpan<byte> inBuffer) =>
+                _s.OperateRange(outBuffer, operationId, offset, size, inBuffer);
+            public override void Dispose() { _s.Dispose(); base.Dispose(); }
         }
     }
 }
