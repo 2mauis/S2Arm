@@ -167,7 +167,11 @@ void dm_vk_indirect_stats(uint64_t *encoders, uint64_t *buffers, uint64_t *bytes
 // Shader table (<DM_MSL_DIR>/vk/vk_shaders.tsv): resource kind u / b / t / s / c, its (set, binding) in the game's SPIR-V and the Metal slot it was moved to;
 // kind p is the push-constant block (set and binding 0), whose bytes are set straight into its buffer slot
 typedef struct { char kind; uint8_t set, slot, count; uint16_t binding; } shres;   // count: an array of descriptors, elements in slots slot … slot + count − 1
-typedef struct { char key[17]; int frag, comp, nres; shres res[24]; uint16_t wg[3]; } shinfo;   // comp: a compute shader, wg its workgroup size (table token w:x.y=z)
+// 一只着色器的资源条目上限（12-04 D-53EK：原先 24，一款游戏的着色器有 25 个以上条目，多出的绑定被丢掉、画面缺东西）。
+//   硬上限按槽算：每个条目占 slot … slot + count − 1、都在 31 以内（sh_parse 判），缓冲（u / b / p）、贴图（t / c）、采样器（s）各自一套 31 个槽，
+//   条目至少占一个槽 → 一只着色器合法的条目不超过 3 × 31 = 93 个。每只多 432 字节，几千只着色器的款多 1–3 MB
+#define SH_RES_MAX 96
+typedef struct { char key[17]; int frag, comp, nres; shres res[SH_RES_MAX]; uint16_t wg[3]; } shinfo;   // comp: a compute shader, wg its workgroup size (table token w:x.y=z)
 static shinfo *g_sh; static int g_nsh;
 static id<MTLLibrary> g_lib;
 static int g_vk_lb_emu;   // #800：本机 GPU 的采样器 LOD 偏置不生效（gal_samp_caps.h 实测：M3 等；系统早于 26 也算；S2A_SAMP_EMU=1 强制）→ 带偏置的采样器不设偏置，着色器加（vk_lbias.inc）
@@ -180,7 +184,8 @@ static void sh_parse(shinfo *s, char *res) {
     for (char *t = res ? strtok_r(res, " ", &save) : NULL; t; t = strtok_r(NULL, " ", &save)) {
         char k; unsigned st, b, sl, n = 1;
         if (t[0] == 'w') { unsigned x, y, z; if (sscanf(t, "w:%u.%u=%u", &x, &y, &z) == 3) { s->wg[0] = (uint16_t)x; s->wg[1] = (uint16_t)y; s->wg[2] = (uint16_t)z; } continue; }
-        if (sscanf(t, "%c:%u.%u=%u*%u", &k, &st, &b, &sl, &n) < 4 || !n || sl + n > 31 || s->nres == 24) { LOG("[vk] 【红】 cannot parse a resource entry of shader table %s: %s", s->key, t); continue; }
+        if (sscanf(t, "%c:%u.%u=%u*%u", &k, &st, &b, &sl, &n) < 4 || !n || sl + n > 31) { LOG("[vk] 【红】 cannot parse a resource entry of shader table %s: %s", s->key, t); continue; }
+        if (s->nres == SH_RES_MAX) { LOG("[vk] 【红】 shader table %s has more than %d resource entries: %s is dropped", s->key, SH_RES_MAX, t); continue; }
         s->res[s->nres++] = (shres){k, (uint8_t)st, (uint8_t)sl, (uint8_t)n, (uint16_t)b};
     }
 }
