@@ -8,6 +8,7 @@
 输入：已出好的资源包（库里要带客体输入：LIB_GEN 1 起出的包都有；更早的包没有，跳过并报出来）。每个键的客体输入（库容器种类 56，与宿主 graphics/nvn/lib_pack.inc lp_guest_get 同一格式）拆成 <键>.ctl / <键>.code，
   只取包 keys.tsv 里的键；配置档表（shader_map / shader_facts / shader_pairs）取包里同目录那份。
 翻译：两棵树各编一份 graphics/tools/direct/tests/dsh_cmp（项目引用 S2A.Dsh，翻译器跟着树走），--capi --shd 走宿主同一个导出入口 s2a_dsh_compile 的本体。
+  按 CHUNK 键一块，两版各翻一遍、算完指纹就删产物（只要「哪些键变了」，不留整库译出物）。
 比较：每键 <键>_b.metal 逐字节、<键>_b.json 去掉 xfp（翻译器指纹，改翻译器必变）后按内容比；一边出成一边出不成也算变了。
 输出：<work>/affected.tsv（键、哪款），--append 时往新树的清单追加 step <改前指纹> <改后指纹> <扫了几款> <说明> 与 key 行。
 对照：同一棵树翻两遍的产物应逐字节相同（--self-check 只翻改前那棵两遍，变了的键数应为 0），不然比出来的「变了」不可信。"""
@@ -91,19 +92,33 @@ def build_cmp(tree, out):
     return [dn, str(Path(out) / "dsh_cmp.dll"), "--backend", "nxgal", "--dsx", str(dsx)], (xfp[-1] if xfp else "")
 
 
-def translate(cmd, game_dir, side, jobs):
-    """按键分 jobs 片并行翻 → game_dir/<side>/ 下各键产物"""
+CHUNK = 500   # 一块的键数：每块两版各翻一遍、算完指纹当场删产物，盘上同时只有「并行块数 × 一块」的产物（12-03 原先整库两份全留盘，两款 11 万键一步 50 GB）
+
+
+def scan(old_cmd, new_cmd, game_dir, jobs):
+    """按 CHUNK 键一块、jobs 块并行：每块改前 / 改后各翻一遍 → 各键产物指纹，翻完即删这块的产物。
+    → {side: {键: 指纹或 None}}；两版的翻译日志写 game_dir/old.log、new.log"""
     keys = sorted(p.stem for p in (game_dir / "in").glob("*.ctl"))
-    out = game_dir / side; out.mkdir(exist_ok=True)
-    parts = [keys[i::jobs] for i in range(jobs)]
+    chunks = [keys[i:i + CHUNK] for i in range(0, len(keys), CHUNK)]
+    sides = (("old", old_cmd), ("new", new_cmd))
     def one(i):
-        lst = game_dir / f".{side}.{i}.keys"; lst.write_text("".join(k + "\n" for k in parts[i]))
-        r = subprocess.run(cmd + ["--capi", "--shd", str(game_dir / "in"), "--keys", f"file:{lst}", "--tables", str(game_dir / "tables"), "--out", str(out / f"p{i}")],   # 每片自己的输出目录：dsh_cmp 收尾删 <out>/.work，共用一个会删掉别片正在用的
-                           capture_output=True, text=True)
-        return r.stdout
+        got = {}
+        for side, cmd in sides:
+            out, lst = game_dir / f".{side}.{i}", game_dir / f".{side}.{i}.keys"   # 每块自己的输出目录：dsh_cmp 收尾删 <out>/.work，共用一个会删掉别块正在用的
+            lst.write_text("".join(k + "\n" for k in chunks[i]))
+            r = subprocess.run(cmd + ["--capi", "--shd", str(game_dir / "in"), "--keys", f"file:{lst}", "--tables", str(game_dir / "tables"), "--out", str(out)],
+                               capture_output=True, text=True)
+            got[side] = ({k: product(out, k) for k in chunks[i]}, r.stdout)
+            shutil.rmtree(out, ignore_errors=True); lst.unlink()
+        return got
+    fps, logs = {"old": {}, "new": {}}, {"old": [], "new": []}
     with concurrent.futures.ThreadPoolExecutor(jobs) as ex:
-        logs = list(ex.map(one, [i for i in range(jobs) if parts[i]]))
-    (game_dir / f"{side}.log").write_text("".join(logs))
+        for got in ex.map(one, range(len(chunks))):
+            for side, (fp, log) in got.items():
+                fps[side].update(fp); logs[side].append(log)
+    for side in fps:
+        (game_dir / f"{side}.log").write_text("".join(logs[side]))
+    return fps
 
 
 def product(out, key):
@@ -136,12 +151,13 @@ def main():
         game, got, want = extract(d, gd)
         if not got:
             print(f"{game}：库里没有客体输入（早于 LIB_GEN 1 的包），跳过（{d}）", flush=True); continue
-        translate(old_cmd, gd, "old", a.j); translate(new_cmd, gd, "new", a.j)
-        keys = sorted(p.stem for p in (gd / "in").glob("*.ctl"))
-        oks = {side: sum(product(gd / side, k) is not None for k in keys) for side in ("old", "new")}
+        fps = scan(old_cmd, new_cmd, gd, a.j)
+        keys = sorted(fps["old"])
+        shutil.rmtree(gd / "in", ignore_errors=True)   # 客体输入拆出来的 .ctl / .code 用完即删：这款只留两版翻译日志
+        oks = {side: sum(fps[side][k] is not None for k in keys) for side in ("old", "new")}
         if not oks["old"] or not oks["new"]:   # 一边一个都没翻出来：比出的「没变」是空读数（判据坏了），停下报红
             raise SystemExit(f"[RED] {game}：改前翻出 {oks['old']} / 改后翻出 {oks['new']} / 共 {len(keys)} 键，有一边是 0，比不了（看 {gd}/old.log、new.log）")
-        diff = [k for k in keys if product(gd / "old", k) != product(gd / "new", k)]
+        diff = [k for k in keys if fps["old"][k] != fps["new"][k]]
         for k in diff:
             affected.setdefault(k, set()).add(game)
         games += 1; total += got
