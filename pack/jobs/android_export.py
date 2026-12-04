@@ -5,7 +5,8 @@
 开关只在这里读一处：前端不自己读，靠 androidDevices 作业回报的 enabled 决定安卓卡开不开（关着时两端照旧「即将推出」）。
 
 作业：
-  androidDevices  → {enabled, adb, devices: [{serial, state, model}]}：adb devices -l；开关关着不碰 adb
+  androidDevices  → {enabled, adb, devices: [{serial, state, model}][, adbError: {code, message}]}：adb devices -l；开关关着不碰 adb；
+                  adb 拿不到 / 报错不让作业失败，照回 enabled、devices=[]，原因放 adbError
   android         出这款的两件套 <游戏库>/Android/<程序号>/<名字>.s2arm + <名字>.img（格式同 iOS；pack/targets/android/adapter.build →
                   oneclick.sh / oneclick_win --target android），请求带 installSerial 就接着把两个文件推进那台手机上通用 S2Arm App 的
                   「放这里导入」文件夹并拉起 App（push_to_phone）。不再出、也不再装每款一个的 APK
@@ -132,11 +133,24 @@ def list_devices(adb):
     return devices
 
 
+def adb_error(error):
+    """adb 拿不到 / 列不出手机的原因 → {code, message}（Failure 用它自己的码和上屏句；其余：锁等超时、adb 起不来、超时，按 adb_failed 带原文）"""
+    if isinstance(error, Failure):
+        return dict(code=error.code, message=str(error))
+    return dict(code="adb_failed", message=f"adb 出错：{type(error).__name__}: {error}"[:300])
+
+
 def devices_job(c):
+    """开关只决定 enabled；adb 只管「推到哪台手机」那一行：拿不到 adb、adb devices 报错都照回 enabled=True，devices=[]，
+    原因放 adbError = {code, message}（code 为 adb_download_failed / adb_failed），界面在手机那一行提示、给重试。adb 正常时没有 adbError 键"""
     if not enabled():
         return dict(enabled=False, adb=None, devices=[])
-    adb = fetch_adb(c)
-    return dict(enabled=True, adb=str(adb), devices=list_devices(adb))
+    adb = None
+    try:
+        adb = fetch_adb(c)
+        return dict(enabled=True, adb=str(adb), devices=list_devices(adb))
+    except Exception as error:   # 什么原因都不许让作业失败：失败了前端就把安卓卡锁成「即将推出」，玩家连两个文件都出不了
+        return dict(enabled=True, adb=str(adb) if adb else None, devices=[], adbError=adb_error(error))
 
 
 APP_PACKAGE = "org.s2arm.android"   # 通用 S2Arm 安卓 App 的包名

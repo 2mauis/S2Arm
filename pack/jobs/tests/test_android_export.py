@@ -71,6 +71,32 @@ class BannerTests(unittest.TestCase):
             self.assertNotIn("S2A_ANDROID_BANNER", seen[0])
             self.assertEqual(seen[1]["S2A_ANDROID_BANNER"], str(banner))
 
+ADB_TROUBLE = [   # (fetch_adb 的行为, list_devices 的行为, 期望 adb 字段, 期望 adbError.code)：按接口约定手写
+    (android_export.Failure("下载安卓调试工具（adb）失败", code="adb_download_failed"), None, None, "adb_download_failed"),
+    ("adb", android_export.Failure("adb devices 失败：x", code="adb_failed"), "adb", "adb_failed"),
+    ("adb", OSError(8, "Exec format error"), "adb", "adb_failed"),
+    (android_export.filelock.Busy({}), None, None, "adb_failed"),
+]
+
+
+def adb_trouble_problems(job):
+    """adb 出各种错时 devices_job 的判据 → 不符的条目；空 = 合格（作业不失败、enabled=True、devices=[]、adbError 码与上屏句）"""
+    bad = []
+    for fetch, listing, adb, code in ADB_TROUBLE:
+        with mock.patch.dict(os.environ, {"S2A_ANDROID_EXPORT": "1"}), \
+                mock.patch.object(android_export, "fetch_adb", **({"side_effect": fetch} if isinstance(fetch, BaseException) else {"return_value": fetch})), \
+                mock.patch.object(android_export, "list_devices", side_effect=listing):
+            try:
+                got = job(None)
+            except Exception as e:
+                bad.append(f"{code}: 作业失败 {type(e).__name__}")
+                continue
+        err = got.get("adbError") or {}
+        if (got.get("enabled"), got.get("devices"), got.get("adb"), err.get("code"), bool(err.get("message"))) != (True, [], adb, code, True):
+            bad.append(f"{code}: {got}")
+    return bad
+
+
 class DevicesTests(unittest.TestCase):
     def test_parse_adb_devices(self):
         out = ("List of devices attached\n"
@@ -93,6 +119,22 @@ class DevicesTests(unittest.TestCase):
                     mock.patch.object(android_export, "toolchain_dir", return_value=Path(tmp) / "none"), \
                     mock.patch.object(android_export.urllib.request, "urlopen", side_effect=AssertionError("SDK 里有就不下载")):
                 self.assertEqual(android_export.fetch_adb(), adb)
+
+    def test_adb_trouble_still_reports_enabled(self):
+        """出两件套不用 adb：adb 下载失败 / adb devices 报错 / adb 起不来 / 锁等超时，作业都不失败，照回 enabled=True、devices=[]，原因进 adbError"""
+        self.assertEqual(adb_trouble_problems(android_export.devices_job), [])
+        # adb 正常：没有 adbError 键
+        with mock.patch.dict(os.environ, {"S2A_ANDROID_EXPORT": "1"}), mock.patch.object(android_export, "fetch_adb", return_value="adb"), \
+                mock.patch.object(android_export, "list_devices", return_value=[dict(serial="S", state="device", model="M")]):
+            self.assertEqual(android_export.devices_job(None), dict(enabled=True, adb="adb", devices=[dict(serial="S", state="device", model="M")]))
+
+    def test_negative_control_old_devices_job_is_caught(self):
+        print('【负对照开始】', flush=True)   # 按设计红的反证输出不进门禁红步摘要（tools/test_wired_lint.py 负对照标记）
+        self.addCleanup(print, '【负对照结束】', flush=True)
+        def old(c):   # 改前的写法：adb 一出错整个作业失败，连 enabled 都不回
+            adb = android_export.fetch_adb(c)
+            return dict(enabled=True, adb=str(adb), devices=android_export.list_devices(adb))
+        self.assertEqual(len(adb_trouble_problems(old)), len(ADB_TROUBLE))
 
     def test_engine_dir_from_bundle(self):
         with tempfile.TemporaryDirectory() as tmp:
