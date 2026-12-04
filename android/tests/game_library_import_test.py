@@ -511,12 +511,14 @@ class GameLibraryImportTest(unittest.TestCase):
                 library = base / 'GameLibrary.java'
                 library.write_text(text[:start] + text[end:], encoding='utf-8')
             if library_as_status:
-                # Effective negative control: send the library listing to the screen again (pre-fix behaviour).
+                # Effective negative control: send the library listing to the screen again (pre-fix behaviour: the old
+                # status() helper logged the line and showed it). The log line stays: it is the probe's "import finished"
+                # signal, so dropping it would time out before the status-line check this control exists for.
                 text = GAME_LIBRARY.read_text(encoding='utf-8')
                 original = 'Log.i("S2Arm", describe());'
                 self.assertEqual(text.count(original), 1)
                 library = base / 'GameLibrary.java'
-                library.write_text(text.replace(original, 'listener.onStatus(describe());'), encoding='utf-8')
+                library.write_text(text.replace(original, '{ String listing = describe(); tell(listing); listener.onStatus(listing); }'), encoding='utf-8')
             if report_dropped:
                 # Effective negative control: conclusions go only to logcat again (pre-fix behaviour).
                 text = GAME_LIBRARY.read_text(encoding='utf-8')
