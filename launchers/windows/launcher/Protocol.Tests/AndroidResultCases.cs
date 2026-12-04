@@ -40,11 +40,12 @@ public static class AndroidResultCases
         // facts 从子作业终态诊断里取：最后一条 error 的 facts；前面的警告不算
         var diags = Json("""
 [{"code":"x_warn","severity":"warning","facts":{"reason":"storage","serial":"OLD"}},
- {"code":"android_install_failed","severity":"error","summary":"安卓包已出好，装到手机没成功。","facts":{"reason":"signature","serial":"10AF4N00TA002NC"}}]
+ {"code":"android_install_failed","severity":"error","summary":"安卓包已出好，装到手机没成功。","facts":{"reason":"signature","serial":"10AF4N00TA002NC","apk":"D:\\lib\\Android\\G1\\android-releases\\r9\\game.apk"}}]
 """);
-        check(AndroidResult.InstallFacts(diags) == ("signature", "10AF4N00TA002NC"), "android: facts from the last error diagnostic");
-        check(AndroidResult.InstallFacts(Json("""[{"code":"job_failed","severity":"error"}]""")) == (null, null), "android: no facts → nulls");
-        check(AndroidResult.InstallFacts(default) == (null, null), "android: no diagnostics → nulls");
+        check(AndroidResult.InstallFacts(diags) == ("signature", "10AF4N00TA002NC", "D:\\lib\\Android\\G1\\android-releases\\r9\\game.apk"), "android: facts from the last error diagnostic");
+        check(AndroidResult.InstallFacts(Json("""[{"code":"android_install_failed","severity":"error","facts":{"reason":"offline","serial":"S","apk":null}}]""")) == ("offline", "S", null), "android: facts.apk null → null");
+        check(AndroidResult.InstallFacts(Json("""[{"code":"job_failed","severity":"error"}]""")) == (null, null, null), "android: no facts → nulls");
+        check(AndroidResult.InstallFacts(default) == (null, null, null), "android: no diagnostics → nulls");
 
         // APK 在哪：<库>/Android/<程序号>/android-releases/<随机>/game.apk，取最新的一份；没有 → null
         var lib = Path.Combine(Path.GetTempPath(), "s2a-apk-" + Guid.NewGuid().ToString("N"));
@@ -63,6 +64,11 @@ public static class AndroidResultCases
             Directory.CreateDirectory(Path.Combine(lib, "Android", "G1", "android-releases", "empty"));
             check(AndroidResult.LatestApk(lib, "G1") == newest, "android: newest release APK");
             check(AndroidResult.LatestApk(lib, "G2") is null && AndroidResult.LatestApk("", "G1") is null, "android: other game / no library → null");
+            // facts.apk 优先于按目录找；为 null / 空时退回目录；都没有 → null
+            const string fromJob = "D:\\lib\\Android\\G1\\android-releases\\r9\\game.apk";
+            check(AndroidResult.FailedApk(fromJob, lib, "G1") == fromJob, "android: facts.apk wins over the folder guess");
+            check(AndroidResult.FailedApk(null, lib, "G1") == newest && AndroidResult.FailedApk("", lib, "G1") == newest, "android: no facts.apk → folder guess");
+            check(AndroidResult.FailedApk(null, lib, "G2") is null, "android: neither → null");
         }
         finally { try { Directory.Delete(lib, true); } catch (IOException) { } }
 

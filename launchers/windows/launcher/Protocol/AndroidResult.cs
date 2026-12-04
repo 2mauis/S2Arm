@@ -35,20 +35,25 @@ public static class AndroidResult
     /// <summary>装机失败页按 facts.reason 给的下一步；没有 reason（作业层没给 facts）或认不出按 other</summary>
     public static string ReasonKey(string? reason) => "export.fail.android.reason." + (Reasons.Contains(reason) ? reason : "other");
 
-    /// <summary>失败诊断里最后一条 error 的机读事实 facts.reason / facts.serial（pack/jobs/core.py describe_failure 带进诊断）；没有为 null</summary>
-    public static (string? Reason, string? Serial) InstallFacts(JsonElement diagnostics)
+    /// <summary>失败诊断里最后一条 error 的机读事实 facts.reason / facts.serial / facts.apk（pack/jobs/core.py describe_failure 带进诊断）；没有为 null</summary>
+    public static (string? Reason, string? Serial, string? Apk) InstallFacts(JsonElement diagnostics)
     {
-        if (diagnostics.ValueKind != JsonValueKind.Array) return (null, null);
+        if (diagnostics.ValueKind != JsonValueKind.Array) return (null, null, null);
         JsonElement? facts = null;
         foreach (var d in diagnostics.EnumerateArray())
             if (d.ValueKind == JsonValueKind.Object && d.TryGetProperty("severity", out var s) && s.ValueKind == JsonValueKind.String && s.GetString() == "error")
                 facts = d.TryGetProperty("facts", out var f) && f.ValueKind == JsonValueKind.Object ? f : null;
-        if (facts is not { } x) return (null, null);
+        if (facts is not { } x) return (null, null, null);
         static string? Text(JsonElement e, string k) => e.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String && v.GetString() is { Length: > 0 } t ? t : null;
-        return (Text(x, "reason"), Text(x, "serial"));
+        return (Text(x, "reason"), Text(x, "serial"), Text(x, "apk"));
     }
 
-    /// <summary>装机失败时 APK 在哪：作业层失败结果不带 apk 路径，按出包目录（&lt;游戏库&gt;/Android/&lt;程序号&gt;/android-releases/&lt;随机目录&gt;/game.apk，
+    /// <summary>装机失败页「APK 在哪」：作业层 facts.apk（本次出包开始后写出的最新 game.apk 绝对路径）非空就直接用；
+    /// 为 null / 没这个字段时退回按出包目录找（LatestApk）；再找不到 null（页面写「在游戏库的 Android 文件夹里」）</summary>
+    public static string? FailedApk(string? factsApk, string? library, string? gameId) =>
+        string.IsNullOrEmpty(factsApk) ? LatestApk(library, gameId) : factsApk;
+
+    /// <summary>装机失败时 APK 在哪（退路）：失败结果没给 facts.apk 时，按出包目录（&lt;游戏库&gt;/Android/&lt;程序号&gt;/android-releases/&lt;随机目录&gt;/game.apk，
     /// pack/targets/android/adapter.py 的 out、package.py 的 releases）找最新的一份；找不到 null</summary>
     public static string? LatestApk(string? library, string? gameId)
     {

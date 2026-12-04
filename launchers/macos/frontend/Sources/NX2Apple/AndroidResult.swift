@@ -22,7 +22,14 @@ enum AndroidResult {
         "fail.android.reason." + (reasons.contains(reason ?? "") ? reason! : "other")
     }
 
-    /// 装机失败时 APK 在哪：作业层失败结果不带 apk 路径，按出包目录（<游戏库>/Android/<程序号>/android-releases/<随机目录>/game.apk，
+    /// 装机失败页「APK 在哪」：作业层 facts.apk（本次出包开始后写出的最新 game.apk 绝对路径）非空就直接用它；
+    /// 为 null / 没这个字段时退回按出包目录找（latestApk）；再找不到 nil（页面写「在游戏库的 Android 文件夹里」）
+    static func failedApk(factsApk: String?, library: String, gameId: String) -> String? {
+        if let apk = factsApk, !apk.isEmpty { return apk }
+        return latestApk(library: library, gameId: gameId)
+    }
+
+    /// 装机失败时 APK 在哪（退路）：失败结果没给 facts.apk 时，按出包目录（<游戏库>/Android/<程序号>/android-releases/<随机目录>/game.apk，
     /// pack/targets/android/adapter.py 的 out、package.py 的 releases）找最新的一份；找不到 nil
     static func latestApk(library: String, gameId: String) -> String? {
         guard !library.isEmpty, !gameId.isEmpty else { return nil }

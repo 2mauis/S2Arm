@@ -186,7 +186,7 @@ public sealed partial class EnvironmentWindow
     // 安卓（ExportStream.Outcome 的 Apk / OutputBytes / InstalledSerial，装机失败的 facts）：结果页按安卓单独一种写法（AndroidResult）
     private string? packPlatform, packApk, packInstalledSerial;
     private long? packOutputBytes;
-    private (string? Reason, string? Serial) packInstallFacts;
+    private (string? Reason, string? Serial, string? Apk) packInstallFacts;
     /// <summary>这一单降级继续的玩家提示（作业层 notes，v0.3.1）：完成卡逐条显示</summary>
     private IReadOnlyList<string> packNotes = [];
     private JsonElement? packBoost;   // 补丁打入结果（ExportStream.Outcome.Boost，11-14）
@@ -1650,7 +1650,7 @@ public sealed partial class EnvironmentWindow
             if (AndroidResult.IsAndroid(packPlatform) && packFailureCode == AndroidResult.InstallFailedCode)
             {
                 // 包是好的、只有装机没成：写 APK 在哪、按原因给下一步；不给「重新出包」，给「重新装到手机」（照原请求带同一台手机再出一次）
-                var apk = AndroidResult.LatestApk(connectedFolder, game.Id);
+                var apk = AndroidResult.FailedApk(packInstallFacts.Apk, connectedFolder, game.Id);   // facts.apk 优先，再按出包目录找
                 result.Children.Add(WrappedMuted(apk is null ? T("export.fail.android.apkFolder") : T("export.fail.android.apk").Replace("{0}", apk), 13));
                 var reason = new TextBlock { Text = T(AndroidResult.ReasonKey(packInstallFacts.Reason)), FontSize = 13.5, FontWeight = FontWeight.SemiBold, Foreground = Ink, TextWrapping = TextWrapping.Wrap };
                 AutomationId(reason, "progress.android.reason");

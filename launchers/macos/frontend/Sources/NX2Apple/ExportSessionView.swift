@@ -567,7 +567,7 @@ struct ExportSessionView: View {
                     Button(loc.t("s2arm.env.title")) { model.showEnvironment = true }.controllerButtonStyle(LauncherSecondaryButtonStyle(prominent: true))
                 }
                 if installFailed {
-                    let apk = model.failedInstallApk(session.gameID ?? "")
+                    let apk = model.failedInstallApk(session.gameID ?? "", factsApk: outcome.installApk)
                     if apk != nil { Button(x("done.android.reveal")) { model.revealApk(apk) }.controllerButtonStyle(LauncherSecondaryButtonStyle(prominent: true)) }
                     // 照原请求再出一次、带同一台手机（facts.serial；没给就按出包页当前选的那台）
                     Button(x("fail.android.reinstall")) { if let game { model.export(game, platforms: [.android], androidSerial: outcome.installSerial) } }
@@ -597,9 +597,9 @@ struct ExportSessionView: View {
         .frame(maxWidth: .infinity, alignment: .leading)   // 每行按内容宽度居中会让上下两个平台错开
     }
 
-    /// 安卓装机失败（android_install_failed）：APK 已出好在哪，按 facts.reason 给一句下一步（没给 facts 按 other）
+    /// 安卓装机失败（android_install_failed）：APK 已出好在哪（facts.apk 优先，再按出包目录找），按 facts.reason 给一句下一步（没给 facts 按 other）
     @ViewBuilder private func androidInstallFailure(_ outcome: ExportRun.Outcome) -> some View {
-        let apk = model.failedInstallApk(session.gameID ?? "")
+        let apk = model.failedInstallApk(session.gameID ?? "", factsApk: outcome.installApk)
         Text(apk.map { x("fail.android.apk").replacingOccurrences(of: "{0}", with: ($0 as NSString).abbreviatingWithTildeInPath) } ?? x("fail.android.apkFolder"))
             .font(.manrope(13)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
         Text(x(AndroidResult.reasonKey(outcome.installReason))).font(.manrope(13, .semibold)).fixedSize(horizontal: false, vertical: true)

@@ -69,6 +69,14 @@ import TestPixels
         try FileManager.default.createDirectory(at: lib.appendingPathComponent("Android/\(gid)/android-releases/empty"), withIntermediateDirectories: true)
         XCTAssertEqual(AndroidResult.latestApk(library: lib.path, gameId: gid).map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }, URL(fileURLWithPath: newest).resolvingSymlinksInPath().path)
         XCTAssertNil(AndroidResult.latestApk(library: lib.path, gameId: "0100B"))
+        // facts.apk 优先于按目录找；为 nil / 空时退回目录；都没有 → nil
+        let fromJob = "/lib/Android/\(gid)/android-releases/r9/game.apk"
+        XCTAssertEqual(AndroidResult.failedApk(factsApk: fromJob, library: lib.path, gameId: gid), fromJob, "facts.apk 优先")
+        for none in [nil, ""] as [String?] {
+            XCTAssertEqual(AndroidResult.failedApk(factsApk: none, library: lib.path, gameId: gid).map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path },
+                           URL(fileURLWithPath: newest).resolvingSymlinksInPath().path, "没有 facts.apk：退回按目录找")
+        }
+        XCTAssertNil(AndroidResult.failedApk(factsApk: nil, library: lib.path, gameId: "0100B"))
     }
 
     func testAppleTVRowsHiddenWhenOnlyAndroid() {
@@ -92,6 +100,7 @@ import TestPixels
         XCTAssertEqual(failed.code, AndroidResult.installFailedCode)
         XCTAssertEqual(failed.installReason, "signature")
         XCTAssertEqual(failed.installSerial, "10AF4N00TA002NC")
+        XCTAssertEqual(failed.installApk, "/lib/Android/0100A/android-releases/r9/game.apk", "facts.apk 读进结局")
     }
 
     private func runAndroid(fail: Bool) async throws -> ExportRun.Outcome {
@@ -185,7 +194,7 @@ private final class AndroidRunner: JobProcessRunner {
             if fail {
                 event("child", ["step": step, "event": ["schema": 1, "taskId": "\(task)-1", "type": "result", "state": "failed", "message": "安卓包已出好，装到手机没成功。", "result": [:],
                                                          "diagnostics": [["severity": "error", "code": "android_install_failed", "summary": "安卓包已出好，装到手机没成功。",
-                                                                          "facts": ["reason": "signature", "serial": "10AF4N00TA002NC"]]]]])
+                                                                          "facts": ["reason": "signature", "serial": "10AF4N00TA002NC", "apk": "/lib/Android/0100A/android-releases/r9/game.apk"]]]]])
                 event("stepEnded", ["step": step, "outcome": ["state": "failed", "message": "安卓包已出好，装到手机没成功。", "code": "android_install_failed"]])
             } else {
                 event("stepEnded", ["step": step, "outcome": ["state": "completed", "message": "操作完成", "outputPath": "/lib/Android/0100A/android-releases/r1",
