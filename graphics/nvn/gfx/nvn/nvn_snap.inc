@@ -498,6 +498,7 @@ static void snap_seq_rewind(uint64_t fence, uint64_t pq_in) {
     // 同理「这段内存的 GPU 写入到几号栅栏才落地」的表：会话清理只清 g_gw / g_gw_all，大范围写入表与在途内联常量更新表的旧号留着，
     //   ubo_wait_submitted 会在提交线程上等它（等的线程自己就是推进栅栏号的那个）。ifw 清桶头即可，表项按 seq 核对、够不着就不算
     memset(g_gw, 0, sizeof g_gw); g_gw_all = 0; memset(g_gw_wide, 0, sizeof g_gw_wide); memset(g_ifw_head, 0, sizeof g_ifw_head);
+    g_ifw_nfb = 0; g_ifw_spill = (ifw_fbox){0};   // ifw 在途外包随桶头一起清（旧局大号栅栏留着会让查询一直走桶链）
     g_reclaim_next = 0;   // 低内存贴图回收「下一次到几号栅栏」：留着旧的大号，追上之前不回收
     g_ev.signaledValue = fence;
     pthread_mutex_lock(&g_pq_mu); g_pq_in = g_pq_done = g_pq_read = pq_in; memset(g_present_alloc_fence, 0, sizeof g_present_alloc_fence); pthread_mutex_unlock(&g_pq_mu);
