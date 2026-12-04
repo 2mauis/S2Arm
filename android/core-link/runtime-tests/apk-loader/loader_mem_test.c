@@ -31,6 +31,9 @@ int s2a_loader_store64(uint64_t *where,uint64_t v) { *where=v; return 0; }
 void s2a_loader_store64_begin(void) {}
 int s2a_nro_map(const uint8_t sha[32],uint64_t size,uint64_t bss,uint64_t *base);
 int s2a_nro_unmap(uint64_t base);
+int s2a_nro_keep(const uint8_t sha[32],const uint8_t *data,uint64_t size);
+// 运行时现场改写的缓存根（bridge.cpp 的 files 目录）：本测由 run.py 每个用例给一个仓库外目录
+const char *s2a_android_gpu_driver_files_dir(void) { return getenv("S2A_TEST_FILES"); }
 unsigned s2a_unresolved_count(void);
 const char *s2a_main_build_id(void);
 struct asset { char filename[64]; unsigned char *bytes; size_t size; int reads, releases; };
@@ -67,6 +70,61 @@ static void release_asset(void *context,struct s2a_loader_blob *blob) {
     assert(a>=assets && a<assets+16 && a->reads==1 && a->releases++==0);
     // 立即毒化和释放：后续符号 / 重定位必须只读映射副本。
     memset(a->bytes,0xa5,a->size);free(a->bytes);a->bytes=NULL;*blob=(struct s2a_loader_blob){0};
+}
+#include "android/native/direct/sha256.h"
+#include <dirent.h>
+// 运行时现场改写（android/native/nro_rewrite.c，真改写器 + 真缓存）：S2A_TEST_NRO = 合成 NRO（android/tests/synth_nro.py）。
+//   nro-rt：包里没有 → 1；交字节现场改写 → 3；再映射 → 0（登记成 nrort0、映像开头是 NRO 头），卸了再装原地址；登记哈希不符的字节不改写 → 1
+//   nro-rt-cached：同一缓存根的新进程，不交字节第一次映射就 0（命中缓存，没有改写这一步）
+//   nro-rt-corrupt：同一缓存根，先把缓存里的 patched.bin 改一个字节 → 映射 1、整份缓存删掉；交字节重做 → 3；再映射 → 0
+static unsigned char *read_all(const char *p,size_t *n) {
+    FILE *f=fopen(p,"rb"); if(!f) return NULL; fseek(f,0,SEEK_END); long l=ftell(f); fseek(f,0,SEEK_SET);
+    unsigned char *b=malloc(l?(size_t)l:1); assert(b && fread(b,1,(size_t)l,f)==(size_t)l); fclose(f); *n=(size_t)l; return b;
+}
+static int cache_entry(const char *hex,char *out,size_t n) {   // <files>/nro_rewrite/<ABI>-<改写器指纹>/<hex>：缓存根下只该有一个版本目录
+    char root[1024]; snprintf(root,sizeof root,"%s/nro_rewrite",getenv("S2A_TEST_FILES"));
+    DIR *d=opendir(root); if(!d) return 0; struct dirent *x; int found=0;
+    while((x=readdir(d))) if(x->d_name[0]!='.') { assert(!found++); snprintf(out,n,"%s/%s/%s",root,x->d_name,hex); }
+    closedir(d); struct stat st; return found && !stat(out,&st);
+}
+static int rt_case(const char *mode) {
+    size_t n; unsigned char *nro=read_all(getenv("S2A_TEST_NRO"),&n); assert(nro && n>0x80);
+    uint8_t sha[32]; s2a_sha256 c; s2a_sha256_init(&c); s2a_sha256_update(&c,nro,n); s2a_sha256_final(&c,sha);
+    char hex[65]; s2a_sha256_hex(sha,hex); char dir[1400];
+    uint64_t bss=*(uint32_t *)(nro+0x38), base=0, again=0;
+    assert(g_mod_cap==2+32);   // 本款没有 NRO 表：起局模块 2 + 运行时现场改写留位 32（loader.c S2A_NRO_RT_SLOTS）
+    if (!strcmp(mode,"nro-rt")) {
+        assert(!cache_entry(hex,dir,sizeof dir));
+        assert(s2a_nro_map(sha,n,bss,&base)==1 && !base);              // 包里没有、缓存里也没有
+        uint8_t other[32]; memcpy(other,sha,32); other[0]^=1;
+        assert(s2a_nro_keep(other,nro,n)==1);                          // 字节与登记哈希不符：不改写
+        // 同 ro 服务（IRoInterface.cs S2AMapNro）：NroKeep 回 3 才再映射；两个读数都打出来（负对照「去掉现场改写」时看得到再映射仍是 1）
+        int kept=s2a_nro_keep(sha,nro,n), again_rc=kept==3?s2a_nro_map(sha,n,bss,&base):1;
+        printf("LoadNro 序列：NroMap 1 → NroKeep %d → NroMap %d\n",kept,again_rc); fflush(stdout);
+        assert(kept==3);                                               // 现场改写进缓存
+        assert(cache_entry(hex,dir,sizeof dir));
+        assert(again_rc==0 && base);                                   // 再映射：装上
+        assert(g_nmod==3 && !strcmp(g_mod[2].name,"nrort0") && (uint64_t)g_mod[2].base==base);
+        assert(!memcmp((uint8_t *)base+0x10,"NRO0",4));                // 映像开头是 NRO 头（改写器不动 [4,0x80)）
+        assert(s2a_nro_map(sha,n,bss,&again)==3);                      // 装着再装
+        assert(s2a_nro_unmap(base)==0);
+        assert(s2a_nro_map(sha,n,bss,&again)==0 && again==base);       // 卸了再装：原地址（数据段从缓存产物重填）
+        puts("PASS Android NRO rewritten in place + mapped + reset");return 0;
+    }
+    assert(cache_entry(hex,dir,sizeof dir));
+    if (!strcmp(mode,"nro-rt-cached")) {
+        assert(s2a_nro_map(sha,n,bss,&base)==0 && base);               // 不交字节：第一次映射就命中缓存
+        assert(g_nmod==3 && !strcmp(g_mod[2].name,"nrort0"));
+        puts("PASS Android NRO cache hit without rewrite");return 0;
+    }
+    assert(!strcmp(mode,"nro-rt-corrupt"));
+    char p[1500]; snprintf(p,sizeof p,"%s/nro.patched.bin",dir);
+    FILE *f=fopen(p,"r+b"); assert(f); fseek(f,0x100,SEEK_SET); int ch=fgetc(f); fseek(f,0x100,SEEK_SET); fputc(ch^0xff,f); fclose(f);
+    assert(s2a_nro_map(sha,n,bss,&base)==1 && !base);                  // 缓存坏了：不装、当没有
+    assert(!cache_entry(hex,dir,sizeof dir));                          // 整份删掉
+    assert(s2a_nro_keep(sha,nro,n)==3);                                // 重做
+    assert(s2a_nro_map(sha,n,bss,&base)==0 && base);
+    puts("PASS Android NRO corrupt cache deleted + rebuilt");return 0;
 }
 static void module(const char *dir,const char *name,int provider,const char *mode) {
     static unsigned char b[0x14000]; memset(b,0,sizeof b);
@@ -154,9 +212,10 @@ int main(int argc,char **argv) {
     assert(g_mod[0].size==0x14000 && g_mod[0].patch_len==0x4000);
     assert(*(uint64_t *)(g_mod[0].base+0x8410)==(uint64_t)g_mod[0].base+0x20);
     assert(*(uint64_t *)(g_mod[1].base+0x8400)==(uint64_t)g_mod[1].base+0x8500);
+    if (!strncmp(mode,"nro-rt",6)) return rt_case(mode);
     if (!strcmp(mode,"nro")) {
         // 起局：needed 没解析（绑报错桩），NRO 表已读、模块表留了它的位置
-        assert(s2a_unresolved_count()==1 && g_nmod==2 && g_mod_cap==4);
+        assert(s2a_unresolved_count()==1 && g_nmod==2 && g_mod_cap==4+32);   // 起局 2 + NRO 表 2 + 运行时现场改写留位 32
         uint8_t sha[32]; memset(sha,0xab,32); uint8_t other[32]; memset(other,0xcd,32); uint64_t base=0, again=0, unk=0;
         assert(s2a_nro_map(other,0x14000,0,&unk)==1);              // 不在表里
         assert(s2a_nro_map(sha,0x14001,0,&unk)==2);                // 大小与表不符

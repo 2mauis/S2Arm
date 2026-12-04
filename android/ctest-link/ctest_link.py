@@ -34,7 +34,7 @@ nvn_be_tex_tick，只有 Apple 后端有定义，单库缺符号；core-link/lin
      改报 C# 引用位置；编译不过也报红。
 单库与真 APK 构建的差别：C# 一侧是探针不是真归档（探针只证明「C# 引用的原生入口有定义、原生引用的 C# 导出存在」，
 不链 NativeAOT 运行时 link.txt 里那些库）；s2a_avc_* 由 libavc 第三方归档提供，探针不引用（合入后层 link_symbols.py
-带真归档链）；S2A_ANDROID_EXPERIMENTAL_TOUCH 只核关、VAMM 只核缺省 alias、s2arm_rewriter 不编；不打 APK、不要 SDK / Gradle。
+带真归档链）；S2A_ANDROID_EXPERIMENTAL_TOUCH 只核关、VAMM 只核缺省 alias；不打 APK、不要 SDK / Gradle。
 --parts ctest-x86：同一份 Linux CTest 配置换 x86_64 目标，只编全部目标文件、不链接，-Werror 保留（上面 ctest 部件剥了它）。
 起因 11-01：7360dfa77 把只被 aarch64 块调用的静态函数定义在块外，arm64 构建正常；贡献者在 x86_64 宿主跑 Linux CTest，
 -Werror「定义未使用」编不过——门禁只在 arm64 上编，看不见。只编不链：x86_64 下链接核对重复 aarch64 那份，没有新信息。

@@ -30,7 +30,6 @@ set_property(CACHE S2A_ANDROID_VAMM_LAYOUT PROPERTY STRINGS alias balanced)
 if(NOT S2A_ANDROID_VAMM_LAYOUT MATCHES "^(alias|balanced)$")
     message(FATAL_ERROR "S2A_ANDROID_VAMM_LAYOUT must be alias or balanced")
 endif()
-option(S2A_ANDROID_REWRITER "Build the experimental standalone preparation JNI library" OFF)
 # Native-only link probe used by core-link/link_symbols.py: a generated C file
 # references every C# native entry, so ld.lld -z defs is the final judge even
 # when the NativeAOT archive is absent. Empty = normal build.
@@ -137,6 +136,7 @@ if(ANDROID)
         endforeach()
         s2a_android_game_sources(game_sources)
         target_sources(s2arm_android PRIVATE ${game_sources})
+        s2a_android_link_rewriter(s2arm_android)
         if(S2A_ANDROID_PGO STREQUAL "GEN")
             target_sources(s2arm_android PRIVATE native/runtime/platform/pgo_android.c)
             set_property(SOURCE "${S2A_ANDROID_RUNTIME_ROOT}/runtime/src/lifecycle.c" APPEND PROPERTY
@@ -259,9 +259,6 @@ if(ANDROID)
         endif()
         s2a_audit_diagnostic_core_link(s2arm_android "${cs_static}/libs2a_cs.a"
             "${CMAKE_CURRENT_SOURCE_DIR}/../services/S2A.Services" "${cs_static}/link.txt" "${S2A_ANDROID_NATIVE_MODE}")
-    endif()
-    if(S2A_ANDROID_REWRITER)
-        add_subdirectory(rewriter)
     endif()
 else()
     enable_testing()

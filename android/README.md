@@ -1328,21 +1328,15 @@ game compatibility.
 复用目录、离线限制及 Apple Silicon/Linux x64 支持矩阵见 [doctor 说明](doctor/README.md)。
 环境、编译、签名、安装与游戏验收分开报告；本入口不调用 Gradle、构建或部署。
 
-### Experimental in-process preparation (T05)
+### 运行时现场改写 NRO
 
-The opt-in [standalone JNI rewriter](rewriter/README.md) exposes `NativeRewriter`
-for private frozen NSO/table inputs and isolated staging outputs. It uses the shared
-C API with explicit Android options and serializes entries in its loaded library.
-`S2ARM_ANDROID_REWRITER=1` (or `-Ps2arm.rewriter=1`) enables its Gradle/CMake target
-and generated Capstone/LZ4 license assets; it is disabled by default. It does not
-change the game-launch bridge or the installer's activation authority.
-
-The Java-only gate compiles this facade. The actual host-JNI suite is run directly
-with `python3 android/tests/native_rewriter_test.py` and by the platform
-gate through `test.sh`, using JDK17, CMake and pinned offline C dependencies.
-The gate also executes the native ZIP admission tests in explicit format-fixture
-mode; supplying real NDK libraries remains a separate packaging check. Host
-JVM/NDK and native ZIP checks have separate evidence from APK/App UID/device checks.
+游戏库（`libs2arm_android.so`，game 模式）静态链入共享 C 改写器（`runtime/rewriter`，钉版 Capstone / LZ4；
+`core-link/Runtime.cmake` 的 `s2a_android_link_rewriter`，依赖目录按 `pack/rewriter.py` 同一顺序找，构建不下载）。
+nn::ro `LoadNro` 遇到包里没有的 NRO（游戏把它藏在自有加密归档里，出包时认不出）时，ro 服务把游戏已解开、
+已核过 NRR 登记哈希的字节交 `s2a_nro_keep`，`android/native/nro_rewrite.c` 当场转 NSO（`nro_nso.c`）、改写、
+产物进 `files/nro_rewrite/<ABI>-<改写器指纹>/<SHA-256>/` 缓存，ro 服务再调 `s2a_nro_map` 映射；以后起局直接命中缓存。
+缓存准入口径见 `native/nro_rewrite.h`。Capstone / LZ4 许可随包（`assets/licenses/`，`verify-apk.py` 按库里的标记逐字节核）。
+原先另编的独立 JNI 改写库（`NativeRewriter`，缺省不编、App 里无人调用）已删，改写器在 App 里只有这一份。
 
 ## Game/static screenshot JPEG provider
 

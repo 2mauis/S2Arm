@@ -59,7 +59,8 @@ namespace Ryujinx.HLE
         public static ulong SnapNrrAddress;
         public static delegate*<ulong, int> NroUnmap;
         // NroKeep(sha256[32], nro bytes, size) -> 0 kept, 2 kept before (not prepared again yet), 1 failed: an NRO the package has no image of (NroMap 1) is kept
-        // as the game unpacked it, for the next preparation to rewrite (runtime/src/loader.c s2a_nro_keep). Null = not kept.
+        // as the game unpacked it, for the next preparation to rewrite (runtime/src/loader.c s2a_nro_keep). 3 (Android) rewritten on the spot: call NroMap again.
+        // Null = not kept.
         public static delegate*<byte*, byte*, ulong, int> NroKeep;
         public static bool NroHooked => NroMap != null;
         public static int NroUnmapAt(ulong mapped) => NroUnmap(mapped);

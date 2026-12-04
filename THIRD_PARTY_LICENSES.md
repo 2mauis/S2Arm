@@ -78,7 +78,8 @@ S2Arm 本身以 Apache License 2.0 授权（仓库根目录 [LICENSE](LICENSE) �
 | --- | --- | --- | --- | --- |
 | libavc（H.264 解码） | AOSP `android-16.0.0_r4`，提交 `d380d04a` | Apache-2.0（源码包内 LICENSE） | `android/codecs/build.sh` 按内容 SHA 取固定源码，不入库 | 是（静态链进单库） |
 | OpenSSL | 3.5.9 | Apache-2.0 | `android/openssl/build.sh` 构建，供 .NET 加密，不入库 | 是 |
-| Capstone / LZ4（安卓改写器） | 同上表 5.0.7 / 1.9.4 | BSD-3-Clause（另含 LLVM 派生部分）/ BSD-2-Clause | `android/rewriter/CMakeLists.txt`，许可副本 `runtime/rewriter/LICENSES/` | 是 |
+| Capstone / LZ4（安卓改写器） | 同上表 5.0.7 / 1.9.4 | BSD-3-Clause（另含 LLVM 派生部分）/ BSD-2-Clause | `android/core-link/Runtime.cmake` 静态链进游戏库（运行时现场改写 NRO），许可副本 `runtime/rewriter/LICENSES/` | 是（静态链进单库，许可随包） |
+| C 改写器的自旋锁 / 固定写入轮询规则（安卓改写器） | 同上表 nxnative `942c1453` | MIT | 同上表，许可全文 `runtime/rewriter/LICENSES/nxnative-MIT.txt` | 是（随改写器静态链进单库，许可随包） |
 | d2r_vulkan_engine（已删除） | d2r-mobile 导入 | MIT（© 2026 jhaizhou）。原始来源「Harmony NVN-to-Vulkan implementation」为 维护者 自写，MIT（维护者 10-30 确认，原记在 `SOURCE.json` 的 `author` 字段） | 原 `graphics/third_party/d2r_vulkan_engine/`，2026-10-30 整目录删除（PR #1108）；来源/许可记录移到 `android/docs/direct-mode-d2r-study.md` §9 | 否（已删除，本仓不再分发逐字文件） |
 | .NET 运行时（linux-bionic） | 10.x | MIT | https://github.com/dotnet/runtime | 是（NativeAOT 静态编进单库） |
 | libopus / libvpx | 同上表 1.6.1 / 1.17.0 | BSD-3-Clause（附专利授权） | 按 sha256 取固定源码，不入库 | 是 |

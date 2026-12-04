@@ -644,8 +644,7 @@ s2a_gate_step javac -encoding UTF-8 -d "$out/java" -cp "$out/java" \
     "$android_dir/app/src/main/java/org/s2arm/android/GamePack.java" \
     "$android_dir/app/src/main/java/org/s2arm/android/GameFingerprint.java" \
     "$android_dir/app/src/main/java/org/s2arm/android/GameInstall.java" \
-    "$android_dir/app/src/main/java/org/s2arm/android/ImportReceiver.java" \
-    "$android_dir/app/src/main/java/org/s2arm/android/NativeRewriter.java"
+    "$android_dir/app/src/main/java/org/s2arm/android/ImportReceiver.java"
 # J09-S1：纯合成密钥；长空白回归由 PlayerKeysTest 启独立 JVM，10 秒限时并回收自身子进程。
 # 同入口区分系统祖先软链与 App 数据根/files/中间目录软链，并核旧权限恢复及 hardlink 不改 inode。
 s2a_gate_step javac -encoding UTF-8 -d "$out/java" \
@@ -653,10 +652,8 @@ s2a_gate_step javac -encoding UTF-8 -d "$out/java" \
     "$android_dir/tests/PlayerKeysTest.java"
 s2a_gate_step java -cp "$out/java" org.s2arm.android.PlayerKeysTest
 echo "App 纯 Java 类编译：ok"
-# Portable preparation regressions are required by the platform gate. The
-# NO_NATIVE flag above only excludes the Linux runtime CTest/mremap tests.
-s2a_gate_step "$PY" "$android_dir/tests/native_rewriter_test.py"
-s2a_gate_step "$PY" "$android_dir/tests/native_rewriter_packaging_test.py" --format-fixture
+# 运行时现场改写 NRO 的头转换（android/native/nro_nso.c）与出包侧 runtime/rewriter/nro_to_nso.py 逐字节对拍（合成 NRO + 负对照）
+s2a_gate_step "$PY" "$android_dir/tests/nro_nso_c_test.py"
 s2a_gate_step "$PY" "$android_dir/contracts/validate.py"
 s2a_gate_step "$PY" "$android_dir/tests/contract_validation_test.py"
 # 出包版本 / 运行版本（12-03）出包侧：artifact 记 packed_by_*、导出树写运行版本（手机侧见 RunVersionTest / BootContractTest）
