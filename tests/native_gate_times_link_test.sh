@@ -8,7 +8,8 @@ set -u; H=$(cd "$(dirname "$0")/.." && pwd); T=$(mktemp -d); trap 'rm -rf "$T"' 
 ck() { if eval "$2"; then echo "通 $1"; else echo "不通 $1"; bad=1; fi; }
 G=${S2A_NATIVE_GATE_SH:-$H/runtime/gate.sh}
 R=$T/repo; mkdir -p "$R/runtime/tests/mk" "$T/bin" "$T/shared" "$T/slot" "$T/mid"; cp "$G" "$R/runtime/gate.sh"; : > "$R/runtime/tests/mk/zz.mk"
-printf '#!/bin/bash\necho "✓ t_zz 假组"\n' > "$T/bin/make"; printf '#!/bin/bash\nshift; exec "$@"\n' > "$T/bin/timeout"; chmod +x "$T/bin/make" "$T/bin/timeout"
+# 假 timeout 跳过选项与时长（钩子写法有 timeout -k 15 <秒> make …），只跑 make
+printf '#!/bin/bash\necho "✓ t_zz 假组"\n' > "$T/bin/make"; printf '#!/bin/bash\nwhile [ $# -gt 0 ] && [ "$1" != make ]; do shift; done; exec "$@"\n' > "$T/bin/timeout"; chmod +x "$T/bin/make" "$T/bin/timeout"
 # 门禁跑本单测时会把派步用的 GATE_SKIP / GATE_CHANGED / GATE_HOOK_ONLY 带进环境（12-03 首次入车退回：GATE_SKIP 里的键在假仓库里不存在 → 钩子 rc=1），先清掉
 run() { (cd "$R" && env -u GATE_SKIP -u GATE_CHANGED -u GATE_HOOK_ONLY PATH="$T/bin:$PATH" S2A_CCACHE_BIN=x GATE_ONLY=zz S2A_NATIVE_GATE_TIMES=$1 bash runtime/gate.sh > "$T/out" 2>&1) || { echo "  钩子输出："; sed "s/^/    /" "$T/out"; return 1; }; }
 echo "7 old" > "$T/shared/native_gate_times"; ln -s ../shared/native_gate_times "$T/slot/native_gate_times"
