@@ -50,8 +50,21 @@ int main(void) {
     EQ(L.tlsio_base,W+6*GB); EQ(L.alias_base,W+6*GB+2*MB-0x4000); EQ(L.alias_base+L.alias_size,W+69*GB+0x4000);
     EQ(L.win_size,16*GB); sane(&L,mb); fits62(&L);
     // 乙下限：放得下到 TLS/IO 末（+6G+2M）
-    EQ(s2a_layout_compute(3,80*MB,MOD,0,W,6*GB+2*MB,&L,&mb,&sb),0);
-    EQ(s2a_layout_compute(3,80*MB,MOD,0,W,6*GB+1*MB,&L,&mb,&sb),(uint64_t)-2);
+    EQ(s2a_layout_compute(3,80*MB,MOD,0,W,6*GB+2*MB,&L,&mb,&sb),0); EQ(L.stack_size,2*GB);
+    // 丁（12-04 D-7JWF，紧凑 VAMM）：乙放不下时栈区压到 256M，堆区给前段剩下的（不超过乙的满额 3284M + 256M），前段止于窗口里最后一个放得下 TLS/IO 的 GiB 边界
+    //   6G+1M：前段止于 +5G，可给 5G − 300M − 256M − 96M = 4468M，超过满额 → 3540M；TLS/IO 在 +AGB(300+256+3540+96 = 4192M) = +5G
+    EQ(s2a_layout_compute(3,80*MB,MOD,0,W,6*GB+1*MB,&L,&mb,&sb),0); EQ(L.stack_size,256*MB); EQ(L.heap_size,3540*MB);
+    EQ(L.stack_base,W+300*MB); EQ(L.heap_base,W+556*MB); EQ(L.tlsio_base,W+5*GB); EQ(L.win_size,6*GB+1*MB); sane(&L,mb); fits62(&L);
+    //   Apple TV 4K 三代（窗口 4G）：前段止于 +3G，堆区 3G − 300M − 256M − 96M = 2420M；TLS/IO 在 +3G，别名区 +3G+2M−16K 起
+    EQ(s2a_layout_compute(3,80*MB,MOD,0,W,4*GB,&L,&mb,&sb),0); EQ(L.stack_size,256*MB); EQ(L.heap_size,2420*MB);
+    EQ(L.tlsio_base,W+3*GB); EQ(L.alias_base,W+3*GB+2*MB-0x4000); EQ(L.aslr_size,(256+2420+96)*MB); EQ(sb,W+556*MB); sane(&L,mb); fits62(&L);
+    //   丁下限：堆区至少 32M——前段止于 +1G 时 1024 − 300 − 352 = 372M（1G+2M 放得下）；1G+1M 前段止于 +0 → 放不下
+    EQ(s2a_layout_compute(3,80*MB,MOD,0,W,1*GB+2*MB,&L,&mb,&sb),0); EQ(L.heap_size,372*MB);
+    EQ(s2a_layout_compute(3,80*MB,MOD,0,W,1*GB+1*MB,&L,&mb,&sb),(uint64_t)-2);
+    //   上一局真要过 400M 堆：372M 给不够 → 放不下；还原
+    { void s2a_layout_heap_floor_set(uint64_t); s2a_layout_heap_floor_set(400*MB); EQ(s2a_layout_compute(3,80*MB,MOD,0,W,1*GB+2*MB,&L,&mb,&sb),(uint64_t)-2); s2a_layout_heap_floor_set(0); }
+    //   别名优先的款不走丁（原有判据不变）
+    EQ(s2a_layout_compute(3,80*MB,MOD,63,W,700*MB,&L,&mb,&sb),(uint64_t)-2);
     EQ(sb,0);   // 上一例走甲：没有影子区
     // 甲 / 乙分界：固定部分 + 32M 堆 = 63G+558M 正好甲，少 1M 走乙
     EQ(s2a_layout_compute(3,80*MB,MOD,1,W,63*GB+558*MB,&L,&mb,&sb),0); EQ(L.tlsio_base,W); EQ(L.heap_size,32*MB);
