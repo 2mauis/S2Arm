@@ -22,6 +22,8 @@ import java.util.Map;
  *   ⑦ 装好后把媒体目录里的 game.img 换成别的一份（资源包号不同）/ 截短 → 起局校验拒；版本目录根上别的链接 → 指纹核对拒（放行只认 game.img）
  *   ⑧ pairMismatchCannotBoot：配错的一对（.s2arm 钉资源包号 A、.img 是 B）绕过原生 pair_mismatch 拦截强走暂存 / 安装 / 起局校验，
  *     断言一定起不来、且是起局校验（BootContract.requireImage）以资源包号不符拒的；负对照照常走拦截，结论同样是起不来，但拒在导入拦截、没走到起局校验
+ *   ⑪ 还在拷不进解压（12-04 导入效率）：.s2arm 的 zstd 帧没走到尾 / 尾部是预分配的 0 / 缺内容校验 → 还在拷；.img 总长不够 / 目录表还是 0 /
+ *     修改时间离现在不到 3 秒 → 还在拷；还在拷时扫描不调原生一步、不报、不记失败，拷完再扫照常导入
  *   ⑩ 暂存目录装进游戏库是改名不是复制（12-04 导入效率，GameInstall.staged）：对象库里那份与暂存时是同一个 inode；
  *     负对照：同一份暂存走 GameInstall.directory（原先的复制）→ inode 不同。暂存的文件被改过（大小不变、SHA-256 不对）→ bad_file，不装
  */
@@ -279,7 +281,97 @@ public final class TwoFileImportTest {
         GameInstall.deleteTree(root.toFile());
     }
 
+    // zstd 帧（RFC 8878）：魔数、帧头描述符（checksum 时置 Content_Checksum_flag）、窗口描述符 0x38，原始块每块 ≤ 64 KB，最后一块置 Last_Block，按需带 4 字节校验
+    static byte[] zstdRaw(byte[] in, boolean checksum) {
+        java.io.ByteArrayOutputStream z = new java.io.ByteArrayOutputStream();
+        z.writeBytes(new byte[] {0x28, (byte) 0xb5, 0x2f, (byte) 0xfd, (byte) (checksum ? 0x04 : 0x00), 0x38});
+        int off = 0;
+        do {
+            int k = Math.min(65536, in.length - off), last = off + k == in.length ? 1 : 0, bh = last | (k << 3);
+            z.writeBytes(new byte[] {(byte) bh, (byte) (bh >>> 8), (byte) (bh >>> 16)});
+            z.write(in, off, k);
+            off += k;
+        } while (off < in.length);
+        if (checksum) z.writeBytes(new byte[] {1, 2, 3, 4});
+        return z.toByteArray();
+    }
+
+    /** IMG 头 + 末尾目录表（前 8 字节：槽数 4、条目 1）；tocZero = 目录表还是 0（预分配、尾部没写到） */
+    static void writeImgWithToc(File f, int length, boolean tocZero) throws IOException {
+        writeImg(f, GID, PID_A, length);
+        byte[] b = Files.readAllBytes(f.toPath());
+        long toc = length - 64;
+        for (int i = 0; i < 8; i++) { b[112 + i] = (byte) (toc >>> (8 * i)); b[120 + i] = (byte) (64L >>> (8 * i)); }
+        if (!tocZero) { b[(int) toc] = 4; b[(int) toc + 4] = 1; }
+        Files.write(f.toPath(), b);
+    }
+
+    static void stillCopying() throws Exception {
+        Path root = Files.createTempDirectory("s2a-copying");
+        File media = root.resolve("media").toFile(), priv = root.resolve("files").toFile(), drop = TwoFileImport.dropDir(media);
+        priv.mkdirs();
+        Files.createDirectories(drop.toPath());
+        byte[] payload = new byte[200_000];
+        for (int i = 0; i < payload.length; i++) payload[i] = (byte) (i * 13);
+        File z = new File(drop, "Z.s2arm");
+        byte[] whole = zstdRaw(payload, true);
+        Files.write(z.toPath(), whole);
+        check(TwoFileImport.frameComplete(z), "⑪ zstd 帧完整（4 块、带校验）→ 拷完");
+        Files.write(z.toPath(), java.util.Arrays.copyOf(whole, whole.length - 4));
+        check(!TwoFileImport.frameComplete(z), "⑪ 差 4 字节内容校验 → 还在拷");
+        Files.write(z.toPath(), java.util.Arrays.copyOf(whole, 70_000));
+        check(!TwoFileImport.frameComplete(z), "⑪ 拷到第 2 块中间 → 还在拷");
+        byte[] pre = new byte[whole.length];
+        System.arraycopy(whole, 0, pre, 0, 65536 + 9);
+        Files.write(z.toPath(), pre);
+        check(!TwoFileImport.frameComplete(z), "⑪ 先占满长度、尾部还是 0（预分配）→ 还在拷");
+        Files.write(z.toPath(), "ok whatever".getBytes(StandardCharsets.UTF_8));
+        check(TwoFileImport.frameComplete(z), "⑪ 不是 zstd → 不当在拷（交给原生报 bad_file，不永远卡住）");
+        Files.write(z.toPath(), zstdRaw(payload, false));
+        check(TwoFileImport.frameComplete(z), "⑪ 不带校验的完整帧 → 拷完");
+
+        long t = System.currentTimeMillis();
+        File img = new File(drop, "Z.img");
+        writeImgWithToc(img, 20000, false);
+        java.nio.channels.FileChannel.open(img.toPath(), java.nio.file.StandardOpenOption.WRITE).truncate(15000).close();
+        check(!TwoFileImport.imageComplete(img, t + 60_000), "⑪ .img 比头里总长短 → 还在拷");
+        writeImgWithToc(img, 20000, true);
+        check(!TwoFileImport.imageComplete(img, t + 60_000), "⑪ .img 长度够、目录表还是 0（预分配）→ 还在拷");
+        writeImgWithToc(img, 20000, false);
+        check(!TwoFileImport.imageComplete(img, img.lastModified() + 1000), "⑪ .img 齐了但 1 秒前还在写 → 还在拷");
+        check(TwoFileImport.imageComplete(img, img.lastModified() + TwoFileImport.QUIET_MS), "⑪ .img 齐了、安静 3 秒 → 拷完");
+
+        // 扫描：.img 还在拷 → 不调原生一步、不报、不记；拷完再扫 → 照常导入。负对照：同一对拷完时原生一步确实被调到
+        java.util.function.LongSupplier was = TwoFileImport.clock;
+        int[] calls = {0};
+        TwoFileImport.Stager count = (a, b, st) -> { calls[0]++; return FAKE.stage(a, b, st); };
+        Files.writeString(z.toPath(), "ok " + PID_A + " 20000 copying");
+        writeImgWithToc(img, 20000, false);
+        java.nio.channels.FileChannel.open(img.toPath(), java.nio.file.StandardOpenOption.WRITE).truncate(15000).close();
+        TwoFileImport.clock = () -> System.currentTimeMillis() + 60_000;
+        scan(media, priv, count);
+        check(calls[0] == 0 && results.isEmpty() && z.isFile() && img.isFile(), "⑪ .img 还在拷：原生一步没被调（" + calls[0] + " 次）、不报（" + codes() + "）");
+        writeImgWithToc(img, 20000, false);
+        TwoFileImport.clock = () -> img.lastModified() + 500;
+        scan(media, priv, count);
+        check(calls[0] == 0 && results.isEmpty(), "⑪ 拷满了但刚写完 0.5 秒：还不导（" + calls[0] + " 次）");
+        TwoFileImport.clock = () -> System.currentTimeMillis() + 60_000;
+        scan(media, priv, count);
+        check(calls[0] == 1 && codes().equals("ok:Z.s2arm"), "⑪ 负对照 / 拷完再扫：原生一步调到 1 次、照常导入（" + codes() + "）");
+        // .s2arm 还在拷（真 zstd 帧拷了一半）、.img 早就齐了：同样不进解压
+        Files.write(z.toPath(), java.util.Arrays.copyOf(whole, 70_000));
+        writeImgWithToc(img, 20000, false);
+        scan(media, priv, count);
+        check(calls[0] == 1 && results.isEmpty(), "⑪ .s2arm 还在拷：原生一步没被调、不报（" + codes() + "）");
+        Files.delete(z.toPath()); Files.delete(img.toPath());
+        TwoFileImport.clock = was;
+        GameInstall.deleteTree(root.toFile());
+    }
+
     public static void main(String[] args) throws Exception {
+        // 下面各段的文件都是刚写的：钟往后拨 1 分钟，「.img 最后一次写入后安静 3 秒」不用真等（⑪ 专门测这一条）
+        TwoFileImport.clock = () -> System.currentTimeMillis() + 60_000;
+        stillCopying();
         Path root = Files.createTempDirectory("s2a-two-file");
         File media = root.resolve("media").toFile(), priv = root.resolve("files").toFile(), games = new File(priv, "games");
         File drop = TwoFileImport.dropDir(media), gameImg = new File(media, "games/" + GID + "/game.img");
@@ -361,7 +453,7 @@ public final class TwoFileImportTest {
         //   pair_mismatch 记：没变再扫不重试；clearFailures()（界面「刷新」）后照常再试
         {
             File cs = new File(drop, "Again.s2arm"), ci = new File(drop, "Again.img");
-            Files.writeString(cs.toPath(), "x"); writeImg(ci, GID, PID_B, 20000);   // 同 ④ 装好的那一版的资源包号：后面 ⑦ 拿 A 当「别的一份」
+            Files.writeString(cs.toPath(), "not-zstd fake"); writeImg(ci, GID, PID_B, 20000);   // 同 ④ 装好的那一版的资源包号：后面 ⑦ 拿 A 当「别的一份」
             int[] calls = {0};
             TwoFileImport.Stager full = (a, b, st) -> { calls[0]++; return new String[] {TwoFileImport.Code.NO_SPACE, GID, "fake", "1000"}; };
             scan(media, priv, full); scan(media, priv, full);

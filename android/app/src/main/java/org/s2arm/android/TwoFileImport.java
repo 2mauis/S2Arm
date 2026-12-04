@@ -17,6 +17,7 @@ import java.util.Set;
 /**
  * 两件套导入（通用 App，与 iOS 同一份格式）：玩家把 &lt;名字&gt;.s2arm + &lt;名字&gt;.img 放进
  * getExternalMediaDirs()[0]/放这里导入/（文件管理器、电脑 USB 都看得到，App 读写免权限），App 启动 / 回前台时扫。
+ * 还在拷的文件只看头判（{@link #copying}），不进解压。
  * 一对配上：.s2arm 由原生 s2a_s2arm_stage（runtime/src/pack_apply.c，与 iOS 共用解压 / IMG 目录表）流式解进私有暂存目录并与 .img 配对；
  * .img 同卷改名到 &lt;media&gt;/games/&lt;程序号&gt;/game.img（不拷字节）；暂存目录按 A0 安装事务（GameInstall）装进 files/games/&lt;程序号&gt;/revisions/
  * （暂存目录与 games/ 同卷：逐个核过大小与 SHA-256 就改名进对象库，不复制，GameInstall.staged——解压出来的字节全程只落盘一遍），
@@ -79,6 +80,11 @@ final class TwoFileImport {
     /** 清空失败记录：界面「刷新」调，之后的扫描每一对都重新试。 */
     static void clearFailures() { failed.clear(); }
 
+    /** .img 最后一次写入后至少安静这么久才算拷完（拷的过程中修改时间一直跟着走；adb push 拷完把修改时间设回源文件的，不用等）。 */
+    static final long QUIET_MS = 3000;
+    /** 现在的时刻（毫秒）：宿主单测换成固定的钟，不用真等 */
+    static java.util.function.LongSupplier clock = System::currentTimeMillis;
+
     private TwoFileImport() { }
 
     static File dropDir(File media) { return new File(media, DROP); }
@@ -102,6 +108,9 @@ final class TwoFileImport {
         String anyImage = allImages.toString();
         for (File pack : packs) {
             File img = sibling(pack, images);
+            // 还在拷（12-04 导入效率）：只看文件头 / 块头 / 修改时间就判，不进原生解压（原先每次回前台把 .s2arm 整份解一遍，再因 .img 没拷完报错）；
+            //   不报、不记失败，拷完下一次扫照常导入
+            if (copying(pack) || (img != null && copying(img))) { if (img != null) claimed.add(img); continue; }
             String with = img == null ? anyImage : img.getPath() + ":" + stamp(img);
             if (unchangedFailure(pack, with)) { if (img != null) claimed.add(img); continue; }
             File stage = new File(new File(privateFiles, STAGE), "stage");
@@ -112,6 +121,7 @@ final class TwoFileImport {
                 if (Code.MISSING_IMG.equals(r[0]) && img == null) {   // 名字对不上：按头里的游戏号找一份没人认领的
                     for (File other : images)
                         if (!claimed.contains(other) && r[1].equals(imageTitle(other))) { img = other; break; }
+                    if (img != null && copying(img)) { claimed.add(img); continue; }   // 按号配上的那份还在拷：同上，拷完再导
                     if (img != null) {
                         listener.onImportStart(pack.getName(), img.getName(), pack.length() + img.length());
                         GameInstall.deleteTree(stage); r = stager.stage(pack, img, stage);
@@ -128,8 +138,8 @@ final class TwoFileImport {
                 new File(stage.getPath() + ".tar").delete();
             }
         }
-        for (File img : images)   // 只有 .img：留着等 .s2arm（放进来或用 S2Arm 打开）
-            if (!claimed.contains(img) && !unchangedFailure(img, ""))
+        for (File img : images)   // 只有 .img：留着等 .s2arm（放进来或用 S2Arm 打开）；还在拷的不报
+            if (!claimed.contains(img) && !copying(img) && !unchangedFailure(img, ""))
                 fail(listener, img, "", Code.MISSING_S2ARM, imageTitle(img), "把同名的 .s2arm 也放进「" + DROP + "」，或用 S2Arm 打开它");
     }
 
@@ -209,6 +219,78 @@ final class TwoFileImport {
     }
 
     private static String stamp(File f) { return f.length() + ":" + f.lastModified(); }
+
+    /**
+     * 这个文件还在拷（不算拷完）：.s2arm 看 zstd 帧走没走到尾（{@link #frameComplete}）；.img 看头里的总长、目录表、修改时间（{@link #imageComplete}）。
+     * 只读头和块头（.s2arm 几千个 3 字节块头，.img 头一页加目录表前 8 字节），不解压、不读整份。
+     */
+    static boolean copying(File f) {
+        String name = f.getName().toLowerCase(Locale.ROOT);
+        if (name.endsWith(".s2arm")) return !frameComplete(f);
+        return !imageComplete(f, clock.getAsLong());
+    }
+
+    /**
+     * .s2arm 的 zstd 帧（RFC 8878）拷完了：跳着读块头走到 Last_Block，文件长度够到帧尾（含 4 字节内容校验）。
+     * 不是 zstd（魔数不对）、块类型是保留值 → 当拷完（交给原生解开报 bad_file，不永远卡在「还在拷」）。
+     * 先占满长度再填内容的拷法（预分配，尾部是 0）：连着一串空的原始块 → 还在拷。
+     */
+    static boolean frameComplete(File f) {
+        try (java.io.RandomAccessFile r = new java.io.RandomAccessFile(f, "r")) {
+            long len = r.length();
+            if (len < 6) return false;
+            byte[] h = new byte[6];
+            r.readFully(h);
+            if ((h[0] & 0xff) != 0x28 || (h[1] & 0xff) != 0xb5 || (h[2] & 0xff) != 0x2f || (h[3] & 0xff) != 0xfd) return true;
+            int fhd = h[4] & 0xff, fcs = fhd >>> 6, single = (fhd >>> 5) & 1, checksum = (fhd >>> 2) & 1, dict = fhd & 3;
+            if ((fhd & 0x08) != 0) return true;   // 保留位：认不出，交给原生
+            long pos = 5 + (single == 0 ? 1 : 0) + new int[] {0, 1, 2, 4}[dict]
+                + (fcs == 0 ? single : fcs == 1 ? 2 : fcs == 2 ? 4 : 8);
+            byte[] b = new byte[3];
+            for (int empty = 0; ; ) {
+                if (pos + 3 > len) return false;
+                r.seek(pos);
+                r.readFully(b);
+                int bh = (b[0] & 0xff) | (b[1] & 0xff) << 8 | (b[2] & 0xff) << 16, type = (bh >>> 1) & 3, size = bh >>> 3;
+                if (type == 3) return true;
+                pos += 3 + (type == 1 ? 1 : size);
+                if ((bh & 1) != 0) return len >= pos + (checksum != 0 ? 4 : 0);
+                empty = type == 0 && size == 0 ? empty + 1 : 0;
+                if (empty > 64 || pos > len) return false;
+            }
+        } catch (IOException unreadable) {
+            return false;
+        }
+    }
+
+    /**
+     * .img（IMG v1，pack/img.py）拷完了：头里的总长（128 处）= 文件长；头里写了目录表（112 偏移、120 长度）就看目录表头 8 字节不全是 0
+     * （目录表在文件末尾、最后写到；先占满长度再填内容的拷法这里还是 0）；最后一次写入离现在至少 {@link #QUIET_MS}（乱序写的拷法兜底）。
+     * 头还不全（&lt; 136 字节）= 还在拷。
+     */
+    static boolean imageComplete(File f, long now) {
+        try (java.io.RandomAccessFile r = new java.io.RandomAccessFile(f, "r")) {
+            long len = r.length();
+            if (len < 136) return false;
+            byte[] h = new byte[136];
+            r.readFully(h);
+            java.nio.ByteBuffer le = java.nio.ByteBuffer.wrap(h).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            long tocOff = le.getLong(112), tocLen = le.getLong(120), total = le.getLong(128);
+            if (total != len) return false;
+            if (tocOff != 0) {
+                if (tocOff < 136 || tocLen < 8 || tocOff + tocLen > len) return true;   // 头坏：交给原生报
+                byte[] t = new byte[8];
+                r.seek(tocOff);
+                r.readFully(t);
+                boolean zero = true;
+                for (byte x : t) zero &= x == 0;
+                if (zero) return false;
+            }
+        } catch (IOException unreadable) {
+            return false;
+        }
+        return Math.abs(now - f.lastModified()) >= QUIET_MS;
+    }
 
     /** 同名的 .img（&lt;名字&gt;.s2arm ↔ &lt;名字&gt;.img，不分大小写）。 */
     private static File sibling(File pack, List<File> images) {
