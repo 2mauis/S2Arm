@@ -140,14 +140,14 @@ class ProgramStoreTests(unittest.TestCase):
         kit = layout.ios_kit(self.c, GID)
         self.assertEqual((kit / "sgrade_state.json").read_text(), '{"schema": 1}')
 
-    def adopt(self, pid, files=None):
-        """内部测试链 adoptProduct：别处出好的产物根 + 资源包（来源在游戏库外）"""
-        pack = self.root / ("pack-" + pid); pack.mkdir()
+    def adopt(self, pid, files=None, shell="S1"):
+        """内部测试链 adoptProduct：别处出好的产物根 + 资源包（来源在游戏库外）；同一资源包号再收复用同一个来源目录"""
+        pack = self.root / ("pack-" + pid); pack.mkdir(exist_ok=True)
         (pack / "manifest.json").write_text(json.dumps({"index_sha256": pid}) if pid else "{}")
         for n, v in (files or {}).items():
             (pack / n).write_text(v)
         self.c.r = dict(gameId=GID.lower(), productRoot=str(self.product()), packDir=str(pack))
-        with mock.patch.object(ipa, "current_shell_id", lambda c: "S1"), mock.patch.object(sgrade, "write_kit_state", lambda c, gid, kit: None), \
+        with mock.patch.object(ipa, "current_shell_id", lambda c: shell), mock.patch.object(sgrade, "write_kit_state", lambda c, gid, kit: None), \
              mock.patch.object(rewrite_refresh, "rewriter_id", lambda c: "RW"), mock.patch("host_update.engine_compat", lambda c: {}), mock.patch("host_update.built_by", lambda c: "t"):
             return ipa.adopt_product(self.c), pack
 
@@ -171,6 +171,26 @@ class ProgramStoreTests(unittest.TestCase):
         logs = "".join(p.read_text(encoding="utf-8") for p in Path(self.c.logs).glob("*decisions.log")) if getattr(self.c, "logs", None) else ""
         self.assertIn("adoptProduct 分段：收程序件", logs)   # 各步耗时记进作业日志（锁里换包 / 删旧包分开记）
         self.assertIn("锁里换包", logs); self.assertIn("删旧包", logs)
+
+    def test_same_product_same_engine_is_not_adopted_again(self):
+        # 12-03：测试链同一棵树重投，同一份产物再收一次什么都不会变——游戏库里的程序件（装机时已补进 S 级优化）、资源包、记录原样留着；
+        #   期望手写：① 第二次收同一份 → skipped、程序件里装机后加的文件还在、记录里的补丁记号还在 ② 换了资源包（新产物）→ 整收：记录换新、补丁记号没了
+        #   （程序件里多出来的旧补丁表由装机补 S 级时按新产物重出、换掉，不在收产物这步清）
+        #   ③ 同一份产物但引擎壳号变了 → 整收
+        sgrade.save_program(self.c, GID, self.exefs())
+        self.adopt("P1", {"index.tsv": "a\t1\t-\n"})
+        kit = layout.ios_kit(self.c, GID); (kit / "cpatch.tsv").write_text("装机时补进的")   # 模拟装机补 S 级
+        layout.update_info(self.c, GID, ios=dict(layout.game_info(self.c, GID)["ios"], sgradeKey="K"))
+        r, _ = self.adopt("P1", {"index.tsv": "a\t1\t-\n"})
+        self.assertTrue(r.get("skipped"), "① 同一份产物再收应跳过")
+        self.assertEqual((kit / "cpatch.tsv").read_text(), "装机时补进的")
+        self.assertEqual(layout.game_info(self.c, GID)["ios"].get("sgradeKey"), "K")
+        r, _ = self.adopt("P2", {"b.bin": "2"})
+        self.assertFalse(r.get("skipped"), "② 新产物要整收")
+        self.assertIsNone(layout.game_info(self.c, GID)["ios"].get("sgradeKey"), "② 整收后记录换新，补丁记号没了")
+        r, _ = self.adopt("P2", {"b.bin": "2"}); self.assertTrue(r.get("skipped"))
+        r, _ = self.adopt("P2", {"b.bin": "2"}, shell="S2")
+        self.assertFalse(r.get("skipped"), "③ 引擎壳号变了要整收")
 
     def test_adopt_product_without_pack_id_is_refused_before_touching_library(self):
         # 期望手写：资源包清单没有 index_sha256 → package_failed，游戏库里不留这款的程序件

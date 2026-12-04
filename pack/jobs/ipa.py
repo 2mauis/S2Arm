@@ -522,6 +522,16 @@ def deliver(c, gid, root, pack_dir, ipa):
     Path(ipa).unlink(missing_ok=True)
 
 
+def adopt_identity(root, want, shell_id):
+    """收产物的身份：资源包号 + 产物根各文件（路径与内容）+ 本引擎壳号。同一身份再收一次 = 什么都不会变"""
+    import hashlib
+    h = hashlib.sha256(f"{want}\0{shell_id}\0".encode())
+    for p in sorted(Path(root).rglob("*")):
+        if p.is_file():
+            h.update(p.relative_to(root).as_posix().encode() + b"\0" + p.read_bytes() + b"\0")
+    return h.hexdigest()[:24]
+
+
 def adopt_product(c):
     """作业 adoptProduct（内部真机测试链）：别处已出好的 iPhone 产物收进本游戏库，等同这款刚「打 iPhone 包」完，之后「安装 / 更新 S2Arm」「推到 iPhone」照常走。
     请求：gameId；productRoot = 产物根（顶层程序件、ctl/control.nacp、programs/<n>/，同 save_container_kit 读的那些；不需要 RomFS）；
@@ -534,6 +544,13 @@ def adopt_product(c):
     want = read(src / "manifest.json", {}).get("index_sha256")
     if not want:
         raise Failure(f"资源包缺清单或清单没有 index_sha256（{src}）。", code="package_failed")  # 非玩家句
+    # 同一份产物、同一引擎再收（测试链同一棵树重投）：什么都不会变，原样留着游戏库里的程序件 / 资源包 / 记录——尤其装机时已补进的 S 级优化与补丁记号。
+    #   原先每次整份重收、把记录整份换掉，补丁记号丢了，装机时同一程序每局整份重改（12-03 一局 523 秒），收产物本身也几分钟
+    ident = adopt_identity(root, want, current_shell_id(c))
+    if ((layout.game_info(c, gid).get("ios") or {}).get("adoptedFrom") == ident and layout.has_ios_kit(c, gid)
+            and read(layout.ios_pack(c, gid) / "manifest.json", {}).get("index_sha256") == want):
+        trace(c, f"adoptProduct：同一份产物（{ident}）已收过，程序件 / 资源包 / 记录原样留着，跳过")  # 非玩家句
+        return dict(gameId=gid, kit=str(layout.ios_kit(c, gid)), pack=str(layout.ios_pack(c, gid)), packId=want, skipped=True)
     import time
     marks, t = [], time.time()
     def lap(name):   # 各步耗时记进日志（12-03 一次收资源包 11 分钟、锁里换包 8 分钟，没有分步计时，定不了卡在哪一步）
@@ -565,6 +582,7 @@ def adopt_product(c):
         _rm(c, layout.root_of(c, gid), old)
     lap("删旧包")  # 非玩家句
     finish_kit_state(c, gid)
+    layout.update_info(c, gid, ios=dict(layout.game_info(c, gid).get("ios") or {}, adoptedFrom=ident))
     lap("记 S 级状态")  # 非玩家句
     trace(c, "adoptProduct 分段：" + "，".join(marks))  # 非玩家句
     return dict(gameId=gid, kit=str(layout.ios_kit(c, gid)), pack=str(layout.ios_pack(c, gid)), packId=want)
