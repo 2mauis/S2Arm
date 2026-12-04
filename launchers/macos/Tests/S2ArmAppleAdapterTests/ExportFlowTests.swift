@@ -5,10 +5,17 @@ import XCTest
 /// 出包流程的适配层部分：平台勾选（顺序、未开放不算、记住）、里程碑轨迹（plan / 当前步 / 每步实际用时）、游戏原件信息。期望值手算。
 final class ExportFlowTests: XCTestCase {
     func testPickedFollowsPageOrderAndDropsUnreleased() {
-        // 存的顺序是 mac、android、ios：排队按页面顺序 iPhone / iPad → macOS；安卓没开放，存了也不算
+        let was = ExportPlatform.androidEnabled
+        defer { ExportPlatform.androidEnabled = was }
+        // 安卓缺省开着（e3b9ed560）：存的顺序是 mac、android、ios，排队按页面顺序 iPhone / iPad → macOS → 安卓
+        ExportPlatform.androidEnabled = true
+        XCTAssertEqual(ExportPlatform.picked(["mac", "android", "ios"]), [.ios, .mac, .android])
+        XCTAssertEqual(ExportPlatform.allCases.filter(\.released), [.ios, .tvos, .mac, .android])   // Apple TV（11-15）与 iPhone 并列、排在它后面
+        // 作业层明说关安卓：存了也不算
+        ExportPlatform.androidEnabled = false
         XCTAssertEqual(ExportPlatform.picked(["mac", "android", "ios"]), [.ios, .mac])
         XCTAssertEqual(ExportPlatform.picked([]), [])
-        XCTAssertEqual(ExportPlatform.allCases.filter(\.released), [.ios, .tvos, .mac])   // Apple TV（11-15）与 iPhone 并列、排在它后面
+        XCTAssertEqual(ExportPlatform.allCases.filter(\.released), [.ios, .tvos, .mac])
         XCTAssertEqual(ExportPlatform.picked(["mac", "tvos"]), [.tvos, .mac])
         XCTAssertEqual(ExportPlatform.tvos.target, .appleTV)
     }
