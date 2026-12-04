@@ -154,6 +154,8 @@
 
     <!-- Touch controls: the four-finger menu and the edit bar -->
     <string name="touch_menu_title">Touch controls</string>
+    <!-- In-game gear (top left) that opens this menu; accessibility name only (iOS common.settings) -->
+    <string name="ingame_settings">Settings</string>
     <string name="touch_menu_edit_positions">Edit button positions</string>
     <string name="touch_menu_restore_default">Restore default layout</string>
     <string name="touch_menu_show_pad">Show on-screen controller</string>

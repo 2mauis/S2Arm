@@ -41,11 +41,16 @@ public class MainActivity extends Activity
     private boolean touchLog;           // debug: log every change of the published input
     private TouchLayoutStore touchLayouts;   // the player's layout for this game (P11)
     private LinearLayout touchEditBar;       // Save / Default / Cancel while dragging controls
+    private InGameButtons ingameButtons;     // 游戏局：左上角齿轮 + 报修钮（同 iOS vpad.m _gear / _reportBtn）
+    // 手柄长按「+」1.5 秒开同一个菜单（同 iOS controller.m menu_hold_check → diag.m s2a_diag_menu_hold）；按下照常发给游戏
+    private final Runnable startHold = this::showTouchMenu;
     private static final String PREF_TOUCH_PASSTHROUGH = "touchPassthrough.";   // + layout file name: per game
     private String lastInputLog = "";
     private static final int PICK_PACKAGE = 1;
     private static final int PICK_TOUCH_LAYOUT = 2, EXPORT_TOUCH_LAYOUT = 3;
+    private static final int SAVE_DIAGNOSTICS = 5;   // 4 = CheatsPanel.PICK
     private byte[] touchExport;
+    private String pendingDiagnosticSave;   // 报修页「保存到文件…」：等系统文件选择器回来时存哪一份（跨重建保留）
     private GameLibrary library;   // installed game packages (import + verification)
     private HostKeyboard hostKeyboard;
     private LegacyTextInput legacyTextInput;
@@ -139,6 +144,7 @@ public class MainActivity extends Activity
         super.onCreate(state);
         DebugGate.scrub(getIntent());   // 调试参数两道门（DebugGate）：门没开，后面一律读不到
         if (state != null) touchExport = state.getByteArray("touchLayoutExport");
+        if (state != null) pendingDiagnosticSave = state.getString("pendingDiagnosticSave");
         gameMode = this instanceof GameActivity;
         if (gameMode) {
             if (GameActivity.libraryRoute(getIntent(), GameSession.running())) {
@@ -269,6 +275,12 @@ public class MainActivity extends Activity
             });
             root.addView(touchPad, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+            if (gameMode) {   // 屏上的菜单入口（四指长按 / 长按「+」之外）：压在虚拟手柄上面，加载页照旧盖住它
+                ingameButtons = new InGameButtons(this, this::showTouchMenu, this::showReport);
+                root.addView(ingameButtons, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                    android.view.Gravity.TOP | android.view.Gravity.START));
+            }
             touchLayouts = new TouchLayoutStore(new File(getFilesDir(), "touch-layouts"),
                 gameMode ? getIntent().getStringExtra(GameActivity.TITLE_EXTRA) : null);
             loadTouchLayout();
@@ -315,6 +327,7 @@ public class MainActivity extends Activity
             windowInsets[0] = bars.left; windowInsets[1] = bars.top; windowInsets[2] = bars.right; windowInsets[3] = bars.bottom;
             panel.setPadding(pad + windowInsets[0], pad + windowInsets[1], pad + windowInsets[2], pad);
             if (touchPad != null) touchPad.setInsets(windowInsets[0], windowInsets[1], windowInsets[2], windowInsets[3]);
+            if (ingameButtons != null) ingameButtons.setInsets(windowInsets[0], windowInsets[1]);
             fpsLayout.topMargin = windowInsets[1];
             if (frameRate != null) frameRate.setLayoutParams(fpsLayout);
             publishSurface();   // insets are part of the window state the renderer sees
@@ -850,11 +863,19 @@ public class MainActivity extends Activity
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         if (touchExport != null) state.putByteArray("touchLayoutExport", touchExport);
+        if (pendingDiagnosticSave != null) state.putString("pendingDiagnosticSave", pendingDiagnosticSave);
     }
 
     @Override protected void onActivityResult(int request, int result, android.content.Intent data) {
         super.onActivityResult(request, result, data);
         if (!runtimeLoaded) return;   // 运行库被拒的冷启动没有触屏层也没有库：两种结果都不处理
+        if (request == SAVE_DIAGNOSTICS) {
+            String name = pendingDiagnosticSave;
+            pendingDiagnosticSave = null;
+            if (result == RESULT_OK && data != null && data.getData() != null && name != null)
+                DiagnosticExportFlow.save(this, data.getData(), name, this::toast);
+            return;
+        }
         if (request == PICK_TOUCH_LAYOUT || request == EXPORT_TOUCH_LAYOUT) {
             byte[] exported = touchExport;
             touchExport = null;
@@ -1332,7 +1353,23 @@ public class MainActivity extends Activity
         updateTouchPad();
     }
 
-    /** Four-finger hold: the in-game touch menu (iOS: same gesture). No adb needed for any of it. */
+    /** 报修页（同游戏库「故障报修…」、iOS 齿轮右边那颗）：导出 / 保存到文件两条退路与游戏库同一份（DiagnosticExportFlow）。 */
+    private void showReport() {
+        if (isFinishing()) return;
+        ReportDialog.show(this, () -> exportDiagnostics(false), () -> exportDiagnostics(true));
+    }
+
+    private void exportDiagnostics(boolean saveToFile) {
+        DiagnosticExportFlow.export(this, saveToFile, SAVE_DIAGNOSTICS, new DiagnosticExportFlow.Host() {
+            @Override public void busy(boolean busy) { }   // 游戏内没有常驻的钮可变灰：进度与结果走 toast
+            @Override public void say(String text) { toast(text); }
+            @Override public void pendingSave(String name) { pendingDiagnosticSave = name; }
+        });
+    }
+
+    private void toast(String text) { android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_LONG).show(); }
+
+    /** Four-finger hold, controller + held 1.5 s, or the gear: the in-game touch menu (iOS: same). No adb needed for any of it. */
     private void showTouchMenu() {
         if (touchPad == null || touchPad.editing() || isFinishing()) return;
         java.util.List<String> labels = new java.util.ArrayList<>();
@@ -1527,6 +1564,7 @@ public class MainActivity extends Activity
 
     private void beginTouchEdit() {
         touchPad.beginEditing();
+        if (ingameButtons != null) ingameButtons.setShown(false);   // 同 iOS：编辑期间不显示齿轮 / 报修钮
         touchEditBar = new LinearLayout(this);
         touchEditBar.setOrientation(LinearLayout.VERTICAL);
         touchEditBar.setBackgroundColor(0xE6101820);
@@ -1599,6 +1637,7 @@ public class MainActivity extends Activity
         if (touchEditBar != null) root.removeView(touchEditBar);
         touchEditBar = null;
         touchPad.endEditing();
+        if (ingameButtons != null) ingameButtons.setShown(true);
     }
 
     private void saveTouchEdit() {
@@ -1682,6 +1721,7 @@ public class MainActivity extends Activity
     }
     private void clearInput() {
         gamepad.reset();
+        if (root != null) root.removeCallbacks(startHold);   // 「+」的抬起可能送不到这里（失焦 / 进后台）：长按不再算数
         if (touchPad != null) touchPad.release();   // publishes
         else publishInput();
     }
@@ -1732,11 +1772,21 @@ public class MainActivity extends Activity
             case KeyEvent.KEYCODE_DPAD_DOWN: bit = 15; break;
             default: return super.dispatchKeyEvent(event);
         }
+        if (event.getKeyCode() == KeyEvent.KEYCODE_BUTTON_START) watchStartHold(event);
         if (event.getAction() != KeyEvent.ACTION_MULTIPLE) {
             noteController(event.getDevice());
             gamepad.button(bit, event.getAction() == KeyEvent.ACTION_DOWN); publishInput(true);
         }
         return true;
+    }
+    // 长按「+」：按下（不算自动重复）起 1.5 秒计时，抬起前取消；按下本身照常发给游戏（同 iOS）
+    private void watchStartHold(KeyEvent event) {
+        if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+            root.removeCallbacks(startHold);
+            root.postDelayed(startHold, TouchPadView.MENU_HOLD_MS);
+        } else if (event.getAction() == KeyEvent.ACTION_UP) {
+            root.removeCallbacks(startHold);
+        }
     }
     @Override public boolean onGenericMotionEvent(MotionEvent event) {
         if (!controller(event.getSource()) || !resumed || event.getAction() != MotionEvent.ACTION_MOVE)

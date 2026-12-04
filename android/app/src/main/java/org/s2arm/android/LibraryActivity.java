@@ -733,39 +733,12 @@ public final class LibraryActivity extends Activity {
     }
 
     private void exportDiagnostics(Button button, boolean saveToFile) {
-        button.setEnabled(false);
-        show(getString(R.string.export_diagnostics_running));
-        android.content.Context app = getApplicationContext();
-        new Thread(() -> {
-            java.nio.file.Path bundle = null;
-            try {
-                bundle = DiagnosticExport.run(app);
-            } catch (java.io.IOException | RuntimeException e) {
-                android.util.Log.e("S2Arm", "Diagnostics export failed: " + e);   // 原始串只进日志
-            }
-            java.nio.file.Path done = bundle;
-            runOnUiThread(() -> {
-                if (isDestroyed()) return;
-                button.setEnabled(true);
-                if (done == null) {
-                    show(getString(R.string.export_diagnostics_failed));
-                    return;
-                }
-                if (saveToFile) {
-                    pendingSave = done.getFileName().toString();
-                    Intent create = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                        .setType("application/zip").putExtra(Intent.EXTRA_TITLE, pendingSave);
-                    startActivityForResult(create, SAVE_DIAGNOSTICS);
-                    return;
-                }
-                android.net.Uri uri = DiagnosticShareProvider.uri(this, done);
-                Intent send = new Intent(Intent.ACTION_SEND).setType("application/zip")
-                    .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                send.setClipData(android.content.ClipData.newRawUri(done.getFileName().toString(), uri));
-                show(getString(R.string.export_diagnostics_done, done.getFileName().toString()));
-                startActivity(Intent.createChooser(send, getString(R.string.export_diagnostics)));
-            });
-        }, "s2a-diag-export").start();
+        // 同游戏内报修页（MainActivity.exportDiagnostics）走 DiagnosticExportFlow；忙碌状态显示在这颗钮上
+        DiagnosticExportFlow.export(this, saveToFile, SAVE_DIAGNOSTICS, new DiagnosticExportFlow.Host() {
+            @Override public void busy(boolean busy) { button.setEnabled(!busy); }
+            @Override public void say(String text) { show(text); }
+            @Override public void pendingSave(String name) { pendingSave = name; }
+        });
     }
 
     @Override protected void onResume() {
@@ -804,24 +777,7 @@ public final class LibraryActivity extends Activity {
     }
 
     /** Copies the exported bundle into the document the player created in the system file picker. */
-    private void saveDiagnostics(android.net.Uri target, String name) {
-        android.content.Context app = getApplicationContext();
-        new Thread(() -> {
-            boolean saved = false;
-            try {
-                DiagnosticBundleWriter.saveBundle(DiagnosticShareProvider.directory(app), name,
-                    mode -> app.getContentResolver().openOutputStream(target, mode));
-                saved = true;
-            } catch (java.io.IOException | RuntimeException e) {
-                android.util.Log.e("S2Arm", "Diagnostics save failed: " + e);   // 原始串只进日志
-            }
-            boolean done = saved;
-            runOnUiThread(() -> {
-                if (isDestroyed()) return;
-                show(done ? getString(R.string.save_diagnostics_done, name) : getString(R.string.save_diagnostics_failed));
-            });
-        }, "s2a-diag-save").start();
-    }
+    private void saveDiagnostics(android.net.Uri target, String name) { DiagnosticExportFlow.save(this, target, name, this::show); }
 
     @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent); setIntent(intent); }
 

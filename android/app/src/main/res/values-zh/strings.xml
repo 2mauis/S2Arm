@@ -83,6 +83,8 @@
 
     <!-- 触屏菜单（四指长按）与编辑条；术语对齐 iOS 的 zh-Hans 文案 -->
     <string name="touch_menu_title">触屏布局</string>
+    <!-- 游戏内左上角齿轮（开这个菜单）的无障碍名，同 iOS common.settings -->
+    <string name="ingame_settings">设置</string>
     <string name="touch_menu_edit_positions">编辑按键位置</string>
     <string name="touch_menu_restore_default">恢复默认布局</string>
     <string name="touch_menu_show_pad">显示虚拟手柄</string>
