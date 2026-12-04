@@ -23,7 +23,7 @@ import java.util.Map;
  *   ⑧ pairMismatchCannotBoot：配错的一对（.s2arm 钉资源包号 A、.img 是 B）绕过原生 pair_mismatch 拦截强走暂存 / 安装 / 起局校验，
  *     断言一定起不来、且是起局校验（BootContract.requireImage）以资源包号不符拒的；负对照照常走拦截，结论同样是起不来，但拒在导入拦截、没走到起局校验
  *   ⑪ 还在拷不进解压（12-04 导入效率）：.s2arm 的 zstd 帧没走到尾 / 尾部是预分配的 0 / 缺内容校验 → 还在拷；.img 总长不够 / 目录表还是 0 /
- *     修改时间离现在不到 3 秒 → 还在拷；还在拷时扫描不调原生一步、不报、不记失败，拷完再扫照常导入
+ *     修改时间离现在不到 3 秒 → 还在拷；还在拷时扫描不调原生一步、不报、不记失败，拷完再扫照常导入；settled() 有文件在拷给 null、拷完给名字大小时间
  *   ⑩ 暂存目录装进游戏库是改名不是复制（12-04 导入效率，GameInstall.staged）：对象库里那份与暂存时是同一个 inode；
  *     负对照：同一份暂存走 GameInstall.directory（原先的复制）→ inode 不同。暂存的文件被改过（大小不变、SHA-256 不对）→ bad_file，不装
  */
@@ -349,6 +349,7 @@ public final class TwoFileImportTest {
         writeImgWithToc(img, 20000, false);
         java.nio.channels.FileChannel.open(img.toPath(), java.nio.file.StandardOpenOption.WRITE).truncate(15000).close();
         TwoFileImport.clock = () -> System.currentTimeMillis() + 60_000;
+        check(TwoFileImport.settled(media) == null, "⑪ settled：有文件在拷 → null（轮询不扫）");
         scan(media, priv, count);
         check(calls[0] == 0 && results.isEmpty() && z.isFile() && img.isFile(), "⑪ .img 还在拷：原生一步没被调（" + calls[0] + " 次）、不报（" + codes() + "）");
         writeImgWithToc(img, 20000, false);
@@ -356,14 +357,21 @@ public final class TwoFileImportTest {
         scan(media, priv, count);
         check(calls[0] == 0 && results.isEmpty(), "⑪ 拷满了但刚写完 0.5 秒：还不导（" + calls[0] + " 次）");
         TwoFileImport.clock = () -> System.currentTimeMillis() + 60_000;
+        String sig = TwoFileImport.settled(media);
+        check(sig != null && sig.contains("Z.img:20000:") && sig.contains("Z.s2arm:"), "⑪ settled：拷完 → 名字大小时间（" + sig + "）");
+        check(sig != null && sig.equals(TwoFileImport.settled(media)), "⑪ settled：没变再看一样（轮询不重扫）");
         scan(media, priv, count);
         check(calls[0] == 1 && codes().equals("ok:Z.s2arm"), "⑪ 负对照 / 拷完再扫：原生一步调到 1 次、照常导入（" + codes() + "）");
+        check("".equals(TwoFileImport.settled(media)), "⑪ 导入后文件夹空了：settled 给空串");
         // .s2arm 还在拷（真 zstd 帧拷了一半）、.img 早就齐了：同样不进解压
         Files.write(z.toPath(), java.util.Arrays.copyOf(whole, 70_000));
         writeImgWithToc(img, 20000, false);
         scan(media, priv, count);
         check(calls[0] == 1 && results.isEmpty(), "⑪ .s2arm 还在拷：原生一步没被调、不报（" + codes() + "）");
+        // 不是 S2Arm 的 .img（够长、没有魔数）不挡轮询
         Files.delete(z.toPath()); Files.delete(img.toPath());
+        Files.write(new File(drop, "holiday.img").toPath(), new byte[4096]);
+        check("holiday.img:4096:".regionMatches(0, String.valueOf(TwoFileImport.settled(media)), 0, 17), "⑪ 别的 .img 不挡：settled 照给（" + TwoFileImport.settled(media) + "）");
         TwoFileImport.clock = was;
         GameInstall.deleteTree(root.toFile());
     }

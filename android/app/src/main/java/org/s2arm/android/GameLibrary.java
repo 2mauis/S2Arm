@@ -198,10 +198,38 @@ final class GameLibrary {
         });
     }
 
+    private String dropScanned;   // 只在 worker 线程读写：上次扫两件套之后导入文件夹的样子（TwoFileImport.settled）
+    private final java.util.concurrent.atomic.AtomicBoolean pollQueued = new java.util.concurrent.atomic.AtomicBoolean();
+
+    /**
+     * 前台轮询（LibraryActivity 在前台时每 2 秒调）：导入文件夹拷完了（没有还在拷的）、且和上次扫完时不一样，就扫一遍两件套并报库。
+     * 只列目录、读文件头，不碰原生库；worker 上已排着一次就不再排（长导入期间不堆积）。
+     */
+    void pollImports() {
+        if (selectedTitle != null || !pollQueued.compareAndSet(false, true)) return;
+        worker.execute(() -> {
+            pollQueued.set(false);
+            File[] media = context.getExternalMediaDirs();
+            if (media == null || media.length == 0 || media[0] == null) return;
+            String now = TwoFileImport.settled(media[0]);
+            if (now == null || now.equals(dropScanned)) return;
+            tell("Import folder changed and nothing is still copying: scanning two-file imports");
+            try { importTwoFiles(); }
+            catch (RuntimeException error) { tell("Two-file import scan failed: " + error); }
+            logLibrary();
+        });
+    }
+
     /** 两件套导入：扫「放这里导入」（getExternalMediaDirs()[0]/放这里导入/）。在 worker 线程上；文件夹空着时不碰原生库。 */
     private void importTwoFiles() {
         File[] media = context.getExternalMediaDirs();
         if (media == null || media.length == 0 || media[0] == null) return;
+        try { importTwoFilesIn(media[0]); }
+        finally { dropScanned = TwoFileImport.settled(media[0]); }   // 扫完的样子（成功的已挪走、失败的留着）：没再变就不再扫
+    }
+
+    private void importTwoFilesIn(File media0) {
+        File[] media = {media0};
         TwoFileImport.scan(media[0], context.getFilesDir(), this::stageNative, progress(), new TwoFileImport.Listener() {
             @Override public void result(TwoFileImport.Result result, GameInstall.Result installed) {
                 // 玩家看到的那句由界面按结果码出（ImportNotice），这里只写日志

@@ -764,9 +764,26 @@ public final class LibraryActivity extends Activity {
                 if (opened != null) { showOpening(openedName(opened)); library.receiveOpened(opened); }
             }
             showImports();   // 导入文件夹里有同名一对：状态行先说「正在导入 X（大小）…」
+            ui.removeCallbacks(importPoll);
+            ui.postDelayed(importPoll, IMPORT_POLL_MS);
         }
         checkLastSession();
     }
+    @Override protected void onPause() {
+        ui.removeCallbacks(importPoll);   // 只在前台看：回前台那一遍照常扫
+        super.onPause();
+    }
+
+    // 在前台时看导入文件夹拷完没有（12-04：玩家拷完两个文件、App 一直在前台，原先要回前台或点刷新才导）。
+    //   只列目录读文件头（TwoFileImport.settled，在 GameLibrary 的工作线程上），拷完且有变化才扫。用轮询不用 FileObserver：不依赖写入方走哪条路（adb / 文件管理器 / 电脑 USB）会不会发目录事件
+    private static final long IMPORT_POLL_MS = 2000;
+    private final Runnable importPoll = new Runnable() {
+        @Override public void run() {
+            if (isDestroyed() || library == null) return;
+            library.pollImports();
+            ui.postDelayed(this, IMPORT_POLL_MS);
+        }
+    };
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         if (pendingSave != null) state.putString(STATE_PENDING_SAVE, pendingSave);

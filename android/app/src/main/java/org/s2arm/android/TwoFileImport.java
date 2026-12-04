@@ -16,8 +16,8 @@ import java.util.Set;
 
 /**
  * 两件套导入（通用 App，与 iOS 同一份格式）：玩家把 &lt;名字&gt;.s2arm + &lt;名字&gt;.img 放进
- * getExternalMediaDirs()[0]/放这里导入/（文件管理器、电脑 USB 都看得到，App 读写免权限），App 启动 / 回前台时扫。
- * 还在拷的文件只看头判（{@link #copying}），不进解压。
+ * getExternalMediaDirs()[0]/放这里导入/（文件管理器、电脑 USB 都看得到，App 读写免权限），App 启动 / 回前台时扫，在前台时轮询（GameLibrary.pollImports）：
+ * 拷完（{@link #settled}）且和上次扫时不一样就扫，玩家拷完不用回前台 / 点刷新。还在拷的文件只看头判（{@link #copying}），不进解压。
  * 一对配上：.s2arm 由原生 s2a_s2arm_stage（runtime/src/pack_apply.c，与 iOS 共用解压 / IMG 目录表）流式解进私有暂存目录并与 .img 配对；
  * .img 同卷改名到 &lt;media&gt;/games/&lt;程序号&gt;/game.img（不拷字节）；暂存目录按 A0 安装事务（GameInstall）装进 files/games/&lt;程序号&gt;/revisions/
  * （暂存目录与 games/ 同卷：逐个核过大小与 SHA-256 就改名进对象库，不复制，GameInstall.staged——解压出来的字节全程只落盘一遍），
@@ -290,6 +290,25 @@ final class TwoFileImport {
             return false;
         }
         return Math.abs(now - f.lastModified()) >= QUIET_MS;
+    }
+
+    /**
+     * 导入文件夹现在的样子（名字、大小、修改时间），用来判「有没有新拷完的」：有文件还在拷 → null（先别扫）。
+     * 前台轮询（GameLibrary.pollImports）拿它和上次扫时的比，不一样才扫。不碰原生库、不读文件内容（只读头）。
+     */
+    static String settled(File media) {
+        File[] all = dropDir(media).listFiles(f -> f.isFile() && !f.getName().startsWith("."));
+        if (all == null) return "";
+        Arrays.sort(all);
+        StringBuilder sig = new StringBuilder();
+        for (File f : all) {
+            String name = f.getName().toLowerCase(Locale.ROOT);
+            // 头还没到的 .img（&lt; 136 字节）也算：拷的头几毫秒；够长却不是 S2AIMG01 的 .img 不是我们的，不挡（不然永远等它「拷完」）
+            boolean ours = name.endsWith(".s2arm") || imageTitle(f) != null || (name.endsWith(".img") && f.length() < 136);
+            if (ours && copying(f)) return null;
+            sig.append(f.getName()).append(':').append(stamp(f)).append(';');
+        }
+        return sig.toString();
     }
 
     /** 同名的 .img（&lt;名字&gt;.s2arm ↔ &lt;名字&gt;.img，不分大小写）。 */
