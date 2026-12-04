@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "contract": "s2a.experience.v1",
-  "revision": 104,
+  "revision": 105,
   "languages": ["zh-Hans", "en"],
   "source_language": "zh-Hans",
   "note": "四端（Mac / iOS / Android / 鸿蒙）启动器的「一套体验」规格。状态、文案、错误码、任务事件到界面的映射只在这里定义一次；各端只负责画，不另写一套措辞。错误码的「下一步」不在本文件里写第二份：一律指向 pack/jobs/errors.py 的 RECOVERY（口径见 README.md）。口径号 revision 改动规则见 README.md。",
@@ -1248,7 +1248,7 @@
       {"id": "export.done.android.reveal", "zh-Hans": "在访达中显示", "en": "Show in Finder"},
       {"id": "export.done.android.reveal_win", "zh-Hans": "在资源管理器中显示", "en": "Show in File Explorer"},
       {"id": "export.done.android.howto", "zh-Hans": "怎么装到手机", "en": "How to get it on your phone"},
-      {"id": "export.done.android.howto.1", "zh-Hans": "① 第一次先装一次通用 S2Arm 安卓 App：在手机上打开 GitHub 发布页（github.com/jhaizhou-ops/S2Arm/releases），下载最新的 S2Arm-Android 安装包（.apk），点开安装。系统会问一次「允许安装未知应用」，点允许。之后每款游戏都不用再装 App。", "en": "① First time only, install the S2Arm Android app: on your phone, open the GitHub releases page (github.com/jhaizhou-ops/S2Arm/releases), download the latest S2Arm-Android .apk and tap it to install. Android asks once whether to allow installing unknown apps; tap Allow. You won't need to install the app again for other games."},
+      {"id": "export.done.android.howto.1", "zh-Hans": "① 第一次先装一次通用 S2Arm 安卓 App：在手机上打开 GitHub 发布页（github.com/jhaizhou-ops/S2Arm/releases），下载最新的 S2Arm-Android 安装包（.apk），点开安装。系统会问一次「允许安装未知应用」，点允许。有的手机（比如 vivo）还会弹一页安全提示，说这个 App「未经安全检测」：勾选页面下方的确认框，再点「继续安装」。之后每款游戏都不用再装 App。", "en": "① First time only, install the S2Arm Android app: on your phone, open the GitHub releases page (github.com/jhaizhou-ops/S2Arm/releases), download the latest S2Arm-Android .apk and tap it to install. Android asks once whether to allow installing unknown apps; tap Allow. Some phones (vivo, for example) then show a security page saying the app hasn't been checked: tick the box at the bottom of that page, then tap Continue to install. You won't need to install the app again for other games."},
       {"id": "export.done.android.howto.2", "zh-Hans": "② 把这两个文件拷进手机的「Android/media/org.s2arm.android/放这里导入」文件夹（数据线连电脑拷，或用手机的文件管理器）。", "en": "② Copy both files into the phone's “Android/media/org.s2arm.android/放这里导入” folder (the import folder), over a USB cable from your computer or with the phone's file manager."},
       {"id": "export.done.android.howto.3", "zh-Hans": "③ 打开手机上的 S2Arm，会自动导入，游戏就出现在游戏库里。", "en": "③ Open S2Arm on the phone. It imports the files automatically and the game shows up in your library."},
       {"id": "export.done.android.pushedNext", "zh-Hans": "打开手机上的 S2Arm，会自动导入，游戏就出现在游戏库里。", "en": "Open S2Arm on the phone. It imports the files automatically and the game shows up in your library."},
