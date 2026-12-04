@@ -269,7 +269,9 @@ def write_map(pack_dir, img_path):
     长度必须与索引一致（原件与覆盖后只差被覆盖的那几个文件），对不上报红。→ 写好的路径；资源包没有 romfs.s2aidx → None"""
     idx = os.path.join(pack_dir, 'romfs.s2aidx')
     if not os.path.isfile(idx): return None
-    import romfs_image
+    import importlib.util   # 按本文件旁的路径加载：调用方（安卓 package.py 按文件路径加载本模块）不一定把 pack/ 放进 sys.path
+    spec = importlib.util.spec_from_file_location('s2a_romfs_image', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'romfs_image.py'))
+    romfs_image = importlib.util.module_from_spec(spec); spec.loader.exec_module(romfs_image)
     _, files = romfs_image.parse_index(idx)
     over = {r[len('romfs_overlay/'):] for r, _ in pack_rows(pack_dir) if r.startswith('romfs_overlay/')}
     h = header(img_path); seg = std_files(img_path, h['romfs'][0]) if h['romfs'][1] else {}
