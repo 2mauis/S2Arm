@@ -251,6 +251,7 @@ final class GameSession implements AutoCloseable {
                         admitted.put(apk.assetRoot + "/" + module.image, new GamePack.Entry(module.image, image.getSize(), sha));
                     }
                     admitNroModules(zip, apk.assetRoot + "/" + moduleDir, admitted);
+                    admitCheatSources(zip, apk.assetRoot + "/" + moduleDir, admitted);
                 }
                 GameFingerprint.Timing.end(timing, "apk_modules", phase);
             } else {
@@ -359,6 +360,28 @@ final class GameSession implements AutoCloseable {
                 if (!sha.matches("[0-9a-f]{64}") || size < 0) throw new IOException("bad NRO table row: " + line);
                 admitted.put(moduleRoot + file, new GamePack.Entry(file, size, sha));
             }
+        }
+    }
+
+    /** 随包金手指原文（包内 modules/，make_pack.ship_cheats；runtime/src/cpatch.c s2a_cheats_seed_source 起局时放进金手指目录）：
+     *  名单 cheat-src.list 本身按 APK 里的字节算哈希准入；名单里每份 cheat-src.&lt;原文件名&gt; 按名单中的 SHA-256 与字节数登记，
+     *  原生读面（bridge.cpp read_game_asset → verifyNativeBytes）读的时候核对实际字节，同 NRO 子模块。没有名单 = 本款没带金手指原文。
+     *  原文件名的规则同 android/native/game_asset_names.h cheat_src_asset_name（读面只认这些名字）。目录装载的包（revision）随整包索引准入，不走这里。 */
+    static void admitCheatSources(ZipFile zip, String moduleRoot, Map<String, GamePack.Entry> admitted) throws IOException {
+        String listPath = moduleRoot + "cheat-src.list";
+        if (zip.getEntry("assets/" + listPath) == null) return;
+        byte[] list = asset(zip, listPath);
+        admitted.put(listPath, new GamePack.Entry("cheat-src.list", list.length, GamePack.sha256(list)));
+        for (String line : new String(list, java.nio.charset.StandardCharsets.UTF_8).split("\n")) {
+            if (line.isEmpty() || line.startsWith("#")) continue;
+            String[] cols = line.split("\t");
+            if (cols.length != 3 || !cols[0].matches("[A-Za-z0-9_-][A-Za-z0-9._-]{0,199}") || !cols[1].matches("[0-9a-f]{64}"))
+                throw new IOException("bad cheat source list row: " + line);
+            long size;
+            try { size = Long.parseLong(cols[2]); } catch (NumberFormatException e) { throw new IOException("bad cheat source list size: " + line); }
+            if (size < 0) throw new IOException("bad cheat source list size: " + line);
+            String file = "cheat-src." + cols[0];
+            admitted.put(moduleRoot + file, new GamePack.Entry(file, size, cols[1]));
         }
     }
 

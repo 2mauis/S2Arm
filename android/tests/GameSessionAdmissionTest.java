@@ -90,6 +90,40 @@ public final class GameSessionAdmissionTest {
                 + "\"versionCode\":1,\"sha256\":\""+hash+"\",\"signingCertSha256\":\""+cert+"\",\"assetRoot\":\"game/modules\"},\"modules\":["));
         return new GameSession.InstalledApk(path.toFile(), "org.s2arm.game.t0100000000abcdef",1,List.of(cert),false);
     }
+    /** 随包金手指原文（APK 包，GameSession.admitCheatSources）：名单按 APK 里的字节准入，名单里每份按名单的 SHA-256 / 字节登记（读的时候
+     *  verifyNativeBytes 核实际字节）；没有名单不登记；坏行整份拒。目录装载的包随整包索引准入，不走这里。 */
+    static void cheatSources(Path app) throws Exception {
+        byte[] body = "[x]\n04100000 00000010 00000001\n".getBytes(StandardCharsets.UTF_8);
+        String sha = GamePack.sha256(body);
+        Map<String, GamePack.Entry> got = cheatAdmission(app, "ok", "# 原文件名\tSHA-256\t字节\na.txt\t" + sha + "\t" + body.length + "\n", body);
+        check(got.keySet().equals(Set.of("game/modules/cheat-src.list", "game/modules/cheat-src.a.txt")), "cheat list and listed source admitted: " + got.keySet());
+        GamePack.Entry entry = got.get("game/modules/cheat-src.a.txt");
+        check(entry.sha256.equals(sha) && entry.size == body.length, "listed source admitted by the list's SHA-256 and size");
+        check(cheatAdmission(app, "none", null, body).isEmpty(), "no list: nothing admitted (this pack carries no cheat sources)");
+        for (String bad : new String[] {"../a.txt\t" + sha + "\t1", ".hidden.txt\t" + sha + "\t1", "a b.txt\t" + sha + "\t1",
+                "a.txt\t" + sha.toUpperCase() + "\t1", "a.txt\t" + sha + "\t-1", "a.txt\t" + sha + "\tx", "a.txt\t" + sha}) {
+            try {
+                cheatAdmission(app, "bad" + checks, bad + "\n", body);
+                throw new AssertionError("bad cheat list row accepted: " + bad);
+            } catch (IOException expected) { checks++; }
+        }
+    }
+
+    static Map<String, GamePack.Entry> cheatAdmission(Path app, String name, String list, byte[] body) throws Exception {
+        Path path = app.resolve("cheats-" + name + ".apk");
+        try (var zip = new java.util.zip.ZipOutputStream(Files.newOutputStream(path))) {
+            if (list != null) {
+                zip.putNextEntry(new java.util.zip.ZipEntry("assets/game/modules/cheat-src.list"));
+                zip.write(list.getBytes(StandardCharsets.UTF_8)); zip.closeEntry();
+            }
+            zip.putNextEntry(new java.util.zip.ZipEntry("assets/game/modules/cheat-src.a.txt"));
+            zip.write(body); zip.closeEntry();
+        }
+        Map<String, GamePack.Entry> admitted = new HashMap<>();
+        try (var zip = new java.util.zip.ZipFile(path.toFile())) { GameSession.admitCheatSources(zip, "game/modules/", admitted); }
+        return admitted;
+    }
+
     public static void main(String[] args) throws Exception {
         if (args.length == 2 && args[0].equals("lock-probe")) {
             try (GameStorage ignored = GameStorage.acquire(new File(args[1]), TITLE)) { System.out.println("ACQUIRED"); }
@@ -334,6 +368,7 @@ public final class GameSessionAdmissionTest {
             try (GameSession ignored = GameSession.load(spec(assetApp,assetGame),assetApp.toFile(),installed,true)) {
                 throw new AssertionError("APK SHA check bypassed");
             } catch (IOException expected) { checks++; }
+            cheatSources(app);
             System.out.println("GameSession admission: " + checks + " checks PASS (synthetic host only)");
         } finally { GameInstall.deleteTree(app.toFile()); }
     }

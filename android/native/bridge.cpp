@@ -619,25 +619,8 @@ static int missing_policy_error(const std::string &path) {
     return status == 0 ? ENOENT : EIO;
 }
 
-// 整包一份、放在 modules/ 的可选表（main 旁边）：宽屏策略表 + 社区补丁表（#48 D2）。与 GameSession.java 准入名单一致
-static const char *const k_optional_tables[] = {"widen_enable.handheld.tsv", "widen_enable.docked.tsv", "widen_full.handheld.tsv",
-                                                "widen_full.docked.tsv", "widen_verified.tsv", "cpatch.tsv"};
-static bool optional_table(const char *name) {
-    for (const char *candidate : k_optional_tables) if (!strcmp(name, candidate)) return true;
-    return false;
-}
-
-// NRO 子模块的读面名字（runtime/src/loader.c 安卓 s2a_nro_map / nro 表）：nro/nro_modules.tsv、nro/nro<N>.patched.bin|fixups.tsv|gates.tsv
-static bool nro_asset_name(const char *name) {
-    if (strncmp(name, "nro/", 4)) return false;
-    name += 4;
-    if (!strcmp(name, "nro_modules.tsv")) return true;
-    if (strncmp(name, "nro", 3)) return false;
-    const char *p = name + 3, *digits = p;
-    while (*p >= '0' && *p <= '9') p++;
-    if (p == digits || p - digits > 5) return false;
-    return !strcmp(p, ".patched.bin") || !strcmp(p, ".fixups.tsv") || !strcmp(p, ".gates.tsv");
-}
+// 读面认哪些文件名（可选表、NRO 子模块、随包金手指原文）：android/native/game_asset_names.h，宿主单测同一份
+#include "game_asset_names.h"
 
 static int read_game_asset(void *context, const char *filename, s2a_loader_blob *out) {
     auto *host = static_cast<AndroidHost *>(context);
@@ -646,9 +629,9 @@ static int read_game_asset(void *context, const char *filename, s2a_loader_blob 
     auto found = host->asset_paths.find(filename);
     std::string path;
     if (found != host->asset_paths.end()) path = found->second;
-    else if (!host->module_root.empty() && nro_asset_name(filename)) path = host->module_root + filename;
+    else if (!host->module_root.empty() && game_asset_by_rule(filename)) path = host->module_root + filename;
     else return ENOENT;
-    const bool optional = optional_table(filename) || !strcmp(filename, "nro/nro_modules.tsv");   // 没有 NRO 表 = 本款没有 NRO（准入也须记它缺席）
+    const bool optional = game_asset_optional(filename);   // 没有 NRO 表 = 本款没有 NRO、没有金手指名单 = 没带原文（准入也须记它缺席）
     if (host->asset_root.empty()) {
         // Copy first: path replacement or later same-inode writes cannot change the verified
         // memory consumed by the loader. GameStorage remains the cooperating-writer lease.

@@ -78,9 +78,18 @@ running build ID; the first `BID=` on the first line (any case, hex right after
 check; an unknown build ID fails any check that applies. Like the Mac launcher
 (#2489), files whose `sources.json` source is the public library
 (`from == "library"`) and that fail the check are not listed. A file the player
-imported for another build is listed but cannot be switched on. Not done here: sharing
-uploads, seeding the cheat files a pack carries (the maintainers want that next,
-via the shared `seed_cheats`), and building code-changing cheats into packs.
+imported for another build is listed but cannot be switched on. Cheat files a
+pack carries are seeded into the same directory at startup, as on iOS: packs
+built with community patches (`S2A_COMMUNITY_PATCHES=1` for now) put the
+`cheat-src.*` files the cpatch plan writes into `modules/` with a
+`cheat-src.list` (name, SHA-256, size; the Android reader cannot list a
+directory), the reader serves `cheat-src.list` and `cheat-src.<name>` under the
+module directory (`native/game_asset_names.h`, verified like every other pack
+file; APK packs admit them by the list in `GameSession.admitCheatSources`), and
+`runtime/src/cpatch.c` copies them with the iOS rules: a file the player put
+there is never overwritten, one the player deleted is not put back
+(`.packed` / `.deleted`), and unchanged content keeps its timestamp. Not done
+here: sharing uploads and building code-changing cheats into packs.
 Not verified on a device.
 
 Shared shader-cache location, reset, write and periodic counter diagnostics are

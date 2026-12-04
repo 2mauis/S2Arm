@@ -19,6 +19,7 @@
 #include <stdatomic.h>
 #include <sys/mman.h>
 #include "s2a_docs.h"
+#include "loader.h"   // s2a_loader_source（安卓起局的验签读面，s2a_cheats_seed_source）
 #define CP_SLOT 2046
 // 开关槽所在模块（即时存档恢复前后保持 / 重写用，见 s2a_cpatch_snap_hold）：v = 恢复写回前本进程槽里的值
 static struct { module_t *m; uint64_t v; } g_slotm[16]; static int g_nslotm;
@@ -251,8 +252,9 @@ static int cp_ios_blocked(const char *id, const char *dir) {   // iOS 上不开�
 #endif
 }
 // 随包金手指原文（11-13，见文件头 cheat-src 那行声明）：出包把版本对得上的金手指 txt 以 cheat-src.<原文件名> 放进 App（pack/cpatch.py CHEAT_SHIP），
-//   这里放进这款文档根 cheats/<原文件名>——iPhone 金手指页（ios/game_options.m）与服务层 Cheats.cs 只读那里。没有的照放；已有的只在是上次随包放的
+//   这里放进这款的金手指目录 cheats/<原文件名>——iPhone 金手指页（ios/game_options.m）、安卓游戏内金手指面板与服务层 Cheats.cs 只读那里。没有的照放；已有的只在是上次随包放的
 //   （cheats/.packed 记了名字）且内容变了时换新，玩家自己导入的同名文件不碰。Mac 读游戏文件夹 cheats/（启动器管），不走这里
+//   取原文有两种办法，共用下面的核心：iOS 读模块目录（seed_cheats，目录装载）；安卓起局只有验签读面、不能列目录，按出包写的名单 cheat-src.list 逐份读（s2a_cheats_seed_source）
 #define CHEAT_SHIP "cheat-src."
 // 随包这一份 name 这次怎么办（纯函数，单测 t_cpatch_seed）：packed = .packed（上次随包放过的名字，每行一个），deleted = .deleted（玩家删过的），exists = 文档根里现在有没有这个文件。
 //   → 0 放（新的 / 上次随包放的、内容可能要换新）；1 不放：玩家自己放的同名文件；2 不放：玩家删过；3 不放并记进 .deleted：上次随包放过、现在不在了 = 玩家刚删（#1517 原先下次起局又放回来）
@@ -264,46 +266,109 @@ int s2a_cheat_seed_action(const char *packed, const char *deleted, const char *n
     if (exists && !ours) return 1;
     return 0;
 }
+#if TARGET_OS_IPHONE || defined(__ANDROID__) || defined(S2A_UNIT_TEST)
+// 一次放原文的状态：目标目录、两份记录（.packed 上次随包放的名字、.deleted 玩家删过的），这次随包放的名单
+struct cheat_seed { char cd[1024], rec[1100], drec[1100], have[8192], gone[8192], list[8192]; int gone_changed, n; };
+// 目标目录：起局方给了 S2A_CHEATS_DIR 就用它（安卓 :game 设；同 loader.c s2a_cheats_dir 的取法），否则文档根 cheats/（iOS 不设，同原来）。建好目录、读两份记录；失败回 -1
+static int cheat_seed_begin(struct cheat_seed *s) {
+    memset(s, 0, sizeof *s);
+    const char *e = getenv("S2A_CHEATS_DIR");
+    if (e && *e) { if (snprintf(s->cd, sizeof s->cd, "%s", e) >= (int)sizeof s->cd) return -1; }
+    else if (s2a_docs_path(s->cd, sizeof s->cd, "cheats") >= (int)sizeof s->cd) return -1;
+    mkdir(s->cd, 0755); snprintf(s->rec, sizeof s->rec, "%s/.packed", s->cd);
+    FILE *rf = fopen(s->rec, "r"); if (rf) { size_t k = fread(s->have, 1, sizeof s->have - 1, rf); s->have[k] = 0; fclose(rf); }
+    // 玩家删过的（#1517：在「文件」里删了随包那份，原先下次起局又放回来——「删不掉」）：.packed 记着、文件却不在 = 玩家删的，记进 .deleted，之后不再放
+    snprintf(s->drec, sizeof s->drec, "%s/.deleted", s->cd);
+    FILE *df = fopen(s->drec, "r"); if (df) { size_t k = fread(s->gone, 1, sizeof s->gone - 1, df); s->gone[k] = 0; fclose(df); }
+    return 0;
+}
+// 随包这一份 dn 要不要放：1 = 放（已记进这次的名单，调用方读出原文交 cheat_seed_put）；0 = 不放（玩家删过 / 刚删 / 自己的同名文件，已记下或打了日志）
+static int cheat_seed_want(struct cheat_seed *s, const char *dn) {
+    char dst[1100]; snprintf(dst, sizeof dst, "%s/%s", s->cd, dn);
+    int exists = access(dst, F_OK) == 0, act = s2a_cheat_seed_action(s->have, s->gone, dn, exists);
+    if (act == 2) return 0;   // 玩家删过：不再放
+    if (act == 3) {   // 上次随包放的、现在没了 = 玩家在「文件」里删了：记下、不放回
+        if (strlen(s->gone) + strlen(dn) + 2 < sizeof s->gone) { strcat(s->gone, dn); strcat(s->gone, "\n"); s->gone_changed = 1; }
+        LOG("金手指：随包那份 %s 被玩家删了，以后不再放回（文档根 cheats/.deleted）", dn); return 0; }
+    if (act == 1) { LOG("金手指：%s 是玩家自己放的，随包那份不覆盖", dn); return 0; }
+    if (strlen(s->list) + strlen(dn) + 2 < sizeof s->list) { strcat(s->list, dn); strcat(s->list, "\n"); }   // 只记随包放的（玩家的同名文件以后也不碰）
+    return 1;
+}
+// 放一份：已有且内容一样就不写（不改时间：Cheats.cs 按改动时间重载），否则写临时文件再换名
+static void cheat_seed_put(struct cheat_seed *s, const char *dn, const void *buf, size_t len) {
+    char dst[1100], tmp[1110]; snprintf(dst, sizeof dst, "%s/%s", s->cd, dn); snprintf(tmp, sizeof tmp, "%s.tmp", dst);
+    if (access(dst, F_OK) == 0) {
+        FILE *o = fopen(dst, "rb"); static char cur[4 << 20]; size_t cl = o ? fread(cur, 1, sizeof cur, o) : (size_t)-1; if (o) fclose(o);
+        if (cl == len && !memcmp(cur, buf, len)) return;
+    }
+    FILE *o = fopen(tmp, "wb"); if (!o) return;
+    int ok = fwrite(buf, 1, len, o) == len; ok &= fclose(o) == 0;
+    if (ok && rename(tmp, dst) == 0) { s->n++; LOG("金手指：随包原文 %s 放进文档根 cheats/", dn); } else unlink(tmp);
+}
+// 收尾：这次随包放的名单变了才写 .packed；新记了玩家删的才写 .deleted
+static void cheat_seed_end(struct cheat_seed *s) {
+    if (strcmp(s->list, s->have)) { FILE *w = fopen(s->rec, "w"); if (w) { fputs(s->list, w); fclose(w); } }
+    if (s->gone_changed) { FILE *w = fopen(s->drec, "w"); if (w) { fputs(s->gone, w); fclose(w); } }
+}
+#endif
+// iOS（目录装载）：模块目录里 cheat-src.* 逐份读
 static void seed_cheats(const char *dir) {
 #if TARGET_OS_IPHONE
     DIR *dp = opendir(dir); if (!dp) return;
-    char cd[1024], rec[1100], have[8192] = "";
-    if (s2a_docs_path(cd, sizeof cd, "cheats") >= (int)sizeof cd) { closedir(dp); return; }
-    mkdir(cd, 0755); snprintf(rec, sizeof rec, "%s/.packed", cd);
-    FILE *rf = fopen(rec, "r"); if (rf) { size_t k = fread(have, 1, sizeof have - 1, rf); have[k] = 0; fclose(rf); }
-    // 玩家删过的（#1517：在「文件」里删了随包那份，原先下次起局又放回来——「删不掉」）：.packed 记着、文件却不在 = 玩家删的，记进 .deleted，之后不再放
-    char drec[1100], gone[8192] = ""; snprintf(drec, sizeof drec, "%s/.deleted", cd);
-    FILE *df = fopen(drec, "r"); if (df) { size_t k = fread(gone, 1, sizeof gone - 1, df); gone[k] = 0; fclose(df); }
-    int gone_changed = 0;
-    char list[8192] = ""; int n = 0; struct dirent *e;
+    struct cheat_seed s;
+    if (cheat_seed_begin(&s)) { closedir(dp); return; }
+    struct dirent *e;
     while ((e = readdir(dp))) {
         const char *nm = e->d_name; size_t pl = strlen(CHEAT_SHIP);
         if (strncmp(nm, CHEAT_SHIP, pl) || !nm[pl] || strchr(nm + pl, '/')) continue;
-        const char *dn = nm + pl; char src[1100], dst[1100], tmp[1110];
-        snprintf(src, sizeof src, "%s/%s", dir, nm); snprintf(dst, sizeof dst, "%s/%s", cd, dn); snprintf(tmp, sizeof tmp, "%s.tmp", dst);
-        int exists = access(dst, F_OK) == 0, act = s2a_cheat_seed_action(have, gone, dn, exists);
-        if (act == 2) continue;   // 玩家删过：不再放
-        if (act == 3) {   // 上次随包放的、现在没了 = 玩家在「文件」里删了：记下、不放回
-            if (strlen(gone) + strlen(dn) + 2 < sizeof gone) { strcat(gone, dn); strcat(gone, "\n"); gone_changed = 1; }
-            LOG("金手指：随包那份 %s 被玩家删了，以后不再放回（文档根 cheats/.deleted）", dn); continue; }
-        if (act == 1) { LOG("金手指：%s 是玩家自己放的，随包那份不覆盖", dn); continue; }
-        if (strlen(list) + strlen(dn) + 2 < sizeof list) { strcat(list, dn); strcat(list, "\n"); }   // 只记随包放的（玩家的同名文件以后也不碰）
+        const char *dn = nm + pl;
+        if (!cheat_seed_want(&s, dn)) continue;
+        char src[1100]; snprintf(src, sizeof src, "%s/%s", dir, nm);
         FILE *in = fopen(src, "rb"); if (!in) continue;
         static char buf[4 << 20]; size_t len = fread(buf, 1, sizeof buf, in); fclose(in);
-        if (exists) {   // 内容一样就不写（不改时间：Cheats.cs 按改动时间重载）
-            FILE *o = fopen(dst, "rb"); static char cur[4 << 20]; size_t cl = o ? fread(cur, 1, sizeof cur, o) : (size_t)-1; if (o) fclose(o);
-            if (cl == len && !memcmp(cur, buf, len)) continue;
-        }
-        FILE *o = fopen(tmp, "wb"); if (!o) continue;
-        int ok = fwrite(buf, 1, len, o) == len; ok &= fclose(o) == 0;
-        if (ok && rename(tmp, dst) == 0) { n++; LOG("金手指：随包原文 %s 放进文档根 cheats/", dn); } else unlink(tmp);
+        cheat_seed_put(&s, dn, buf, len);
     }
     closedir(dp);
-    if (strcmp(list, have)) { FILE *w = fopen(rec, "w"); if (w) { fputs(list, w); fclose(w); } }
-    if (gone_changed) { FILE *w = fopen(drec, "w"); if (w) { fputs(gone, w); fclose(w); } }
-    (void)n;
+    cheat_seed_end(&s);
 #else
     (void)dir;
+#endif
+}
+// 安卓起局（loader.c load_modules_from_source 调一次）：验签读面不能列目录，按出包写的名单 cheat-src.list 逐份读 cheat-src.<原文件名>
+//   （android/tools/make_pack.py：每行「原文件名<TAB>SHA-256<TAB>字节」，# 开头是表头；字节由读面按包索引验签）。没有名单 = 这款没带金手指原文
+void s2a_cheats_seed_source(const struct s2a_loader_source *source) {
+#if TARGET_OS_IPHONE || defined(__ANDROID__) || defined(S2A_UNIT_TEST)
+    struct s2a_loader_blob list = {0};
+    int rc = source->read(source->context, "cheat-src.list", &list);
+    if (rc == ENOENT) return;
+    if (rc || (!list.bytes && list.length)) { LOG("【红】金手指：读随包名单 cheat-src.list 失败 rc=%d", rc); return; }
+    struct cheat_seed s;
+    if (cheat_seed_begin(&s)) { source->release(source->context, &list); return; }
+    const char *p = list.bytes, *end = p + list.length;
+    while (p < end) {
+        const char *nl = memchr(p, '\n', (size_t)(end - p)), *le = nl ? nl : end;
+        const char *tab = memchr(p, '\t', (size_t)(le - p));
+        size_t k = (size_t)((tab ? tab : le) - p);
+        if (k && p[k - 1] == '\r') k--;
+        char dn[256];
+        int skip = !k || *p == '#', bad = !skip && (k >= sizeof dn || *p == '.' || memchr(p, '/', k) || memchr(p, 0, k));
+        if (!skip && !bad) { memcpy(dn, p, k); dn[k] = 0; }
+        p = le + 1;
+        if (skip) continue;   // 表头 / 空行
+        if (bad) { LOG("【红】金手指：随包名单里有一行名字不合规，跳过"); continue; }
+        // 先读、读到了再定放不放：读面不认 / 包里缺的名字不进 .packed（目录版是先记名单再读，那边名字来自目录、一定读得到）
+        char file[300]; snprintf(file, sizeof file, CHEAT_SHIP "%s", dn);
+        struct s2a_loader_blob b = {0};
+        int r = source->read(source->context, file, &b);
+        if (r) { LOG("【红】金手指：读随包原文 %s 失败 rc=%d", dn, r); continue; }
+        if (b.length > (4u << 20)) LOG("【红】金手指：随包原文 %s 超过 4 MB，不放", dn);
+        else if (cheat_seed_want(&s, dn)) cheat_seed_put(&s, dn, b.length ? b.bytes : "", b.length);
+        source->release(source->context, &b);
+    }
+    source->release(source->context, &list);
+    cheat_seed_end(&s);
+#else
+    (void)source;
 #endif
 }
 

@@ -85,7 +85,9 @@ extern "C" JNIEXPORT jint JNICALL Java_org_s2arm_android_VerifiedSourceProbe_rea
         platform = 'darwin' if sys.platform == 'darwin' else 'linux'
         library = out/'probe.so'
         subprocess.run([os.environ.get('CXX','c++'),'-std=c++17','-Wall','-Wextra','-Werror','-shared','-fPIC',
-                        '-I'+str(home/'include'),'-I'+str(home/'include'/platform), str(out/'probe.cpp'),'-o',str(library)],check=True)
+                        '-I'+str(home/'include'),'-I'+str(home/'include'/platform),
+                        '-I'+str(ANDROID/'native'),   # 读面名字规则 game_asset_names.h（bridge.cpp 原样 include）
+                        str(out/'probe.cpp'),'-o',str(library)],check=True)
         sources = ['Json', 'BootContract', 'BootSpec', 'RuntimeLibrary', 'GamePack', 'GameFingerprint', 'GameInstall',
                    'SaveArchive', 'ImportReceiver', 'GameStorage', 'GameSession', 'GameResume']
         subprocess.run([str(home/'bin/javac'),'-encoding','UTF-8','-d',str(out/'classes'),
