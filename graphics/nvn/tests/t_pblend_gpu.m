@@ -3,7 +3,7 @@
 // 可编程混合（#674 通用根修，graphics/dsx/gal_colorround.c 的 gal_color_round_pb_msl 门控版）在真 Metal 上跑：maxwell_blend_matrix_test.py 的 pb 实现。
 //   输入（Python 写）：魔数 "S2PB"、组数、每组 (6 个 NVN 混合枚举、常量色 float4、格子数 n、n × (源 float4, 第二源 float4, 目标 float4))；
 //   每组画一行：附件先填目标值（读入）；片元入口照 SPIRV-Cross 格式写（输出 0 = 源、输出 1 = 第二源），经 gal_color_round_pb_msl 改写，
-//   特化时置 s2a_pb0_c = 真（同宿主），按 27 号槽的混合状态自己混合；管线只有附件 0、固定混合关掉，输出 1 不落任何附件（第二源只在片元里用）。
+//   特化时置 s2a_pb0_c = 真、s2a_pbr0_c / s2a_pba0_c = 打包混合状态（同宿主），常量色走 27 号槽；管线只有附件 0、固定混合关掉，输出 1 不落任何附件（第二源只在片元里用）。
 //   输出：每组 n × 结果 float4（附件读回）。附件格式由参数给（rgba32f / rgba16f）。只跑改写后的着色器，不读期望值。
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -48,15 +48,37 @@ int main(int argc, char **argv) {
         id<MTLLibrary> fl = [dev newLibraryWithSource:@(msl) options:co error:&err];
         if (!fl) { fprintf(stderr, "片元编不过：%s\n---\n%s\n", err.localizedDescription.UTF8String, msl); return 1; }
         id<MTLLibrary> vl = [dev newLibraryWithSource:k_vert options:co error:&err]; if (!vl) die("顶点编不过");
-        MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
-        MTLFunctionConstantValues *cv = [MTLFunctionConstantValues new]; bool on = true;
-        [cv setConstantValue:&on type:MTLDataTypeBool withName:@"s2a_pb0_c"];   // 同宿主：附件 0 走可编程混合
-        id<MTLFunction> ff = [fl newFunctionWithName:@"main0" constantValues:cv error:&err];
-        if (!ff) { fprintf(stderr, "特化失败：%s\n", err.localizedDescription.UTF8String); return 1; }
-        pd.vertexFunction = [vl newFunctionWithName:@"tri"]; pd.fragmentFunction = ff;
-        pd.colorAttachments[0].pixelFormat = fmt; pd.colorAttachments[0].blendingEnabled = NO;   // 可编程混合：固定混合关掉
-        id<MTLRenderPipelineState> ps = [dev newRenderPipelineStateWithDescriptor:pd error:&err];
-        if (!ps) { fprintf(stderr, "管线建不出：%s\n", err.localizedDescription.UTF8String); return 1; }
+        id<MTLFunction> vf = [vl newFunctionWithName:@"tri"];
+        // 混合状态在特化时定死（同宿主 fs_pb_fn：s2a_pb0_c = 真，s2a_pbr0_c / s2a_pba0_c = 打包状态）：每种不同状态一条管线，并发编
+        uint32_t *rc = calloc(groups, 4), *ac = calloc(groups, 4), *pi = calloc(groups, 4), nst = 0;
+        uint32_t (*uniq)[2] = calloc(groups, sizeof *uniq);
+        for (uint32_t g = 0; g < groups; g++) {
+            for (int j = 0; j < 6; j++) if (gs[g].st[j] > 0xff) die("混合枚举超出 8 位，打包放不下");
+            rc[g] = gs[g].st[0] | gs[g].st[1] << 8 | gs[g].st[2] << 16;
+            ac[g] = gs[g].st[3] | gs[g].st[4] << 8 | gs[g].st[5] << 16;
+            uint32_t u = 0;
+            while (u < nst && (uniq[u][0] != rc[g] || uniq[u][1] != ac[g])) u++;
+            if (u == nst) { uniq[nst][0] = rc[g]; uniq[nst][1] = ac[g]; nst++; }
+            pi[g] = u;
+        }
+        __block _Atomic int bad = 0;
+        void **pss = calloc(nst, sizeof(void *));   // 各状态管线（桥接持有，进程结束即释放）
+        dispatch_apply(nst, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t u) {
+            NSError *e2 = nil;
+            MTLFunctionConstantValues *cv = [MTLFunctionConstantValues new]; bool on = true;
+            [cv setConstantValue:&on type:MTLDataTypeBool withName:@"s2a_pb0_c"];   // 同宿主：附件 0 走可编程混合
+            [cv setConstantValue:&uniq[u][0] type:MTLDataTypeUInt withName:@"s2a_pbr0_c"];
+            [cv setConstantValue:&uniq[u][1] type:MTLDataTypeUInt withName:@"s2a_pba0_c"];
+            id<MTLFunction> ff = [fl newFunctionWithName:@"main0" constantValues:cv error:&e2];
+            if (!ff) { fprintf(stderr, "特化失败：%s\n", e2.localizedDescription.UTF8String); bad = 1; return; }
+            MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
+            pd.vertexFunction = vf; pd.fragmentFunction = ff;
+            pd.colorAttachments[0].pixelFormat = fmt; pd.colorAttachments[0].blendingEnabled = NO;   // 可编程混合：固定混合关掉
+            id<MTLRenderPipelineState> ps = [dev newRenderPipelineStateWithDescriptor:pd error:&e2];
+            if (!ps) { fprintf(stderr, "管线建不出：%s\n", e2.localizedDescription.UTF8String); bad = 1; return; }
+            pss[u] = (__bridge_retained void *)ps;
+        });
+        if (bad) return 1;
         // 目标值：每组一行，先整张填好（附件读入）
         MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt width:width height:groups mipmapped:NO];
         td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead; td.storageMode = MTLStorageModeShared;
@@ -82,12 +104,12 @@ int main(int argc, char **argv) {
         MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
         rp.colorAttachments[0].texture = tex; rp.colorAttachments[0].loadAction = MTLLoadActionLoad; rp.colorAttachments[0].storeAction = MTLStoreActionStore;
         id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:rp];
-        [e setRenderPipelineState:ps]; [e setFragmentBuffer:sb offset:0 atIndex:0];
+        [e setFragmentBuffer:sb offset:0 atIndex:0];
         for (uint32_t g = 0; g < groups; g++) {
             if (!gs[g].n) continue;
             PBlend b = {0};
             memcpy(b.k, gs[g].k, 16);
-            for (int j = 0; j < 3; j++) { b.f[0][0][j] = gs[g].st[j]; b.f[0][1][j] = gs[g].st[3 + j]; }
+            [e setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)pss[pi[g]]];
             [e setFragmentBytes:&b length:sizeof b atIndex:GAL_COLOR_ROUND_SLOT];
             [e setFragmentBytes:&base[g] length:4 atIndex:1];
             [e setViewport:(MTLViewport){0, g, gs[g].n, 1, 0, 1}];
@@ -107,7 +129,7 @@ int main(int argc, char **argv) {
             at += gs[g].n;
         }
         if (![out writeToFile:@(argv[2]) atomically:YES]) die("写不出输出");
-        printf("✓ t_pblend_gpu：%u 组、%zu 格、%s（只出结果；和模型比由 maxwell_blend_matrix_test.py 做）\n", groups, total, argv[3]);
+        printf("✓ t_pblend_gpu：%u 组、%u 种状态、%zu 格、%s（只出结果；和模型比由 maxwell_blend_matrix_test.py 做）\n", groups, nst, total, argv[3]);
         free(msl);
     }
     return 0;
