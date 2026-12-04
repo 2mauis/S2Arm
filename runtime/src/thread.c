@@ -3463,12 +3463,16 @@ static int svc_thread_impl(thr_t *me, int num, uint64_t *regs) {
     case 0x0F: {  // SetThreadCoreMask(w0, w1 理想核, x2 掩码)：-1 = 用进程缺省、-2/-3 = 不改理想核；宿主只记账
         // 校验照 Ryujinx Syscall.SetThreadCoreMask（-2 的「改成进程缺省核 + 只许该核」语义属调度，留在批 D）：
         //   掩码超出 NPDM 允许核 → InvalidCpuCore；掩码 0 → InvalidCombination；理想核 ≥ 核数时只许 -1 / -3，否则 InvalidCpuCore；理想核不在掩码里 → InvalidCombination
+        // 回错时记一行（D-577X / D-NMED：起局即以 0xE801 中止，日志里没有参数，分不出是哪条校验）：参数、NPDM 允许核 / 缺省核、核数；-3 那条另带线程原理想核
+#define CM_REJECT(code, why, old_core) do { static _Atomic int n_; if (atomic_fetch_add(&n_, 1) < 4) \
+            LOG("【红】SetThreadCoreMask 回 %#x（%s）：句柄 %#x 理想核 %d 掩码 %#llx；NPDM 允许核 %#llx、缺省核 %d、核数 %d；线程原理想核 %d（-99 = 没查）", (code), (why), \
+                (uint32_t)regs[0], (int)regs[1], (unsigned long long)regs[2], (unsigned long long)g_cap_core, g_def_core, g_hw_cores, (old_core)); regs[0] = (code); } while (0)
         { int c = (int)regs[1]; uint64_t m = regs[2];
           if (c != -2) {
-              if (g_cap_core && (g_cap_core | m) != g_cap_core) { regs[0] = 0xE201; return 1; }
-              if (!m) { regs[0] = 0xE801; return 1; }
-              if ((unsigned)c >= (unsigned)g_hw_cores) { if ((c | 2) != -1) { regs[0] = 0xE201; return 1; } }
-              else if (!(m >> c & 1)) { regs[0] = 0xE801; return 1; }
+              if (g_cap_core && (g_cap_core | m) != g_cap_core) { CM_REJECT(0xE201, "掩码超出 NPDM 允许核", -99); return 1; }
+              if (!m) { CM_REJECT(0xE801, "掩码为 0", -99); return 1; }
+              if ((unsigned)c >= (unsigned)g_hw_cores) { if ((c | 2) != -1) { CM_REJECT(0xE201, "理想核超出核数", -99); return 1; } }
+              else if (!(m >> c & 1)) { CM_REJECT(0xE801, "理想核不在掩码里", -99); return 1; }
           } }
         glock(); thr_t *t = h_obj((uint32_t)regs[0], S2A_OBJ_THREAD);
         if (t) { int c = (int)regs[1]; uint64_t m = regs[2];
@@ -3477,7 +3481,7 @@ static int svc_thread_impl(thr_t *me, int num, uint64_t *regs) {
             //   原先 -1 记成 0：Blade II 先设（-1, 0x2），再把读回的（0, 0x2）原样设给新线程 → InvalidCombination、游戏起局即 Break
             int *pc = t->pinned ? &t->pin_core : &t->core;   // 钉核期间只改钉前存的那份，解钉时生效（Ryujinx 同）
             //   原理想核是 -1 时，Ryujinx 的 1UL << -1 与 Horizon（arm64 移位按 64 取模）都查第 63 位 → 实际总是 InvalidCombination，照抄
-            if (c == -3 && !(m >> (*pc & 63) & 1)) { pthread_mutex_unlock(&G); regs[0] = 0xE801; return 1; }
+            if (c == -3 && !(m >> (*pc & 63) & 1)) { int oc = *pc; pthread_mutex_unlock(&G); CM_REJECT(0xE801, "不改理想核（-3），原理想核不在新掩码里", oc); return 1; }
             if (c >= 0 || c == -1) *pc = c;
             if (m) { if (t->pinned) t->pin_mask = m; else t->mask = m; } }
         pthread_mutex_unlock(&G);
