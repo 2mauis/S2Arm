@@ -134,9 +134,9 @@ final class CheatsPanel {
     /** 重读目录、开关、状态，重画（导入 / 删除后、打开时）。 */
     void reload() {
         String id = NativeBridge.mainBuildId();
-        build = Cheats.gameBuild(id);
+        build = Cheats.gameBuild(id);   // 页脚给前 16 位；版本比对用完整的（同服务层）
         try {
-            files = Cheats.load(dir, build);
+            files = Cheats.load(dir, id);
             on = Cheats.enabled(Cheats.read(dir.resolve(Cheats.ENABLED)));
         } catch (IOException e) {
             Log.w("S2Arm", "Cheats: directory unreadable", e);
@@ -215,7 +215,7 @@ final class CheatsPanel {
             detail.setText(d == null ? "" : d);
             detail.setVisibility(d == null ? View.GONE : View.VISIBLE);
             detail.setTextColor(enabled && Cheats.live(st) ? 0xFF43A047 : 0xFF9E9E9E);
-            sw.setEnabled(f.versionOk || enabled);   // 版本对不上（Mac 同口径）不能打开；已开着的照样能关
+            sw.setEnabled(f.versionOk || enabled);   // 版本对不上（服务层同口径，开了也是「版本不符」）不能打开；已开着的照样能关
         };
         state.run();
         refreshers.add(state);

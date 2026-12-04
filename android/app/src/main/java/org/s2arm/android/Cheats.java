@@ -18,18 +18,17 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.regex.Pattern;
 
 /**
  * 金手指面板（同 iOS ios/vpad_cheats.m）的纯逻辑，不依赖 Android；宿主单测 CheatsTest 直接测，cheats_reference_test.py 拿服务层
- * Cheats.cs Parse 原文与启动器 pack/jobs/cheats.py listing() 当参照逐个对。
+ * Cheats.cs 的 Parse / BuildMatches / HeaderMatches 原文当参照逐个对。
  * <ul>
  * <li>只管文件：目录里的 *.txt（Atmosphere 格式）、开关 enabled.txt（每行「文件名/条目名」，缺省全关）、服务层每轮写的 status.txt。
  *     执行、改代码拦截、等第一帧都在服务层 services/S2A.Services/Cheats.cs，开关约 1 秒内生效。</li>
  * <li>解析同 iOS ios/cheats_parse.m（切段与 Cheats.cs Parse 同口径：[名字] 普通条目，{名字} 主代码，其余非空行是指令，括号不闭合整份作废），
  *     另认社区约定的分组标记（只有一行 20000000 = 分组开始、20000001 = 分组结束）和写死地址。</li>
- * <li>来源与版本口径同 Mac（#2489）：sources.json 里来源是公开库（from == library）且构建号对不上的文件不列；
- *     对不对得上用全等（文件首行 BID= 或 16 位十六进制文件名的前 16 位，对本局主程序构建号前 16 位，统一大写）。</li>
+ * <li>版本对不对得上同服务层 Cheats.cs（BuildMatches + HeaderMatches，维护者 #2496 定：面板向服务层看齐）；
+ *     来源口径同 Mac（#2489）：sources.json 里来源是公开库（from == library）且版本对不上的文件不列。</li>
  * </ul>
  */
 final class Cheats {
@@ -107,48 +106,65 @@ final class Cheats {
         out.add(new Section(cur != null ? cur : UNNAMED, master, fixed, folder));
     }
 
-    // ---- 版本与来源（同 Mac：pack/jobs/cheats.py listing()）----
+    // ---- 版本（同服务层 services/S2A.Services/Cheats.cs：Load 里的 BuildMatches(stem, buildId) && (没有条目 || HeaderMatches(text, buildId))）----
+    //   面板只是提前告诉玩家，真执行时由服务层判，两边要判得一样（维护者 #2496 定）
 
-    private static final Pattern STEM = Pattern.compile("[0-9A-F]{16}");
-
-    /** Python str.isspace（cheats.py 的 \\s）：Unicode 空白，含不换行空格与 \\x1c–\\x1f、\\x85。 */
-    static boolean pySpace(char c) {
-        return Character.isWhitespace(c) || Character.isSpaceChar(c) || c == 0x85;
+    /** 主名：去掉最后一个扩展名（Path.GetFileNameWithoutExtension；列的都是 *.txt）。 */
+    static String stem(String fileName) {
+        int dot = fileName.lastIndexOf('.');
+        return dot < 0 ? fileName : fileName.substring(0, dot);
     }
 
-    /** cheats.py 的 re.search(r"BID\\s*=\\s*([0-9A-Fa-f]{16,64})", 首行) 取前 16 位；没有 = null。手写（安卓的正则不保证 Unicode \\s）。 */
-    static String bidHeader(String line) {
-        for (int at = line.indexOf("BID"); at >= 0; at = line.indexOf("BID", at + 1)) {
-            int i = at + 3;
-            while (i < line.length() && pySpace(line.charAt(i))) i++;
-            if (i >= line.length() || line.charAt(i) != '=') continue;
-            i++;
-            while (i < line.length() && pySpace(line.charAt(i))) i++;
-            int j = i;
-            while (j < line.length() && j - i < 16 && hex(line.charAt(j))) j++;
-            if (j - i == 16) return line.substring(i, j).toUpperCase(Locale.ROOT);
-        }
-        return null;
+    /** .NET OrdinalIgnoreCase 在这里比的都是 ASCII（「BID=」、十六进制）：只折 a–z。.NET 不把 ı（U+0131）折成 I，Java 的 toUpperCase 会，不能用。 */
+    private static boolean sameIgnoringCase(char a, char b) {
+        return asciiUpper(a) == asciiUpper(b);
     }
 
-    /** 这份金手指写给哪个构建号（前 16 位，大写）：首行 BID=，否则 16 位十六进制的文件名；都没有 = ""（不知道，照常列）。 */
-    static String fileBuild(String fileName, String text) {
+    private static char asciiUpper(char c) { return c >= 'a' && c <= 'z' ? (char) (c - 'a' + 'A') : c; }
+
+    /** buildId.StartsWith(prefix, OrdinalIgnoreCase)。 */
+    private static boolean startsWithIgnoringCase(String buildId, String prefix) {
+        if (buildId.length() < prefix.length()) return false;
+        for (int i = 0; i < prefix.length(); i++) if (!sameIgnoringCase(buildId.charAt(i), prefix.charAt(i))) return false;
+        return true;
+    }
+
+    /** head.IndexOf("BID=", OrdinalIgnoreCase)。 */
+    private static int bidAt(String head) {
+        for (int i = 0; i + 4 <= head.length(); i++)
+            if (sameIgnoringCase(head.charAt(i), 'B') && sameIgnoringCase(head.charAt(i + 1), 'I') && sameIgnoringCase(head.charAt(i + 2), 'D') && head.charAt(i + 3) == '=')
+                return i;
+        return -1;
+    }
+
+    /** Cheats.cs BuildMatches：主名正好 16 位十六进制时，本局构建号要以它开头（不分大小写）；本局构建号不知道（空）= 不符。否则不看文件名。 */
+    static boolean buildMatches(String stem, String buildId) {
+        if (stem.length() != 16) return true;
+        for (int i = 0; i < 16; i++) if (!hex(stem.charAt(i))) return true;
+        return buildId != null && !buildId.isEmpty() && startsWithIgnoringCase(buildId, stem);
+    }
+
+    /** Cheats.cs HeaderMatches：首行里第一个 BID=（不分大小写），紧跟的十六进制串（等号后不许空白）不到 16 位算对得上；
+     *  够 16 位时本局构建号要以前 16 位开头（不分大小写），本局构建号不知道 = 不符。没有 BID= 不看首行。 */
+    static boolean headerMatches(String text, String buildId) {
         int nl = text.indexOf('\n');
-        String bid = bidHeader(nl < 0 ? text : text.substring(0, nl));
-        if (bid != null) return bid;
-        int dot = fileName.indexOf('.');
-        String stem = (dot < 0 ? fileName : fileName.substring(0, dot)).toUpperCase(Locale.ROOT);
-        return STEM.matcher(stem).matches() ? stem : "";
+        String head = nl < 0 ? text : text.substring(0, nl);
+        int i = bidAt(head);
+        if (i < 0) return true;
+        int j = i + 4;
+        while (j < head.length() && hex(head.charAt(j))) j++;
+        String bid = head.substring(i + 4, j);
+        return bid.length() < 16 || (buildId != null && !buildId.isEmpty() && startsWithIgnoringCase(buildId, bid.substring(0, 16)));
     }
 
-    /** 本局主程序构建号前 16 位（大写）；不到 16 位 = ""（不知道）。 */
+    /** 这份文件和本局对不对得上（同 Cheats.cs Load）：文件名、首行两条都要对上；文件里没有条目时不看首行。 */
+    static boolean versionMatches(String fileName, String text, List<Section> parsed, String buildId) {
+        return buildMatches(stem(fileName), buildId) && (parsed.isEmpty() || headerMatches(text, buildId));
+    }
+
+    /** 页脚给的本局构建号前 16 位（大写）；不到 16 位 = ""（不显示）。 */
     static String gameBuild(String buildId) {
         return buildId != null && buildId.length() >= 16 ? buildId.substring(0, 16).toUpperCase(Locale.ROOT) : "";
-    }
-
-    /** 全等（Mac #2489）：两边都知道时才比，不用前缀。 */
-    static boolean buildMatches(String want, String game) {
-        return want.isEmpty() || game.isEmpty() || want.equals(game);
     }
 
     /** sources.json → 文件名 → from；没有这份文件、读坏了、不是对象 = 空（都按玩家导入算）。 */
@@ -202,11 +218,11 @@ final class Cheats {
         return t.startsWith("\uFEFF") ? t.substring(1) : t;
     }
 
-    /** 一份文件 → 面板上的样子；公开库来源且版本不符 → null（不列）。 */
-    static File view(String fileName, String text, String from, String gameBuild) {
-        boolean ok = buildMatches(fileBuild(fileName, text), gameBuild);
-        if (!ok && "library".equals(from)) return null;
+    /** 一份文件 → 面板上的样子；公开库来源且版本不符 → null（不列，同 Mac #2489）。buildId = 本局主程序构建号（完整，s2a_main_build_id）。 */
+    static File view(String fileName, String text, String from, String buildId) {
         List<Section> parsed = parse(text);
+        boolean ok = parsed == null || versionMatches(fileName, text, parsed, buildId);   // 作废的服务层只报「格式不对」，不比版本
+        if (!ok && "library".equals(from)) return null;
         File f = new File(fileName, parsed == null, ok);
         if (parsed == null) return f;
         int depth = 0;
@@ -221,8 +237,8 @@ final class Cheats {
         return f;
     }
 
-    /** 读整个目录：目录不在 = 没有文件。gameBuild = 本局主程序构建号（s2a_main_build_id，可能还没装载 = ""）。 */
-    static List<File> load(Path dir, String gameBuild) throws IOException {
+    /** 读整个目录：目录不在 = 没有文件。buildId = 本局主程序构建号（s2a_main_build_id，还没装载 = ""）。 */
+    static List<File> load(Path dir, String buildId) throws IOException {
         List<File> out = new ArrayList<>();
         if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) return out;
         Path src = dir.resolve(SOURCES);
@@ -237,7 +253,7 @@ final class Cheats {
         }
         Collections.sort(names);
         for (String n : names) {
-            File f = view(n, text(Files.readAllBytes(dir.resolve(n))), from.getOrDefault(n, "player"), gameBuild);
+            File f = view(n, text(Files.readAllBytes(dir.resolve(n))), from.getOrDefault(n, "player"), buildId);
             if (f != null) out.add(f);
         }
         return out;

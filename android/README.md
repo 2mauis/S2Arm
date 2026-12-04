@@ -70,12 +70,15 @@ thread. The panel (`CheatsPanel`, logic in `Cheats`) only handles files: it
 imports `.txt` files as they are (system file picker, several at once), switches
 entries on and off in `enabled.txt` (applied in about a second, no restart),
 shows the engine's `status.txt` once a second, and deletes whole files. Entry
-splitting matches `Cheats.cs Parse`. Like the Mac launcher (#2489), files whose
-`sources.json` source is the public library (`from == "library"`) and whose
-build ID differs are not listed; build IDs are compared for exact equality
-(first `BID=` on the first line, else a 16-digit hex file name, against the
-first 16 digits of the running build, upper case). A file the player imported
-for another build is listed but cannot be switched on. Not done here: sharing
+splitting matches `Cheats.cs Parse`, and the version check is the engine's own
+(`Cheats.cs` `BuildMatches` and `HeaderMatches`, as `Load` combines them): a file
+whose name without its last extension is exactly 16 hex digits must start the
+running build ID; the first `BID=` on the first line (any case, hex right after
+`=`) with 16 or more digits must too; files without entries skip the first-line
+check; an unknown build ID fails any check that applies. Like the Mac launcher
+(#2489), files whose `sources.json` source is the public library
+(`from == "library"`) and that fail the check are not listed. A file the player
+imported for another build is listed but cannot be switched on. Not done here: sharing
 uploads, seeding the cheat files a pack carries (the maintainers want that next,
 via the shared `seed_cheats`), and building code-changing cheats into packs.
 Not verified on a device.

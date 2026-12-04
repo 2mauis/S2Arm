@@ -22,10 +22,10 @@ import java.util.regex.Pattern;
  * <ul>
  * <li>解析：iOS 单测 runtime/tests/t_cheats_parse.m 的 9 条手推期望原样搬来，另加 C# Trim 口径的空白、没有指令的段；</li>
  * <li>面板上的一份文件：分组标题与缩进、主代码不列、写死地址；</li>
- * <li>来源与版本（Mac #2489）：公开库来源且版本不符不列，全等（统一大写）、首行 BID= 优先于文件名；</li>
+ * <li>版本（同服务层 Cheats.cs BuildMatches / HeaderMatches，手推期望）；来源（Mac #2489）：公开库来源且版本不符不列；</li>
  * <li>enabled.txt / status.txt 读写、导入改名、删文件停用、文案中英逐字等于 iOS（安卓自己的三条另核存在）。</li>
  * </ul>
- * 与服务层 Cheats.Parse、启动器 listing() 逐个对在 cheats_reference_test.py（C# / Python 原文当参照）。
+ * 与服务层 Cheats.cs 的 Parse / BuildMatches / HeaderMatches 原文逐个对在 cheats_reference_test.py。
  */
 public final class CheatsTest {
     private static int checks;
@@ -107,31 +107,43 @@ public final class CheatsTest {
         demand(Cheats.view("b.txt", "[坏\n1\n", "player", "").bad, "② 括号不闭合：作废，不列条目");
         eq(rows(Cheats.view("c.txt", "[end]\n20000001\n[x]\n1\n", "player", "")), "x@0", "② 多余的分组结束不让层级变负");
 
-        // ③ 来源与版本（Mac #2489：公开库来源且版本不符不列；全等，统一大写；首行 BID= 优先于文件名）
-        String game = Cheats.gameBuild("0123456789abcdef0011223344556677");
-        eq(game, "0123456789ABCDEF", "③ 本局构建号取前 16 位并大写");
-        eq(Cheats.gameBuild("0123"), "", "③ 不到 16 位 = 不知道");
-        eq(Cheats.gameBuild(null), "", "③ 取不到 = 不知道");
-        eq(Cheats.fileBuild("0123456789abcdef.txt", "[x]\n1\n"), "0123456789ABCDEF", "③ 文件名是 16 位十六进制：取它并大写");
-        eq(Cheats.fileBuild("0123456789ABCDEF.nxcheats.txt", "[x]\n1\n"), "0123456789ABCDEF", "③ 文件名第一个点之前");
-        eq(Cheats.fileBuild("0123456789ABCDE.txt", "[x]\n1\n"), "", "③ 15 位不算");
-        eq(Cheats.fileBuild("my cheats.txt", "[x]\n1\n"), "", "③ 玩家起的名字：不知道");
-        eq(Cheats.fileBuild("0123456789ABCDEF.txt", "[cheatsdb BID=fedcba9876543210ffff]\n[x]\n1\n"), "FEDCBA9876543210", "③ 首行 BID= 优先于文件名，取前 16 位");
-        eq(Cheats.fileBuild("x.txt", "BID\u00a0=\u3000abcdefabcdefabcd\n"), "ABCDEFABCDEFABCD", "③ BID= 两边的 Unicode 空白（同 Python \\s）");
-        eq(Cheats.fileBuild("x.txt", "BID=abcdefabcdefabc\n"), "", "③ BID= 后不足 16 位不算");
-        eq(Cheats.fileBuild("x.txt", "[x]\nBID=abcdefabcdefabcd\n"), "", "③ BID= 只看首行");
-        eq(Cheats.fileBuild("x.txt", "bid=abcdefabcdefabcd\n"), "", "③ BID 区分大小写（同 Python）");
-        eq(Cheats.fileBuild("x.txt", "BIDBID = 0123456789ABCDEF\n"), "0123456789ABCDEF", "③ 找第一个能接上的 BID");
-        demand(Cheats.buildMatches("0123456789ABCDEF", "0123456789ABCDEF"), "③ 全等");
-        demand(!Cheats.buildMatches("0123456789ABCDE0", "0123456789ABCDEF"), "③ 差一位就不符");
-        demand(Cheats.buildMatches("", "0123456789ABCDEF") && Cheats.buildMatches("0123456789ABCDEF", ""), "③ 任一边不知道：照常列");
+        // ③ 版本（同服务层 Cheats.cs：BuildMatches(主名) && (没有条目 || HeaderMatches(首行))，维护者 #2496 定）；来源（Mac #2489）：公开库来源且不符不列
+        String id = "0123456789abcdef0011223344556677";   // 本局主程序构建号（s2a_main_build_id，小写十六进制）
+        eq(Cheats.gameBuild(id), "0123456789ABCDEF", "③ 页脚：本局构建号前 16 位、大写");
+        eq(Cheats.gameBuild("0123"), "", "③ 页脚：不到 16 位不显示");
+        eq(Cheats.gameBuild(null), "", "③ 页脚：取不到不显示");
+        eq(Cheats.stem("0123456789ABCDEF.cheatsdb.txt"), "0123456789ABCDEF.cheatsdb", "③ 主名只去最后一个扩展名（GetFileNameWithoutExtension）");
+        demand(Cheats.buildMatches("0123456789ABCDEF", id), "③ 文件名：本局构建号以它开头（不分大小写）");
+        demand(Cheats.buildMatches("0123456789abcdef", "0123456789ABCDEF99"), "③ 文件名：小写也认");
+        demand(!Cheats.buildMatches("FEDCBA9876543210", id), "③ 文件名：别的版本");
+        demand(!Cheats.buildMatches("0123456789ABCDEF", ""), "③ 文件名：本局构建号不知道 = 不符");
+        demand(!Cheats.buildMatches("0123456789ABCDEF", "0123"), "③ 文件名：本局构建号比它短 = 不符");
+        demand(Cheats.buildMatches("0123456789ABCDEF.cheatsdb", ""), "③ 文件名：主名不是 16 位，不看");
+        demand(Cheats.buildMatches("0123456789ABCDEG", ""), "③ 文件名：16 位但不全是十六进制，不看");
+        demand(Cheats.headerMatches("[x]\n1\n", ""), "③ 首行：没有 BID= 不看");
+        demand(Cheats.headerMatches("[cheatsdb BID=0123456789ABCDEFffff]\n", id), "③ 首行：够 16 位，本局构建号以前 16 位开头");
+        demand(!Cheats.headerMatches("[cheatsdb BID=FEDCBA9876543210]\n", id), "③ 首行：别的版本");
+        demand(!Cheats.headerMatches("bid=fedcba9876543210\n", id), "③ 首行：bid= 小写也认（不分大小写）");
+        demand(Cheats.headerMatches("bid=0123456789abcdef\n", id), "③ 首行：bid= 小写、对得上");
+        demand(Cheats.headerMatches("BID=FEDCBA987654321\n", id), "③ 首行：不到 16 位算对得上");
+        demand(Cheats.headerMatches("BID= FEDCBA9876543210\n", id), "③ 首行：等号后有空白 = 没有十六进制串，算对得上");
+        demand(Cheats.headerMatches("BID =FEDCBA9876543210\n", id), "③ 首行：BID 和等号之间有空白 = 没有 BID=，不看");
+        demand(Cheats.headerMatches("x BID=zz BID=FEDCBA9876543210\n", id), "③ 首行：只看第一个 BID=");
+        demand(Cheats.headerMatches("B\u0131D=FEDCBA9876543210\n", id), "③ 首行：BıD= 不是 BID=（.NET OrdinalIgnoreCase 不折 ı）");
+        demand(!Cheats.headerMatches("BID=0123456789ABCDEF\n", ""), "③ 首行：本局构建号不知道 = 不符");
+        demand(Cheats.headerMatches("[x]\nBID=FEDCBA9876543210\n", id), "③ 首行：只看首行");
         String other = "[x]\n04000000 00000010 00000001\n";
-        eq(Cheats.view("FEDCBA9876543210.cheatsdb.txt", other, "library", game), null, "③ 公开库来源、版本不符：不列");
-        demand(Cheats.view("0123456789ABCDEF.cheatsdb.txt", other, "library", game).versionOk, "③ 公开库来源、版本相符：列");
-        Cheats.File mine = Cheats.view("FEDCBA9876543210.txt", other, "player", game);
+        demand(!Cheats.view("0123456789ABCDEF.txt", "[c BID=FEDCBA9876543210]\n" + other, "player", id).versionOk, "③ 文件名对、BID= 不对：不符（两条都要对上）");
+        demand(!Cheats.view("FEDCBA9876543210.txt", "[c BID=0123456789ABCDEF]\n" + other, "player", id).versionOk, "③ BID= 对、文件名不对：不符");
+        demand(Cheats.view("0123456789ABCDEF.txt", "[c BID=FEDCBA9876543210]\n[只有标题]\n", "player", id).versionOk, "③ 文件里没有条目：不看首行");
+        demand(Cheats.view("0123456789ABCDEF.cheatsdb.txt", "[c BID=0123456789ABCDEF]\n" + other, "player", id).versionOk, "③ 带库简名的文件名不看，首行对得上");
+        demand(!Cheats.view("my.txt", "BID=0123456789ABCDEF\n" + other, "player", "").versionOk, "③ 本局构建号不知道、首行要比：不符");
+        demand(Cheats.view("my.txt", other, "player", "").versionOk, "③ 本局构建号不知道、什么都不用比：对得上");
+        demand(Cheats.view("FEDCBA9876543210.txt", "[坏\n", "player", id).versionOk, "③ 作废的文件不比版本（服务层只报格式不对）");
+        eq(Cheats.view("FEDCBA9876543210.cheatsdb.txt", "[c BID=FEDCBA9876543210]\n" + other, "library", id), null, "③ 公开库来源、版本不符：不列");
+        demand(Cheats.view("0123456789ABCDEF.cheatsdb.txt", "[c BID=0123456789ABCDEF]\n" + other, "library", id).versionOk, "③ 公开库来源、版本相符：列");
+        Cheats.File mine = Cheats.view("FEDCBA9876543210.txt", other, "player", id);
         demand(mine != null && !mine.versionOk, "③ 玩家导入的版本不符：照列，标不符");
-        demand(Cheats.view("FEDCBA9876543210.txt", other, "library", "").versionOk, "③ 本局构建号还不知道：公开库的也照列");
-        demand(Cheats.view("0123456789abcdef.txt", other, "library", game) != null, "③ 文件名小写也按大写比");
         eq(Cheats.sources("{\"a.txt\": {\"from\": \"library\", \"repo\": \"r\"}, \"b.txt\": {\"from\": \"player\"}, \"c.txt\": {\"repo\": \"x\"}, \"d.txt\": 3}"),
             Map.of("a.txt", "library", "b.txt", "player"), "③ sources.json：只取有 from 的");
         eq(Cheats.sources("not json"), Map.of(), "③ sources.json 读坏 = 空");
@@ -140,7 +152,7 @@ public final class CheatsTest {
 
         // ④ 整个目录：只列 *.txt（两份记录文件、._ 附属文件、子目录不列），按名字排序，sources.json 接上
         Path dir = Files.createTempDirectory("s2a-cheats-test");
-        eq(Cheats.load(dir.resolve("missing"), game).size(), 0, "④ 目录不在 = 没有文件");
+        eq(Cheats.load(dir.resolve("missing"), id).size(), 0, "④ 目录不在 = 没有文件");
         Files.writeString(dir.resolve("b.txt"), other);
         Files.writeString(dir.resolve("A.TXT"), other);
         Files.writeString(dir.resolve("enabled.txt"), "b.txt/x\n");
@@ -148,15 +160,15 @@ public final class CheatsTest {
         Files.writeString(dir.resolve("._b.txt"), "junk");
         Files.writeString(dir.resolve("notes.md"), other);
         Files.createDirectory(dir.resolve("sub.txt"));
-        Files.writeString(dir.resolve("FEDCBA9876543210.cheatsdb.txt"), other);
+        Files.writeString(dir.resolve("FEDCBA9876543210.cheatsdb.txt"), "[cheatsdb BID=FEDCBA9876543210]\n" + other);
         Files.writeString(dir.resolve("FEDCBA9876543210.txt"), other);
         Files.writeString(dir.resolve("sources.json"), "{\"FEDCBA9876543210.cheatsdb.txt\": {\"from\": \"library\"}}");
         List<String> listed = new ArrayList<>();
-        for (Cheats.File f : Cheats.load(dir, game)) listed.add(f.name + (f.versionOk ? "" : "!"));
+        for (Cheats.File f : Cheats.load(dir, id)) listed.add(f.name + (f.versionOk ? "" : "!"));
         eq(listed, List.of("FEDCBA9876543210.txt!", "b.txt"), "④ 列哪些（.TXT 服务层在安卓上不读，也不列）、顺序、公开库不符的不列、玩家不符的标出来");
         Files.write(dir.resolve("bom.txt"), ("\uFEFF" + other).getBytes(StandardCharsets.UTF_8));
         Cheats.File bom = null;
-        for (Cheats.File f : Cheats.load(dir, game)) if (f.name.equals("bom.txt")) bom = f;
+        for (Cheats.File f : Cheats.load(dir, id)) if (f.name.equals("bom.txt")) bom = f;
         eq(bom == null ? null : bom.names, List.of("x"), "④ 开头带 BOM 的照常认第一段（同 File.ReadAllText）");
         Files.delete(dir.resolve("bom.txt"));
         eq(Cheats.text(new byte[] {(byte) 0xEF, (byte) 0xBB, (byte) 0xBF, 'a'}), "a", "④ 只去开头的 BOM");

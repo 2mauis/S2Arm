@@ -4,17 +4,17 @@
 """金手指面板（Cheats.java）逐个对参照，参照都不是被测的 Java：
 - 切段：服务层 services/S2A.Services/Cheats.cs 的 Entry / Parse 原文取出来编成 C# 小程序，按服务层读法（File.ReadAllText）读同一批 txt，
   条目名与主代码标记逐个对（开关键「文件名/条目名」要和服务层认的一样，开了才真生效）；
-- 列哪些文件、版本对不对得上：启动器 pack/jobs/cheats.py listing() 本身（Mac #2489 定的口径：公开库来源且版本不符不列，全等），
-  在一批构造的金手指目录上逐个对（换掉的只有「本局构建号」与「目录在哪」两处取数）。
-负对照：去掉公开库不列、构建号不统一大写、不认首行 BID=、BID= 两边只认 ASCII 空白、切行用 Java strip、没有指令的段也算、不去 BOM，
-各自要红在想证的那一项（列出对不上的那一项），别处崩了不算。
+- 版本对不对得上：服务层 Cheats.cs 的 BuildMatches / HeaderMatches 原文（同上编进去），按 Load 里那一行组合
+  （BuildMatches(主名) && (没有条目 || HeaderMatches(全文))，主名 = Path.GetFileNameWithoutExtension），在一批构造的文件 × 本局构建号上逐个对
+  （维护者 #2496 定：面板向服务层看齐）；公开库来源且不符的不列（Mac #2489）：Java 不列的恰好是服务层判不符的。
+负对照：主名不止 16 位也比、比构建号分大小写、按 Unicode 折大小写（.NET 不折 ı）、BID= 分大小写、本局构建号不知道当对得上、没有条目也看首行、等号后的空白跳过、
+去掉公开库不列、切行用 Java strip、没有指令的段也算、不去 BOM，各自要红在想证的那一项，别处崩了不算。
 """
 from pathlib import Path
 import os
 import random
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -22,7 +22,6 @@ ANDROID = Path(__file__).resolve().parents[1]
 REPO = ANDROID.parent
 JAVA = ANDROID / 'app/src/main/java/org/s2arm/android'
 CHEATS_CS = REPO / 'services/S2A.Services/Cheats.cs'
-JOBS = REPO / 'pack/jobs'
 
 JAVA_PROBE = r'''package org.s2arm.android;
 import java.nio.file.*; import java.util.*;
@@ -40,10 +39,14 @@ public final class CheatsProbe {
             }
         } else {
             for (String line : Files.readAllLines(Path.of(a[1]))) {
-                String[] f = line.split("\t", -1);   // 目录<TAB>本局构建号
-                out.append("== ").append(Path.of(f[0]).getFileName()).append('\n');
-                for (Cheats.File c : Cheats.load(Path.of(f[0]), Cheats.gameBuild(f[1])))
-                    if (!c.names.isEmpty()) out.append(c.name).append('\t').append(c.versionOk ? 1 : 0).append('\n');
+                String[] f = line.split("\t", -1);   // 编号<TAB>文件<TAB>本局构建号
+                Path p = Path.of(f[1]);
+                String name = p.getFileName().toString(), text = Cheats.text(Files.readAllBytes(p)), r;
+                try {
+                    Cheats.File player = Cheats.view(name, text, "player", f[2]), library = Cheats.view(name, text, "library", f[2]);
+                    r = (player.bad ? "bad" : player.versionOk ? "1" : "0") + "\t" + (library == null ? "absent" : "present");
+                } catch (RuntimeException e) { r = "<crash " + e.getClass().getSimpleName() + ">\t-"; }
+                out.append(f[0]).append('\t').append(r).append('\n');
             }
         }
         System.out.print(out);
@@ -59,18 +62,37 @@ internal static class Cheats
 {
 %s
 %s
+%s
+%s
 }
 internal static class Program
 {
     private static void Main(string[] args)
     {
         var o = new StringBuilder();
-        foreach (string p in File.ReadAllLines(args[0]))
+        if (args[0] == "parse")
         {
-            o.Append("== ").Append(Path.GetFileName(p)).Append('\n');
-            var r = Cheats.Parse(Path.GetFileName(p), File.ReadAllText(p));
-            if (r == null) { o.Append("null\n"); continue; }
-            foreach (var e in r) o.Append(e.Name).Append('\t').Append(e.Master ? 1 : 0).Append('\n');
+            foreach (string p in File.ReadAllLines(args[1]))
+            {
+                o.Append("== ").Append(Path.GetFileName(p)).Append('\n');
+                var r = Cheats.Parse(Path.GetFileName(p), File.ReadAllText(p));
+                if (r == null) { o.Append("null\n"); continue; }
+                foreach (var e in r) o.Append(e.Name).Append('\t').Append(e.Master ? 1 : 0).Append('\n');
+            }
+        }
+        else
+        {
+            // 同 Cheats.cs Load：stem = Path.GetFileNameWithoutExtension；作废的只报「格式不对」；
+            //   match = BuildMatches(stem, buildId) && (entries.Count == 0 || HeaderMatches(File.ReadAllText(path), buildId))
+            foreach (string line in File.ReadAllLines(args[1]))
+            {
+                string[] f = line.Split('\t');
+                string path = f[1], buildId = f[2];
+                var entries = Cheats.Parse(Path.GetFileName(path), File.ReadAllText(path));
+                string r = entries == null ? "bad"
+                    : Cheats.BuildMatches(Path.GetFileNameWithoutExtension(path), buildId) && (entries.Count == 0 || Cheats.HeaderMatches(File.ReadAllText(path), buildId)) ? "1" : "0";
+                o.Append(f[0]).Append('\t').Append(r).Append('\n');
+            }
         }
         Console.Out.Write(o.ToString());
     }
@@ -148,64 +170,26 @@ def parse_corpus(root):
     return paths
 
 
-BID_GAME = '0123456789ABCDEF'
-BODY = "[x]\n04000000 00000010 00000001\n[y]\n04000000 00000020 00000002\n"
+HEADS = ['', '[cheatsdb BID=0123456789ABCDEF]', '[x BID=fedcba9876543210ffff]', 'bid=0123456789abcdef', 'bid=fedcba9876543210',
+         'BID= FEDCBA9876543210', 'BID =FEDCBA9876543210', 'BID=FEDCBA987654321', 'x BID=zz BID=FEDCBA9876543210',
+         'B\u0131D=FEDCBA9876543210', 'B\u0130D=FEDCBA9876543210', '\uff22ID=FEDCBA9876543210', 'BID=\uff10123456789ABCDEF', 'Bid=0123456789ABCDEF\r']
+BODIES = {'entries': '[x]\n04000000 00000010 00000001\n', 'none': '[只有标题]\n', 'bad': '[x\n1\n'}
+NAMES = ['0123456789ABCDEF.txt', '0123456789abcdef.txt', 'FEDCBA9876543210.txt', '0123456789ABCDEF.cheatsdb.txt', '0123456789ABCDEG.txt', 'my cheats.txt']
+BUILDS = {'lower': '0123456789abcdef0011223344556677', 'upper16': '0123456789ABCDEF', 'other': 'fedcba9876543210aa', 'empty': '', 'short': '0123'}
 
 
-def listing_corpus(root):
-    """一批金手指目录：文件名（16 位十六进制大小写、带库简名、玩家起的名）× 首行（BID= 各种写法）× 来源 × 本局构建号（相符 / 不符 / 小写 / 不知道）。"""
-    heads = ['', '[cheatsdb BID=0123456789ABCDEF]', '[cheatsdb BID=FEDCBA9876543210aa]', 'BID = 0123456789abcdef', 'BID = FEDCBA9876543210',
-             'bid=FEDCBA9876543210', 'BID=0123456789ABCDE', 'xxBIDBID=0123456789ABCDEF yy', 'BID=　0123456789ABCDEF']
-    names = ['0123456789ABCDEF.txt', '0123456789abcdef.cheatsdb.txt', 'FEDCBA9876543210.txt', 'FEDCBA9876543210.gfx.txt', 'my cheats.txt', '0123456789ABCDE.txt']
-    froms = [None, 'library', 'player']
-    games = [BID_GAME + '00112233', BID_GAME.lower() + 'ff', 'FEDCBA9876543210', '', '0123']
-    rng = random.Random(2489)
+def version_corpus(root):
+    """文件（首行 × 正文 × 文件名）× 本局构建号：每行「编号<TAB>文件<TAB>本局构建号」，编号 = h<首行>/<正文>/<文件名>@<构建号>。"""
     lines = []
-    for d in range(60):
-        dd = root / ('dir%02d' % d)
-        dd.mkdir()
-        sources = {}
-        for n in rng.sample(names, rng.randint(1, len(names))):
-            head = rng.choice(heads)
-            (dd / n).write_text((head + '\n' if head else '') + BODY, encoding='utf-8')
-            f = rng.choice(froms)
-            if f:
-                sources[n] = {'from': f, 'repo': 'r', 'path': n, 'author': '', 'license': ''}
-        if sources:
-            import json
-            (dd / 'sources.json').write_text(json.dumps(sources, ensure_ascii=False), encoding='utf-8')
-        lines.append(f'{dd}\t{rng.choice(games)}')
+    for hi, head in enumerate(HEADS):
+        for body, text in BODIES.items():
+            d = root / ('h%02d' % hi) / body
+            d.mkdir(parents=True)
+            for name in NAMES:
+                (d / name).write_bytes(((head + '\n' if head else '') + text).encode('utf-8'))
+                for bk, bid in BUILDS.items():
+                    lines.append('h%02d/%s/%s@%s\t%s\t%s' % (hi, body, name, bk, d / name, bid))
     return lines
-
-
-def python_listing(lines):
-    """启动器 listing() 本身：本局构建号、目录在哪两处取数换掉，其余原样跑。输出同 Java 探针（有条目的文件、ok）。"""
-    sys.path.insert(0, str(JOBS))   # listing() 里还要现取 layout：整段都留着
-    try:
-        return _python_listing(lines)
-    finally:
-        sys.path.remove(str(JOBS))
-
-
-def _python_listing(lines):
-    import cheats
-    out = []
-    for line in lines:
-        d, game = line.split('\t')
-        bid = game[:16].upper() if len(game) >= 16 else ''   # 同 cheats.main_build：主程序构建号前 16 位、大写；没有 = ''
-        saved = cheats.main_build, cheats.cheats_dir
-        cheats.main_build = lambda c, g, bid=bid: bid
-        cheats.cheats_dir = lambda c, gid, create=True, d=d: Path(d)
-        try:
-            items = cheats.listing(None, {'id': '0100000000010000'})['items']
-        finally:
-            cheats.main_build, cheats.cheats_dir = saved
-        out.append('== ' + Path(d).name)
-        seen = {}
-        for it in items:
-            seen.setdefault(it['file'], 1 if it['ok'] else 0)
-        out += ['%s\t%d' % (f, ok) for f, ok in sorted(seen.items())]
-    return out
 
 
 class CheatsReferenceTest(unittest.TestCase):
@@ -216,33 +200,38 @@ class CheatsReferenceTest(unittest.TestCase):
         corpus.mkdir()
         cls.parse_list = cls.tmp / 'parse.list'
         cls.parse_list.write_text('\n'.join(str(p) for p in parse_corpus(corpus)) + '\n', encoding='utf-8')
-        listing = cls.tmp / 'listing'
-        listing.mkdir()
-        cls.listing_lines = listing_corpus(listing)
-        cls.listing_list = cls.tmp / 'listing.list'
-        cls.listing_list.write_text('\n'.join(cls.listing_lines) + '\n', encoding='utf-8')
-        cls.csharp = cls.run_csharp()
-        cls.python = python_listing(cls.listing_lines)
+        version = cls.tmp / 'version'
+        version.mkdir()
+        cls.version_lines = version_corpus(version)
+        cls.version_list = cls.tmp / 'version.list'
+        cls.version_list.write_text('\n'.join(cls.version_lines) + '\n', encoding='utf-8')
+        cls.csharp_parse = cls.csharp('parse', cls.parse_list)
+        cls.csharp_version = dict(l.split('\t') for l in cls.csharp('version', cls.version_list))
 
     @classmethod
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
     @classmethod
-    def run_csharp(cls):
-        dotnet = os.environ.get('DOTNET') or shutil.which('dotnet')
-        if not dotnet:
-            raise AssertionError('dotnet not found: the reference is the services Cheats.Parse itself')
-        src = CHEATS_CS.read_text(encoding='utf-8')
-        proj = cls.tmp / 'cs'
-        proj.mkdir()
-        (proj / 'Program.cs').write_text(CS_PROGRAM % (block(src, 'public struct Entry'), block(src, 'public static List<Entry> Parse(')), encoding='utf-8')
-        (proj / 'Probe.csproj').write_text(CSPROJ, encoding='utf-8')
-        (proj / 'nuget.config').write_text('<configuration><packageSources><clear /></packageSources></configuration>\n', encoding='utf-8')
-        env = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT='1', DOTNET_NOLOGO='1', DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE='1')
-        subprocess.run([dotnet, 'build', str(proj / 'Probe.csproj'), '--configfile', str(proj / 'nuget.config'), '--disable-build-servers',
-                        '-p:NuGetAudit=false', '--artifacts-path', str(proj / 'art'), '--verbosity', 'quiet'], check=True, env=env)
-        run = subprocess.run([dotnet, str(proj / 'art/bin/Probe/debug/Probe.dll'), str(cls.parse_list)], check=True, capture_output=True, env=env)
+    def csharp(cls, mode, path):
+        """服务层原文编成的小程序（第一次调用时编）跑一遍。"""
+        if not hasattr(cls, 'dll'):
+            dotnet = os.environ.get('DOTNET') or shutil.which('dotnet')
+            if not dotnet:
+                raise AssertionError('dotnet not found: the reference is the services Cheats.cs itself')
+            src = CHEATS_CS.read_text(encoding='utf-8')
+            proj = cls.tmp / 'cs'
+            proj.mkdir()
+            parts = (block(src, 'public struct Entry'), block(src, 'public static List<Entry> Parse('),
+                     block(src, 'public static bool BuildMatches('), block(src, 'public static bool HeaderMatches('))
+            (proj / 'Program.cs').write_text(CS_PROGRAM % parts, encoding='utf-8')
+            (proj / 'Probe.csproj').write_text(CSPROJ, encoding='utf-8')
+            (proj / 'nuget.config').write_text('<configuration><packageSources><clear /></packageSources></configuration>\n', encoding='utf-8')
+            cls.env = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT='1', DOTNET_NOLOGO='1', DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE='1')
+            subprocess.run([dotnet, 'build', str(proj / 'Probe.csproj'), '--configfile', str(proj / 'nuget.config'), '--disable-build-servers',
+                            '-p:NuGetAudit=false', '--artifacts-path', str(proj / 'art'), '--verbosity', 'quiet'], check=True, env=cls.env)
+            cls.dotnet, cls.dll = dotnet, proj / 'art/bin/Probe/debug/Probe.dll'
+        run = subprocess.run([cls.dotnet, str(cls.dll), mode, str(path)], check=True, capture_output=True, env=cls.env)
         return run.stdout.decode('utf-8').splitlines()
 
     def java(self, source, *args):
@@ -278,57 +267,62 @@ class CheatsReferenceTest(unittest.TestCase):
         return ['%s: Java %s, %s %s' % (k, j.get(k), label, r.get(k)) for k in sorted(set(j) | set(r)) if j.get(k) != r.get(k)]
 
     def parse_mismatches(self, source):
-        return self.diff(self.java(source, 'parse', self.parse_list), self.csharp, 'Cheats.Parse')
+        return self.diff(self.java(source, 'parse', self.parse_list), self.csharp_parse, 'Cheats.Parse')
 
-    def listing_mismatches(self, source):
-        """逐个文件比：「目录/文件: Java 1|0|absent, listing() 1|0|absent」（1 = 列且版本相符，0 = 列但标不符，absent = 不列）。"""
-        java = self.java(source, 'listing', self.listing_list)
-        def files(lines):
-            out, cur = {}, None
-            for l in lines:
-                if l.startswith('== '):
-                    cur = l[3:]
-                elif cur is not None and '\t' in l:
-                    name, ok = l.split('\t')
-                    out[cur + '/' + name] = ok
-            return out
-        j, r = files(java), files(self.python)
-        if not j:
-            return ['listing probe: %s' % java[:1]]
-        return ['%s: Java %s, listing() %s' % (k, j.get(k, 'absent'), r.get(k, 'absent')) for k in sorted(set(j) | set(r)) if j.get(k) != r.get(k)]
-
-    def first_line(self, mismatch):
-        """对不上的那一项（目录/文件）的首行。"""
-        rel = mismatch.split(':')[0]
-        return (self.tmp / 'listing' / rel).read_text(encoding='utf-8').split('\n', 1)[0]
+    def version_mismatches(self, source):
+        """逐个比：Java 的「玩家导入时对不对得上」= 服务层的 match；公开库来源时 Java 不列的恰好是服务层判不符的。"""
+        java = self.java(source, 'version', self.version_list)
+        if len(java) != len(self.version_lines):
+            return ['version probe: %s' % java[:1]]
+        bad = []
+        for line in java:
+            key, player, library = line.split('\t')
+            want = self.csharp_version[key]
+            if player != want or (want != 'bad' and (library == 'absent') != (want == '0')):
+                bad.append('%s: Java %s library %s, Cheats.cs %s' % (key, player, library, want))
+        return bad
 
     def test_parse_matches_services(self):
         self.assertEqual(self.parse_mismatches(JAVA.joinpath('Cheats.java').read_text(encoding='utf-8')), [])
-        print('Cheats.parse = Cheats.cs Parse: %d files' % sum(1 for l in self.csharp if l.startswith('== ')))
+        print('Cheats.parse = Cheats.cs Parse: %d files' % sum(1 for l in self.csharp_parse if l.startswith('== ')))
 
-    def test_listing_matches_launcher(self):
-        self.assertEqual(self.listing_mismatches(JAVA.joinpath('Cheats.java').read_text(encoding='utf-8')), [])
-        listed = sum(1 for l in self.python if not l.startswith('== '))
-        hidden = sum(1 for l in self.python if l.endswith('\t0'))
-        print('Cheats.load = launcher listing(): %d directories, %d files listed (%d marked mismatching)' % (len(self.listing_lines), listed, hidden))
+    def test_version_matches_services(self):
+        self.assertEqual(self.version_mismatches(JAVA.joinpath('Cheats.java').read_text(encoding='utf-8')), [])
+        values = list(self.csharp_version.values())
+        print('Cheats version = Cheats.cs BuildMatches && HeaderMatches: %d files x builds (match %d, mismatch %d, bad %d); library mismatches not listed'
+              % (len(values), values.count('1'), values.count('0'), values.count('bad')))
 
     def test_negative_controls(self):
         source = JAVA.joinpath('Cheats.java').read_text(encoding='utf-8')
         print('【负对照开始】', flush=True)   # 变异按设计对不上的输出不进门禁红步摘要（tools/test_wired_lint.py 负对照标记）
         self.addCleanup(lambda: print('【负对照结束】', flush=True))
         for check, old, new, want in [
-            # 公开库来源、版本不符也列（Mac #2489 前的面板）：Java 列了、启动器不列
-            (self.listing_mismatches, '        if (!ok && "library".equals(from)) return null;\n', '',
-             lambda m: m.endswith(': Java 0, listing() absent')),
-            # 本局构建号不统一大写：小写的本局构建号把相符的判成不符
-            (self.listing_mismatches, 'buildId.substring(0, 16).toUpperCase(Locale.ROOT)', 'buildId.substring(0, 16)',
-             lambda m: m.endswith(': Java 0, listing() 1')),
-            # 不认首行 BID=：15 位文件名（文件名不算构建号）首行写着别的版本，启动器判不符、Java 当不知道
-            (self.listing_mismatches, '        if (bid != null) return bid;\n', '',
-             lambda m: '/0123456789ABCDE.txt: Java 1, listing() 0' in m),
-            # BID= 两边只认 ASCII 空白：首行用不换行 / 全角空格的那几份对不上
-            (self.listing_mismatches, 'return Character.isWhitespace(c) || Character.isSpaceChar(c) || c == 0x85;', 'return c == 32 || c == 9;',
-             lambda m: any(sp in self.first_line(m) for sp in ('\u00a0', '\u3000'))),
+            # 主名比 16 位长也比（服务层只比正好 16 位的）：带库简名的文件被判成不符
+            (self.version_mismatches, '        if (stem.length() != 16) return true;\n', '        if (stem.length() < 16) return true;\n',
+             lambda m: '/0123456789ABCDEF.cheatsdb.txt@other: Java 0' in m and m.endswith('Cheats.cs 1')),
+            # 比构建号分大小写：小写的本局构建号把大写文件名判成不符
+            (self.version_mismatches, '        return asciiUpper(a) == asciiUpper(b);', '        return a == b;',
+             lambda m: '/entries/0123456789ABCDEF.txt@lower: Java 0' in m and m.endswith('Cheats.cs 1')),
+            # BID= 分大小写：首行 bid= 小写写着别的版本，服务层判不符
+            (self.version_mismatches, "sameIgnoringCase(head.charAt(i), 'B') && sameIgnoringCase(head.charAt(i + 1), 'I') && sameIgnoringCase(head.charAt(i + 2), 'D')",
+             "head.charAt(i) == 'B' && head.charAt(i + 1) == 'I' && head.charAt(i + 2) == 'D'",
+             lambda m: m.startswith('h%02d/entries/my cheats.txt@lower: Java 1' % HEADS.index('bid=fedcba9876543210')) and m.endswith('Cheats.cs 0')),
+            # 用 Unicode 大写折（Java toUpperCase 把 ı 折成 I，.NET OrdinalIgnoreCase 不折）：首行 BıD= 被当成 BID=
+            (self.version_mismatches, '        return asciiUpper(a) == asciiUpper(b);', '        return a == b || Character.toUpperCase(a) == Character.toUpperCase(b);',
+             lambda m: m.startswith('h%02d/entries/0123456789ABCDEF.txt@lower: Java 0' % HEADS.index('B\u0131D=FEDCBA9876543210')) and m.endswith('Cheats.cs 1')),
+            # 本局构建号不知道当对得上（服务层判不符）
+            (self.version_mismatches, 'return buildId != null && !buildId.isEmpty() && startsWithIgnoringCase(buildId, stem);',
+             'return buildId == null || buildId.isEmpty() || startsWithIgnoringCase(buildId, stem);',
+             lambda m: '/entries/0123456789ABCDEF.txt@empty: Java 1' in m and m.endswith('Cheats.cs 0')),
+            # 没有条目也看首行（服务层不看）
+            (self.version_mismatches, '(parsed.isEmpty() || headerMatches(text, buildId))', 'headerMatches(text, buildId)',
+             lambda m: m.startswith('h%02d/none/my cheats.txt@lower: Java 0' % HEADS.index('[x BID=fedcba9876543210ffff]')) and m.endswith('Cheats.cs 1')),
+            # 等号后的空白跳过（服务层：等号后不许空白）
+            (self.version_mismatches, '        String bid = head.substring(i + 4, j);', '        String bid = head.substring(i + 4).trim().replaceAll("[^0-9A-Fa-f].*$", "");',
+             lambda m: m.startswith('h%02d/entries/my cheats.txt@lower: Java 0' % HEADS.index('BID= FEDCBA9876543210')) and m.endswith('Cheats.cs 1')),
+            # 公开库来源、版本不符也列（Mac #2489 前的面板）
+            (self.version_mismatches, '        if (!ok && "library".equals(from)) return null;\n', '',
+             lambda m: 'library present' in m and m.endswith('Cheats.cs 0')),
             # 切行用 Java strip（不认不换行空格；SPACES[0] 是不换行空格）
             (self.parse_mismatches, '            String l = trim(raw);', '            String l = raw.strip();',
              lambda m: m.startswith("space00.txt: Java ['未命名")),
