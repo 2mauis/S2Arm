@@ -14,7 +14,7 @@
 #   ⑩ 开工判一次盘：可用 10 G < 要的 40 G → 退出 1、红行写清要多少 / 剩多少、一个阶段都不跑；可用 50 G ≥ 40 G → 照常刷
 set -u; H=$(cd "$(dirname "$0")/.." && pwd); T=$(mktemp -d); bad=0; trap 'rm -rf "$T"' EXIT
 ck() { if eval "$2"; then echo "通 $1"; else echo "不通 $1"; bad=1; fi; }
-mkdir -p $T/repo/pack $T/roots/acnh@v1/ctl; cp "$H/pack/refresh.sh" "$H/pack/roots.sh" $T/repo/pack/; mkdir -p $T/repo/pack/orch && cp "$H/pack/orch/current.py" $T/repo/pack/orch/; mkdir -p $T/repo/tools; cp "$H/tools/toolchain.sh" "$H/tools/toolchain.env" "$H/tools/cores.sh" "$H/tools/progress.sh" "$H/tools/plock.sh" "$H/tools/flock_hold.py" "$H/tools/mem_admit.sh" "$H/tools/mem_peak.tsv" "$H/tools/mem_peak_sample.py" $T/repo/tools/; export S2A_MEM_DIR=$T/mem; export S2A_DISK_FREE_G=999 S2A_REFRESH_LOCKS=$T/locks S2A_RUN_ROOT=$T/run; touch $T/roots/acnh@v1/ctl/control.nacp; printf '%s\n' acnh@v1 > $T/roots/acnh@现行
+mkdir -p $T/repo/pack $T/roots/acnh@v1/ctl; cp "$H/pack/refresh.sh" "$H/pack/roots.sh" $T/repo/pack/; mkdir -p $T/repo/pack/orch && cp "$H/pack/orch/current.py" $T/repo/pack/orch/; mkdir -p $T/repo/tools; cp "$H/tools/toolchain.sh" "$H/tools/_timeout.sh" "$H/tools/toolchain.env" "$H/tools/cores.sh" "$H/tools/progress.sh" "$H/tools/plock.sh" "$H/tools/flock_hold.py" "$H/tools/mem_admit.sh" "$H/tools/mem_peak.tsv" "$H/tools/mem_peak_sample.py" $T/repo/tools/; export S2A_MEM_DIR=$T/mem; export S2A_DISK_FREE_G=999 S2A_REFRESH_LOCKS=$T/locks S2A_RUN_ROOT=$T/run; touch $T/roots/acnh@v1/ctl/control.nacp; printf '%s\n' acnh@v1 > $T/roots/acnh@现行
 mkdir -p $T/repo/translator; printf 'import os\nprint(os.environ.get("FAKE_GLSLC", "no"))\n' > $T/repo/translator/glslc_offline.py   # 运行时 GLSLC 款判据桩（⑬c）
 cp "$H/pack/decoder_need.sh" $T/repo/pack/; mkdir -p $T/repo/graphics/nvn/tools; cp "$H/graphics/nvn/tools/romfs_list.py" $T/repo/graphics/nvn/tools/   # 解码器款判据（⑬e）：真判据读假根 RomFS
 mkdir -p "$T/repo/tools"; cp "$H/tools/pool_workers.py" "$T/repo/tools/"   # romfs_list / pak_crypto 经它取核数（#1332：核数唯一来源）
@@ -129,6 +129,19 @@ rm -f $T/roots/.failed/acnh_android_extract.out; o=$(S2A_PACK_PLAT=android FAKE_
 ck "⑪ Android 抽取出错（退 1）→ 打黄、不跑直连库、照常出包、副本进 .failed/（rc=${r}）" '[ $r = 0 ] && [[ "$(ar)" == *"；🟡 1 项：安卓直连库没出（extract rc=1：🔴 extract 桩失败；运行时现编）" ]] && ! grep -q "^direct 起" $T/log && [ -s $T/roots/.failed/acnh_android_extract.out ]'
 o=$(S2A_PACK_PLAT=android FAKE_DFAIL=extract R); r=$?
 ck "⑪ Android 抽取只坏直连那两份（退 3）→ 打黄带原因、不跑直连库（rc=${r}）" '[ $r = 0 ] && [[ "$(ar)" == *"；🟡 1 项：安卓直连库没出（extract rc=3：acnh 直连库失败：直连抽取失败（桩：Unity 无类型树）；运行时现编）" ]] && ! grep -q "^direct 起" $T/log'
+# ⑪b 安卓不要 Xcode（12-04 走查 P2）：工具链解析换成必红的桩（打「🔴 打 iPhone 包的 Xcode 不能用」、返回 1，等于本机没装 Xcode）→
+#   安卓刷新照常退 0、各段照跑、阶段看不到 DEVELOPER_DIR；苹果路线照旧退 2。负对照：把 refresh.sh 的条件改回旧写法（Mac 上安卓也解析）→ 安卓退 2
+cp $T/repo/tools/toolchain.sh $T/toolchain.real; printf '#!/bin/bash\necho "🔴 打 iPhone 包的 Xcode 不能用：桩" >&2; return 1\n' > $T/repo/tools/toolchain.sh
+o=$(S2A_PACK_PLAT=android R); r=$?; ran=$(grep ' 起 ' $T/log | cut -d' ' -f1 | LC_ALL=C sort | tr '\n' ' ')
+ck "⑪b 没有 Xcode 也出安卓：rc=${r}，阶段 ${ran}" '[ $r = 0 ] && [ "$ran" = "aoc caps direct extract romfsidx sysdata vk_warm_seed " ] && ! grep -q "DD=/" $T/log && [[ "$o" != *"Xcode 不能用"* ]]'
+o=$(R); r=$?
+ck "⑪b 苹果路线没有 Xcode 照旧停（rc=${r}，期望 2）" '[ $r = 2 ]'
+cp $T/repo/pack/refresh.sh $T/refresh.new; sed -i.bak 's/^if \[ "${S2A_PACK_PLAT:-ios}" != android \]; then$/if [ "${S2A_PACK_PLAT:-ios}" != android ] || [ "$(uname -s)" = Darwin ] || [ -n "${S2A_OLD_TC_RULE:-}" ]; then/' $T/repo/pack/refresh.sh
+echo '【负对照开始】'
+o=$(S2A_OLD_TC_RULE=1 S2A_PACK_PLAT=android R); r=$?
+echo '【负对照结束】'
+ck "⑪b 负对照：旧写法（安卓也解析工具链）没有 Xcode 就停（rc=${r}，期望 2）" '[ $r = 2 ] && ! cmp -s $T/refresh.new $T/repo/pack/refresh.sh'
+cp $T/refresh.new $T/repo/pack/refresh.sh; cp $T/toolchain.real $T/repo/tools/toolchain.sh
 # ⑬ 依赖重排（11-06 出包速度线，快路）：直连链不等改写那一组；期望按依赖手写（桩记起 / 止时刻）
 lt() { python3 -c "import sys; a,b=map(float,sys.argv[1:]); sys.exit(0 if a < b else 1)" "$1" "$2"; }
 o=$(FAKE_RW_UNTIL=direct R); r=$?

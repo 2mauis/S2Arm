@@ -9,8 +9,15 @@ set -u
 G=${1:?款}; H=$(cd "$(dirname "$0")" && pwd); source "$H/roots.sh"
 # 统一工具链（tools/toolchain.env）：各阶段的键含编译器版本（直连库含 iOS Metal 版本），入口不切就按 xcode-select 缺省那套算键、编库——
 #   10-25 一键出包外层的 refresh 没切（缺省 Xcode metal 32023.883），ipa.sh 里的 refresh 切了（27.1，32023.921），直连库键不同、整份重出一遍。在这里切，各入口同一套
-if [ "${S2A_PACK_PLAT:-ios}" != android ] || [ "$(uname -s)" = Darwin ]; then
+#   安卓（12-04 走查 P2）：哪个宿主上都不解析 Xcode。安卓刷新各段（sysdata / aoc / caps / romfsidx / extract / direct / vk_warm_seed）
+#   不经 iOS SDK、不经 Metal 编译器（直连库出库目标 android 时 stage_direct.sh 把 Metal 版本清空、不进键）；发版 App 用自带的 libdsx / 宿主，
+#   开发树在 Mac 上现编 libdsx.dylib 只要 clang，graphics/dsx/Makefile 自己按 S2A_DEVELOPER_DIR > DEVELOPER_DIR > xcode-select 选。
+#   原先 Mac 上安卓也 source 这里，缺 Xcode / iOS SDK / Metal Toolchain 就 exit 2，打的是「打 iPhone 包的 Xcode 不能用」🔴 行，一键出包只抓【红】，玩家看到空原因。
+#   Mac 上只保留超时垫片（tools/_timeout.sh：仓库 perl 版 timeout 放 PATH 最前；macOS 没有 GNU timeout）
+if [ "${S2A_PACK_PLAT:-ios}" != android ]; then
   source "$H/../tools/toolchain.sh" || exit 2
+elif [ "$(uname -s)" = Darwin ]; then
+  source "$H/../tools/_timeout.sh"
 fi
 # 并行度按本机核数（tools/cores.sh，10-25 维护者「要适配机器的核心数」）；阶段进度写进 S2A_PROGRESS（tools/progress.sh：一键出包每 30 秒打、启动器阶段条读）
 source "$H/../tools/cores.sh"; s2a_cores || exit 1; source "$H/../tools/progress.sh"
