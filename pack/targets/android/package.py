@@ -383,10 +383,15 @@ def image_pack(img, root, pack, modules):
     for path, _, _ in rows:   # 进了 .img 的原始资源与 RomFS：.s2arm 不再带一份
         if not path.startswith(keep):
             (pack / path).unlink(missing_ok=True)
-    for d, _, _ in sorted(os.walk(pack), key=lambda w: -len(w[0])):
-        if d != str(pack) and not os.listdir(d):
-            os.rmdir(d)
+    _prune_empty_dirs(pack)
     _bind(pack, final, romfs=IMAGE)
+
+
+def _prune_empty_dirs(top):
+    """输出目录里删空了的子目录（自底向上）；top 本身留着"""
+    for d, _, _ in sorted(os.walk(top), key=lambda w: -len(w[0])):
+        if d != str(top) and not os.listdir(d):
+            os.rmdir(d)
 
 
 def package(root, out, engine=None):
