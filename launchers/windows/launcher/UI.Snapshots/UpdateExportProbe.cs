@@ -282,7 +282,7 @@ static class UpdateExportProbe
             Check(fails, "repackNote：只缺着色器链、上次没回 repack → 不显示", !NoteShown());
             hintMap[stale.Id] = ["hostAbi", "shader"];
             Check(fails, "repackNote：原因含 hostAbi → 显示", NoteShown()
-                && Texts(w).Contains("要整款重新出包，约几分钟到几十分钟"));
+                && Texts(w).Contains("要整款重新出包，时间较长"));
             hintMap.Remove(stale.Id); repackFlag[stale.Id] = true;
             Check(fails, "repackNote：上次更新回了 repack → 原因清空后照样显示", NoteShown());
             Save(w, Path.Combine(outDir, "hero_6_repack_note.png"));
