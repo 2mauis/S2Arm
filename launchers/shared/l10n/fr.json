@@ -4052,6 +4052,8 @@
   "出直连库": "Construction de la bibliothèque directe",
   "装包": "Assemblage en cours",
   "任务": "Tâche",
+  "S 级优化补丁没打进去": "Les correctifs d'optimisation de niveau S n'ont pas été appliqués",
+  "内部真机测试链里补丁打入失败，没有用没打补丁的原程序起局。": "Dans la chaîne interne de tests sur appareil, les correctifs n'ont pas pu être appliqués : le programme non corrigé n'a pas été lancé.",
   "Windows宿主不受支持": "Hôte Windows non pris en charge",
   "此环境检查需要64位Windows主机。": "Cette vérification d'environnement nécessite un hôte Windows 64 bits.",
   "缺少Windows版Metal工具": "Outils Metal pour Windows indisponibles",

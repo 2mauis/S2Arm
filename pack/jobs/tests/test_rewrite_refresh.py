@@ -42,7 +42,7 @@ class RewriteRefreshTests(unittest.TestCase):
     def test_sgrade_rewrite_is_cached_by_its_inputs(self):
         # 12-03：同一程序 + 同一补丁记号 + 同一逐款表的 S 级改写只做一次，第二次取缓存。期望手写：
         #   ① 同输入两次 → 改写 1 次、产物内容相同 ② kit 里的改写产物（main.patched.bin）变了 → 仍命中 ③ 原件程序模块改一个字节 → 再改写
-        #   ④ kit 里的逐款表（widen_sites.tsv）变了 → 再改写 ⑤ 补丁记号变了 → 再改写 ⑥ 留 2 份时存了 4 份 → 只剩最近 2 份
+        #   ④ kit 里的逐款表（widen_sites.tsv）变了 → 再改写 ⑤ 补丁记号变了 → 再改写 ⑦ 换一款 → 再改写 ⑥ 留 2 份时存了 4 份 → 只剩最近 2 份
         kit = self.tmp / "kit"; kit.mkdir(); (kit / "main.patched.bin").write_bytes(b"old"); (kit / "widen_sites.tsv").write_text("w1")
         calls = []
         def fake(c, game, base, exefs, target, work, **k):
@@ -61,6 +61,8 @@ class RewriteRefreshTests(unittest.TestCase):
             (self.exefs / "main").write_bytes(b"y"); run(); self.assertEqual(len(calls), 2, "③ 原件程序变了要再改写")
             (kit / "widen_sites.tsv").write_text("w2"); run(); self.assertEqual(len(calls), 3, "④ 逐款表变了要再改写")
             run("k2"); self.assertEqual(len(calls), 4, "⑤ 补丁记号变了要再改写")
+            game["id"] = "0100B"; run("k2"); game["id"] = "0100A"
+            self.assertEqual(len(calls), 5, "⑦ 换一款（程序字节相同）要再改写：补丁按游戏号选")
             with patch.object(rr, "SGRADE_CACHE_KEEP", 2):
                 (self.exefs / "main").write_bytes(b"z"); run()
             left = [x for x in (self.tmp / "cache" / "sgrade").iterdir() if not x.name.startswith(".")]

@@ -29,6 +29,7 @@ RECOVERY = {
     "update_incomplete": "按黄字里写的补上缺的那一项，再点一次「更新这款」；其余部分这次已经更新好了。",   # 「更新这款」做不齐（缺原料 / 宿主约定号变了 / Mac 上正在运行），黄字说明哪一项
     "update_failed": "检查网络后重试；还是不行就到下载页下载新版覆盖安装，当前版本和存档不受影响。",
     "glslc_windows_unavailable": "这款游戏的着色器编译目前只能在 Mac 上完成，Windows 版暂不支持；请改用 Mac 版 S2Arm 出包。",
+    "sgrade_failed": "这是内部真机测试用的检查：S 级优化补丁没打进程序，这次不起局。修好补丁或改写器后再跑一次。",   # 内部真机测试链（S2A_TEST_CHAIN=1）S 级补丁打入失败即停局（rewrite_refresh.test_chain）
     "win_host_unsupported": "请改用64位Windows主机运行S2Arm，确认后点「重新检查」。",
     "win_metal_missing": "用自己的Apple ID登录苹果开发者下载页（https://developer.apple.com/download/），下载安装官方Metal Developer Tools for Windows，装好后点「重新检查」。",
     "win_apple_devices_missing": "从Microsoft Store安装Apple Devices或iTunes（https://support.apple.com/118290），装好后点「重新检查」。",

@@ -10932,6 +10932,10 @@
   "en": "To use your own developer certificate: check whether antivirus software or Controlled folder access in Windows Security is blocking S2Arm (add S2Arm to the allowed apps), then import the certificate again in Settings. If you never turned on a developer certificate, you can ignore this."
  },
  {
+  "source": "这是内部真机测试用的检查：S 级优化补丁没打进程序，这次不起局。修好补丁或改写器后再跑一次。",
+  "en": "This is an internal device-test check: the S-grade optimization patches did not go into the program, so this run was not started. Fix the patch or the rewriter and run it again."
+ },
+ {
   "source": "这款的着色器库这次没能重编：这台电脑没装 Metal 开发工具。在「准备这台电脑」装好后再点「更新这款」；「建议更新」会继续显示。",
   "en": "This game's shader library couldn't be rebuilt this time: the Metal developer tools aren't installed on this computer. Install them in \"Prepare this computer\", then click \"Update this game\" again; \"Update suggested\" stays until then."
  },

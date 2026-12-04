@@ -4052,6 +4052,8 @@
   "出直连库": "Construyendo biblioteca directa",
   "装包": "Empaquetando",
   "任务": "Trabajo",
+  "S 级优化补丁没打进去": "No se aplicaron los parches de optimización de nivel S",
+  "内部真机测试链里补丁打入失败，没有用没打补丁的原程序起局。": "En la cadena interna de pruebas en dispositivo los parches no se aplicaron, así que no se inició el programa sin parchear.",
   "Windows宿主不受支持": "Host Windows no compatible",
   "此环境检查需要64位Windows主机。": "Esta verificación de entorno requiere un host Windows de 64 bits.",
   "缺少Windows版Metal工具": "Herramientas Metal para Windows no disponibles",
