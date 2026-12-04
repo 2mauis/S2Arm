@@ -85,12 +85,22 @@ def write_table(path, text):
         tmp.unlink(missing_ok=True)
 
 
+def tail_lines(text, n=3):
+    """报错原文最后 n 整行（12-03：原先截最后 200 个字符，把改写器查过的依赖路径截成「/run/…」，真机测试链一直没看出是依赖缺了）"""
+    return " ".join(text.strip().splitlines()[-n:])
+
+
+def test_chain():
+    """内部真机测试链（测试链部署脚本设 S2A_TEST_CHAIN=1）：S 级补丁打入失败不能照旧用原程序跑下去——测的就不是要测的那份（12-03 维护者）"""
+    return os.environ.get("S2A_TEST_CHAIN") == "1"
+
+
 def rewriter_id(c):
     """本引擎改写器的身份：编译输入的内容指纹（同 stage_rewrite.sh 的 KR 口径，pack/rewriter.py source）"""
     r = subprocess.run([os.sys.executable, "-X", "utf8", c.engine / "pack/rewriter.py", "source"], cwd=c.engine, env=c.env(),
                        capture_output=True, text=True, encoding="utf-8", errors="replace")
     if r.returncode or not r.stdout.strip():
-        raise Failure("取不到改写器指纹：" + (r.stderr.strip()[-200:] or "无输出"))  # 非玩家句
+        raise Failure("取不到改写器指纹：" + (tail_lines(r.stderr) or "无输出"))  # 非玩家句
     return hashlib.sha256(r.stdout.encode()).hexdigest()[:16]
 
 
@@ -99,7 +109,7 @@ def rewriter_bin(c):
                        capture_output=True, text=True, encoding="utf-8", errors="replace")
     path = r.stdout.strip().splitlines()[-1] if r.stdout.strip() else ""
     if r.returncode or not Path(path).is_file():
-        raise Failure("找不到改写器：" + (r.stderr.strip()[-200:] or "无输出"))  # 非玩家句
+        raise Failure("找不到改写器：" + (tail_lines(r.stderr) or "无输出"))  # 非玩家句
     return path
 
 
@@ -727,7 +737,9 @@ def _refresh_code_ios(c, games, ignore_rewriter=False):
         rid = rewriter_id(c)
     except (Failure, OSError, subprocess.SubprocessError) as e:
         # 同 refresh_mac：取不到改写器指纹就整轮不核，不挡这次装机；各款保留原来的产物、不记指纹，下次再核
-        c.emit("message", f"【黄】没取到改写器指纹，这次先不核要不要按新版更新程序：{str(e)[:200]}")
+        c.emit("message", f"【黄】没取到改写器指纹，这次先不核要不要按新版更新程序：{e}")
+        if test_chain():
+            raise Failure(f"测试链：取不到改写器指纹，核不了 S 级优化补丁，不用原来的程序起局：{e}", code="sgrade_failed") from e  # 非玩家句
         return []
     nro = []   # 运行时留下、还没进 iPhone 件的 NRO（#8be819）：不论改写器变没变都补
     for g in [g for g in games if kept_todo(c, g, layout.ios_kit(c, g))]:
@@ -735,7 +747,9 @@ def _refresh_code_ios(c, games, ignore_rewriter=False):
             names = add_kept_nros(c, g, layout.ios_kit(c, g), "ios"); nro.append(g)
             c.emit("message", f"{g}：已补上 {len(names)} 个运行中才取到的代码模块（只更新程序，资源不用重推）")
         except (Failure, OSError, subprocess.SubprocessError) as e:
-            c.emit("message", f"【红】{g}：运行中才取到的代码模块没补上，这款先保留原来的程序：{str(e)[:200]}")
+            c.emit("message", f"【红】{g}：运行中才取到的代码模块没补上，这款先保留原来的程序：{e}")
+            if test_chain():
+                raise Failure(f"测试链：{g} 运行中才取到的代码模块没补上，不用原来的程序起局：{e}", code="sgrade_failed") from e  # 非玩家句
     todo = pending_ios(c, games, rid, ignore_rewriter)
     if not todo:
         return nro
@@ -764,7 +778,9 @@ def _refresh_code_ios(c, games, ignore_rewriter=False):
             else:
                 import patches
                 patches.remember(c, g.upper(), patches.record(c, g, "ios", None, error=str(e)))
-                c.emit("message", f"【红】{g}：S 级优化补丁打入失败（不匹配），这款先保留原来的程序：{str(e)[:200]}")
+                c.emit("message", f"【红】{g}：S 级优化补丁打入失败（不匹配），这款先保留原来的程序：{e}")
+                if test_chain():
+                    raise Failure(f"测试链：{g} 的 S 级优化补丁打入失败，不用原来的程序起局：{e}", code="sgrade_failed") from e  # 非玩家句
     updated = sorted(set(updated) | set(nro))
     if updated:
         c.emit("message", f"已更新 {len(updated)} 款游戏的程序（资源不用重推）")
@@ -850,5 +866,7 @@ def refresh_mac(c, gid, runtime, hold=None, ignore_rewriter=False):
         import patches
         if not sgrade_off(c, gid):
             patches.remember(c, gid.upper(), patches.record(c, gid, "mac", None, error=str(e)))
-        c.emit("message", f"【红】这款的 S 级优化补丁打入失败（不匹配），先用原来的程序：{str(e)[:200]}")
+        c.emit("message", f"【红】这款的 S 级优化补丁打入失败（不匹配），先用原来的程序：{e}")
+        if test_chain() and not sgrade_off(c, gid):
+            raise Failure(f"测试链：{gid} 的 S 级优化补丁打入失败，不用原来的程序起局：{e}", code="sgrade_failed") from e  # 非玩家句
         return False

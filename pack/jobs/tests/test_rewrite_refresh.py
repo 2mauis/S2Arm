@@ -196,6 +196,26 @@ class RewriteRefreshTests(unittest.TestCase):
         self.assertEqual(self.info["0100A"]["sgradeResult"]["ios"]["applied"], [])
 
 
+    def test_test_chain_stops_on_patch_failure_player_path_keeps_old_program(self):
+        # 12-03 维护者：测试链（S2A_TEST_CHAIN=1）补丁打入失败 → 作业失败（sgrade_failed），不用没打补丁的原程序起局；
+        #   玩家路径（没有这个标志）照旧：红字点名、保留原来的程序、作业不失败（对照）
+        self.sg_fail = ("0100A",)
+        updated, _ = self.run_refresh(["0100A", "0100B"], hits=["main"], sgrade="rid-new:plan:k1")
+        self.assertNotIn("0100A", updated)
+        self.assertTrue(any(e.startswith("【红】0100A：S 级优化补丁打入失败") for e in self.events))
+        self.events.clear()
+        with patch.dict(os.environ, {"S2A_TEST_CHAIN": "1"}):
+            with self.assertRaises(rr.Failure) as got:
+                self.run_refresh(["0100A", "0100B"], hits=["main"], sgrade="rid-new:plan:k1")
+        self.assertEqual(got.exception.code, "sgrade_failed")
+        self.assertIn("0100A", str(got.exception))
+
+    def test_rewriter_error_keeps_whole_lines_not_last_200_chars(self):
+        # 原先只留最后 200 个字符，把查过的依赖路径截成「/run/…」；现在整行带全
+        long = "缺 C 改写器固定依赖：查过 " + "/repo/" + "x" * 300 + "/build/rewriter-deps、/data/run/s2arm/deps/rewriter-deps，都不完整。"
+        self.assertEqual(rr.tail_lines("前一行\n" + long), "前一行 " + long)
+        self.assertIn("/repo/", rr.tail_lines(long))
+
     def test_mac_runtime_updates_files_and_manifest(self):
         import json
         rt = self.tmp / "mac"; (rt / "exefs").mkdir(parents=True)
