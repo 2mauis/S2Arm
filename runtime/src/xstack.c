@@ -101,10 +101,11 @@ int sw_xstack_stop_boundary(void) {
 }
 // 切栈桩拷栈参数时读到不可读页（entry.S xs_argcopy_ld，D-PNN6）：pc 正是那条读 → 改到拷完处 xs_argcopy_done、记一次，回 1。
 //   崩溃处理在别的缺页处理都不认领之后才问（可清除 / 跟踪 / 文件后备等能修好的页先修好，照常拷）。只改 pc，异步信号安全
-extern const char xs_argcopy_ld[], xs_argcopy_done[];
+// 弱引用（同 crash.c 引 sw_gate）：只链 xstack.c、不链 entry.S 的单测（安卓 pause-wait 等）里两个标号不在，判定函数不认领；生产里都在
+extern const char xs_argcopy_ld[] __attribute__((weak)), xs_argcopy_done[] __attribute__((weak));
 static _Atomic uint64_t g_xs_argcut;
 int sw_xstack_argcopy_cut(uint64_t *pc) {
-    if (*pc != (uint64_t)(uintptr_t)xs_argcopy_ld) return 0;
+    if (!xs_argcopy_ld || !xs_argcopy_done || *pc != (uint64_t)(uintptr_t)xs_argcopy_ld) return 0;
     *pc = (uint64_t)(uintptr_t)xs_argcopy_done; atomic_fetch_add_explicit(&g_xs_argcut, 1, memory_order_relaxed); return 1;
 }
 uint64_t sw_xstack_argcut_count(void) { return atomic_load(&g_xs_argcut); }
