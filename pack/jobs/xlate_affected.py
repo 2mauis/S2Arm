@@ -13,7 +13,8 @@
   key     <改后指纹> <着色器键>      这一步改动让产物变了的键（16 位十六进制）；写 * = 这一步改了每个库里几乎所有片元（例：#1369 混合状态改函数常量，
                                      两款实测 98% 的片元产物都变），在它之前出的直连库一律算受影响，不再逐键列（手上没有客体输入的款也能提示更新）
 包的位置：兼容记录里出库时的翻译器指纹（ios.xlateFp，本模块之后出的包才有）出现在哪一行，就在哪一行之后；
-没有指纹的旧包按出它的启动器发版号（ios.builtBy.version）对 release 行。认不出（开发版、清单开始之前）→ 不标：宁可漏标，不误报。
+没有指纹的旧包按出它的启动器发版号（ios.builtBy.version）对 release 行。认不出（清单开始之前的发版 0.6.7 及更早、开发版、两样都没记）→ 标：
+只是提示、不强制（玩家想要才点「更新这款」）；原先「宁可漏标」让 0.6.7 及更早出的包永远收不到任何翻译器修复（#2513：0.6.10 / 0.6.11 的计算核线程数声明）
 包在某一步之前，就把这一步和之后每一步的受影响键算到它头上（修的缺陷在更早的翻译器里同样有）。
 """
 from pathlib import Path
@@ -100,6 +101,8 @@ def affected(engine, ios, direct):
     after = keys_after(rows, keys, xfp=(ios or {}).get("xlateFp"))
     if after is None:   # 没记指纹（之前出的包），或指纹清单里没有（开发版出的）：按出包的启动器发版号
         after = keys_after(rows, keys, version=version)
+    if after is None:   # 位置还是认不出（清单开始之前的发版、开发版、两样都没记）：按受影响标（12-04 #2513，见文件头）
+        after = {ALL}
     if not after:
         return 0
     have = pack_keys(direct)
