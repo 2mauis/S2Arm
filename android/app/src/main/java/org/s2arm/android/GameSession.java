@@ -156,7 +156,11 @@ final class GameSession implements AutoCloseable {
                 hashes.put(entry.path, entry.sha256); bytes += entry.size;
                 admitted.put(admittedPrefix + entry.path.replace('/', File.separatorChar), entry);
             }
-            if (entries.size() != game.packageFiles || bytes != game.packageBytes)
+            // 两件套：game.img 那行算在 artifact 的文件数 / 字节数里，但 readIndex 不把它放进 entries（文件在媒体目录、不哈希）——对数时加回
+            String[] image = BootContract.imageRow(new java.io.ByteArrayInputStream(index));
+            long files = entries.size() + (image == null ? 0 : 1);
+            if (image != null) bytes += Long.parseLong(image[0]);
+            if (files != game.packageFiles || bytes != game.packageBytes)
                 throw new IOException("artifact package counts differ from index");
             // Metadata is allowed only as metadata; runtime data must belong to this contentRoot.
             for (String path : new String[]{game.npdm, game.control})
