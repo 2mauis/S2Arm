@@ -9779,7 +9779,7 @@ static void *c907_tail_stop_main(void *arg) {
     return NULL;
 }
 
-static void c907_retained_tail(const char *sdir, int with_stop) {
+static void c907_retained_tail(const char *sdir) {
     char tmpl[512], file[900];
     const char *tmp = getenv("TMPDIR");
     snprintf(tmpl, sizeof tmpl, "%s/s2a-plc-tail.XXXXXX", tmp && tmp[0] ? tmp : "/tmp");
@@ -9791,7 +9791,7 @@ static void c907_retained_tail(const char *sdir, int with_stop) {
     atomic_store(&g_plc_write_entered, 0);
     atomic_store(&g_plc_release_write, 0);
     atomic_store(&g_plc_hold_write, 1);
-    CHECK(c89_open(dir, 3, 0, 0), "C907 尾片 open");
+    CHECK(c89_open(dir, 3, 0, 60000), "C907 尾片 open");
     struct c89_st baseline = c89_stats();
     c88_make_pipes(sdir);
     for (int i = 0; i < 1000 && !atomic_load(&g_plc_write_entered); i++) c89_sleep_ms(1);
@@ -9801,8 +9801,8 @@ static void c907_retained_tail(const char *sdir, int with_stop) {
     CHECK(c89_stats().made == baseline.made + 4, "C907 尾片在旧写期间新建一条管线");
     struct c907_tail_stop stop = {0};
     pthread_t thread;
-    int started = with_stop && pthread_create(&thread, NULL, c907_tail_stop_main, &stop) == 0;
-    CHECK(!with_stop || started, "C907 尾片启动 Stop");
+    int started = pthread_create(&thread, NULL, c907_tail_stop_main, &stop) == 0;
+    CHECK(started, "C907 尾片启动 Stop");
     if (started) {
         for (int i = 0; i < 1000 && !atomic_load(&stop.entered); i++) c89_sleep_ms(1);
         CHECK(atomic_load(&stop.entered), "C907 尾片 Stop 已启动");
@@ -9825,7 +9825,83 @@ static void c907_retained_tail(const char *sdir, int with_stop) {
     atomic_store(&g_plc_tail_byte, 0xA5);
     g_plc_extra = 0;
     c89_rm_tree(dir);
-    printf("C907 同尺寸尾片（%s）：持久字节 %02x\n", with_stop ? "Stop" : "后台追写", tail);
+    printf("C907 同尺寸尾片（Stop 追写）：持久字节 %02x\n", tail);
+}
+
+// 局中写放大负对照：未调用 Stop 时，写盘期间新建管线不触发立刻追写，沿用 nvk_plc_every_ms 节流；Stop 后才追写尾片。
+static void c907_midrun_no_amplify(const char *sdir) {
+    char tmpl[512], file[900];
+    const char *tmp = getenv("TMPDIR");
+    snprintf(tmpl, sizeof tmpl, "%s/s2a-plc-noamp.XXXXXX", tmp && tmp[0] ? tmp : "/tmp");
+    char *dir = mkdtemp(tmpl);
+    CHECK(dir != NULL, "C907 节流创建目录");
+    if (!dir) return;
+    g_plc_extra = C89_X1;
+    atomic_store(&g_plc_tail_byte, 0xA5);
+    atomic_store(&g_plc_write_entered, 0);
+    atomic_store(&g_plc_release_write, 0);
+    atomic_store(&g_plc_hold_write, 1);
+    CHECK(c89_open(dir, 3, 0, 60000), "C907 节流 open");
+    struct c89_st baseline = c89_stats();
+    c88_make_pipes(sdir);
+    for (int i = 0; i < 1000 && !atomic_load(&g_plc_write_entered); i++) c89_sleep_ms(1);
+    CHECK(atomic_load(&g_plc_write_entered), "C907 节流旧快照已交写盘线程");
+    atomic_store(&g_plc_tail_byte, 0xB6);
+    c89_more_pipes(sdir, 1);
+    atomic_store(&g_plc_release_write, 1);
+    struct c89_st after_mid = c89_wait_done(&baseline, 1, 1000);
+    c89_sleep_ms(50);
+    struct c89_st settled = c89_stats();
+    CHECK(after_mid.ok == baseline.ok + 1 && settled.saves == baseline.saves + 1 && settled.ok == baseline.ok + 1,
+          "C907 局中写盘期间新建管线不该立刻追写 → saves +%llu ok +%llu",
+          (unsigned long long)(settled.saves - baseline.saves), (unsigned long long)(settled.ok - baseline.ok));
+    struct c89_dir d1 = c89_scan(dir);
+    snprintf(file, sizeof file, "%s/%s", dir, d1.name);
+    size_t bytes = 0;
+    uint8_t *data = read_file(file, &bytes);
+    unsigned tail1 = data && bytes ? data[bytes - 1] : 0;
+    CHECK(tail1 == 0xA5, "C907 未 Stop 前盘上应仍是旧快照 a5 → 实得 %02x", tail1);
+    free(data);
+    c907_flush();
+    struct c89_st after_stop = c89_wait_done(&settled, 1, 1000);
+    CHECK(after_stop.ok == settled.ok + 1, "C907 Stop 后应补写尾片 → ok +%llu", (unsigned long long)(after_stop.ok - settled.ok));
+    struct c89_dir d2 = c89_scan(dir);
+    snprintf(file, sizeof file, "%s/%s", dir, d2.name);
+    data = read_file(file, &bytes);
+    unsigned tail2 = data && bytes ? data[bytes - 1] : 0;
+    CHECK(tail2 == 0xB6, "C907 Stop 后盘上应更新为尾片 b6 → 实得 %02x", tail2);
+    free(data);
+    nvn_gpu_err e = {0};
+    CHECK(OK(nvn_gpu_close(5000000000ull, &e)), "C907 节流 close：%s", e.why);
+    atomic_store(&g_plc_hold_write, 0);
+    atomic_store(&g_plc_tail_byte, 0xA5);
+    g_plc_extra = 0;
+    c89_rm_tree(dir);
+    printf("C907 局中节流不写放大：局中 %02x -> Stop %02x\n", tail1, tail2);
+}
+
+// 回归验证：编译等待耗尽 Stop 700ms 预算（进入 flush 时 deadline 已过期）时，仍必须派发写盘，仅等待受时限约束。
+static void c907_expired_deadline_dispatches(const char *sdir) {
+    char tmpl[512];
+    const char *tmp = getenv("TMPDIR");
+    snprintf(tmpl, sizeof tmpl, "%s/s2a-plc-exp.XXXXXX", tmp && tmp[0] ? tmp : "/tmp");
+    char *dir = mkdtemp(tmpl);
+    CHECK(dir != NULL, "C907 超时派发创建目录");
+    if (!dir) return;
+    g_plc_extra = 0;
+    CHECK(c89_open(dir, 1000000, 3600000, 3600000), "C907 超时派发 open");
+    c88_make_pipes(sdir);
+    struct c89_st b = c89_stats();
+    nvn_gpu_vk_pipe_cache_flush(1);   // 模拟进入刷缓存时 700ms 时限已用光
+    struct c89_st a = c89_wait_done(&b, 1, 5000);
+    struct c89_dir d1 = c89_scan(dir);
+    CHECK(a.saves == b.saves + 1 && a.ok == b.ok + 1 && d1.nreg == 1 && d1.nother == 0 && d1.size > 0,
+          "C907 已过期 deadline 仍应派发后台写盘 → saves +%llu ok +%llu nreg=%d size=%ld",
+          (unsigned long long)(a.saves - b.saves), (unsigned long long)(a.ok - b.ok), d1.nreg, d1.size);
+    nvn_gpu_err e = {0};
+    CHECK(OK(nvn_gpu_close(5000000000ull, &e)), "C907 超时派发 close：%s", e.why);
+    c89_rm_tree(dir);
+    printf("C907 已过期 deadline 仍派发写盘：已核对（%ld 字节）\n", d1.size);
 }
 #endif
 
@@ -11692,8 +11768,9 @@ int main(int argc, char **argv) {
         g_desc.app_label = "pipe-cache-tail-test";
         c89_midrun_save(argv[1]);
         c907_retained_flush(argv[1]);
-        c907_retained_tail(argv[1], 1);
-        c907_retained_tail(argv[1], 0);
+        c907_retained_tail(argv[1]);
+        c907_midrun_no_amplify(argv[1]);
+        c907_expired_deadline_dispatches(argv[1]);
         s2a_vk_device_destroy(&g_dev, 1);
         return g_fail ? 1 : 0;
     }
@@ -12384,8 +12461,9 @@ int main(int argc, char **argv) {
     c658_suite(argv[1],0);   // Independently opens/closes; absent count capability is a negative control.
     c907_retained_flush(argv[1]);   // 停局保留会话时的管线缓存落盘（#907 合入补）
 #ifdef S2A_PIPE_CACHE_TAIL_TEST
-    c907_retained_tail(argv[1], 1);
-    c907_retained_tail(argv[1], 0);
+    c907_retained_tail(argv[1]);
+    c907_midrun_no_amplify(argv[1]);
+    c907_expired_deadline_dispatches(argv[1]);
 #endif
 #ifdef S2A_LAND_READBACK_TEST
     test_land_readback(0);

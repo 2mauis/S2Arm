@@ -892,9 +892,11 @@ static uint64_t g_plc_first_ns, g_plc_every_ns, g_plc_thr_new;   // 触发的三
 // 缓存对象本身的并发不靠这把锁：创建缓存时没设 EXTERNALLY_SYNCHRONIZED = 实现内部同步（见 plc_open 的注释）；
 // 这把锁保护的是我们自己的状态：g_plc 的销毁不能和取数据撞上、g_plc_size_saved 的读写要成对。
 static pthread_mutex_t g_plc_mu = PTHREAD_MUTEX_INITIALIZER;
-enum { PLCW_BUSY = 1, PLCW_DIRTY = 2 };
-static int g_plcw_busy;                      // 后台写所有权及在途新增标记（进程级，原子读写）
+enum { PLCW_BUSY = 1, PLCW_FLUSH = 2 };
+static int g_plcw_busy;                      // 后台写所有权及 Stop 追写标记（进程级，原子读写）
 static int g_plcw_failed;                    // 本会话最近一次后台取数或写失败。持 g_plc_mu。
+static int g_plc_miss_log;                   // 首用探测未命中诊断日志开关（debug.s2a.nvk_pipe_miss_log，默认 0）
+static uint64_t g_plc_miss_logged;           // 本会话已输出的首用未命中日志条数（上限 64）
 static uint64_t g_plcw_started, g_plcw_ok, g_plcw_fail, g_plcw_same;   // 读数（进程累计，不随会话清零）：交给后台写的次数 / 成功 / 失败 / 与上次一致没写
 static uint64_t g_plcw_get_ns;   // 触发线程上「查大小 + 取数据 + 拷字节」的累计纳秒（后台写盘不算；长帧归因读它）
 static pthread_mutex_t g_submit_mu = PTHREAD_MUTEX_INITIALIZER; // 提交串行化：校验 signal、vkQueueSubmit、入队
@@ -2696,6 +2698,8 @@ static void plc_open(const char *dir) {
     __atomic_store_n(&g_plc_made_saved, 0, __ATOMIC_RELAXED);
     g_plcw_failed = 0;
     g_plc_size_saved = 0;
+    g_plc_miss_log = nvn_plat_flag("nvk_pipe_miss_log", 0);
+    __atomic_store_n(&g_plc_miss_logged, 0, __ATOMIC_RELAXED);
     memcpy(g_plc_uuid, g.dev->properties.pipelineCacheUUID, sizeof g_plc_uuid);
     if (!nvn_plat_flag("nvk_pipe_cache", 1)) {
         plc_logf(NVN_PLAT_LOG_INFO, "管线缓存：开关 nvk_pipe_cache=0，管线不带缓存建");
@@ -2825,7 +2829,7 @@ static void *plcw_main(void *arg) {
     int counted = job->data != NULL;   // 局中已取的数据在派发时计入 saves
     for (;;) {
         pthread_mutex_lock(&g_plc_mu);
-        if (!job->data) __atomic_fetch_and(&g_plcw_busy, ~PLCW_DIRTY, __ATOMIC_ACQ_REL);
+        if (!job->data) __atomic_fetch_and(&g_plcw_busy, ~PLCW_FLUSH, __ATOMIC_ACQ_REL);
         if (!job->data && (!plcw_live_locked(job) || plc_capture_locked(job, 0) != 1)) {
             if (plcw_live_locked(job)) g_plcw_failed = 1;
             __atomic_store_n(&g_plcw_busy, 0, __ATOMIC_RELEASE);
@@ -2874,10 +2878,11 @@ static void *plcw_main(void *arg) {
             }
         }
         if (!same) __atomic_fetch_add(written ? &g_plcw_ok : &g_plcw_fail, 1, __ATOMIC_RELAXED);
-        int more = live && __atomic_load_n(&g_plc_made, __ATOMIC_ACQUIRE) > job->made;
-        if (!live) __atomic_store_n(&g_plcw_busy, 0, __ATOMIC_RELEASE);
-        else if (!more) {
-            // 同一次 CAS 收走写者所有权；夹在代际复查和退出间的新创建仍会触发补写。
+        // 追写仅在 Stop 刷盘（PLCW_FLUSH）期间生效；局中沿用 nvk_plc_every_ms 节流，避免连续编译期写放大。
+        int more = 0;
+        if (!live || g_plcw_failed || g_plc_committed >= __atomic_load_n(&g_plc_made, __ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&g_plcw_busy, 0, __ATOMIC_RELEASE);
+        } else {
             int expected = PLCW_BUSY;
             more = !__atomic_compare_exchange_n(&g_plcw_busy, &expected, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
         }
@@ -2935,10 +2940,11 @@ static int plc_midrun_due(uint64_t made) {
     return saved ? now - saved >= g_plc_every_ns : now - g_plc_t_open >= g_plc_first_ns;
 }
 
-static int plcw_note_dirty(void) {
+static int plcw_request_flush(void) {
     int state = __atomic_load_n(&g_plcw_busy, __ATOMIC_ACQUIRE);
     while (state & PLCW_BUSY) {
-        if (__atomic_compare_exchange_n(&g_plcw_busy, &state, PLCW_BUSY | PLCW_DIRTY, 0,
+        if (state & PLCW_FLUSH) return 1;
+        if (__atomic_compare_exchange_n(&g_plcw_busy, &state, state | PLCW_FLUSH, 0,
                                         __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 1;
     }
     return 0;
@@ -2947,9 +2953,9 @@ static int plcw_note_dirty(void) {
 static void plc_created(void) {
     if (!g_plc) return;
     uint64_t made = __atomic_add_fetch(&g_plc_made, 1, __ATOMIC_RELEASE);
-    if (!g_plc_dir[0] || plcw_note_dirty() || !plc_midrun_due(made)) return;
+    if (!g_plc_dir[0] || (__atomic_load_n(&g_plcw_busy, __ATOMIC_ACQUIRE) & PLCW_BUSY) || !plc_midrun_due(made)) return;
     if (pthread_mutex_trylock(&g_plc_mu) != 0) return;
-    if (g_plc && !plcw_note_dirty() && !g.device_lost &&
+    if (g_plc && !(__atomic_load_n(&g_plcw_busy, __ATOMIC_ACQUIRE) & PLCW_BUSY) && !g.device_lost &&
         plc_midrun_due(__atomic_load_n(&g_plc_made, __ATOMIC_ACQUIRE)))
         (void)plcw_start_locked(1);
     pthread_mutex_unlock(&g_plc_mu);
@@ -2960,14 +2966,20 @@ static void plc_pause(void) {
     nanosleep(&delay, NULL);
 }
 
-// 到点只报未完成，不能把旧快照当最终回执。正常收局已关闭建管线准入；保留路径追上本次检查时的最新代际。
+// 到点只报未完成，不能把旧快照当最终回执。派发写盘不受时限拦截（超时仅约束等回执），确保编译等待用光时限的局仍把最终快照交给后台写出。
 static void plc_flush_until(uint64_t deadline, int retained) {
-    uint64_t epoch = 0, wanted = 0;
-    int started = 0, waited = 0;
+    uint64_t t0 = now_ns(), epoch = 0, wanted = 0;
+    int started = 0, waited = 0, dispatched = 0;
     do {
         if (pthread_mutex_trylock(&g_plc_mu) == 0) {
-            if (!g_plc || !g_plc_dir[0] || g.device_lost || (epoch && epoch != g_plc_epoch)) {
+            if (!g_plc || !g_plc_dir[0] || (epoch && epoch != g_plc_epoch)) {
                 pthread_mutex_unlock(&g_plc_mu);
+                return;
+            }
+            if (g.device_lost) {
+                pthread_mutex_unlock(&g_plc_mu);
+                plc_logf(NVN_PLAT_LOG_WARN, "管线缓存：设备已丢失，跳过最终落盘 driver_blob_final complete=0 wait_ms=%.1f",
+                         plc_ms(t0, now_ns()));
                 return;
             }
             epoch = g_plc_epoch;
@@ -2978,27 +2990,33 @@ static void plc_flush_until(uint64_t deadline, int retained) {
                 size_t size = g_plc_size_saved;
                 if (!waited && retained) __atomic_fetch_add(&g_plcw_same, 1, __ATOMIC_RELAXED);
                 pthread_mutex_unlock(&g_plc_mu);
-                plc_logf(NVN_PLAT_LOG_INFO, "管线缓存：最终落盘已确认 driver_blob_final complete=1 generation=%llu saved_bytes=%zu sha256=%s",
-                         (unsigned long long)wanted, size, hash);
+                plc_logf(NVN_PLAT_LOG_INFO, "管线缓存：最终落盘已确认 driver_blob_final complete=1 generation=%llu saved_bytes=%zu sha256=%s wait_ms=%.1f",
+                         (unsigned long long)wanted, size, hash, plc_ms(t0, now_ns()));
                 return;
             }
-            if (!__atomic_load_n(&g_plcw_busy, __ATOMIC_RELAXED) && now_ns() < deadline) {
-                if (started || !plcw_start_locked(0)) {
+            if (plcw_request_flush()) {
+                dispatched = 1;
+            } else {
+                if ((started && (g_plcw_failed || !g_plc_size_saved)) || !plcw_start_locked(0)) {
                     pthread_mutex_unlock(&g_plc_mu);
-                    plc_logf(NVN_PLAT_LOG_WARN, "管线缓存：最终落盘失败 driver_blob_final complete=0 generation=%llu",
-                             (unsigned long long)wanted);
+                    plc_logf(NVN_PLAT_LOG_WARN, "管线缓存：最终落盘失败 driver_blob_final complete=0 generation=%llu wait_ms=%.1f",
+                             (unsigned long long)wanted, plc_ms(t0, now_ns()));
                     return;
                 }
                 started = 1;
+                dispatched = 1;
             }
             waited = 1;
             pthread_mutex_unlock(&g_plc_mu);
         }
-        if (now_ns() >= deadline) break;
+        if (now_ns() >= deadline) {
+            if (!dispatched && plcw_request_flush()) dispatched = 1;
+            break;
+        }
         plc_pause();
     } while (1);
-    plc_logf(NVN_PLAT_LOG_WARN, "管线缓存：最终落盘等候到期 driver_blob_final complete=0 generation=%llu",
-             (unsigned long long)__atomic_load_n(&g_plc_made, __ATOMIC_ACQUIRE));
+    plc_logf(NVN_PLAT_LOG_WARN, "管线缓存：最终落盘等候到期 driver_blob_final complete=0 generation=%llu dispatched=%d wait_ms=%.1f",
+             (unsigned long long)__atomic_load_n(&g_plc_made, __ATOMIC_ACQUIRE), dispatched, plc_ms(t0, now_ns()));
 }
 
 void nvn_gpu_vk_pipe_cache_flush(uint64_t deadline) { plc_flush_until(deadline, 1); }
@@ -6361,13 +6379,15 @@ int nvn_vk_pipe_try_cached(const nvn_gpu_pipe_desc *d, const uint8_t identity[32
     const nvn_gpu_rc br = pipe_build_flagged(d, probe, &fresh, NULL, &compile_required);
     if (compile_required) {
         __atomic_fetch_add(&g_pipe_cache_probe_miss, 1, __ATOMIC_RELAXED);
-        char program_key[65];
-        uint64_t stable_hash = 0;
-        int warm_state = nvk_pipe_warm_miss_key ? nvk_pipe_warm_miss_key(d, identity, &stable_hash) : -1;
-        s2a_sha256_hex(identity, program_key);
-        plc_logf(NVN_PLAT_LOG_INFO, "PSO 首用未命中 program_key=%s pipe_hash=%016llx VkResult=%d warm_record=%d warm_built=%d",
-                 program_key, (unsigned long long)stable_hash, (int)VK_PIPELINE_COMPILE_REQUIRED,
-                 warm_state < 0 ? -1 : warm_state > 0, warm_state < 0 ? -1 : warm_state == 2);
+        if (g_plc_miss_log && __atomic_add_fetch(&g_plc_miss_logged, 1, __ATOMIC_RELAXED) <= 64) {
+            char program_key[65];
+            uint64_t stable_hash = 0;
+            int warm_state = nvk_pipe_warm_miss_key ? nvk_pipe_warm_miss_key(d, identity, &stable_hash) : -1;
+            s2a_sha256_hex(identity, program_key);
+            plc_logf(NVN_PLAT_LOG_INFO, "PSO 首用未命中 program_key=%s pipe_hash=%016llx VkResult=%d warm_record=%d warm_built=%d",
+                     program_key, (unsigned long long)stable_hash, (int)VK_PIPELINE_COMPILE_REQUIRED,
+                     warm_state < 0 ? -1 : warm_state > 0, warm_state < 0 ? -1 : warm_state == 2);
+        }
         pipe_call_leave();
         return 0;
     }
