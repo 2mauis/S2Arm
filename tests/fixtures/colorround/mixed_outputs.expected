@@ -71,13 +71,18 @@ static inline float4 s2a_pb_eq(uint4 st, float4 s, float4 s1, float4 d, float4 k
     if (st.x == 0x3u) return pd - ps;
     return ps + pd;
 }
-static inline float4 s2a_pblend(float4 s, float4 d, float4 s1, constant S2APBlend &b, uint i) {
-    float4 rgb = s2a_pb_eq(b.f[i][0], s, s1, d, b.k), a = s2a_pb_eq(b.f[i][1], s, s1, d, b.k);
+static inline uint4 s2a_pb_st(uint c) { return uint4(c & 0xffu, c >> 8 & 0xffu, c >> 16 & 0xffu, c >> 24); }
+static inline float4 s2a_pblend(float4 s, float4 d, float4 s1, float4 k, uint rgb_c, uint a_c) {
+    float4 rgb = s2a_pb_eq(s2a_pb_st(rgb_c), s, s1, d, k), a = s2a_pb_eq(s2a_pb_st(a_c), s, s1, d, k);
     return float4(rgb.xyz, a.w);
 }
 #endif
 constant bool s2a_pb0_c [[function_constant(110)]]; constant bool s2a_pb0 = is_function_constant_defined(s2a_pb0_c) && s2a_pb0_c;
+constant uint s2a_pbr0_c [[function_constant(40)]]; constant uint s2a_pbr0 = is_function_constant_defined(s2a_pbr0_c) ? s2a_pbr0_c : 0u;
+constant uint s2a_pba0_c [[function_constant(41)]]; constant uint s2a_pba0 = is_function_constant_defined(s2a_pba0_c) ? s2a_pba0_c : 0u;
 constant bool s2a_pb2_c [[function_constant(112)]]; constant bool s2a_pb2 = is_function_constant_defined(s2a_pb2_c) && s2a_pb2_c;
+constant uint s2a_pbr2_c [[function_constant(44)]]; constant uint s2a_pbr2 = is_function_constant_defined(s2a_pbr2_c) ? s2a_pbr2_c : 0u;
+constant uint s2a_pba2_c [[function_constant(45)]]; constant uint s2a_pba2 = is_function_constant_defined(s2a_pba2_c) ? s2a_pba2_c : 0u;
 [[ early_fragment_tests ]] fragment main0_out main0(main0_in in [[stage_in]], constant uint* fp_c3 [[buffer(1)]], constant S2APBlend& s2a_pb [[buffer(27)]], float4 s2a_dst0 [[color(0), function_constant(s2a_pb0)]], float4 s2a_dst2 [[color(2), function_constant(s2a_pb2)]])
 {
     main0_out out = {};
@@ -87,10 +92,10 @@ constant bool s2a_pb2_c [[function_constant(112)]]; constant bool s2a_pb2 = is_f
         out.out_attr1 = int4(1, 2, 3, 4);
         out.gl_FragDepth = 0.5;
         {
-            if (s2a_pb0) out.out_attr0 = s2a_pblend(out.out_attr0, s2a_dst0, float4(0.0f), s2a_pb, 0u);
+            if (s2a_pb0) out.out_attr0 = s2a_pblend(out.out_attr0, s2a_dst0, float4(0.0f), s2a_pb.k, s2a_pbr0, s2a_pba0);
             if (s2a_pb.mask & 1u) out.out_attr0 = s2a_half_rtz(out.out_attr0);
             if (s2a_pb.mask & 256u) out.out_attr0 = s2a_blend_zero_rgb(out.out_attr0);
-            if (s2a_pb2) out.out_attr2 = s2a_pblend(out.out_attr2, s2a_dst2, float4(0.0f), s2a_pb, 2u);
+            if (s2a_pb2) out.out_attr2 = s2a_pblend(out.out_attr2, s2a_dst2, float4(0.0f), s2a_pb.k, s2a_pbr2, s2a_pba2);
             if (s2a_pb.mask & 4u) out.out_attr2 = s2a_half_rtz(out.out_attr2);
             if (s2a_pb.mask & 1024u) out.out_attr2 = s2a_blend_zero_rgb(out.out_attr2);
             return out;
@@ -99,10 +104,10 @@ constant bool s2a_pb2_c [[function_constant(112)]]; constant bool s2a_pb2 = is_f
     out.out_attr2 = float4(as_type<float>(fp_c3[0]));
     out.gl_FragDepth = 1.0;
     {
-        if (s2a_pb0) out.out_attr0 = s2a_pblend(out.out_attr0, s2a_dst0, float4(0.0f), s2a_pb, 0u);
+        if (s2a_pb0) out.out_attr0 = s2a_pblend(out.out_attr0, s2a_dst0, float4(0.0f), s2a_pb.k, s2a_pbr0, s2a_pba0);
         if (s2a_pb.mask & 1u) out.out_attr0 = s2a_half_rtz(out.out_attr0);
         if (s2a_pb.mask & 256u) out.out_attr0 = s2a_blend_zero_rgb(out.out_attr0);
-        if (s2a_pb2) out.out_attr2 = s2a_pblend(out.out_attr2, s2a_dst2, float4(0.0f), s2a_pb, 2u);
+        if (s2a_pb2) out.out_attr2 = s2a_pblend(out.out_attr2, s2a_dst2, float4(0.0f), s2a_pb.k, s2a_pbr2, s2a_pba2);
         if (s2a_pb.mask & 4u) out.out_attr2 = s2a_half_rtz(out.out_attr2);
         if (s2a_pb.mask & 1024u) out.out_attr2 = s2a_blend_zero_rgb(out.out_attr2);
         return out;

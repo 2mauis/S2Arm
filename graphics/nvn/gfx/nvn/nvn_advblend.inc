@@ -8,7 +8,7 @@
 //   （0 UNCORRELATED / 1 DISJOINT / 2 CONJOINT），pso_pb_note 填。结果是预乘的 RGBA，直接写附件（这个附件的固定混合由宿主关掉，同 #674）
 #include "nvn_advblend_gen.inc"
 
-enum { ADVB_VERSION = 1, ADVB_FC = 118 };   // ADVB_VERSION：<键>_ab<模式>.metal 首行「// s2a:adv-blend <版本> <模式>」；ADVB_FC：变体的标记常量 s2a_pbadv_c 的编号（#674 开关是 110..117，gal_colorround.h GAL_PB_FC0）
+enum { ADVB_VERSION = 2, ADVB_FC = 118 };   // ADVB_VERSION：<键>_ab<模式>.metal 首行「// s2a:adv-blend <版本> <模式>」；ADVB_FC：变体的标记常量 s2a_pbadv_c 的编号（#674 开关是 110..117，gal_colorround.h GAL_PB_FC0）
 
 // 普通版源码 → 这一种模式的变体源码（malloc；失败 NULL + why）。纯文本：t_nvn_pblend 直接拿它出变体
 static char *advb_upgrade(const char *base, uint32_t mode, char *why, size_t n) {
@@ -44,9 +44,9 @@ static char *advb_upgrade(const char *base, uint32_t mode, char *why, size_t n) 
         kind == 1 ? "s2a_adv_hsl(cs, cd)" : "float3(s2a_adv_f(cs.x, cd.x), s2a_adv_f(cs.y, cd.y), s2a_adv_f(cs.z, cd.z))",
         kind == 1 ? "float3(1.0f)" : "s2a_adv_xyz()");
     char sel[400]; snprintf(sel, sizeof sel,
-        "static inline float4 s2a_pblend_adv(float4 s, float4 d, float4 s1, constant S2APBlend &b, uint i) {\n"
-        "    if (!s2a_pbadv_off && b.f[i][0].w == %uu) return s2a_adv(b.f[i][1].w, s, d);\n"
-        "    return s2a_pblend(s, d, s1, b, i);\n"
+        "static inline float4 s2a_pblend_adv(float4 s, float4 d, float4 s1, float4 k, uint rgb_c, uint a_c) {\n"
+        "    if (!s2a_pbadv_off && (rgb_c >> 24) == %uu) return s2a_adv(a_c >> 24, s, d);\n"
+        "    return s2a_pblend(s, d, s1, k, rgb_c, a_c);\n"
         "}\n", mode);
     // 出口：gal_colorround.c 写的「if (s2a_pb<n>) <out>.<成员> = s2a_pblend(…)」改调 s2a_pblend_adv
     static const char call[] = "= s2a_pblend(", call2[] = "= s2a_pblend_adv(";

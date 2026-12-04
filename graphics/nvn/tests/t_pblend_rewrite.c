@@ -26,13 +26,13 @@ int main(void) {
     CHECK(a && count(a, "constant bool s2a_pb0_c [[function_constant(110)]];") == 1 && !strstr(a, "s2a_pb1_c"),
           "float 附件 0 + uint 附件 1：只给附件 0 开关常量（编号 110）");
     CHECK(a && count(a, "float4 s2a_dst0 [[color(0), function_constant(s2a_pb0)]]") == 1 && !strstr(a, "s2a_dst1"), "读入参数随常量门控、只有附件 0");
-    CHECK(a && count(a, "if (s2a_pb0) out.a = s2a_pblend(out.a, s2a_dst0, float4(0.0f), s2a_pb, 0u);") == 1,
+    CHECK(a && count(a, "if (s2a_pb0) out.a = s2a_pblend(out.a, s2a_dst0, float4(0.0f), s2a_pb.k, s2a_pbr0, s2a_pba0);") == 1,
           "return 前门控混合一次；没有 float 输出 1 时第二源为 0");
     CHECK(a && count(a, "constant S2APBlend& s2a_pb [[buffer(27)]]") == 1 && !strstr(a, "s2a_half_mask") && count(a, "if (s2a_pb.mask & ") == 2,
           "27 号槽换成 S2APBlend、量化行读 s2a_pb.mask（附件 0 两行）");
     char *b = gal_color_round_pb_msl(k_ff, "main0", why);
-    CHECK(b && count(b, "if (s2a_pb0) out.a = s2a_pblend(out.a, s2a_dst0, out.b, s2a_pb, 0u);") == 1 &&
-          count(b, "if (s2a_pb1) out.b = s2a_pblend(out.b, s2a_dst1, float4(0.0f), s2a_pb, 1u);") == 1,
+    CHECK(b && count(b, "if (s2a_pb0) out.a = s2a_pblend(out.a, s2a_dst0, out.b, s2a_pb.k, s2a_pbr0, s2a_pba0);") == 1 &&
+          count(b, "if (s2a_pb1) out.b = s2a_pblend(out.b, s2a_dst1, float4(0.0f), s2a_pb.k, s2a_pbr1, s2a_pba1);") == 1,
           "两个 float 输出：附件 0 的第二源取输出 1，附件 1 没有第二源");
     CHECK(b && strstr(b, "s2a_pblend(out.a") < strstr(b, "s2a_pblend(out.b"), "附件 0 先混合（取到输出 1 的原值）");
     char *c = gal_color_round_pb_msl(k_u, "main0", why);
