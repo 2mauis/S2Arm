@@ -468,6 +468,24 @@ public final class BootContractTest {
             "# BUILD_ID\t00\n# TARGET\tandroid\n# REWRITE_ABI\tandroid-sp-safe-v1\n# REWRITE_ABI\tandroid-sp-safe-v1\n");
         expectBad(duplicateAbi, "duplicate ABI header");
 
+        // 12-04 走查 P5：头只读开头几行，表多大都不影响（原先整份读、上限 1 MiB，超了报坏）。期望按约定手写：
+        //   头 + 2 MiB 表行 → 照常打开；头之后（第一行表行之后）才出现的 # 行不算头 → 缺 REWRITE_ABI 照拒
+        StringBuilder rows = new StringBuilder();
+        while (rows.length() < (2 << 20)) rows.append("0x00001000\tx18\t0x0000beef\n");
+        File bigFixups = valid();
+        write(bigFixups, "revisions/sha256-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/modules/main.fixups.tsv",
+            "# BUILD_ID\t00\n# TARGET\tandroid\n# REWRITE_ABI\tandroid-sp-safe-v1\n" + rows);
+        try {
+            BootContract.Game big = BootContract.open(bigFixups);
+            check(big.rewriteAbi.equals(BootContract.REWRITE_ABI), "fixups.tsv of " + (rows.length() >> 20) + " MiB: header read, game opens");
+        } catch (BootContract.BadGame e) {
+            check(false, "fixups.tsv of " + (rows.length() >> 20) + " MiB rejected: " + e.getMessage());
+        }
+        File lateHeader = valid();
+        write(lateHeader, "revisions/sha256-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/modules/main.fixups.tsv",
+            "# BUILD_ID\t00\n# TARGET\tandroid\n" + rows + "# REWRITE_ABI\tandroid-sp-safe-v1\n");
+        expectBad(lateHeader, "# REWRITE_ABI after the first table row is not header");
+
         File missing = valid();
         check(new File(missing, "revisions/sha256-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/modules/main.patched.bin").delete(),
             "delete module");

@@ -396,7 +396,7 @@ final class BootContract {
                 File fixupFile = requireFile(content, fixups, where + ".fixups");
                 requireFile(content, gates, where + ".gates");
                 if (!widen.isEmpty()) requireFile(content, widen, where + ".widen");
-                Map<String, String> h = fixupHeaders(readText(fixupFile), where + ".fixups");
+                Map<String, String> h = fixupHeaders(fixupFile, where + ".fixups");   // 只读开头的 # 头，不整份读（大包 fixups.tsv 几十 MB）
                 if (!"android".equals(h.get("TARGET")))
                     throw new BadGame(where + ".fixups has no '# TARGET android'");
                 String declaredAbi = h.get("REWRITE_ABI");
@@ -574,16 +574,34 @@ final class BootContract {
 
     static Map<String, String> fixupHeaders(String text, String what) throws BadGame {
         Map<String, String> out = new LinkedHashMap<>();
-        for (String line : text.split("\n")) {
-            if (!line.startsWith("# ")) break;             // header ends at the first table row
-            int tab = line.indexOf('\t');
-            if (tab < 0) continue;
-            String key = line.substring(2, tab).trim();
-            String value = line.substring(tab + 1).trim();
-            if (out.containsKey(key)) throw new BadGame(what + " declares # " + key + " twice");
-            out.put(key, value);
+        for (String line : text.split("\n"))
+            if (!fixupHeaderLine(out, line, what)) break;
+        return out;
+    }
+
+    /**
+     * 同上，逐行读文件、读到头结束（第一行表行）就停：头只有开头几行，表本身可以很大（12-04 走查 P5：原先整份读进内存、上限 1 MiB，
+     * 超了导入报「文件坏了」、装上的游戏也列不进库）。
+     */
+    static Map<String, String> fixupHeaders(File file, String what) throws IOException, BadGame {
+        Map<String, String> out = new LinkedHashMap<>();
+        try (java.io.BufferedReader in = new java.io.BufferedReader(new java.io.InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8))) {
+            for (String line; (line = in.readLine()) != null; )
+                if (!fixupHeaderLine(out, line, what)) break;
         }
         return out;
+    }
+
+    /** 一行头 → out；不是头（header ends at the first table row）返回 false */
+    private static boolean fixupHeaderLine(Map<String, String> out, String line, String what) throws BadGame {
+        if (!line.startsWith("# ")) return false;
+        int tab = line.indexOf('\t');
+        if (tab < 0) return true;
+        String key = line.substring(2, tab).trim();
+        String value = line.substring(tab + 1).trim();
+        if (out.containsKey(key)) throw new BadGame(what + " declares # " + key + " twice");
+        out.put(key, value);
+        return true;
     }
 
     private static void checkRelative(String path, String what) throws BadGame {
@@ -791,10 +809,6 @@ final class BootContract {
             }
         }
         return out.toByteArray();
-    }
-
-    private static String readText(File file) throws IOException {
-        return new String(read(file, 1 << 20), StandardCharsets.UTF_8);
     }
 
     private static String sha256(File file) throws IOException {
