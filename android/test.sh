@@ -309,6 +309,10 @@ s2a_gate_step "$out/ts-queue-test"
 s2a_gate_step "${CC:-cc}" -std=gnu11 -Wall -Wextra -Werror -I "$android_dir/native/nvn" \
     "$android_dir/tests/report_ts_test.c" -o "$out/report-ts-test"
 s2a_gate_step "$out/report-ts-test"
+# 两件套导入的解开一步（runtime/src/pack_apply.c s2a_s2arm_stage，与 iOS 共用解压 / tar / IMG 目录表）：夹具现造，不依赖 zstd 命令行
+s2a_gate_step "${CC:-cc}" -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -Wno-unused-parameter -DS2A_UNIT_TEST -I "$repo_dir/runtime/include" \
+    "$android_dir/tests/s2arm_stage_test.c" "$repo_dir/runtime/src/pack_apply.c" -o "$out/s2arm-stage-test"
+s2a_gate_step "$out/s2arm-stage-test"
 # VM 夹具端点核对（宿主源码级，mac 也跑）：svc_*.c 新引用的 core 符号漏登记当场红，不等 Linux 真链
 s2a_gate_step "$PY" "$android_dir/core-link/runtime-tests/vm/check_endpoints.py" --out "$out/vm-endpoints"
 # 宽屏 screen_metrics 的宿主两步（screen-widen-test / widen-loader-test）11-01 挪进合入前层：tests/android_screen_host_test.sh
@@ -516,10 +520,14 @@ s2a_gate_step javac -encoding UTF-8 -d "$out/java" -cp "$out/java" \
     "$android_dir/app/src/main/java/org/s2arm/android/GameInstall.java" \
     "$android_dir/app/src/main/java/org/s2arm/android/SaveArchive.java" \
     "$android_dir/app/src/main/java/org/s2arm/android/ImportReceiver.java" \
+    "$android_dir/app/src/main/java/org/s2arm/android/TwoFileImport.java" \
     "$android_dir/tests/GamePackTest.java" \
-    "$android_dir/tests/GameInstallTest.java"
+    "$android_dir/tests/GameInstallTest.java" \
+    "$android_dir/tests/TwoFileImportTest.java"
 s2a_gate_step java -cp "$out/java" org.s2arm.android.GamePackTest
 s2a_gate_step java -cp "$out/java" org.s2arm.android.GameInstallTest
+# 两件套导入（.s2arm + .img）App 侧：扫导入文件夹、配对、.img 同卷改名、版本目录 game.img 链接、起局按头核资源包号
+s2a_gate_step java -cp "$out/java" org.s2arm.android.TwoFileImportTest
 # 资源包直传接收（电脑经 adb forward 直接写进 App 私有目录，不经共享存储）
 s2a_gate_step javac -encoding UTF-8 -d "$out/java" -cp "$out/java" \
     "$android_dir/app/src/main/java/org/s2arm/android/ImportReceiver.java" \

@@ -31,6 +31,7 @@ STUBS = {
 'android/content/SharedPreferences.java': '''package android.content; public interface SharedPreferences {
  boolean getBoolean(String key,boolean fallback); Editor edit();
  interface Editor { Editor putBoolean(String key,boolean value); void apply(); } }''',
+'android/provider/OpenableColumns.java': '''package android.provider; public interface OpenableColumns { String DISPLAY_NAME="_display_name"; }''',
 'android/database/Cursor.java': '''package android.database; public interface Cursor extends AutoCloseable {
  boolean moveToNext(); String getString(int i); void close(); }''',
 'android/content/ContentResolver.java': '''package android.content; import android.net.Uri; import android.database.Cursor;
@@ -41,6 +42,7 @@ STUBS = {
 'android/content/Context.java': '''package android.content; import java.io.File; import android.content.pm.*;
  public class Context { public static String packageName="fixture"; public static int flags; public final File root; public Context(File root){this.root=root;}
  public File getExternalFilesDir(String s){return new File(root,"external");} public File getFilesDir(){return new File(root,"internal");}
+ public File[] getExternalMediaDirs(){return new File[] {new File(root,"media")};}
  public Context getApplicationContext(){return this;} public File getCacheDir(){return new File(root,"cache");}
  public File getCodeCacheDir(){return new File(root,"code-cache");}
  public ContentResolver getContentResolver(){return new ContentResolver();} public PackageManager getPackageManager(){return new PackageManager();}
@@ -83,6 +85,8 @@ STUBS = {
 'android/content/Intent.java': '''package android.content; import android.net.Uri; import java.util.*; public class Intent {
  public static final String ACTION_OPEN_DOCUMENT_TREE="android.intent.action.OPEN_DOCUMENT_TREE", ACTION_SEND="android.intent.action.SEND", EXTRA_STREAM="android.intent.extra.STREAM";
  public static final String ACTION_OPEN_DOCUMENT="android.intent.action.OPEN_DOCUMENT", ACTION_CREATE_DOCUMENT="android.intent.action.CREATE_DOCUMENT", CATEGORY_OPENABLE="android.intent.category.OPENABLE", EXTRA_TITLE="android.intent.extra.TITLE";
+ public static final String ACTION_VIEW="android.intent.action.VIEW"; public String getAction(){return null;}
+ public <T> T getParcelableExtra(String k,Class<T> c){return null;}
  public static final int FLAG_GRANT_READ_URI_PERMISSION=1; private final Map<String,String> values=new HashMap<>();
  public Intent(){} public Intent(String s){} public Intent(String s,Uri u){} public Intent(Intent i){values.putAll(i.values);}
  public Intent putExtra(String k,String v){values.put(k,v);return this;} public Intent putExtra(String k,boolean v){values.put(k,String.valueOf(v));return this;} public void removeExtra(String k){values.remove(k);}
@@ -168,6 +172,7 @@ STUBS = {
  static void load(RuntimeLibrary runtime,String apk,String[] splits,String nativeDir) throws RuntimeLibrary.Rejected {
   throw new AssertionError("save import unexpectedly called");}
  static byte[] saveTransfer(byte[] request){throw new AssertionError("save service unexpectedly called");}
+ static byte[] stageS2arm(byte[] s,byte[] i,byte[] d,String a,String r){throw new AssertionError("two-file import unexpectedly called");}
  }''',
 # 游戏语言另有 GameLanguagesTest / game_language_settings_test；这里面板读支持表回「不知道」，选语言 / 起局快照不该走到
 'org/s2arm/android/GameLanguageSettings.java': '''package org.s2arm.android; final class GameLanguageSettings {

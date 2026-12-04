@@ -15,6 +15,7 @@ import java.util.Set;
 /** The library never loads the native runtime. Each explicit launch is admitted again in :game. */
 public final class LibraryActivity extends Activity {
     private GameLibrary library;
+    private Intent openedHandled;   // 已收过的「用 S2Arm 打开」intent（onResume 每次都会再看到它）
     private TextView status;
     // #528 item 15: "the last game session ended abnormally", once, above the status line; never blocks the library.
     private LinearLayout notice;
@@ -658,6 +659,13 @@ public final class LibraryActivity extends Activity {
             String staging = getIntent().getStringExtra(EXTRA_IMPORT_STAGING);
             getIntent().removeExtra(EXTRA_IMPORT_STAGING); // do not repeat on later resumes
             if (receive) receiveImport(); else library.scanImports(staging);
+            // 用 S2Arm 打开的 .s2arm（清单里 ACTION_VIEW / ACTION_SEND 认 .s2arm）：拷进「放这里导入」再扫；同一个 intent 只收一次
+            Intent in = getIntent();
+            if (in != openedHandled && (Intent.ACTION_VIEW.equals(in.getAction()) || Intent.ACTION_SEND.equals(in.getAction()))) {
+                openedHandled = in;
+                android.net.Uri opened = in.getData() != null ? in.getData() : in.getParcelableExtra(Intent.EXTRA_STREAM, android.net.Uri.class);
+                if (opened != null) library.receiveOpened(opened);
+            }
         }
         checkLastSession();
     }
@@ -810,10 +818,7 @@ public final class LibraryActivity extends Activity {
     }
 
     private SaveImport saveImport() throws RuntimeLibrary.Rejected {
-        android.content.pm.ApplicationInfo app = getApplicationInfo();
-        RuntimeLibrary runtime = RuntimeLibrary.select(null, false, getFilesDir(), getCodeCacheDir(),
-            android.os.Process.myPid(), NativeBridge.loaded(), () -> GameSession.apkSha256(new java.io.File(app.sourceDir)));
-        NativeBridge.load(runtime, app.sourceDir, app.splitSourceDirs, app.nativeLibraryDir);
+        GameLibrary.loadNative(this);
         return new SaveImport(getFilesDir(), java.util.Locale.getDefault().toLanguageTag(), NativeBridge::saveTransfer);
     }
 

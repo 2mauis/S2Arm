@@ -1685,6 +1685,43 @@ extern "C" int JNI_OnLoad(JavaVM *vm, void *reserved) {
 extern "C" char *S2A_SaveTransfer(const char *request);
 extern "C" void S2A_SaveTransferFree(void *response);
 #endif
+#ifdef S2A_ANDROID_GAME_RUNTIME
+extern "C" int s2a_s2arm_stage(const char *src, const char *img, const char *stage, const char *want_abi,
+                               const char *want_rewriter, char *gid_out, size_t gid_n);
+extern "C" const char *s2a_s2arm_import_code(void);
+extern "C" const char *s2a_s2arm_import_failure(void);
+#endif
+// 两件套导入（NativeBridge.stageS2arm）：路径进出都是标准 UTF-8 字节；结果「码\t游戏号\t原因」
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_org_s2arm_android_NativeBridge_stageS2arm(JNIEnv *env, jclass, jbyteArray s2arm, jbyteArray img, jbyteArray stage,
+                                               jstring host_abi, jstring rewriter_id) {
+    std::string out;
+#ifdef S2A_ANDROID_GAME_RUNTIME
+    auto bytes = [env](jbyteArray a) {
+        std::string s;
+        if (!a) return s;
+        s.resize(static_cast<size_t>(env->GetArrayLength(a)));
+        if (!s.empty()) env->GetByteArrayRegion(a, 0, static_cast<jsize>(s.size()), reinterpret_cast<jbyte *>(&s[0]));
+        return s;
+    };
+    auto utf = [env](jstring value) {
+        const char *chars = value ? env->GetStringUTFChars(value, nullptr) : nullptr;
+        std::string copy(chars ? chars : "");
+        if (chars) env->ReleaseStringUTFChars(value, chars);
+        return copy;
+    };
+    std::string src = bytes(s2arm), image = bytes(img), dir = bytes(stage), abi = utf(host_abi), rewriter = utf(rewriter_id);
+    char gid[17] = "";
+    s2a_s2arm_stage(src.c_str(), img ? image.c_str() : nullptr, dir.c_str(), abi.c_str(), rewriter.c_str(), gid, sizeof gid);
+    out = std::string(s2a_s2arm_import_code()) + "\t" + gid + "\t" + s2a_s2arm_import_failure();
+#else
+    (void)s2arm; (void)img; (void)stage; (void)host_abi; (void)rewriter_id;
+    out = "format_unsupported\t\tthis native library has no game runtime";
+#endif
+    jbyteArray result = env->NewByteArray(static_cast<jsize>(out.size()));
+    if (result) env->SetByteArrayRegion(result, 0, static_cast<jsize>(out.size()), reinterpret_cast<const jbyte *>(out.data()));
+    return result;
+}
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_org_s2arm_android_NativeBridge_saveTransfer(JNIEnv *env, jclass, jbyteArray request) {
 #if defined(S2A_CS_STATIC) && defined(S2A_ANDROID_GAME_RUNTIME)

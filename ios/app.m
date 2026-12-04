@@ -1904,6 +1904,7 @@ static void widget_open(NSURL *url, void *ctx) {
     if (!s2a_host_boot_pending()) return;
     if (s2a_launch_ctx_container() && !atomic_load(&g_game_picked)) return;   // 多款容器：等游戏库 Play（预热进程同样只显示库）
     if (self.managingSaves || self.cloudSyncing) return;
+    { int s2a_snap_guard_release_for_play(void); s2a_snap_guard_release_for_play(); }   // 云存档同步 / 存档管理 / 上一份存档提示都会进 C#（拉起运行时、GC 定档）：普通开局先放快照落点护栏、重选 GC 上限（vawin.c）
     // iCloud 存档同步（玩家在库设置里开了云存档才有页）：起宿主前、存档管理之前跑一次；有没做完的存档事务时先交存档管理页恢复，这次不同步
     if (!self.cloudSynced && s2a_shell_cloud_sync_vc && !s2a_ios_save_management_requested()) {
         self.cloudSynced = YES;

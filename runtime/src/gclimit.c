@@ -26,10 +26,15 @@ static const uint64_t k_total_reserve = 10240 * MB, k_heaps_reserve = 2688 * MB,
 // 按需档保留量上界：按分堆档实测保留 / 上限比 2688 / 2176 折 704 MB 上限 ≈ 870 MB（异度3 416 MB 上限实测只占 358 MB，比值更小，这里取保守）
 static const uint64_t k_need_reserve = 870 * MB;
 
-int s2a_gc_limit_pick(uint64_t largest) {
-    if (largest >= k_total_reserve + k_host_big) return GC_LIMIT_TOTAL;
-    if (largest >= k_heaps_reserve + k_host_big) return GC_LIMIT_HEAPS;
-    if (largest >= k_need_reserve + k_spare) return GC_LIMIT_NEED;
+// 两个数（12-04 D-8NEJ 组）：now = 此刻低区最大一块，later = 快照落点护栏放掉后的最大一块（vawin.c s2a_low_holes_unguarded；没有护栏时 = now）。
+//   C# 运行时最早在游戏库阶段就起（上一份存档提示调服务层 S2A_SaveTransfer），GC 那时读上限、一次保留，之后的重选（s2a_gc_limit_reapply）不再生效；
+//   那时护栏还占着宿主段里最大的一块。所以开局保留要放得进 now，给宿主的余量按护栏放掉后的 later 算。原先只看 now：小窗口机护栏占 6144 MB 时
+//   now 1.3–1.4 GB < 按需档要的 1894 MB，落「不设」，GC 运行中在低区长新段，播视频时托管 OOM（0.6.13 近 4 天首选不设 41 局中 12 局，有上限 1103 局 0 局）
+int s2a_gc_limit_pick(uint64_t now, uint64_t later) {
+    if (later < now) later = now;
+    if (now >= k_total_reserve && later >= k_total_reserve + k_host_big) return GC_LIMIT_TOTAL;
+    if (now >= k_heaps_reserve && later >= k_heaps_reserve + k_host_big) return GC_LIMIT_HEAPS;
+    if (now >= k_need_reserve && later >= k_need_reserve + k_spare) return GC_LIMIT_NEED;
     return GC_LIMIT_NONE;
 }
 
@@ -39,9 +44,11 @@ static int g_own;   // 变量是本函数按低区设的（不是外部指定）
 void s2a_gc_limit_apply(void) {
     for (unsigned i = 0; i < sizeof vars / sizeof *vars; i++)
         if (getenv(vars[i])) { g_own = 0; LOG("GC 上限：外部指定（%s=%s），照用", vars[i], getenv(vars[i])); return; }
-    uint64_t total = 0, largest = 0; s2a_low_holes(&total, &largest);
+    uint64_t total = 0, largest = 0; s2a_low_holes(&total, &largest); uint64_t now = largest; s2a_low_holes_unguarded(&largest);   // largest：护栏放掉后（日志按它说）
     g_own = 1;
-    switch (s2a_gc_limit_pick(largest)) {
+    if (largest > now) LOG("GC 上限：快照落点护栏此刻占着低区，最大一块只有 %llu MB（开局保留按它放）；护栏起宿主前放掉，下面按放掉后的 %llu MB 选档",
+                           (unsigned long long)(now / MB), (unsigned long long)(largest / MB));
+    switch (s2a_gc_limit_pick(now, largest)) {
     case GC_LIMIT_TOTAL:
         setenv("DOTNET_GCHeapHardLimit", "80000000", 1);   // DOTNET_ 数值按十六进制
         LOG("GC 上限：总 2048 MB（低区最大一块 %llu MB ≥ %llu MB；开局一次保留约 %llu MB）",

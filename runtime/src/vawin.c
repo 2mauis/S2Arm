@@ -1124,6 +1124,36 @@ void s2a_heat_count(const unsigned char *vec, size_t np, uint64_t *dirty, uint64
     *dirty = d; *out = o;
 }
 __attribute__((weak)) uint64_t nvn_be_pool_host_overlap(uint64_t lo, uint64_t hi) { (void)lo; (void)hi; return 0; }   // 弱定义：没链图形层（单测 / 安卓）= 没有 GPU 别名；宿主里 nvn_mtl.m 的强定义盖掉它
+// 按区读回 / 挤出（12-04 D-FPJC：8 GB 机文件后备局每 10 秒读盘 136–479 MB、缺页读入 1.2–3.9 万次，不知落在客体哪一区、是不是热页被挤回闪存）。
+//   搭在上面这遍 mincore 上（不另扫）：文件块每页一字节状态，相邻两次心跳比——上次不在内存、这次在 = 读回；上次在、这次不在 = 挤出；
+//   同一页第 2 次及以后的读回另记（挤出去又要用 = 热页）。按客体区分：堆区当前段、别名区（物理映射）、其余（代码 / 栈 / 共享内存等）。
+//   两次心跳之间被挤出又读回的看不到（10 秒采样），绝对量以内核「缺页读入」为准，本行给的是落在哪一区、是不是反复
+// 纯函数（t_guest_file_overflow ⑤d 测）：st 每页一字节，位 7 = 上次扫到在内存、位 6 = 扫过、低 6 位 = 读回次数（封顶 63）
+void s2a_pf_step(const unsigned char *vec, uint8_t *st, size_t np, uint64_t *reload, uint64_t *reload2, uint64_t *evict) {
+    for (size_t k = 0; k < np; k++) {
+        int in = vec[k] & MINCORE_INCORE; uint8_t s = st[k];
+        if (s & 0x40) {
+            if (!(s & 0x80) && in) { uint8_t c = s & 0x3f; if (c < 63) c++; (*reload)++; if (c >= 2) (*reload2)++; s = (uint8_t)((s & 0xc0) | c); }
+            else if ((s & 0x80) && !in) (*evict)++;
+        }
+        st[k] = (uint8_t)((s & 0x3f) | 0x40 | (in ? 0x80 : 0));
+    }
+}
+__attribute__((weak)) void s2a_mem_guest_split(uint64_t *heap_lo, uint64_t *heap_len, uint64_t *alias_lo, uint64_t *alias_len, uint64_t *phys) { *heap_lo = *heap_len = *alias_lo = *alias_len = *phys = 0; }   // 弱定义：没链 svc_mem.c（单测）= 不分区；宿主里 svc_mem.c 的强定义盖掉它
+__attribute__((weak)) int s2a_disk_io(uint64_t *rd, uint64_t *wr, uint64_t *pageins) { (void)rd; (void)wr; (void)pageins; return -1; }   // 弱定义：没链 energy.c（单测）= 读不到；宿主里 energy.c 的强定义盖掉它
+static uint8_t *g_pf_st; static uint64_t g_pf_n;   // 每页一字节（窗口基址起，按块 × 每块页数）；块表重建时重分配
+static uint64_t g_pf[3][3], g_pf_hot[3];   // [区：0 堆 1 物理映射 2 其余][0 读回 1 其中再次读回 2 挤出] 页数（本次心跳间隔）；全程再次读回页数
+static void pf_chunk(uint64_t cl, uint64_t ch, const unsigned char *vec, size_t pg, uint64_t hl, uint64_t he, uint64_t al, uint64_t ae) {
+    uint64_t cut[6] = {cl, ch, hl, he, al, ae}, b[6]; int nb = 0;   // 块内按区边界切段
+    for (int j = 0; j < 6; j++) if (cut[j] >= cl && cut[j] <= ch) { int k = nb++; while (k && b[k - 1] > cut[j]) { b[k] = b[k - 1]; k--; } b[k] = cut[j]; }
+    for (int j = 0; j + 1 < nb; j++) {
+        uint64_t lo = b[j], hi = b[j + 1]; if (hi <= lo) continue;
+        int rg = lo >= hl && lo < he ? 0 : lo >= al && lo < ae ? 1 : 2;
+        size_t k0 = (size_t)((lo - cl) / pg), k1 = (size_t)((hi - cl + pg - 1) / pg);
+        uint64_t r = 0, r2 = 0, e = 0; s2a_pf_step(vec + k0, g_pf_st + (cl - g_base) / pg + k0, k1 - k0, &r, &r2, &e);
+        g_pf[rg][0] += r; g_pf[rg][1] += r2; g_pf[rg][2] += e; g_pf_hot[rg] += r2;
+    }
+}
 static int g_heat_sync = -1;   // S2A_GUEST_HEAT_SYNC，首扫读一次
 static uint8_t *g_heat_hist; static uint64_t g_heat_n;   // 每块一字节：低 3 位 = 最近 3 次心跳是不是热块（文件块用）；块表重建（块数变）时重分配
 // 扫一遍：r[0] 文件块数、r[1] 文件脏字节、r[2] 热块、r[3] 常热块、r[4] 匿名块数、r[5] 已换出字节、r[6] 冷块、r[7] 可换位上限字节、
@@ -1133,9 +1163,11 @@ int s2a_guest_heat_scan(uint64_t r[10], uint64_t top[3], uint64_t topi[3]) {
     if (g_gfd < 0 || !g_gchunk || !g_gtouch) return 0;
     if (g_heat_n != g_gchunk_n) { free(g_heat_hist); g_heat_hist = calloc(g_gchunk_n ? g_gchunk_n : 1, 1); g_heat_n = g_heat_hist ? g_gchunk_n : 0; }
     if (!g_heat_hist) return 0;
+    { uint64_t want = g_gchunk_n * (GCHUNK / (uint64_t)getpagesize()); if (g_pf_n != want) { free(g_pf_st); g_pf_st = calloc(want ? want : 1, 1); g_pf_n = g_pf_st ? want : 0; } }
+    uint64_t hl = 0, hn = 0, al = 0, an = 0, ph = 0; s2a_mem_guest_split(&hl, &hn, &al, &an, &ph);
     if (g_heat_sync < 0) { const char *e = getenv("S2A_GUEST_HEAT_SYNC"); g_heat_sync = e && *e && strcmp(e, "0"); }
     size_t pg = (size_t)getpagesize(); static unsigned char vec[GCHUNK / 4096];   // 心跳在后台串行队列里调，不并发
-    uint64_t nf = 0, fdirty = 0, fhot = 0, fsteady = 0, na = 0, aout = 0, acold = 0, fs_alias = 0, ac_alias = 0;
+    uint64_t nf = 0, fdirty = 0, fhot = 0, fsteady = 0, na = 0, aout = 0, acold = 0, fs_alias = 0, ac_alias = 0, pf_pages = 0;
     for (uint64_t i = 0; i < g_gchunk_n; i++) {
         uint8_t st = gc_get(i) & 3; if (st != GC_FILE && st != GC_ANON) continue;
         if (!__atomic_load_n(&g_gtouch[i], __ATOMIC_RELAXED)) { g_heat_hist[i] = 0; continue; }
@@ -1146,12 +1178,15 @@ int s2a_guest_heat_scan(uint64_t r[10], uint64_t top[3], uint64_t topi[3]) {
         //   看不出谁在反复写；每 10 秒写回一次，下一次扫到的脏页就是这 10 秒里重新写过的——即「内核每 10 秒回收一遍」时的写回量上界。会多写盘，玩家局不开
         if (st == GC_FILE && g_heat_sync && d) msync((void *)(uintptr_t)cl, (size_t)(ch - cl), MS_ASYNC);
         if (st == GC_FILE) {
+            if (g_pf_st) { pf_chunk(cl, ch, vec, pg, hl, hl + hn, al, al + an); pf_pages += np; }
             nf++; fdirty += d; int hot = d * 8 >= np; fhot += hot;
             g_heat_hist[i] = (uint8_t)(((g_heat_hist[i] << 1) | hot) & 7);
             if (g_heat_hist[i] == 7) { fsteady++; fs_alias += nvn_be_pool_host_overlap(cl, ch) > 0; }
             for (int t = 0; t < 3; t++) if (d > top[t]) { for (int u = 2; u > t; u--) { top[u] = top[u - 1]; topi[u] = topi[u - 1]; } top[t] = d; topi[t] = i; break; }
         } else { na++; aout += o; if (o * 2 >= np) { acold++; ac_alias += nvn_be_pool_host_overlap(cl, ch) > 0; } }
     }
+    { static int said; if (pf_pages && !said++) LOG("[缺页分区] 开始逐页记文件块读回 / 挤出：本次扫 %llu 页（%llu MB）；区界 堆 %#llx +%llu MB、物理映射区 %#llx +%llu MB（有读回的心跳才打分区行）",
+        (unsigned long long)pf_pages, (unsigned long long)(pf_pages * pg >> 20), (unsigned long long)hl, (unsigned long long)(hn >> 20), (unsigned long long)al, (unsigned long long)(an >> 20)); }
     uint64_t fs_free = fsteady - fs_alias, ac_free = acold - ac_alias, swap = fs_free < ac_free ? fs_free : ac_free;
     r[0] = nf; r[1] = fdirty * pg; r[2] = fhot; r[3] = fsteady; r[4] = na; r[5] = aout * pg; r[6] = acold; r[7] = swap * GCHUNK; r[8] = fs_alias; r[9] = ac_alias;
     for (int t = 0; t < 3; t++) top[t] *= pg;
@@ -1195,6 +1230,18 @@ void s2a_guest_backing_log(void) {
         (unsigned long long)(sum[GC_FILE] >> 20), (unsigned long long)(sum[GC_CARVE] >> 20), (unsigned long long)(sum[GC_UNDEC] >> 20), g_hmin == UINT64_MAX ? -1ll : (long long)(g_hmin >> 20),
         (unsigned long long)g_flip_calls, g_flip_ns / 1e6, g_flip_ns_max / 1e6);
     s2a_guest_heat_log();
+    { static uint64_t lp; static int have, logged; uint64_t r = 0, w = 0, p = 0; int ok = !s2a_disk_io(&r, &w, &p);
+      uint64_t dp = ok && have && p >= lp ? p - lp : 0; if (ok) { lp = p; have = 1; }
+      uint64_t any = g_pf[0][0] + g_pf[1][0] + g_pf[2][0], pgsz = (uint64_t)getpagesize();
+      if (any && logged < 60) { logged++;
+          LOG("[缺页分区] 近一次心跳间隔：内核缺页读入 %llu 次；文件块 读回 / 其中再次读回 / 挤出：堆 %llu / %llu / %llu MB，物理映射区 %llu / %llu / %llu MB，其余 %llu / %llu / %llu MB；"
+              "全程再次读回（挤出去又要用）累计 堆 %llu MB、物理映射区 %llu MB、其余 %llu MB%s", (unsigned long long)dp,
+              (unsigned long long)(g_pf[0][0] * pgsz >> 20), (unsigned long long)(g_pf[0][1] * pgsz >> 20), (unsigned long long)(g_pf[0][2] * pgsz >> 20),
+              (unsigned long long)(g_pf[1][0] * pgsz >> 20), (unsigned long long)(g_pf[1][1] * pgsz >> 20), (unsigned long long)(g_pf[1][2] * pgsz >> 20),
+              (unsigned long long)(g_pf[2][0] * pgsz >> 20), (unsigned long long)(g_pf[2][1] * pgsz >> 20), (unsigned long long)(g_pf[2][2] * pgsz >> 20),
+              (unsigned long long)(g_pf_hot[0] * pgsz >> 20), (unsigned long long)(g_pf_hot[1] * pgsz >> 20), (unsigned long long)(g_pf_hot[2] * pgsz >> 20),
+              logged == 60 ? "（本局已打满 60 条，之后不再打）" : ""); }
+      memset(g_pf, 0, sizeof g_pf); }
 }
 int s2a_window_ok(void) { return g_ok; }
 void s2a_window_get(uint64_t *base, uint64_t *size) { *base = g_base; *size = g_size; }
@@ -1840,7 +1887,8 @@ int s2a_window_reserve_late(void) {
 #endif
     // GC 上限（gclimit.c）是 main 开头按当时的低区选的，那时护栏还占着快照那局的落点（宿主段里最大的一块）：只量到 [4 GB, 6 GB) 的约 1.4 GB，
     //   落「不设」档（0.6.10 iPhone18,1 D-6QWZ：护栏占 0x70c0000000 +6144 MB 时量到 1447 MB，放掉后 6144 MB；不设上限的 6 局里 4 局播视频时托管 OOM）。
-    //   放掉了就按现在的低区重选；C# 运行时在这之后（自检、S2A_Init）才起，GC 初始化读到的是重选后的值
+    //   放掉了就按现在的低区重选。前提不总成立（12-04 D-8NEJ 组）：上一份存档提示在这之前就调服务层（S2A_SaveTransfer），C# 运行时已起、GC 上限已定，
+    //   这里重选不生效；所以 main 开头选档时已按护栏放掉后的低区算（gclimit.c s2a_gc_limit_pick 两个数），这里重选只管运行时还没起的局
     if (held || fenced) { void (*gc)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "s2a_gc_limit_reapply"); if (gc) gc(); }   // 围掉的窗口之上那块也不再算低区
     return g_ok;
 }
@@ -1953,6 +2001,18 @@ static void snap_guard_take(void) {
 static void snap_guard_drop(void) {
     for (int i = 0; i < g_sg_n; i++) munmap((void *)g_sg[i].b, g_sg[i].e - g_sg[i].b);
     g_sg_n = 0;
+}
+// 普通开局（不是回到那一刻）在游戏库点开始、进任何 C# 之前放护栏并按放掉后的低区重选 GC 上限（ios/app.m bootFromScene 调）。
+//   12-04 D-8NEJ 组真机定因：点开始后、起宿主前，上一份存档提示调服务层（S2A_SaveTransfer）就把 C# 运行时拉起来了，GC 按护栏占着时选的档一次保留
+//   （调用栈：s2a_ios_previous_save_prompt → S2A_SaveTransfer → GC 保留 512 / 256 / 64 MB），起宿主前再放护栏、重选已不生效；小窗口机护栏占着时
+//   低区最大一块 0.8–1.4 GB，选成不设上限，播视频托管 OOM。护栏只为「回到那一刻」按原址占：玩家点的是普通开局，那一刻护栏就没用了。
+//   回到那一刻（S2A_SNAP_RESTORE）照旧留到起宿主前。回放掉的段数（0 = 没有护栏 / 恢复局）
+int s2a_snap_guard_release_for_play(void) {
+    int n = g_sg_n; if (!n || s2a_snap_restoring()) return 0;
+    snap_guard_drop();
+    LOG("即时存档：普通开局，点开始时就放快照落点护栏（%d 段），GC 上限按放掉后的低区重选（之后进服务层会拉起 C# 运行时，GC 按那时的档定死）", n);
+    void (*gc)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "s2a_gc_limit_reapply"); if (gc) gc();
+    return n;
 }
 // 即时存档恢复：命令记录区 / 虚拟池区的地址写在游戏内存里（命令句柄、贴图 / 缓冲地址），必须与存档时同址。按快照清单里记的基址与长度直接占，
 //   不靠两次进程「最高空洞」碰巧相同（跨版本时宿主的库与堆布局会变）。占到返回 1；清单里没有 / 占不到返回 0（走原来的选址，图形恢复核基址时会拒绝）
@@ -2355,6 +2415,31 @@ static void holes_in(uint64_t lo, uint64_t hi, uint64_t *total, uint64_t *larges
 }
 // 宿主可用空洞（名字沿用「低区」）：4 GB 到窗口底，加上窗口收尾后还给系统的那段尾部（10-21 占满窗口款缩尾部还回约 766 MB，宿主映射在低区满了后落进去）。
 // iPhone 上 Metal ≤256 MB 的共享缓冲、文件映射、线程栈都从这两段取；起局 / 心跳 / 崩溃现场 / 低区账都按它
+// 某段地址 [gb, ge) 两侧紧贴的空洞各多大（扫 [lo, hi)，同 holes_in 的扫法）
+static void gap_touch(uint64_t lo, uint64_t hi, uint64_t gb, uint64_t ge, uint64_t *before, uint64_t *after) {
+    uint64_t top = s2a_va_top();
+    if (top && hi > top) hi = top;
+    if (lo >= hi) return;
+    uint64_t prev = lo; vm_address_t a = lo;
+    for (;;) {
+        vm_size_t sz = 0; vm_region_basic_info_data_64_t info; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj = MACH_PORT_NULL;
+        int ok = vm_region_64(mach_task_self(), &a, &sz, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) == KERN_SUCCESS;
+        uint64_t e = ok && a < hi ? a : hi;
+        if (e > prev) { if (e == gb) *before = e - prev; if (prev == ge) *after = e - prev; }
+        if (!ok || a >= hi) break;
+        prev = a + sz; a += sz;
+    }
+}
+// 快照落点护栏（g_sg，起宿主前放）放掉后低区最大一块：每段护栏连同紧贴它两侧的空洞，与此刻最大一块取大。GC 选档用（gclimit.c，12-04 D-8NEJ 组）
+void s2a_low_holes_unguarded(uint64_t *largest) {
+    uint64_t t = 0; s2a_low_holes(&t, largest);
+    for (int i = 0; i < g_sg_n; i++) {
+        uint64_t b = g_sg[i].b, e = g_sg[i].e, x = 0, y = 0;
+        if (b < 0x100000000ull || e > (1ull << 39) || (g_ok && b < g_base + g_size && e > g_base)) continue;   // 只算窗口外、4 GB 到 2^39 的护栏
+        gap_touch(0x100000000ull, 1ull << 39, b, e, &x, &y);
+        if (e - b + x + y > *largest) *largest = e - b + x + y;
+    }
+}
 void s2a_low_holes(uint64_t *total, uint64_t *largest) {
     *total = *largest = 0;
     holes_in(0x100000000ull, g_ok ? g_base : 1ull << 39, total, largest);
