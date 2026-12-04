@@ -129,11 +129,11 @@ int nvk_session_open(struct s2a_vk_device *dev, const char *cache_dir, char *why
     return 0;
 }
 
-// 会话保留到进程退出时的管线缓存落盘（#860 / #907）：取数据在本线程，写盘在后端的后台线程，不拖停局。
+// 会话保留到进程退出时，在 Stop 的剩余时限内等驱动缓存最终代际。
 void nvk_session_flush_pipe_cache(void) {
-    extern void nvn_gpu_vk_pipe_cache_flush(void);
+    extern void nvn_gpu_vk_pipe_cache_flush(uint64_t deadline);
     if (!nvk_session_ready()) return;
-    nvn_gpu_vk_pipe_cache_flush();
+    nvn_gpu_vk_pipe_cache_flush(nvk_session_stop_deadline());
 }
 
 int nvk_session_ready(void) { pthread_mutex_lock(&g_mu); int r = g_ready; pthread_mutex_unlock(&g_mu); return r; }

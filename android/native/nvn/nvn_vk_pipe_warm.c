@@ -76,6 +76,7 @@ static struct pw_state {
     // 热点重排（note_gen → order 重建）只写 g.recs / g.order，只影响下一局清单——否则 take 的游标会走在
     // 正在被重排的 order 上：同一配方取两次、另一个配方永远漏掉（外部复核 pipe_order_probe 的 A→A）。
     struct nvk_pipe_rec *plan;
+    uint8_t plan_built[NVK_PW_MAX_HARD];   // 只给驱动探测 miss 日志用
     uint32_t plan_n, plan_i;
     struct nvk_pipe_rec *recs;
     uint32_t *uses;         // 与 recs 平行：使用次数（落盘用）
@@ -748,7 +749,8 @@ int nvk_pipe_warm_take(struct nvk_pipe_rec *out) {
     memset(out, 0, sizeof *out);
     pthread_mutex_lock(&g.mu);
     if (g.plan_i >= g.plan_n) { pthread_mutex_unlock(&g.mu); return 0; }
-    *out = g.plan[g.plan_i++];   // 开局冻结快照，不可变：与 note / 淘汰 / 重排完全解耦
+    *out = g.plan[g.plan_i];   // 开局配方快照与 note / 淘汰 / 重排完全解耦
+    out->plan_slot = ++g.plan_i;
     pthread_mutex_unlock(&g.mu);
     return 1;
 }
@@ -841,9 +843,37 @@ int nvk_pipe_warm_build(const struct nvk_pipe_rec *rec) {
     }
     __atomic_fetch_add(&g.st.built, 1, __ATOMIC_RELAXED);
     rc = 0;
+    pthread_mutex_lock(&g.mu);
+    if (rec->plan_slot && rec->plan_slot <= g.plan_n) {
+        uint32_t slot = rec->plan_slot - 1;
+        if (pw_same(&g.plan[slot], rec->desc, rec->prog_identity)) g.plan_built[slot] = 1;
+    }
+    pthread_mutex_unlock(&g.mu);
 out:
     rp_shader_prog_return(rec->prog_identity);   // 借用必须在整段使用（含建管线）之后才还
     return rc;
+}
+
+int nvk_pipe_warm_miss_key(const nvn_gpu_pipe_desc *d, const uint8_t identity[32], uint64_t *hash) {
+    const struct rp_prog *prog = NULL;
+    uint8_t representative[32];
+    struct nvk_pipe_rec rec;
+    int borrowed = rp_shader_prog_borrow(identity, &prog);
+    int known = borrowed == 1 && rp_shader_prog_identity(prog, representative);
+    if (borrowed == 1) rp_shader_prog_return(identity);
+    // 跨进程日志固定按原始程序身份算键；清单则仍按本局代表身份匹配。
+    nvk_pipe_warm_rec_of(d, identity, &rec);
+    *hash = nvk_pipe_warm_hash(&rec);
+    if (!known || !rec.bytes) return -1;
+    int state = 0;
+    pthread_mutex_lock(&g.mu);
+    for (uint32_t i = 0; i < g.plan_n; i++) {
+        if (!pw_same(&g.plan[i], rec.desc, representative)) continue;
+        state = g.plan_built[i] ? 2 : 1;
+        break;
+    }
+    pthread_mutex_unlock(&g.mu);
+    return state;
 }
 
 // ---- 盘上文件：<缓存目录>/pipes-v<格式>-<描述版本>.bin ----
@@ -1044,6 +1074,7 @@ int nvk_pipe_warm_load(void) {
     g.count = cnt;
     // 冻结本局预热集：文件顺序（uses 降序）= 热点优先的一份值拷贝，之后的 note / 淘汰 / 重排都影响不到它。
     free(g.plan); g.plan = NULL; g.plan_n = g.plan_i = 0;
+    memset(g.plan_built, 0, sizeof g.plan_built);
     uint32_t plan_cs = 0;   // 本局预热集里排在最前的计算配方条数（读数）
     if (cnt) {
         g.plan = (struct nvk_pipe_rec *)malloc((size_t)cnt * sizeof *g.plan);

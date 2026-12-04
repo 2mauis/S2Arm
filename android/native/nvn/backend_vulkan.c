@@ -879,20 +879,24 @@ static uint64_t g_plc_rejected;              // 本会话里旧文件读不出 /
 static uint64_t g_plc_made;                  // 本会话经缓存建出的管线条数（图形 + 计算 + 清屏）
 // ---- 局中补写的状态。触发：g_plc_made 比上次保存时多 ≥ N 条（nvk_plc_new，缺省 64），且头一次距开会话 ≥ F 毫秒（nvk_plc_first_ms，10000）、
 // 之后距上次保存 ≥ E 毫秒（nvk_plc_every_ms，30000）；取到的数据大小与上次保存（或开局读入）的一致就不写。
-// 分工：取数据（vkGetPipelineCacheData，真机约 0.5 ms）在触发的那条线程上做；写盘（临时文件 + fsync + 原子替换，真机十几毫秒、慢盘更久）在后台线程做，
-// 后台线程只拿自己的缓冲区和路径，不碰任何 Vulkan 句柄、不碰会话全局。同一时刻最多一次写在飞（进程级、不排队：在飞时新的触发直接跳过）。
-// 收尾：等在飞的写算进 close 的截止时间，到点没写完就放弃——不再写最终份、不再等它，旧文件原样；写失败 / 设备丢失只记日志。
+// 局中仍由触发者取第一份数据。写盘中新增的代际由同一个后台线程补写，直到确认最新快照。
 static uint64_t g_plc_t_open;                // 开会话的时刻（单调时钟 ns）
 static uint64_t g_plc_t_saved;               // 上一次局中保存（含「取了数据发现没变」）的时刻；0 = 本局还没有过。原子读写
 static uint64_t g_plc_made_saved;            // 那一次的 g_plc_made。原子读写
-static size_t g_plc_size_saved;              // 上一次落盘（或开局读入）的数据字节数：取到的数据与它一致就不写。持 g_plc_mu
+// 持 g_plc_mu：已确认的快照字节数、内容摘要和代际；epoch 隔开跨 close 的旧写者。
+static size_t g_plc_size_saved;
+static uint8_t g_plc_digest_saved[32];
+static uint64_t g_plc_committed, g_plc_epoch;
 static uint64_t g_plc_first_ns, g_plc_every_ns, g_plc_thr_new;   // 触发的三个阈值：开会话时读一次
 // 护 g_plc 的销毁与 g_plc_size_saved（触发取数据 vs 收尾；触发用 trylock，拿不到就让给别人）。
 // 缓存对象本身的并发不靠这把锁：创建缓存时没设 EXTERNALLY_SYNCHRONIZED = 实现内部同步（见 plc_open 的注释）；
 // 这把锁保护的是我们自己的状态：g_plc 的销毁不能和取数据撞上、g_plc_size_saved 的读写要成对。
 static pthread_mutex_t g_plc_mu = PTHREAD_MUTEX_INITIALIZER;
-static int g_plcw_busy;                      // 后台写在飞（进程级，跨会话；原子读写）
-static int g_plcw_failed;                    // 最近一次后台写失败了：收尾时即使大小没变也再写一次。原子读写
+enum { PLCW_BUSY = 1, PLCW_FLUSH = 2 };
+static int g_plcw_busy;                      // 后台写所有权及 Stop 追写标记（进程级，原子读写）
+static int g_plcw_failed;                    // 本会话最近一次后台取数或写失败。持 g_plc_mu。
+static int g_plc_miss_log;                   // 首用探测未命中诊断日志开关（debug.s2a.nvk_pipe_miss_log，默认 0）
+static uint64_t g_plc_miss_logged;           // 本会话已输出的首用未命中日志条数（上限 64）
 static uint64_t g_plcw_started, g_plcw_ok, g_plcw_fail, g_plcw_same;   // 读数（进程累计，不随会话清零）：交给后台写的次数 / 成功 / 失败 / 与上次一致没写
 static uint64_t g_plcw_get_ns;   // 触发线程上「查大小 + 取数据 + 拷字节」的累计纳秒（后台写盘不算；长帧归因读它）
 static pthread_mutex_t g_submit_mu = PTHREAD_MUTEX_INITIALIZER; // 提交串行化：校验 signal、vkQueueSubmit、入队
@@ -2679,17 +2683,23 @@ static void plc_ensure_dir(const char *dir) {
 }
 
 // 开会话时：读旧文件（有就喂给驱动）→ 建缓存。线程：与 open 同。任何失败都落到「没有缓存」，不让 open 失败。
+static void plc_digest(const void *data, size_t bytes, uint8_t out[32]);
+
 static void plc_open(const char *dir) {
+    g_plc_epoch++;
+    g_plc_committed = 0;
     g_plc = VK_NULL_HANDLE;
     g_plc_dir[0] = 0;
     g_plc_loaded = 0;
     g_plc_rejected = 0;
-    g_plc_made = 0;
+    __atomic_store_n(&g_plc_made, 0, __ATOMIC_RELAXED);
     g_plc_t_open = now_ns();
     __atomic_store_n(&g_plc_t_saved, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&g_plc_made_saved, 0, __ATOMIC_RELAXED);
-    __atomic_store_n(&g_plcw_failed, 0, __ATOMIC_RELAXED);
+    g_plcw_failed = 0;
     g_plc_size_saved = 0;
+    g_plc_miss_log = nvn_plat_flag("nvk_pipe_miss_log", 0);
+    __atomic_store_n(&g_plc_miss_logged, 0, __ATOMIC_RELAXED);
     memcpy(g_plc_uuid, g.dev->properties.pipelineCacheUUID, sizeof g_plc_uuid);
     if (!nvn_plat_flag("nvk_pipe_cache", 1)) {
         plc_logf(NVN_PLAT_LOG_INFO, "管线缓存：开关 nvk_pipe_cache=0，管线不带缓存建");
@@ -2744,6 +2754,7 @@ static void plc_open(const char *dir) {
         ci.pInitialData = NULL;
         vr = vkCreatePipelineCache(g.d, &ci, NULL, &g_plc);
     }
+    if (bytes && vr == VK_SUCCESS) plc_digest(blob, bytes, g_plc_digest_saved);
     free(blob);
     if (vr != VK_SUCCESS) {
         g_plc = VK_NULL_HANDLE;
@@ -2751,204 +2762,277 @@ static void plc_open(const char *dir) {
         return;
     }
     g_plc_loaded = bytes;
-    g_plc_size_saved = bytes;   // 盘上现有的、驱动也收下了的数据大小；驱动不收旧数据时 bytes 已清零 → 取到的任何数据都比它「新」，收尾会换掉旧文件
+    g_plc_size_saved = bytes;
 }
 
-// ---- 局中补写（#868）：后台写盘线程 + 触发 ----
-
-// 交给后台线程的一份活：数据缓冲区、落盘目录、缓存标识都是自己的副本——后台线程不碰任何 Vulkan 句柄，也不碰会话全局。
+// 局中仍按原阈值取快照；Stop 和写盘期间新增的代际由同一个 worker 取最终快照。
+// 取快照持 g_plc_mu 以保活设备和缓存；散列和原子写都在锁外，游戏线程不等磁盘。
 struct plcw_job {
+    uint64_t epoch, made;
     void *data;
     size_t size;
     char dir[sizeof g_plc_dir];
     uint8_t uuid[VK_UUID_SIZE];
-    unsigned long long made;   // 触发时本局经缓存建管线的条数（只用于日志）
-    double get_ms;             // 触发线程上花的毫秒：查大小 + 取数据 + 拷字节（只用于日志）
+    double get_ms;
 };
 
-// 后台写盘线程（分离线程）：写一份、收尾、清「在飞」标记（最后一步，收尾那边靠它判断写完没有）。写失败只记日志，收尾时会再试一次。
-static void *plcw_main(void *arg) {
-    struct plcw_job *j = (struct plcw_job *)arg;
-    char why[96] = "";
-    uint64_t t0 = now_ns();
-    plc_ensure_dir(j->dir);
-    int w = nvk_driver_cache_write(j->dir, j->uuid, j->data, j->size, why, sizeof why);
-    double ms = plc_ms(t0, now_ns());
-    if (w == 0) {
-        __atomic_store_n(&g_plcw_failed, 0, __ATOMIC_RELEASE);
-        __atomic_fetch_add(&g_plcw_ok, 1, __ATOMIC_RELAXED);
-        plc_logf(NVN_PLAT_LOG_INFO, "管线缓存：局中写出 %zu 字节（本局经缓存建管线 %llu 条；触发线程用时 %.1f ms，后台写盘 %.1f ms） driver_blob save_ok=1 saved_bytes=%zu pipelines_created=%llu", j->size, j->made, j->get_ms, ms, j->size, j->made);
-    } else {
-        __atomic_store_n(&g_plcw_failed, 1, __ATOMIC_RELEASE);
-        __atomic_fetch_add(&g_plcw_fail, 1, __ATOMIC_RELAXED);
-        plc_logf(NVN_PLAT_LOG_WARN, "管线缓存：局中写盘没写成（%s）。收尾时会再试一次，本局不受影响", why);
-    }
-    free(j->data);
-    free(j);
-    __atomic_store_n(&g_plcw_busy, 0, __ATOMIC_RELEASE);
-    return NULL;
+static void plc_digest(const void *data, size_t bytes, uint8_t out[32]) {
+    s2a_sha256 sha;
+    s2a_sha256_init(&sha);
+    s2a_sha256_update(&sha, data, bytes);
+    s2a_sha256_final(&sha, out);
 }
 
-// 触发检查已过（条数够了、时间到了）：在这条线程上取一份驱动数据，交给后台线程写。线程：任意建管线的线程（可能还持着清屏管线的锁 g_clr_mu）。
-// 拿不到 g_plc_mu（别的线程正在取数据，或收尾在销毁缓存）/ 上一次写还在飞 → 直接跳过，下次建管线再碰，不排队、不等。
-// force = 1：不看条数 / 时间阈值（停局保留会话时用，见 nvn_gpu_vk_pipe_cache_flush），其余照旧：数据没变不写、写在飞就跳过。
-static void plc_save_midrun_impl(int force) {
-    if (__atomic_load_n(&g_plcw_busy, __ATOMIC_ACQUIRE)) return;
-    if (pthread_mutex_trylock(&g_plc_mu) != 0) return;
-    VkPipelineCache pc = g_plc;
-    uint64_t t = now_ns(), made = __atomic_load_n(&g_plc_made, __ATOMIC_RELAXED), ts = __atomic_load_n(&g_plc_t_saved, __ATOMIC_RELAXED);
-    int due = pc && g_plc_dir[0] && !g.device_lost &&
-              (force || (made >= __atomic_load_n(&g_plc_made_saved, __ATOMIC_RELAXED) + g_plc_thr_new &&
-                         (ts ? t - ts >= g_plc_every_ns : t - g_plc_t_open >= g_plc_first_ns)));
-    int claimed = 0;   // 抢到「在飞」标记 = 这一刻没有别的写，也轮到本线程来写
-    if (due) {
-        int expect = 0;
-        claimed = __atomic_compare_exchange_n(&g_plcw_busy, &expect, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
-    }
-    if (!claimed) { pthread_mutex_unlock(&g_plc_mu); return; }
-    // 到点了。基线先推进到现在：这次取不到数据 / 数据没变 / 起不了线程，都要等再多 N 条、再隔 E 才重试，别每建一条管线就来一遍。
-    __atomic_store_n(&g_plc_made_saved, made, __ATOMIC_RELAXED);
-    __atomic_store_n(&g_plc_t_saved, t, __ATOMIC_RELAXED);
-    uint64_t tg0 = now_ns();   // 触发线程在这里花的时间从这儿算起：查大小 + 取数据 + 拷字节（带 fsync 的写盘不在这条线程上）
+// 1 = 取到数据，0 = 局中大小捷径，-1 = 失败。大小捷径只推进触发节流，不确认代际。
+static int plc_capture_locked(struct plcw_job *job, int midrun) {
+    uint64_t started = now_ns();
+    job->made = __atomic_load_n(&g_plc_made, __ATOMIC_ACQUIRE);
+    __atomic_store_n(&g_plc_made_saved, job->made, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_plc_t_saved, started, __ATOMIC_RELAXED);
     size_t size = 0;
-    VkResult vr = vkGetPipelineCacheData(g.d, pc, &size, NULL);
-    void *buf = NULL;
-    int started = 0;   // 后台线程已接手（之后「在飞」标记由它清）；没接手的路径在函数末尾自己清
-    if (vr != VK_SUCCESS || size == 0) {
-        plc_logf(NVN_PLAT_LOG_WARN, "管线缓存：局中取不到驱动数据（VkResult %d，%zu 字节），这次不落盘", (int)vr, size);
-    } else if (size == g_plc_size_saved && !__atomic_load_n(&g_plcw_failed, __ATOMIC_ACQUIRE)) {
-        __atomic_fetch_add(&g_plcw_same, 1, __ATOMIC_RELAXED);
-        plc_logf(NVN_PLAT_LOG_INFO, "管线缓存：局中检查：本局经缓存建管线 %llu 条，数据 %zu 字节与上次保存一致，不写", (unsigned long long)made, size);
-    } else {
-        size_t cap = size + size / 4 + 4096;   // 留余量：取大小之后别的线程又建了管线，数据可能已经变大（VK_INCOMPLETE 的半份数据不能落盘）
-        buf = malloc(cap);
-        if (!buf) {
-            plc_logf(NVN_PLAT_LOG_WARN, "管线缓存：内存不够取数据（%zu 字节），这次不落盘", cap);
-        } else {
-            size_t got = cap;
-            vr = vkGetPipelineCacheData(g.d, pc, &got, buf);
-            if (vr != VK_SUCCESS || got == 0 || got > cap) {
-                plc_logf(NVN_PLAT_LOG_WARN, "管线缓存：局中取数据失败（VkResult %d），这次不落盘", (int)vr);
-                free(buf);
-                buf = NULL;
-            } else if (got == g_plc_size_saved && !__atomic_load_n(&g_plcw_failed, __ATOMIC_ACQUIRE)) {
-                // 查询给的大小可以是上界（lavapipe 就比实际取到的大），上面按查询大小比不出「没变」：按实际取到的字节数再比一次
-                __atomic_fetch_add(&g_plcw_same, 1, __ATOMIC_RELAXED);
-                plc_logf(NVN_PLAT_LOG_INFO, "管线缓存：局中检查：本局经缓存建管线 %llu 条，数据 %zu 字节与上次保存一致，不写", (unsigned long long)made, got);
-            } else {
-                size = got;
-                struct plcw_job *j = (struct plcw_job *)calloc(1, sizeof *j);
-                if (j) {
-                    j->data = buf; j->size = size; j->made = (unsigned long long)made; j->get_ms = plc_ms(tg0, now_ns());
-                    memcpy(j->dir, g_plc_dir, sizeof j->dir);
-                    memcpy(j->uuid, g_plc_uuid, sizeof j->uuid);
-                    pthread_attr_t at;
-                    pthread_t th;
-                    if (pthread_attr_init(&at) == 0) {
-                        pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
-                        pthread_attr_setstacksize(&at, 256 * 1024);
-                        __atomic_fetch_add(&g_plcw_started, 1, __ATOMIC_RELAXED);   // 先记再起：后台线程一旦跑完，读数里「成功 + 失败」不会比「次数」多
-                        started = pthread_create(&th, &at, plcw_main, j) == 0;
-                        if (!started) __atomic_fetch_sub(&g_plcw_started, 1, __ATOMIC_RELAXED);
-                        pthread_attr_destroy(&at);
-                    }
-                    if (started) {
-                        g_plc_size_saved = size;
-                        buf = NULL;   // 缓冲区和 j 都归后台线程了
-                    } else {
-                        free(j);
-                    }
-                }
-                if (!started) plc_logf(NVN_PLAT_LOG_WARN, "管线缓存：起不了后台写盘线程，这次不落盘");
-            }
-        }
+    VkResult vr = vkGetPipelineCacheData(g.d, g_plc, &size, NULL);
+    if (vr != VK_SUCCESS || size == 0 || size > NVK_DRIVER_CACHE_MAX) {
+        plc_logf(NVN_PLAT_LOG_WARN, "管线缓存：取不到有效大小（VkResult %d，%zu 字节）", (int)vr, size);
+        return -1;
     }
-    free(buf);
-    __atomic_fetch_add(&g_plcw_get_ns, now_ns() - tg0, __ATOMIC_RELAXED);   // 触发线程这一段的累计（后台写盘不算）
-    if (!started) __atomic_store_n(&g_plcw_busy, 0, __ATOMIC_RELEASE);
-    pthread_mutex_unlock(&g_plc_mu);
-}
-
-static void plc_save_midrun(void) { plc_save_midrun_impl(0); }
-
-// 停局但会话保留到进程退出（#860：前端没停稳就不关后端，也就走不到 plc_close 的收尾写）：把驱动当前缓存取一份交后台线程写盘，
-// 不销毁缓存、不等写完——写盘是临时文件 + 原子替换，进程中途退出旧文件原样。调用方线程只花取数据的时间（真机约 0.5 ms）。线程：任意。
-void nvn_gpu_vk_pipe_cache_flush(void) {
-    if (!g_open) return;
-    plc_save_midrun_impl(1);
-}
-
-// 一条管线刚经缓存建好：记账；够触发局中补写的条数、时间也到了就试一次。线程：任意建管线的线程（图形 / 计算 / 清屏）。
-static void plc_created(void) {
-    if (!g_plc) return;
-    uint64_t made = __atomic_add_fetch(&g_plc_made, 1, __ATOMIC_RELAXED);
-    if (!g_plc_dir[0] || made < __atomic_load_n(&g_plc_made_saved, __ATOMIC_RELAXED) + g_plc_thr_new) return;
-    uint64_t ts = __atomic_load_n(&g_plc_t_saved, __ATOMIC_RELAXED), t = now_ns();
-    if (ts ? t - ts < g_plc_every_ns : t - g_plc_t_open < g_plc_first_ns) return;
-    plc_save_midrun();
-}
-
-// 等在飞的后台写收尾，最多等到 deadline（now_ns 时钟）。返回 1 = 已经没有在飞的写，0 = 到点了还没写完。
-static int plcw_wait(uint64_t deadline) {
-    while (__atomic_load_n(&g_plcw_busy, __ATOMIC_ACQUIRE)) {
-        if (now_ns() >= deadline) return 0;
-        struct timespec ts = {0, 1000000};   // 1 ms 一查：写盘通常十几毫秒，不值得为它再配一套条件变量
-        nanosleep(&ts, NULL);
+    if (midrun && size == g_plc_size_saved && !g_plcw_failed) return 0;
+    size_t cap = size + size / 4 + 4096;
+    if (cap > NVK_DRIVER_CACHE_MAX) cap = NVK_DRIVER_CACHE_MAX;
+    void *buf = malloc(cap);
+    if (!buf) {
+        plc_logf(NVN_PLAT_LOG_WARN, "管线缓存：内存不够取数据（%zu 字节）", cap);
+        return -1;
     }
+    size_t got = cap;
+    vr = vkGetPipelineCacheData(g.d, g_plc, &got, buf);
+    if (vr != VK_SUCCESS || got == 0 || got > cap) {
+        free(buf);
+        plc_logf(NVN_PLAT_LOG_WARN, "管线缓存：取数据失败（VkResult %d，%zu 字节）", (int)vr, got);
+        return -1;
+    }
+    if (midrun && got == g_plc_size_saved && !g_plcw_failed) {
+        free(buf);
+        return 0;
+    }
+    job->data = buf;
+    job->size = got;
+    job->get_ms = plc_ms(started, now_ns());
     return 1;
 }
 
-// 收尾时（所有段都完成之后、销毁管线之前）：把驱动当前的缓存数据写盘，再销毁缓存。线程：与 close 同。
-// 先等在飞的局中写（等多久算进 close 的 deadline；到点没写完 = 放弃这次收尾写：两边写同一个临时文件，不能并行，也不拖 close）。
-// 数据大小与上次保存 / 读入时一致就不重写；设备丢了不取数据；写失败只记日志（下一局照旧慢一次，本局不受影响）。
-static void plc_close(uint64_t deadline) {
-    pthread_mutex_lock(&g_plc_mu);   // 与局中触发互斥：拿到之后不会再有线程拿 g_plc 去取数据
+static int plcw_live_locked(const struct plcw_job *job) {
+    return g_plc && g_plc_epoch == job->epoch && !g.device_lost;
+}
+
+static void *plcw_main(void *arg) {
+    struct plcw_job *job = arg;
+    int counted = job->data != NULL;   // 局中已取的数据在派发时计入 saves
+    for (;;) {
+        pthread_mutex_lock(&g_plc_mu);
+        if (!job->data) __atomic_fetch_and(&g_plcw_busy, ~PLCW_FLUSH, __ATOMIC_ACQ_REL);
+        if (!job->data && (!plcw_live_locked(job) || plc_capture_locked(job, 0) != 1)) {
+            if (plcw_live_locked(job)) g_plcw_failed = 1;
+            __atomic_store_n(&g_plcw_busy, 0, __ATOMIC_RELEASE);
+            pthread_mutex_unlock(&g_plc_mu);
+            break;
+        }
+        uint8_t previous[32];
+        size_t previous_size = 0;
+        if (plcw_live_locked(job) && !g_plcw_failed) {
+            memcpy(previous, g_plc_digest_saved, sizeof previous);
+            previous_size = g_plc_size_saved;
+        }
+        pthread_mutex_unlock(&g_plc_mu);
+
+        uint8_t digest[32];
+        plc_digest(job->data, job->size, digest);
+        int same = job->size == previous_size && memcmp(digest, previous, sizeof digest) == 0;
+        int written = 0;
+        if (same) {
+            __atomic_fetch_add(&g_plcw_same, 1, __ATOMIC_RELAXED);
+        } else {
+            if (!counted) __atomic_fetch_add(&g_plcw_started, 1, __ATOMIC_RELAXED);
+            char why[96] = "";
+            uint64_t started = now_ns();
+            plc_ensure_dir(job->dir);
+            written = nvk_driver_cache_write(job->dir, job->uuid, job->data, job->size, why, sizeof why) == 0;
+            if (written)
+                plc_logf(NVN_PLAT_LOG_INFO, "管线缓存：局中写出 %zu 字节（代际 %llu，取数据 %.1f ms，写盘 %.1f ms） driver_blob save_ok=1 saved_bytes=%zu pipelines_created=%llu",
+                         job->size, (unsigned long long)job->made, job->get_ms, plc_ms(started, now_ns()),
+                         job->size, (unsigned long long)job->made);
+            else
+                plc_logf(NVN_PLAT_LOG_WARN, "管线缓存：后台写盘没写成（代际 %llu，%s）", (unsigned long long)job->made, why);
+        }
+        free(job->data);
+        job->data = NULL;
+        counted = 0;
+
+        pthread_mutex_lock(&g_plc_mu);
+        const int live = plcw_live_locked(job);
+        if (live) {
+            g_plcw_failed = !same && !written;
+            if (same || written) {
+                g_plc_committed = job->made;
+                g_plc_size_saved = job->size;
+                memcpy(g_plc_digest_saved, digest, sizeof digest);
+            }
+        }
+        if (!same) __atomic_fetch_add(written ? &g_plcw_ok : &g_plcw_fail, 1, __ATOMIC_RELAXED);
+        // 追写仅在 Stop 刷盘（PLCW_FLUSH）期间生效；局中沿用 nvk_plc_every_ms 节流，避免连续编译期写放大。
+        int more = 0;
+        if (!live || g_plcw_failed || g_plc_committed >= __atomic_load_n(&g_plc_made, __ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&g_plcw_busy, 0, __ATOMIC_RELEASE);
+        } else {
+            int expected = PLCW_BUSY;
+            more = !__atomic_compare_exchange_n(&g_plcw_busy, &expected, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+        }
+        pthread_mutex_unlock(&g_plc_mu);
+        if (!more) break;
+    }
+    free(job);
+    return NULL;
+}
+
+// 调用方持 g_plc_mu，且当前没有写者。midrun 沿用原取数时机，Stop 只派发工作并等回执。
+static int plcw_start_locked(int midrun) {
+    struct plcw_job *job = calloc(1, sizeof *job);
+    if (!job) return 0;
+    job->epoch = g_plc_epoch;
+    memcpy(job->dir, g_plc_dir, sizeof job->dir);
+    memcpy(job->uuid, g_plc_uuid, sizeof job->uuid);
+    __atomic_store_n(&g_plcw_busy, PLCW_BUSY, __ATOMIC_RELEASE);
+    if (midrun) {
+        uint64_t started = now_ns();
+        int captured = plc_capture_locked(job, 1);
+        __atomic_fetch_add(&g_plcw_get_ns, now_ns() - started, __ATOMIC_RELAXED);
+        if (captured != 1) {
+            if (captured == 0) __atomic_fetch_add(&g_plcw_same, 1, __ATOMIC_RELAXED);
+            __atomic_store_n(&g_plcw_busy, 0, __ATOMIC_RELEASE);
+            free(job);
+            return 0;
+        }
+    }
+    pthread_attr_t attr;
+    int started = 0;
+    if (pthread_attr_init(&attr) == 0) {
+        pthread_t thread;
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        pthread_attr_setstacksize(&attr, 256 * 1024);
+        if (midrun) __atomic_fetch_add(&g_plcw_started, 1, __ATOMIC_RELAXED);
+        started = pthread_create(&thread, &attr, plcw_main, job) == 0;
+        if (!started) {
+            if (midrun) __atomic_fetch_sub(&g_plcw_started, 1, __ATOMIC_RELAXED);
+        }
+        pthread_attr_destroy(&attr);
+    }
+    if (!started) {
+        __atomic_store_n(&g_plcw_busy, 0, __ATOMIC_RELEASE);
+        free(job->data);
+        free(job);
+    }
+    return started;
+}
+
+static int plc_midrun_due(uint64_t made) {
+    if (made < __atomic_load_n(&g_plc_made_saved, __ATOMIC_RELAXED) + g_plc_thr_new) return 0;
+    uint64_t saved = __atomic_load_n(&g_plc_t_saved, __ATOMIC_RELAXED);
+    uint64_t now = now_ns();
+    return saved ? now - saved >= g_plc_every_ns : now - g_plc_t_open >= g_plc_first_ns;
+}
+
+static int plcw_request_flush(void) {
+    int state = __atomic_load_n(&g_plcw_busy, __ATOMIC_ACQUIRE);
+    while (state & PLCW_BUSY) {
+        if (state & PLCW_FLUSH) return 1;
+        if (__atomic_compare_exchange_n(&g_plcw_busy, &state, state | PLCW_FLUSH, 0,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 1;
+    }
+    return 0;
+}
+
+static void plc_created(void) {
+    if (!g_plc) return;
+    uint64_t made = __atomic_add_fetch(&g_plc_made, 1, __ATOMIC_RELEASE);
+    if (!g_plc_dir[0] || (__atomic_load_n(&g_plcw_busy, __ATOMIC_ACQUIRE) & PLCW_BUSY) || !plc_midrun_due(made)) return;
+    if (pthread_mutex_trylock(&g_plc_mu) != 0) return;
+    if (g_plc && !(__atomic_load_n(&g_plcw_busy, __ATOMIC_ACQUIRE) & PLCW_BUSY) && !g.device_lost &&
+        plc_midrun_due(__atomic_load_n(&g_plc_made, __ATOMIC_ACQUIRE)))
+        (void)plcw_start_locked(1);
+    pthread_mutex_unlock(&g_plc_mu);
+}
+
+static void plc_pause(void) {
+    const struct timespec delay = {0, 1000000};
+    nanosleep(&delay, NULL);
+}
+
+// 到点只报未完成，不能把旧快照当最终回执。派发写盘不受时限拦截（超时仅约束等回执），确保编译等待用光时限的局仍把最终快照交给后台写出。
+static void plc_flush_until(uint64_t deadline, int retained) {
+    uint64_t t0 = now_ns(), epoch = 0, wanted = 0;
+    int started = 0, waited = 0, dispatched = 0;
+    do {
+        if (pthread_mutex_trylock(&g_plc_mu) == 0) {
+            if (!g_plc || !g_plc_dir[0] || (epoch && epoch != g_plc_epoch)) {
+                pthread_mutex_unlock(&g_plc_mu);
+                return;
+            }
+            if (g.device_lost) {
+                pthread_mutex_unlock(&g_plc_mu);
+                plc_logf(NVN_PLAT_LOG_WARN, "管线缓存：设备已丢失，跳过最终落盘 driver_blob_final complete=0 wait_ms=%.1f",
+                         plc_ms(t0, now_ns()));
+                return;
+            }
+            epoch = g_plc_epoch;
+            wanted = __atomic_load_n(&g_plc_made, __ATOMIC_ACQUIRE);
+            if (g_plc_size_saved && g_plc_committed == wanted) {
+                char hash[65];
+                s2a_sha256_hex(g_plc_digest_saved, hash);
+                size_t size = g_plc_size_saved;
+                if (!waited && retained) __atomic_fetch_add(&g_plcw_same, 1, __ATOMIC_RELAXED);
+                pthread_mutex_unlock(&g_plc_mu);
+                plc_logf(NVN_PLAT_LOG_INFO, "管线缓存：最终落盘已确认 driver_blob_final complete=1 generation=%llu saved_bytes=%zu sha256=%s wait_ms=%.1f",
+                         (unsigned long long)wanted, size, hash, plc_ms(t0, now_ns()));
+                return;
+            }
+            if (plcw_request_flush()) {
+                dispatched = 1;
+            } else {
+                if ((started && (g_plcw_failed || !g_plc_size_saved)) || !plcw_start_locked(0)) {
+                    pthread_mutex_unlock(&g_plc_mu);
+                    plc_logf(NVN_PLAT_LOG_WARN, "管线缓存：最终落盘失败 driver_blob_final complete=0 generation=%llu wait_ms=%.1f",
+                             (unsigned long long)wanted, plc_ms(t0, now_ns()));
+                    return;
+                }
+                started = 1;
+                dispatched = 1;
+            }
+            waited = 1;
+            pthread_mutex_unlock(&g_plc_mu);
+        }
+        if (now_ns() >= deadline) {
+            if (!dispatched && plcw_request_flush()) dispatched = 1;
+            break;
+        }
+        plc_pause();
+    } while (1);
+    plc_logf(NVN_PLAT_LOG_WARN, "管线缓存：最终落盘等候到期 driver_blob_final complete=0 generation=%llu dispatched=%d wait_ms=%.1f",
+             (unsigned long long)__atomic_load_n(&g_plc_made, __ATOMIC_ACQUIRE), dispatched, plc_ms(t0, now_ns()));
+}
+
+void nvn_gpu_vk_pipe_cache_flush(uint64_t deadline) { plc_flush_until(deadline, 1); }
+
+// 截止时仍在写盘可保留旧文件；仍在取 Vulkan 数据则由 close 保留设备，等待调用方重试。
+static int plc_close(uint64_t deadline) {
+    plc_flush_until(deadline, 0);
+    while (pthread_mutex_trylock(&g_plc_mu) != 0) {
+        if (now_ns() >= deadline) return 0;
+        plc_pause();
+    }
     VkPipelineCache pc = g_plc;
     g_plc = VK_NULL_HANDLE;
     pthread_mutex_unlock(&g_plc_mu);
-    if (!pc) return;
-    unsigned long long made = (unsigned long long)__atomic_load_n(&g_plc_made, __ATOMIC_RELAXED);
-    if (!plcw_wait(deadline)) {
-        plc_logf(NVN_PLAT_LOG_WARN, "管线缓存：close 时限内局中写盘还没写完，放弃收尾这次写（旧文件原样，下一局照常读）");
-    } else if (g_plc_dir[0] && g.device_lost) {
-        plc_logf(NVN_PLAT_LOG_INFO, "管线缓存：设备已丢失，不取数据、不落盘");
-    } else if (g_plc_dir[0]) {
-        uint64_t t0 = now_ns();
-        size_t size = 0;
-        VkResult vr = vkGetPipelineCacheData(g.d, pc, &size, NULL);
-        if (vr != VK_SUCCESS || size == 0) {
-            plc_logf(NVN_PLAT_LOG_WARN, "管线缓存：取不到驱动数据（VkResult %d，%zu 字节），不落盘", (int)vr, size);
-        } else if (size == g_plc_size_saved && !__atomic_load_n(&g_plcw_failed, __ATOMIC_ACQUIRE)) {
-            plc_logf(NVN_PLAT_LOG_INFO, "管线缓存：本局没有新增（%zu 字节，与上次保存 / 读入时一致），不重写；本局经缓存建管线 %llu 条", size, made);
-        } else {
-            void *buf = malloc(size);
-            if (!buf) {
-                plc_logf(NVN_PLAT_LOG_WARN, "管线缓存：内存不够取数据（%zu 字节），不落盘", size);
-            } else {
-                size_t want = size;
-                vr = vkGetPipelineCacheData(g.d, pc, &size, buf);
-                uint64_t t1 = now_ns();
-                if (vr == VK_SUCCESS && size > 0 && size <= want && size == g_plc_size_saved && !__atomic_load_n(&g_plcw_failed, __ATOMIC_ACQUIRE)) {
-                    // 查询大小可以是上界（同局中补写）：按实际取到的字节数再判一次「没变」
-                    plc_logf(NVN_PLAT_LOG_INFO, "管线缓存：本局没有新增（取到 %zu 字节，与上次保存 / 读入时一致），不重写；本局经缓存建管线 %llu 条", size, made);
-                } else if (vr == VK_SUCCESS && size > 0 && size <= want) {
-                    char why[96] = "";
-                    plc_ensure_dir(g_plc_dir);
-                    int w = nvk_driver_cache_write(g_plc_dir, g_plc_uuid, buf, size, why, sizeof why);
-                    uint64_t t2 = now_ns();
-                    if (w == 0)
-                        plc_logf(NVN_PLAT_LOG_INFO, "管线缓存：写出 %zu 字节（读入时 %zu；本局经缓存建管线 %llu 条；取数据 %.1f ms，写盘 %.1f ms） driver_blob save_ok=1 saved_bytes=%zu pipelines_created=%llu",
-                                 size, g_plc_loaded, made, plc_ms(t0, t1), plc_ms(t1, t2), size, made);
-                    else
-                        plc_logf(NVN_PLAT_LOG_WARN, "管线缓存：没写成（%s）。下一局照旧要慢一次，本局不受影响", why);
-                } else {
-                    plc_logf(NVN_PLAT_LOG_WARN, "管线缓存：取数据失败（VkResult %d），不落盘", (int)vr);
-                }
-                free(buf);
-            }
-        }
-    }
-    vkDestroyPipelineCache(g.d, pc, NULL);
+    if (pc) vkDestroyPipelineCache(g.d, pc, NULL);
+    return 1;
 }
 
 #include "backend_vulkan_fp16_probe.inc"
@@ -3059,7 +3143,9 @@ nvn_gpu_rc nvn_gpu_open(const nvn_gpu_open_desc *d, nvn_gpu_err *err) {
     g_seg_stg_std = nvn_plat_flag("nvk_stg_std", 1) != 0; g_seg_stg_hit = g_seg_stg_miss = g_seg_stg_kept = g_seg_stg_rej = g_seg_stg_full = 0;
     for (int i = 0; i < 6; i++) __atomic_store_n(&g_stg_wr[i], 0, __ATOMIC_RELAXED);
     pthread_mutex_unlock(&g_seg_mu);
-    plc_open(d->cache_dir);   // 缓存是加速不是前提：里面任何一步失败都落到「不带缓存」，不让 open 失败
+    pthread_mutex_lock(&g_plc_mu);
+    plc_open(d->cache_dir);
+    pthread_mutex_unlock(&g_plc_mu);   // 缓存是加速不是前提：里面任何一步失败都落到「不带缓存」，不让 open 失败
     atomic_store_explicit(&g_mirror_uploads, 0, memory_order_release);
     g_open = 1;
     return rc(NVN_GPU_OK);
@@ -3208,6 +3294,12 @@ nvn_gpu_rc nvn_gpu_close(uint64_t timeout_ns, nvn_gpu_err *err) {
         pthread_cond_timedwait(&g_cv, &g_mu, &ts);
     }
     pthread_mutex_unlock(&g_mu);
+    if (!plc_close(deadline)) {
+        pthread_mutex_lock(&g_mu);
+        g.close_active = 0;
+        pthread_mutex_unlock(&g_mu);
+        return fail(err, NVN_GPU_E_TIMEOUT, "close 时限内驱动缓存仍在取数据（保留资源，可再调一次）");
+    }
     pthread_mutex_lock(&g_mu);
     g.stop = 1;
     pthread_cond_broadcast(&g_cv);
@@ -3219,10 +3311,6 @@ nvn_gpu_rc nvn_gpu_close(uint64_t timeout_ns, nvn_gpu_err *err) {
         bc_time_log_window(now_ns(), 1);
         pthread_mutex_unlock(&g_bc_time_mu);
     }
-
-    // 在途段都完成了、不会再有新管线：把驱动管线缓存写盘（失败只记日志）再销毁它。放在销毁管线之前，后面的拆除出事也不丢这一局的编译结果。
-    // 在飞的局中写（#868）要先等它收尾，等多久算进这次 close 的截止时间；到点没写完就放弃收尾这次写，不拖 close。
-    plc_close(deadline);
 
     // ⑤ 销毁所有仍活着的后端对象；已 release 的 retired 已由 worker 调完。
     pthread_mutex_lock(&g_mu);
@@ -6265,9 +6353,11 @@ int nvn_gpu_pipe_lookup(const nvn_gpu_pipe_desc *d, nvn_gpu_pipe *out) {
 // 非阻塞驱动缓存探测（VK_EXT_pipeline_creation_cache_control）：内存管线表未命中时，以
 // VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT_EXT 探测盘上/驱动 VkPipelineCache。
 // 命中 → 零编译装入缓存并返回 1（前台零跳笔/零唤醒后台）；未命中 → 驱动在编译前立即回 VK_PIPELINE_COMPILE_REQUIRED，返回 0 交后台。
-int nvn_vk_pipe_try_cached(const nvn_gpu_pipe_desc *d, nvn_gpu_pipe *out) {
+// 弱链接[androiddraw]：nvk_pipe_warm_miss_key（独立后端夹具可不链预热清单）
+int nvk_pipe_warm_miss_key(const nvn_gpu_pipe_desc *, const uint8_t[32], uint64_t *) __attribute__((weak));
+int nvn_vk_pipe_try_cached(const nvn_gpu_pipe_desc *d, const uint8_t identity[32], nvn_gpu_pipe *out) {
     if (out) *out = NULL;
-    if (!out || !d) return 0;
+    if (!out || !d || !identity) return 0;
     if (!pipe_call_enter(NULL)) return 0;
     pthread_mutex_lock(&g_mu);
     struct nvn_gpu_pipe_s *hit = pipe_find_locked(d);
@@ -6289,6 +6379,15 @@ int nvn_vk_pipe_try_cached(const nvn_gpu_pipe_desc *d, nvn_gpu_pipe *out) {
     const nvn_gpu_rc br = pipe_build_flagged(d, probe, &fresh, NULL, &compile_required);
     if (compile_required) {
         __atomic_fetch_add(&g_pipe_cache_probe_miss, 1, __ATOMIC_RELAXED);
+        if (g_plc_miss_log && __atomic_add_fetch(&g_plc_miss_logged, 1, __ATOMIC_RELAXED) <= 64) {
+            char program_key[65];
+            uint64_t stable_hash = 0;
+            int warm_state = nvk_pipe_warm_miss_key ? nvk_pipe_warm_miss_key(d, identity, &stable_hash) : -1;
+            s2a_sha256_hex(identity, program_key);
+            plc_logf(NVN_PLAT_LOG_INFO, "PSO 首用未命中 program_key=%s pipe_hash=%016llx VkResult=%d warm_record=%d warm_built=%d",
+                     program_key, (unsigned long long)stable_hash, (int)VK_PIPELINE_COMPILE_REQUIRED,
+                     warm_state < 0 ? -1 : warm_state > 0, warm_state < 0 ? -1 : warm_state == 2);
+        }
         pipe_call_leave();
         return 0;
     }
