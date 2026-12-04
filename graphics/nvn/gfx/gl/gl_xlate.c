@@ -25,7 +25,7 @@
 #include <string.h>
 #include "gl_glsl_es.c"   // 改写层（离线链同一份源码，见文件头）
 
-#define S2A_GL_XLATE_REV 3   // 翻译规则改了加 1：运行时缓存（<DM_MSL_FALLBACK>/gl/*.row）按口径串作废重翻（2：MSL 3.1，审计 #1534 P1-66；3：文件作用域多余分号剥掉，D-RWJY）
+#define S2A_GL_XLATE_REV 4   // 翻译规则改了加 1：运行时缓存（<DM_MSL_FALLBACK>/gl/*.row）按口径串作废重翻（2：MSL 3.1，审计 #1534 P1-66；3：文件作用域多余分号剥掉，D-RWJY；4：命名统一块成员 m:，#2283）
 #define XSTR(x) STR(x)
 #define STR(x) #x
 
@@ -173,27 +173,28 @@ static int has_word(const char *s, const char *w) {
 static const char *const VEC_TYPES[] = {"float", "vec2", "vec3", "vec4", "int", "ivec2", "ivec3", "ivec4", "uint", "uvec2", "uvec3", "uvec4", "bool", "mat2", "mat3", "mat4"};
 static int vec_type(const char *t) { for (size_t i = 0; i < sizeof VEC_TYPES / sizeof *VEC_TYPES; i++) if (!strcmp(VEC_TYPES[i], t)) return 1; return 0; }
 
-// 默认 uniform 块成员 → u: 字段；结构体成员按 GL 命名展开成「名字.成员」、偏移加上结构体自己的偏移（GameMaker 内置着色器的 uniform LightEnv u_LightEnv），
+// 统一块成员 → <tag><GL 名>=<偏移>:<类型>:<数组长>:<步长> 字段（默认块 tag「u:」，命名块「m:<块名>:」；gl_shaders.py block_members 同口径）；
+//   结构体成员按 GL 命名展开成「名字.成员」、偏移加上结构体自己的偏移（GameMaker 内置着色器的 uniform LightEnv u_LightEnv），
 //   一维定长的结构体数组逐元素展开成「名字[i].成员」，
-//   展开的成员排在原位、按声明序（gl_shaders.py 同口径）；接不上的类型 / 数组记进 bad
-static void ubo_members(spvc_compiler c, spvc_type_id st_id, const char *prefix, unsigned base, sb *field, sb *bad) {
+//   展开的成员排在原位、按声明序；接不上的类型 / 数组记进 bad（bad 为 NULL = 跳过：命名块成员只供反射查询，不因此丢整支）
+static void ubo_members(spvc_compiler c, spvc_type_id st_id, const char *tag, const char *prefix, unsigned base, sb *field, sb *bad) {
     spvc_type bt = spvc_compiler_get_type_handle(c, st_id); spvc_type_id st_base = spvc_type_get_base_type_id(bt); char tn[64], name[256];
     for (unsigned m = 0; m < spvc_type_get_num_member_types(bt); m++) {
         spvc_type_id mt = spvc_type_get_member_type(bt, m); spvc_type mh = spvc_compiler_get_type_handle(c, mt);
         unsigned off = 0, stride = 0, nd = spvc_type_get_num_array_dimensions(mh), d0 = nd ? spvc_type_get_array_dimension(mh, 0) : 0;
         snprintf(name, sizeof name, "%s%s", prefix, spvc_compiler_get_member_name(c, st_base, m));
         spvc_compiler_type_struct_member_offset(c, bt, m, &off);
-        if (spvc_type_get_basetype(mh) == SPVC_BASETYPE_STRUCT && !nd) { char sub[260]; snprintf(sub, sizeof sub, "%s.", name); ubo_members(c, mt, sub, base + off, field, bad); continue; }
+        if (spvc_type_get_basetype(mh) == SPVC_BASETYPE_STRUCT && !nd) { char sub[260]; snprintf(sub, sizeof sub, "%s.", name); ubo_members(c, mt, tag, sub, base + off, field, bad); continue; }
         // 一维、定长的结构体数组按 GL 命名逐元素展开成「名字[i].成员」，第 i 个元素的偏移 = 结构体数组偏移 + i × 数组步长（D-FTA8：uniform Light Lights[N]）
         if (spvc_type_get_basetype(mh) == SPVC_BASETYPE_STRUCT && nd == 1 && d0 && spvc_compiler_has_decoration(c, mt, SpvDecorationArrayStride)) {
             unsigned as = spvc_compiler_get_decoration(c, mt, SpvDecorationArrayStride);
-            for (unsigned i = 0; i < d0; i++) { char sub[260]; snprintf(sub, sizeof sub, "%s[%u].", name, i); ubo_members(c, mt, sub, base + off + i * as, field, bad); }
+            for (unsigned i = 0; i < d0; i++) { char sub[260]; snprintf(sub, sizeof sub, "%s[%u].", name, i); ubo_members(c, mt, tag, sub, base + off + i * as, field, bad); }
             continue;
         }
         type_name(c, mt, tn, sizeof tn);
-        if (!vec_type(tn) || nd > 1 || (nd && !d0)) { sb_fmt(bad, "%s普通 uniform %s：类型 / 数组尚未接入运行时", bad->n ? "; " : "", name); continue; }
+        if (!vec_type(tn) || nd > 1 || (nd && !d0)) { if (bad) sb_fmt(bad, "%s普通 uniform %s：类型 / 数组尚未接入运行时", bad->n ? "; " : "", name); continue; }
         if (nd && spvc_compiler_has_decoration(c, mt, SpvDecorationArrayStride)) stride = spvc_compiler_get_decoration(c, mt, SpvDecorationArrayStride);
-        sb_fmt(field, " u:%s=%u:%s:%u:%u", name, base + off, tn, nd ? d0 : 0, stride);
+        sb_fmt(field, " %s%s=%u:%s:%u:%u", tag, name, base + off, tn, nd ? d0 : 0, stride);
     }
 }
 static int spv_to_msl(const uint32_t *w, size_t nw, int frag, const char *key, const char *glsl, char **msl_out, char **fields_out, char *err, size_t errn) {
@@ -252,8 +253,15 @@ static int spv_to_msl(const uint32_t *w, size_t nw, int frag, const char *key, c
             const char *bn = spvc_compiler_get_name(c, r->r->base_type_id);
             if (bn && !strcmp(bn, "gl_DefaultUniformBlock")) {
                 sb_fmt(&r->field, "b:%d:%zu", r->slot, size);
-                ubo_members(c, r->r->base_type_id, "", 0, &r->field, &r->bad);
-            } else if (r->count == 1) sb_fmt(&r->field, "B:%s=%d:%zu", bn && *bn ? bn : r->r->name, r->slot, size);
+                ubo_members(c, r->r->base_type_id, "u:", "", 0, &r->field, &r->bad);
+            } else if (r->count == 1) {
+                // 命名统一块 B: + 成员反射 m:（gl_shaders.py 同句）。块名 = 类型名；实例名 = 变量自己的名字（spvc 资源的 name 是块名，
+                //   变量名要 spvc_compiler_get_name(变量 id)，没写实例名时是空串）：有实例名 GL 成员名报「块名.成员」、没有报「成员」
+                const char *blk = bn && *bn ? bn : r->r->name, *inst = spvc_compiler_get_name(c, r->r->id); char tag[80], pre[72];
+                snprintf(tag, sizeof tag, "m:%s:", blk); snprintf(pre, sizeof pre, "%s.", blk);
+                sb_fmt(&r->field, "B:%s=%d:%zu", blk, r->slot, size);
+                ubo_members(c, r->r->base_type_id, tag, inst && *inst ? pre : "", 0, &r->field, NULL);
+            }
             else sb_fmt(&r->bad, "ubos %s：GL 库表口径 1 没有此接线", r->r->name);
         } else if (!strcmp(cat, "textures")) {
             type_name(c, r->r->type_id, tn, sizeof tn);

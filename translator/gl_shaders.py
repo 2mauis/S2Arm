@@ -27,6 +27,9 @@
 #                                                members as GL names them, <name>.<member>, offset from the block's start; a one-dimensional sized
 #                                                array of structs is spread per element, <name>[i].<member>, at offset + i × array stride
 #   b:<slot>:<size>                              the default uniform block: its buffer slot and size in bytes
+#   B:<block>=<slot>:<size>                      a named uniform block (uniform Block { … }): its buffer slot and size in bytes
+#   m:<block>:<name>=<offset>:<type>:<count>:<stride>   a member of the named block <block>, spread as u: is; <name> as GL reports it: <block>.<member>
+#                                                when the block has an instance name, <member> when not (old hosts skip m:, they only read reflection queries)
 #   t:<name>=<slot>:<type>[:<count>]             a combined sampler: texture and sampler slot; an array of count (> 1) takes slots slot … slot + count − 1 (ABI 2)
 #   o:<name>=<location>                          a fragment output, [[color(location)]]
 #   D                                            the fragment shader writes gl_FragDepth (Metal needs a depth attachment for it; the GL layer attaches a scratch one when the target has none)
@@ -178,6 +181,36 @@ def es(args, data):
 def glsl_type(t, refl):
     return refl['types'][t]['name'] if t in refl.get('types', {}) else t
 
+
+def block_members(reflection, block_type, tag, prefix, unsupported):
+    """一个统一块的成员 → <tag><GL 名>=<偏移>:<类型>:<数组长，0 = 非数组>:<数组步长> 字段（默认块 tag = "u:"，命名块 tag = "m:<块名>:"；
+    graphics/nvn/gfx/gl/gl_xlate.c ubo_members 同口径）。prefix：GL 名前缀（命名块有实例名时是「块名.」）。
+    接不上的类型 / 数组：unsupported 是列表就记进去（默认块：整支不进库），是 None 就跳过（命名块的成员只供反射查询，数据在游戏的缓冲里，不因此丢整支）"""
+    fields = []
+    members = [(member, prefix, 0) for member in reflection["types"][block_type]["members"]]
+    while members:
+        member, prefix, base = members.pop(0)
+        name, dimensions = prefix + member["name"], member.get("array", [])
+        # 结构体成员（不是数组的）按 GL 命名展开成「名字.成员」，偏移加上结构体自己的偏移（GameMaker 内置着色器的 uniform LightEnv u_LightEnv）；
+        #   展开的成员排在原位、按声明序（graphics/nvn/gfx/gl/gl_xlate.c 同口径）
+        if member["type"] in reflection.get("types", {}) and not dimensions:
+            members[0:0] = [(sub, name + ".", base + member["offset"]) for sub in reflection["types"][member["type"]]["members"]]
+            continue
+        # 一维、定长的结构体数组逐元素展开成「名字[i].成员」，第 i 个元素偏移 = 数组偏移 + i × 数组步长（gl_xlate.c 同口径）
+        if member["type"] in reflection.get("types", {}) and len(dimensions) == 1 and dimensions[0] and member.get("array_stride"):
+            members[0:0] = [(sub, f"{name}[{i}].", base + member["offset"] + i * member["array_stride"])
+                            for i in range(dimensions[0]) for sub in reflection["types"][member["type"]]["members"]]
+            continue
+        ty = glsl_type(member["type"], reflection)
+        if ty not in VEC_TYPES or len(dimensions) > 1 or any(not n for n in dimensions):
+            if unsupported is not None:
+                unsupported.append(f"普通 uniform {name}：类型 / 数组尚未接入运行时")
+            continue
+        fields.append(
+            f"{tag}{name}={base + member['offset']}:{ty}:{dimensions[0] if dimensions else 0}:{member.get('array_stride', 0)}"
+        )
+    return fields
+
 def _text(data):
     """子进程输出按 UTF-8 解、解不开的字节换成替代符。不用 text=True：那是按系统代码页解（中文 Windows 是 GBK），工具吐出 UTF-8 或游戏着色器里的
     日文注释就解不开，Windows 上读输出的线程出错后 stdout / stderr 变成 None，失败时拼原因先抛 TypeError，真原因丢掉（D-TCA9 Windows 0.6.7 出包）"""
@@ -281,29 +314,13 @@ def translate(src, stage, key, tmp):
             and reflection["types"][resource["type"]]["name"] == "gl_DefaultUniformBlock"
         ):
             fields.append(f"b:{slot}:{resource['block_size']}")
-            members = [(member, "", 0) for member in reflection["types"][resource["type"]]["members"]]
-            while members:
-                member, prefix, base = members.pop(0)
-                name, dimensions = prefix + member["name"], member.get("array", [])
-                # 结构体成员（不是数组的）按 GL 命名展开成「名字.成员」，偏移加上结构体自己的偏移（GameMaker 内置着色器的 uniform LightEnv u_LightEnv）；
-                #   展开的成员排在原位、按声明序（graphics/nvn/gfx/gl/gl_xlate.c 同口径）
-                if member["type"] in reflection.get("types", {}) and not dimensions:
-                    members[0:0] = [(sub, name + ".", base + member["offset"]) for sub in reflection["types"][member["type"]]["members"]]
-                    continue
-                # 一维、定长的结构体数组逐元素展开成「名字[i].成员」，第 i 个元素偏移 = 数组偏移 + i × 数组步长（gl_xlate.c 同口径）
-                if member["type"] in reflection.get("types", {}) and len(dimensions) == 1 and dimensions[0] and member.get("array_stride"):
-                    members[0:0] = [(sub, f"{name}[{i}].", base + member["offset"] + i * member["array_stride"])
-                                    for i in range(dimensions[0]) for sub in reflection["types"][member["type"]]["members"]]
-                    continue
-                ty = glsl_type(member["type"], reflection)
-                if ty not in VEC_TYPES or len(dimensions) > 1 or any(not n for n in dimensions):
-                    unsupported.append(f"普通 uniform {name}：类型 / 数组尚未接入运行时")
-                    continue
-                fields.append(
-                    f"u:{name}={base + member['offset']}:{ty}:{dimensions[0] if dimensions else 0}:{member.get('array_stride', 0)}"
-                )
+            fields += block_members(reflection, resource["type"], "u:", "", unsupported)
         elif category == "ubos" and count == 1:   # 命名统一块（GLSL uniform Block { … }）：数据在游戏的缓冲里，绘制时按 glUniformBlockBinding 的绑定点取（FINAL FANTASY VII 的 BlockVertex / BlockFragment）
-            fields.append(f"B:{reflection['types'][resource['type']]['name']}={slot}:{resource['block_size']}")
+            block = reflection["types"][resource["type"]]["name"]
+            fields.append(f"B:{block}={slot}:{resource['block_size']}")
+            # 成员反射（m:）：引擎按 glGetActiveUniformBlockiv / glGetActiveUniformsiv 找块、找成员偏移后才 glUniformBlockBinding + glBindBufferBase
+            #   （#2283 一款塔防游戏 010013E02116C000：查不到块就不绑缓冲，每笔都因绑定点上没缓冲被丢、整局黑屏）。GL 成员名：有实例名报「块名.成员」、没有报「成员」
+            fields += block_members(reflection, resource["type"], f"m:{block}:", f"{block}." if resource.get("instance") else "", None)
         elif category == "textures":   # 采样器数组（Scaleform 的 uniform sampler2D tex[2]）：Metal 占连续 count 个纹理 / 采样器槽
             fields.append(f"t:{resource['name']}={slot}:{resource['type']}" + (f":{count}" if count > 1 else ""))
         else:
@@ -397,6 +414,7 @@ def table_header():
         f"# s2arm-gl-lib {GL_LIB_ABI}",
         "# GL shaders: key = sha256(GLSL source before NUL)[:16]; functions gl_<key>_v / gl_<key>_f; "
         "a: vertex inputs, u: default uniform members (offset:type:count:stride), b: block (slot:size), "
+        "B: named block (name=slot:size), m: named block members (block:name=offset:type:count:stride), "
         "t: combined samplers (slot:type[:count]), o: fragment outputs",
         "# "
         + tool_version([os.environ.get("GLSLANG", "glslangValidator"), "--version"])
