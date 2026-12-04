@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 S2Arm contributors
 """iPhone 资源包就位（ipa._swap_pack：build/ios → image/ios 目录改名）在 Windows 上被占用时按 #361 同一套退避重试（#2292）。
-期望手写：旧包先挪成 .old、新包改名就位；新包那次改名第一次报 WinError 5（拒绝访问）→ 退避后第二次成功；最后 image/ios 里是新包的内容、.old 删掉。
+期望手写：旧包先挪成 .old、新包改名就位；新包那次改名第一次报 WinError 5（拒绝访问）→ 退避后第二次成功；最后 image/ios 里是新包的内容。
+.old 不在锁里删（12-03：删一整份资源包在忙的盘上可达分钟级，装机在等这把锁）：_swap_pack 把它原样交还调用方，里面是旧包。
 用 main 的 ipa.py（改名直接 os.replace、不经退避）跑，这一项不通过。"""
 import os
 from pathlib import Path
@@ -56,10 +57,11 @@ class SwapPack(unittest.TestCase):
             return real(src, dst)
         with mock.patch.object(dirrename, "os", SimpleNamespace(name="nt")), mock.patch.object(dirrename, "DIR_RENAME_RETRIES", (0, 0)), \
              mock.patch.object(Path, "rename", rename):
-            ipa._swap_pack(self.c, "0100000000000000", self.pack, "w")
+            old = ipa._swap_pack(self.c, "0100000000000000", self.pack, "w")
         self.assertEqual(calls, [(layout.IOS_PACK, layout.IOS_PACK + ".old"), ("ios", layout.IOS_PACK), ("ios", layout.IOS_PACK)])
         self.assertEqual(sorted(p.name for p in self.dest.iterdir()), ["new.txt"])
-        self.assertFalse((self.image / (layout.IOS_PACK + ".old")).exists())
+        self.assertEqual(old, self.image / (layout.IOS_PACK + ".old"))
+        self.assertEqual(sorted(p.name for p in old.iterdir()), ["old.txt"])   # 锁里不删：旧包交还调用方
         self.assertFalse(self.pack.exists())
 
 

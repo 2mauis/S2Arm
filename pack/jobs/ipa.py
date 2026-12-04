@@ -514,7 +514,9 @@ def deliver(c, gid, root, pack_dir, ipa):
     if not want:
         raise Failure(f"资源包缺清单或清单没有 index_sha256（{pack_dir}）：请重新打 iPhone 包。", code="package_failed")
     with program_locks(c, [gid]):   # 换资源包 + 记 ios：装机正在推 / 读这款时等它那段做完
-        _swap_pack(c, gid, pack_dir, want)
+        old = _swap_pack(c, gid, pack_dir, want)
+    if old.exists():   # 旧包放锁后再删
+        _rm(c, layout.root_of(c, gid), old)
     import onerom   # 一款一份资源（0.6.0）：这款也有 Mac 版、RomFS 是同一份 → Mac 运行版本改链到这份 game.img、删掉它的 romfs.std（出包本来就在等，玩家不多等）
     onerom.note(c, gid, onerom.dedupe(c, gid))
     Path(ipa).unlink(missing_ok=True)
@@ -526,33 +528,51 @@ def adopt_product(c):
     packDir = 资源包（manifest.json 带 index_sha256）。资源包原样收、不转 game.img（文件形态手机照读，pack_apply.c img_toc 没有 game.img 走文件；
     转 IMG 要产物根里的完整 RomFS）。拷进游戏库，不动来源。→ {gameId, kit, pack, packId}"""
     from library import save_container_kit, _rm
+    from core import trace
     gid = str(c.r.get("gameId") or "").upper()
     root, src = Path(c.r.get("productRoot") or ""), Path(c.r.get("packDir") or "")
     want = read(src / "manifest.json", {}).get("index_sha256")
     if not want:
         raise Failure(f"资源包缺清单或清单没有 index_sha256（{src}）。", code="package_failed")  # 非玩家句
+    import time
+    marks, t = [], time.time()
+    def lap(name):   # 各步耗时记进日志（12-03 一次收资源包 11 分钟、锁里换包 8 分钟，没有分步计时，定不了卡在哪一步）
+        nonlocal t
+        marks.append(f"{name} {time.time() - t:.1f} 秒"); t = time.time()  # 非玩家句
     c.begin("收程序件", 1, 2)  # 非玩家句
     with program_locks(c, [gid]):
         kit = save_container_kit(c, gid, root)
+    lap("收程序件")  # 非玩家句
     if kit is None:
         raise Failure(f"产物根里没有 main.npdm（{root}）。", code="package_failed")  # 非玩家句
     c.begin("收资源包", 2, 2)  # 非玩家句
     image = layout.image_ios(c, gid)
     make_dirs(image)
     tmp = image / (layout.IOS_PACK + ".adopt")
-    if tmp.exists():
-        _rm(c, layout.root_of(c, gid), tmp)
+    for stale in (tmp, image / (layout.IOS_PACK + ".old")):   # 上次中途断下的残留：锁外先清，锁里只剩改名
+        if stale.exists():
+            _rm(c, layout.root_of(c, gid), stale)
+    lap("清残留")  # 非玩家句
     # 克隆进这款文件夹（core.clone_tree：同一 APFS 卷整棵一次 clonefile、不另占盘，跨卷 / Windows 退回逐文件），再同卷换（_swap_pack 目录改名，带退避重试）。
     #   原先整份 copytree：测试链每台设备每款都多一整份资源包（11-19 一款大型开放世界游戏一份 17 GB，把内置盘写满）
     from core import clone_tree
-    clone_tree(src, tmp)
+    whole = clone_tree(src, tmp)
+    lap("克隆资源包" + ("（整棵一次）" if whole else "（逐文件）"))  # 非玩家句
     with program_locks(c, [gid]):
-        _swap_pack(c, gid, tmp, want)
+        old = _swap_pack(c, gid, tmp, want)
+    lap("锁里换包")  # 非玩家句
+    if old.exists():
+        _rm(c, layout.root_of(c, gid), old)
+    lap("删旧包")  # 非玩家句
     finish_kit_state(c, gid)
+    lap("记 S 级状态")  # 非玩家句
+    trace(c, "adoptProduct 分段：" + "，".join(marks))  # 非玩家句
     return dict(gameId=gid, kit=str(layout.ios_kit(c, gid)), pack=str(layout.ios_pack(c, gid)), packId=want)
 
 
 def _swap_pack(c, gid, pack_dir, want):
+    """新资源包就位（锁里调）：旧包挪成 .old、新包改名就位、记 ios。→ 旧包目录（可能不在）：由调用方放锁后再删——
+    删一整份资源包（上万个文件）在忙的盘上可达分钟级（12-03 真机测试链一次锁里 8 分钟），装机推送在等这把锁"""
     import host_update
     from library import _rm
     image = layout.image_ios(c, gid)
@@ -566,8 +586,6 @@ def _swap_pack(c, gid, pack_dir, want):
         _rename_dir(c, dest, old)
     _rename_dir(c, pack_dir, dest)   # 同一款文件夹内改名（build/ios → image/ios）
     layout.hide(dest)
-    if old.exists():
-        _rm(c, managed, old)
     if (image / layout.LEGACY_IOS_PACK).exists():   # 旧库留下的 pack/（没被 ios_pack 改过名的）：新资源包已在 .pack，旧的删掉
         _rm(c, managed, image / layout.LEGACY_IOS_PACK)
     compat = host_update.engine_compat(c) or {}
@@ -577,6 +595,7 @@ def _swap_pack(c, gid, pack_dir, want):
     import xlate_affected   # 出这份库的翻译器指纹记进兼容记录（ios.xlateFp）：以后按它对翻译器修复清单定位置
     from sgrade_bf import BF_GEN   # 这次的直连库出自本引擎翻译器：可读瓦片版代数（S 级升级按它判要不要补 _bf，pack/jobs/sgrade_bf.py）
     layout.update_info(c, gid, ios=dict(shellId=current_shell_id(c), pack=want, rewriterId=rewriter_id(c), tablesId=tables_id(c, game_bid(c, gid), gid), bfGen=BF_GEN, libGen=host_update.LIB_GEN, builtBy=host_update.built_by(c), **compat, **mark, **({"xlateFp": fp} if (fp := xlate_affected.lib_xfp(dest / "shaders/direct")) else {})))   # libGen：直连库内容代数（host_update.LIB_GEN）
+    return old
 
 
 def drop_iphone_delivery(c, gid):

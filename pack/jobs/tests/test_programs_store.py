@@ -168,6 +168,9 @@ class ProgramStoreTests(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in pack.iterdir()), ["b.bin", "manifest.json"])
         self.assertEqual(layout.game_info(self.c, GID)["ios"]["pack"], "P2")
         self.assertEqual(sorted(p.name for p in pack.parent.iterdir() if p.name.startswith(".pack")), [".pack"])
+        logs = "".join(p.read_text(encoding="utf-8") for p in Path(self.c.logs).glob("*decisions.log")) if getattr(self.c, "logs", None) else ""
+        self.assertIn("adoptProduct 分段：收程序件", logs)   # 各步耗时记进作业日志（锁里换包 / 删旧包分开记）
+        self.assertIn("锁里换包", logs); self.assertIn("删旧包", logs)
 
     def test_adopt_product_without_pack_id_is_refused_before_touching_library(self):
         # 期望手写：资源包清单没有 index_sha256 → package_failed，游戏库里不留这款的程序件
