@@ -43,6 +43,8 @@ class Fake:
 
     def nospc(self): return self.full_disk
 
+    def rm(self, rel): self.files.pop(rel, None); return True, ""
+
     def launch(self, env):   # 起 App：按 on_launch 模拟解包（写 .applied / 解包日志），记下环境
         self.launches = getattr(self, "launches", []) + [env]
         if getattr(self, "on_launch", None): self.on_launch(self)
@@ -128,6 +130,13 @@ class Pending(Base):
         self.go(f)
         self.assertEqual(self.dev.files[f"{INC}/20261106061945_000.tar"], b"\0" * 1024); self.assertEqual(self.dev.files[f"{INC}/20261106061945_001.tar"], WHOLE)
         self.assertEqual((self.dev.files[f"{INC}/keep.tar"], self.dev.files[f"{INC}/note.txt"]), (b"y", b"z"))
+
+    def test_half_written_part_is_removed_not_taken_for_a_batch(self):   # s2a-devpush 多连接写到一半断了留下 <名>.tar.part：删掉；不当成 <名>.tar 去核 / 盖空包
+        f = {f"{INC}/1_002.tar.part": b"x" * 700, f"{INC}/1_001.tar": WHOLE}
+        self.go(f)
+        self.assertNotIn(f"{INC}/1_002.tar.part", self.dev.files); self.assertNotIn(f"{INC}/1_002.tar", self.dev.files)
+        self.assertEqual(self.dev.files[f"{INC}/1_001.tar"], WHOLE)
+        self.assertTrue(any("没写完的推送包 1 个" in s and "删掉 1 个" in s for s in self.log), self.log)
 
     def test_pending_pushed_not_repushed(self):   # 出包重叠：早推的整批还没解 → .pushed 里的文件算已推，只推缺的
         f = {f"{INC}/20261106120000_000.tar": WHOLE, f"{RP}/.pushed": f"a\t{sha(b'A')}\n"}

@@ -587,6 +587,23 @@ def clone(source, destination, progress=None):
     return copied
 
 
+def clone_tree(source, destination):
+    """整棵目录 → destination（不能已存在）。Mac 同一 APFS 卷上一次 clonefile 克隆整棵（12-03 外接 APFS 盘实测 2.4 万个文件的资源包：一次 1.65 秒，
+    逐文件 10.6 秒；真机测试链收资源包那天逐文件拖到 600 秒）。源里有软链（逐文件那条跟随软链拷内容，整棵克隆会原样留软链）、
+    跨卷、非 APFS、Windows：退回逐文件（能克隆的仍克隆）。→ True = 整棵一次克隆成"""
+    source, destination = Path(source), Path(destination)
+    if sys.platform == "darwin" and not any(os.path.islink(os.path.join(d, n)) for d, ds, fs in os.walk(source) for n in ds + fs):
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        make_dirs(destination.parent)
+        if libc.clonefile(os.fsencode(source), os.fsencode(destination), 0) == 0:
+            return True
+        if destination.exists():   # 没成留下的半棵：清掉再逐文件
+            shutil.rmtree(destination)
+    shutil.copytree(source, destination, copy_function=lambda s, d: clone(s, d))
+    return False
+
+
 def tree_hash(root, folders):
     h = hashlib.sha256()
     for folder in folders:
