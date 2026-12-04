@@ -430,7 +430,11 @@ void s2a_report_gear_attach(UIView *page) {
     UIButton *g = [UIButton buttonWithType:UIButtonTypeSystem]; g.accessibilityIdentifier = @"page.report"; g.accessibilityLabel = S2AL(@"diag.report.title");
     [g setImage:[UIImage systemImageNamed:@"exclamationmark.bubble.fill"] forState:UIControlStateNormal]; g.tintColor = UIColor.whiteColor;
     g.backgroundColor = [UIColor colorWithWhite:0 alpha:0.45]; g.layer.cornerRadius = 18; g.alpha = 0.9; g.translatesAutoresizingMaskIntoConstraints = NO;
+#if TARGET_OS_TV   // 电视没有触摸抬起：遥控器确认键发的是 primaryActionTriggered（#1758 模拟器实测：只挂 TouchUpInside 时焦点在它上面按确认不触发）
+    [g addAction:[UIAction actionWithHandler:^(__unused UIAction *x) { s2a_diag_report(); }] forControlEvents:UIControlEventPrimaryActionTriggered];
+#else
     [g addAction:[UIAction actionWithHandler:^(__unused UIAction *x) { s2a_diag_report(); }] forControlEvents:UIControlEventTouchUpInside];
+#endif
     [page addSubview:g];
     [NSLayoutConstraint activateConstraints:@[[g.widthAnchor constraintEqualToConstant:36], [g.heightAnchor constraintEqualToConstant:36],
         [g.leadingAnchor constraintEqualToAnchor:page.safeAreaLayoutGuide.leadingAnchor constant:12], [g.topAnchor constraintEqualToAnchor:page.safeAreaLayoutGuide.topAnchor constant:12]]];
