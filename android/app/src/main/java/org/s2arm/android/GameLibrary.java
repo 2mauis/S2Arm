@@ -199,11 +199,9 @@ final class GameLibrary {
         File[] media = context.getExternalMediaDirs();
         if (media == null || media.length == 0 || media[0] == null) return;
         TwoFileImport.scan(media[0], context.getFilesDir(), this::stageNative, progress(), (result, installed) -> {
-            if (installed != null) status("Game " + outcome(installed) + " from " + TwoFileImport.DROP + "/" + result.file);
-            else {
-                tell(result.toString());
-                listener.onStatus(result.detail.isEmpty() ? result.code : result.detail);
-            }
+            // 玩家看到的那句由界面按结果码出（ImportNotice），这里只写日志
+            if (installed != null) tell("Game " + outcome(installed) + " from " + TwoFileImport.DROP + "/" + result.file);
+            else tell(result.toString());
             listener.onImportResult(result);
         });
     }
