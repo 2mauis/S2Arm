@@ -64,7 +64,10 @@ typedef struct dirty_log {
     struct dirty_log *next;
     struct { _Atomic uint64_t seq; _Atomic uintptr_t a, b; } ev[];
 } dirty_log;
+
 typedef struct { uintptr_t base, end, mem; _Atomic uint8_t *state; _Atomic uint64_t *gen; size_t cap; _Atomic int live;
+                 _Atomic unsigned aliases;   // g_slot_mu 内增减，写路径读到共享槽就按实际写入范围解防。
+                 _Atomic unsigned fault_mask;   // 两个发布阶段各一位；稳定活槽为 3，空槽为 0。
                  _Atomic(dirty_log *) log;
                  _Atomic uint64_t last; } range_t;   // last: the largest write generation of any page in the range (CAS max next to every gen store): a range not written since a stamp answers without its page scan
 static inline void last_max(range_t *r, uint64_t g) { uint64_t c = atomic_load(&r->last); while (c < g && !atomic_compare_exchange_weak(&r->last, &c, g)) {} }   // async-signal-safe: atomics only
@@ -78,7 +81,7 @@ static _Atomic uint64_t g_adds_total;
 static _Atomic int g_live, g_live_peak;   // number of registered pools and peak (for the memory readout line)
 void nvn_dirty_stat(int *live, int *peak, int *cap) { *live = atomic_load(&g_live); *peak = atomic_load(&g_live_peak); *cap = MAX_RANGE; }
 static _Atomic int g_overflow_logged;
-static pthread_mutex_t g_slot_mu = PTHREAD_MUTEX_INITIALIZER;   // Pool creation / destruction (guest threads, possibly concurrent) pick slots under a mutex; the page-fault handling path does not touch it
+static pthread_mutex_t g_slot_mu = PTHREAD_MUTEX_INITIALIZER;   // 串行化槽表管理；缺页和普通写准备均不取这把锁。
 // Range-table writers hold g_slot_mu and bracket publication/reuse with odd /
 // even epochs. Never reset this counter: other threads can retain negative
 // queries across sessions. Page protection and write generations are unrelated.
@@ -416,7 +419,37 @@ static int unprotect_span_pages(range_t *r, uintptr_t first, uintptr_t last, enu
     last_max(r, g);
     return 1;
 }
-// 解除 p 所在的整块。块边界以所属映射为基准（chunk_first/last_page），不越界保护相邻内存。
+// mprotect 作用于宿主页，而页代际属于各自的槽。共享范围只解除本次请求的页，
+// 让外层扫描能对每个受影响的活槽记账。独占范围保留整块解防。
+// 缺页和普通写准备共享同一准入计数，遍历完所有重叠槽才退出。
+// 高位选槽表发布阶段，低位计在途遍历。读者始终可以进入，不等槽表写者。
+#define FAULT_PHASE (1u << 31)
+_Static_assert(ATOMIC_INT_LOCK_FREE == 2, "fault admission must be lock-free");
+static _Atomic unsigned g_fault_walks;
+
+static unsigned fault_phase_bit(unsigned state) { return (state & FAULT_PHASE) ? 2u : 1u; }
+
+// 只有持槽表锁的普通线程切阶段。先为下一阶段备好这一槽，再用一次 CAS 同时
+// 确认旧读者为零并切换。CAS 后进入的读者按新表走，不会访问已注销的槽。
+static void publish_fault_slot(range_t *r, int adding) {
+    unsigned phase = atomic_load(&g_fault_walks) & FAULT_PHASE;
+    unsigned old_bit = fault_phase_bit(phase);
+    atomic_store(&r->fault_mask, adding ? (3u ^ old_bit) : old_bit);
+    for (;;) {
+        unsigned expected = phase;
+        if (atomic_compare_exchange_strong(&g_fault_walks, &expected, phase ^ FAULT_PHASE)) break;
+#ifdef S2A_TEST_DIRTY_LOG
+        extern void nvn_dirty_test_fault_drain_wait(void);
+        nvn_dirty_test_fault_drain_wait();
+#endif
+        sched_yield();
+    }
+    atomic_store(&r->fault_mask, adding ? 3u : 0u);
+}
+static int unprotect_chunk(range_t *r, uintptr_t p) {
+    if (atomic_load(&r->aliases)) return unprotect_span_pages(r, p, p, MP_FAULT);
+    return unprotect_span_pages(r, chunk_first_page(r, p), chunk_last_page(r, p), MP_FAULT);
+}
 // Unprotect one page of a range: if protected, unprotect and stamp it; if another thread is changing its protection, wait for it to finish and look again -- if the other side was setting read-only, the page is PROT after the wait and still has to be unprotected
 // (an unprotect-before-write never reaches the fault handler, so it must be done here). Returns 1 = this page is managed by this module; 0 = it is not, or the wait on BUSY timed out
 static int release_page(range_t *r, uintptr_t p, _Atomic uint64_t *count) {
@@ -424,7 +457,7 @@ static int release_page(range_t *r, uintptr_t p, _Atomic uint64_t *count) {
         uint8_t st = atomic_load(&r->state[p]);
         if (st == PG_NONE) return atomic_load(&r->gen[p]) != 0;   // already writable (another thread just unprotected it) -> re-execute; pages never protected are not ours
         if (st == PG_PROT) {
-            if (!unprotect_span_pages(r, chunk_first_page(r, p), chunk_last_page(r, p), MP_FAULT))
+            if (!unprotect_chunk(r, p))
                 return 0;   // 失败已回退状态并置“跟踪不可靠”，不能声称已处理
             if (count) atomic_fetch_add(count, 1);
             return 1;
@@ -435,9 +468,14 @@ static int release_page(range_t *r, uintptr_t p, _Atomic uint64_t *count) {
 static int on_fault(void *addr, int is_write, void *uc) {
     (void)uc;
     if (!is_write) return 0;
+    unsigned bit = fault_phase_bit(atomic_fetch_add(&g_fault_walks, 1));
     uintptr_t a = (uintptr_t)addr; int ours = 0, n = atomic_load(&g_nr);
-    for (int i = 0; i < n; i++)   // Every range sharing the page must be released: releasing only one leaves the other range's state at "protected", and later writes no longer fault and are missed
-        { range_t *r = rg(i); if (live_at(i) && a >= r->base && a < r->end) ours |= release_page(r, (a - r->base) >> g_shift, &g_faults); }
+    for (int i = 0; i < n; i++) {
+        range_t *r = rg(i);
+        if ((atomic_load(&r->fault_mask) & bit) && a >= r->base && a < r->end)
+            ours |= release_page(r, (a - r->base) >> g_shift, &g_faults);
+    }
+    atomic_fetch_sub(&g_fault_walks, 1);
     return ours;
 }
 // Unprotect pages p..q of a range with one mprotect per run of protected pages (a host write over a whole texture, e.g. WriteTexels, used to make one system call per 16 KB page:
@@ -446,13 +484,14 @@ static int on_fault(void *addr, int is_write, void *uc) {
 // 逐块处理：块内没有只读页就跳过（保持 main 的“不碰可写页”，避免无谓 mprotect / 记脏）；
 // 扫描与解除之间若有线程新加保护，写入会再次缺页，由缺页路径兜住。
 static void release_pages(range_t *r, uintptr_t p, uintptr_t q, _Atomic uint64_t *count) {
-    uintptr_t fp = chunk_first_page(r, p), lq = chunk_last_page(r, q);
+    int exact = atomic_load(&r->aliases) != 0;
+    uintptr_t fp = exact ? p : chunk_first_page(r, p), lq = exact ? q : chunk_last_page(r, q);
     // 把连续的「含只读页的块」攒成一段，只调一次 unprotect_span_pages：
     // 分块 = 0（苹果路径）时退化成 main 的「连续只读页一段」，整张 WriteTexels 仍是一次 mprotect；
     // 不能逐块各调一次，否则 16 KiB 页的宿主会从 1 次变 64 次（维护方 Mac 实跑）。
     uintptr_t run_first = 0; int open = 0;
     for (uintptr_t i = fp; i <= lq; ) {
-        uintptr_t last = chunk_last_page(r, i);
+        uintptr_t last = exact ? i : chunk_last_page(r, i);
         if (last > lq) last = lq;
         if (last < i) break;
         int any_prot = 0;
@@ -467,6 +506,30 @@ static void release_pages(range_t *r, uintptr_t p, uintptr_t q, _Atomic uint64_t
     }
     if (open && unprotect_span_pages(r, run_first, lq, MP_PROACTIVE)) { if (count) atomic_fetch_add(count, lq - run_first + 1); }
 }
+#ifdef S2A_TEST_DIRTY_LOG
+extern void nvn_dirty_test_prep_selected(void);
+int nvn_dirty_test_can_remove(void) {
+    if (pthread_mutex_trylock(&g_slot_mu)) return 0;
+    pthread_mutex_unlock(&g_slot_mu);
+    return 1;
+}
+#endif
+// 调用方须已准入，或持槽表锁。选页到解防期间槽不能复用。
+static int prep_write_walk(uintptr_t a, uintptr_t e, unsigned bit) {
+    int n = atomic_load(&g_nr), overlap = 0;
+    for (int i = 0; i < n; i++) {
+        range_t *r = rg(i);
+        if (!(atomic_load(&r->fault_mask) & bit) || e <= r->base || a >= r->end) continue;
+        overlap = 1;
+        uintptr_t lo = a > r->base ? a : r->base, hi = e < r->end ? e : r->end;
+        uintptr_t first = (lo - r->base) >> g_shift, last = (hi - 1 - r->base) >> g_shift;
+#ifdef S2A_TEST_DIRTY_LOG
+        nvn_dirty_test_prep_selected();
+#endif
+        release_pages(r, first, last, &g_preps);
+    }
+    return overlap;
+}
 static void prep_write(void *addr, size_t len) {
     if (!len) return;
     uintptr_t a = (uintptr_t)addr, e = a + len;
@@ -474,16 +537,10 @@ static void prep_write(void *addr, size_t len) {
     prep_miss *miss = &g_prep_miss[((a >> 2) ^ (a >> 11) ^ len) & 63];
     if (!(epoch & 1) && miss->epoch == epoch && miss->addr == a && miss->len == len &&
         atomic_load(&g_table_epoch) == epoch) return;
-    int n = atomic_load(&g_nr), overlap = 0;
-    for (int i = 0; i < n; i++) {
-        range_t *r = rg(i);
-        if (!live_at(i) || e <= r->base || a >= r->end) continue;
-        overlap = 1;
-        uintptr_t lo = a > r->base ? a : r->base, hi = e < r->end ? e : r->end;
-        release_pages(r, (lo - r->base) >> g_shift, (hi - 1 - r->base) >> g_shift, &g_preps);
-    }
-    // Only a complete, stable no-overlap scan can be remembered. In particular,
-    // an overlapping but already-writable page is not a negative query.
+    unsigned bit = fault_phase_bit(atomic_fetch_add(&g_fault_walks, 1));
+    int overlap = prep_write_walk(a, e, bit);
+    atomic_fetch_sub(&g_fault_walks, 1);
+    // 只缓存同一稳定代际内的未命中，不能用变更后的代际标记旧表的结果。
     if (!overlap && e >= a && !(epoch & 1) && atomic_load(&g_table_epoch) == epoch)
         *miss = (prep_miss){a, len, epoch};
 }
@@ -610,26 +667,23 @@ void nvn_dirty_add_range(const void *mem, size_t size) {
         if (lg) {
             lg->ident = ++g_log_ident; lg->cap = (uint32_t)cap; atomic_init(&lg->bad, 0); atomic_init(&lg->head, 0);
             lg->next = g_all_logs; g_all_logs = lg; g_log_bytes += bytes;
-            // 相邻 / 嵌套的池共用宿主页：缺页回调逐个范围解除，加保护只按找到的那一个范围记状态，日志证明不了这类页的事件完整，双方都作废
-            for (int i = 0; i < n; i++) if (i != slot && live_at(i)) {
-                range_t *other = rg(i);
-                if (base < other->end && other->base < end) {
-                    dirty_log *ol = atomic_load_explicit(&other->log, memory_order_acquire);
-                    if (ol) atomic_store(&ol->bad, 1);
-                    atomic_store(&lg->bad, 1);
-                }
-            }
         } else LOG("【黄】 dirty-page tracking: 追加日志不可用（保留量用尽），这个池保守使用逐页核对");
-    } else if (g_log_enabled) {   // 日志开着时，一个没有日志的新池若与已有日志的池重叠，对方同样证明不了
-        for (int i = 0; i < n; i++) if (i != slot && live_at(i)) {
-            range_t *other = rg(i);
-            dirty_log *ol = atomic_load_explicit(&other->log, memory_order_acquire);
-            if (ol && base < other->end && other->base < end) atomic_store(&ol->bad, 1);
-        }
+    }
+    r->aliases = 0;
+    for (int i = 0; i < n; i++) if (i != slot && live_at(i)) {
+        range_t *other = rg(i);
+        if (base >= other->end || other->base >= end) continue;
+        r->aliases++;
+        other->aliases++;
+        dirty_log *ol = atomic_load(&other->log);
+        if (ol) atomic_store(&ol->bad, 1);
+        if (lg) atomic_store(&lg->bad, 1);
     }
     r->base = base; r->end = end; r->mem = (uintptr_t)mem; r->state = state; r->gen = gen; atomic_store(&r->last, 0);   // every gen is 0 here (calloc / memset above)
     atomic_store_explicit(&r->log, lg, memory_order_release);
     if (slot == n) atomic_store(&g_nr, n + 1);
+    if (r->aliases) publish_fault_slot(r, 1);
+    else atomic_store(&r->fault_mask, 3u);   // 没有旧池能解保护这个范围。
     atomic_store_explicit(&r->live, 1, memory_order_release);
     span_insert(base, end, (uint32_t)slot);
     table_write_end();
@@ -641,7 +695,17 @@ void nvn_dirty_remove_range(const void *mem) {
     table_write_begin();
     range_t *r = NULL; int n = atomic_load(&g_nr), slot = -1;
     for (int i = 0; i < n && !r; i++) if (live_at(i) && rg(i)->mem == (uintptr_t)mem) { r = rg(i); slot = i; }   // Match by the pool's exact start: an adjacent pool sharing a page may have the same rounded base
-    if (r) { prep_write((void *)r->base, r->end - r->base); atomic_store_explicit(&r->live, 0, memory_order_release); atomic_fetch_sub(&g_live, 1); span_remove(r->base, (uint32_t)slot); }
+    if (r) {
+        prep_write_walk(r->base, r->end, fault_phase_bit(atomic_load(&g_fault_walks)));
+        publish_fault_slot(r, 0);   // 旧缺页和旧写准备全部退出后才可复用槽。
+        atomic_store_explicit(&r->live, 0, memory_order_release);
+        atomic_fetch_sub(&g_live, 1);
+        span_remove(r->base, (uint32_t)slot);
+        if (r->aliases) for (int i = 0; i < n; i++) if (live_at(i)) {
+            range_t *other = rg(i);
+            if (r->base < other->end && other->base < r->end) other->aliases--;
+        }
+    }
     table_write_end();
     pthread_mutex_unlock(&g_slot_mu);
 }

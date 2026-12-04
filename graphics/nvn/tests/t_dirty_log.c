@@ -28,10 +28,12 @@ extern int (*nvn_dirty_mp_hook)(void *, size_t, int);
 static int checks, fails;
 #define CK(expr) do { checks++; if (!(expr)) { fails++; printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #expr); } } while (0)
 static _Atomic int g_hold, g_entered, g_release, g_fail_mp;
+static _Atomic uintptr_t held_rw_addr;   // 零表示暂停任意页。
 static int mp_hook(void *addr, size_t len, int prot) {   // 解保护（PROT_WRITE）进 mprotect 之前停住：此刻页还只读，写入还没发生
-    (void)addr; (void)len;
+    (void)len;
     if (atomic_load(&g_fail_mp)) return 1;
-    if ((prot & PROT_WRITE) && atomic_load(&g_hold)) {
+    uintptr_t held = atomic_load(&held_rw_addr);
+    if ((prot & PROT_WRITE) && atomic_load(&g_hold) && (!held || held == (uintptr_t)addr)) {
         atomic_fetch_add(&g_entered, 1);
         while (!atomic_load(&g_release)) sched_yield();
     }
@@ -46,6 +48,135 @@ static void collect(void *user, uintptr_t a, uintptr_t b) {
     for (uintptr_t x = a; x < b; x += g_pg) { size_t k = (x - (uintptr_t)g_mem) / g_pg; if (x >= (uintptr_t)g_mem && k < 256) g_hit[k] = 1; }
 }
 static int read_log(const void *span, uint64_t id, uint64_t *cur) { memset(g_hit, 0, sizeof g_hit); g_events = 0; return nvn_dirty_log_read(span, id, cur, collect, NULL); }
+
+// 暂停已选中旧槽的写准备，确定性地交错注销、复用和另一池的写准备。
+static _Thread_local int pause_prep;
+static _Atomic int prep_selected, finish_prep, reuse_done;
+static _Atomic int waiting_for_fault, registered;
+extern int nvn_dirty_test_can_remove(void);
+void nvn_dirty_test_fault_drain_wait(void) { atomic_store(&waiting_for_fault, 1); }
+void nvn_dirty_test_prep_selected(void) {
+    if (!pause_prep) return;
+    atomic_store(&prep_selected, 1);
+    while (!atomic_load(&finish_prep)) sched_yield();
+}
+static void *prepare_page(void *p) {
+    pause_prep = 1;
+    g_prep(p, g_pg);
+    return NULL;
+}
+static void *reuse_pool(void *p) {
+    uint8_t *mem = p, *replacement = mem + 16 * g_pg;
+    nvn_dirty_remove_range(mem);
+    nvn_dirty_add_range(replacement, 4 * g_pg);
+    nvn_dirty_protect(replacement, 4 * g_pg);
+    atomic_store(&reuse_done, 1);
+    return NULL;
+}
+static void prep_across_reuse(uint8_t *mem, size_t pg) {
+    uint8_t *replacement = mem + 16 * pg, *other = mem + 32 * pg;
+    nvn_dirty_add_range(mem, 4 * pg);
+    nvn_dirty_add_range(other, pg);
+    const void *old = nvn_dirty_span(mem, 4 * pg);
+    const void *other_span = nvn_dirty_span(other, pg);
+    nvn_dirty_protect(mem, 4 * pg);
+    nvn_dirty_protect(other, pg);
+    uint64_t other_id = 0, other_cur = 0;
+    CK(nvn_dirty_log_open(other_span, &other_id, &other_cur));
+
+    pthread_t prep, reuse;
+    if (pthread_create(&prep, NULL, prepare_page, mem + pg)) { CK(0); return; }
+    while (!atomic_load(&prep_selected)) sched_yield();
+
+    // 同一槽另一页的真实写缺页必须能在普通写准备暂停时完成。
+    sig_atomic_t faults = g_fault_count;
+    mem[2 * pg] = 0x63;
+    CK(g_fault_count == faults + 1 && mem[2 * pg] == 0x63);
+    int unlocked = nvn_dirty_test_can_remove();
+    CK(unlocked);
+    if (!unlocked || pthread_create(&reuse, NULL, reuse_pool, mem)) {
+        if (unlocked) CK(0);
+        atomic_store(&finish_prep, 1);
+        pthread_join(prep, NULL);
+        nvn_dirty_remove_range(mem);
+        nvn_dirty_remove_range(other);
+        return;
+    }
+    while (!atomic_load(&waiting_for_fault) && !atomic_load(&reuse_done)) sched_yield();
+    CK(atomic_load(&waiting_for_fault) && !atomic_load(&reuse_done));
+    CK(!nvn_dirty_test_can_remove());
+    if (atomic_load(&waiting_for_fault)) {
+        // 注销持有槽表锁并等旧准备退出时，冷未命中和另一池的解防都能完成。
+        g_prep(other + pg, 1);
+        g_prep(other, pg);
+        CK(!nvn_dirty_page_armed(other_span, other));
+        CK(read_log(other_span, other_id, &other_cur) && g_events == 1 && g_hit[32]);
+        CK(!atomic_load(&reuse_done));
+    }
+
+    atomic_store(&finish_prep, 1);
+    pthread_join(prep, NULL);
+    pthread_join(reuse, NULL);
+    const void *fresh = nvn_dirty_span(replacement, 4 * pg);
+    CK(old && fresh == old);
+    CK(nvn_dirty_page_armed(fresh, replacement + pg));
+    uint64_t id = 0, cur = 0;
+    CK(nvn_dirty_log_open(fresh, &id, &cur));
+    CK(read_log(fresh, id, &cur) && g_events == 0);
+    faults = g_fault_count;
+    *(volatile uint8_t *)(replacement + pg) = 0x49;
+    CK(g_fault_count == faults + 1 && replacement[pg] == 0x49);
+    CK(read_log(fresh, id, &cur) && g_events == 1 && g_hit[17]);
+    nvn_dirty_remove_range(replacement);
+    nvn_dirty_remove_range(other);
+}
+
+// 普通线程登记第三个池时，旧池的真实单页缺页停在 mprotect 前。
+static void *add_third_pool(void *p) {
+    nvn_dirty_add_range(p, 6 * g_pg);
+    atomic_store(&registered, 1);
+    return NULL;
+}
+static int publish_during_exact_fault(uint8_t *mem, size_t pg, unsigned chunk) {
+    uint8_t *second = mem + pg / 2, *third = mem + pg + pg / 2;
+    nvn_dirty_set_chunk_pages(chunk);
+    nvn_dirty_add_range(mem, 4 * pg);
+    nvn_dirty_add_range(second, pg / 2);
+    nvn_dirty_protect(mem, 4 * pg);
+    atomic_store(&g_entered, 0); atomic_store(&g_release, 0); atomic_store(&g_hold, 1);
+    atomic_store(&held_rw_addr, (uintptr_t)(mem + pg));
+    atomic_store(&waiting_for_fault, 0); atomic_store(&registered, 0);
+    pthread_t fault, add;
+    if (pthread_create(&fault, NULL, writer, mem + pg)) return 0;
+    while (!atomic_load(&g_entered)) sched_yield();
+    if (pthread_create(&add, NULL, add_third_pool, third)) {
+        atomic_store(&g_release, 1); pthread_join(fault, NULL); return 0;
+    }
+    while (!atomic_load(&registered) && !atomic_load(&waiting_for_fault)) sched_yield();
+    int early = nvn_dirty_tracked(third, 6 * pg);
+    CK(!early);
+    if (early) nvn_dirty_protect(third, 6 * pg);
+    // 登记方即使已经开始排空，另一页的新缺页也必须完成。
+    sig_atomic_t other_faults = g_fault_count;
+    *(volatile uint8_t *)mem = 0x71;
+    CK(g_fault_count == other_faults + 1 && *mem == 0x71);
+    atomic_store(&g_release, 1);
+    pthread_join(fault, NULL); pthread_join(add, NULL); atomic_store(&g_hold, 0);
+    atomic_store(&held_rw_addr, 0);
+
+    // 旧写指令在信号返回后还要重试；独立测下一次写，不让这次重试消耗新保护。
+    if (!early) nvn_dirty_protect(third, 6 * pg);
+    const void *span = nvn_dirty_span(third, 6 * pg);
+    CK(span && nvn_dirty_page_armed(span, third));
+    uint64_t stamp = nvn_dirty_now();
+    sig_atomic_t faults = g_fault_count;
+    *(volatile uint8_t *)third = 0x35;
+    CK(g_fault_count == faults + 1);
+    CK(nvn_dirty_since_span(span, third, 1, stamp));
+    nvn_dirty_remove_range(third); nvn_dirty_remove_range(second); nvn_dirty_remove_range(mem);
+    nvn_dirty_set_chunk_pages(0);
+    return 1;
+}
 
 int main(void) {
     struct sigaction sa = {0}; sa.sa_sigaction = on_sig; sa.sa_flags = SA_SIGINFO;
@@ -122,6 +253,9 @@ int main(void) {
     CK(nvn_dirty_replace_range(mem, 256 * pg));
     CK(!read_log(span, id, &cur) && !nvn_dirty_log_open(span, &id, &cur));
     nvn_dirty_remove_range(mem);
+
+    prep_across_reuse(mem, pg);
+    if (!publish_during_exact_fault(mem, pg, 0) || !publish_during_exact_fault(mem, pg, 64)) return 2;
 
     // 跟踪不可靠（mprotect 失败过）：一律不可用、页不算只读。全局状态，放最后
     nvn_dirty_add_range(mem, 256 * pg); span = nvn_dirty_span(mem, 256 * pg);
