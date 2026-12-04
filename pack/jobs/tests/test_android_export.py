@@ -497,5 +497,88 @@ class AdbMissingTests(unittest.TestCase):
         self.assertTrue(any(p.startswith("码是 adb_download_failed") for p in problems), problems)
 
 
+
+class ReuseTests(unittest.TestCase):
+    """「推到手机」重推（12-04）：上次出的两件套在、输入与游戏库这一款对得上 → 只推送（adapter.build 不跑）；
+    任一项变了（选中的原件版本、S 级优化开关、出包版本、.img 被动过、记录没了）或这次不推（纯导出）→ 照常整单出。期望按约定手写"""
+    GID = "0100000000ABCDEF"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.lib = Path(self.tmp.name)
+        self.game = {"id": self.GID, "name": "N", "packages": [
+            {"type": "base", "titleId": self.GID, "version": 0, "sha256": "a" * 64, "size": 10},
+            {"type": "update", "titleId": self.GID[:-3] + "800", "version": 65536, "sha256": "b" * 64, "size": 5}]}
+        self.builds = 0
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def fake_build(self, c, extra_env=None):
+        self.builds += 1
+        out = self.lib / "Android" / self.GID
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "N.s2arm").write_bytes(b"s2arm %d" % self.builds)
+        (out / "N.img").write_bytes(b"img %d" % self.builds)
+        return dict(target="android", s2arm=str(out / "N.s2arm"), img=str(out / "N.img"), folder=str(out), outputBytes=1)
+
+    def job(self, serial="SER1", sgrade=None, packed=("1.0", "abc")):
+        from pack.targets.android import adapter
+        r = dict(gameId=self.GID)
+        if serial:
+            r["installSerial"] = serial
+        if sgrade is not None:
+            r["sgrade"] = sgrade
+        c = types.SimpleNamespace(r=r, engine=ROOT, library=self.lib, begin=lambda *_: None, catalog=lambda: {"games": [self.game]})
+        with mock.patch.dict(os.environ, {"S2A_ANDROID_EXPORT": "1"}), mock.patch.object(adapter, "build", side_effect=self.fake_build), \
+                mock.patch.object(android_export, "fetch_adb", return_value="adb"), \
+                mock.patch.object(android_export, "push_to_phone") as push, \
+                mock.patch.object(android_export, "engine_dir", return_value=None), \
+                mock.patch("core.packed_by", return_value=dict(packed_by_version=packed[0], packed_by_build=packed[1])), \
+                mock.patch.object(android_export.layout, "path", return_value=Path("/nonexistent/banner.jpg")):
+            result = android_export.build_job(c)
+        return result, push
+
+    def test_repush_only_pushes(self):
+        first, _ = self.job()
+        self.assertEqual(self.builds, 1)
+        again, push = self.job()
+        self.assertEqual(self.builds, 1, "产物对得上还整单重出了")
+        self.assertTrue(again.get("reused"))
+        push.assert_called_once_with("adb", "SER1", first["s2arm"], first["img"], first["folder"])
+        self.assertEqual({k: again[k] for k in ("s2arm", "img", "folder", "installedSerial")},
+                         {k: first[k] for k in ("s2arm", "img", "folder", "installedSerial")})
+
+    def test_negative_controls_rebuild(self):
+        """每一项变了都要重出（同一判据：builds 加 1、没有 reused）"""
+        self.job()
+        cases = []
+        def changed(name, before=lambda: None, **kw):
+            before()
+            n = self.builds
+            r, _ = self.job(**kw)
+            cases.append((name, self.builds == n + 1 and not r.get("reused")))
+        changed("更新版本变了", lambda: self.game["packages"][1].update(version=131072))
+        changed("S 级优化取消", sgrade=False)
+        changed("出包版本变了", packed=("1.1", "def"))
+        changed(".img 被动过（修改时间变）", lambda: os.utime(self.lib / "Android" / self.GID / "N.img", ns=(1, 1)))
+        changed("记录被删", lambda: (self.lib / "Android" / self.GID / android_export.RECEIPT).unlink())
+        changed(".s2arm 被删", lambda: (self.lib / "Android" / self.GID / "N.s2arm").unlink())
+        n = self.builds
+        self.job(serial=None)
+        cases.append(("纯导出（不推）照常出", self.builds == n + 1))
+        r, _ = self.job()
+        cases.append(("各项回到一致后：又只推送", r.get("reused") is True))
+        self.assertEqual([name for name, ok in cases if not ok], [])
+
+    def test_inputs_unavailable_never_reuse(self):
+        """取不到输入（游戏库里没这款）→ 不复用、不记"""
+        self.job()
+        self.game["id"] = "0100000000000000"
+        n = self.builds
+        r, _ = self.job()
+        self.assertEqual((self.builds, r.get("reused")), (n + 1, None))
+
+
 if __name__ == "__main__":
     unittest.main()
