@@ -532,7 +532,7 @@ def sgrade_cached(c, game, base, exefs, target, work, key, tid, plain=False):
     同一程序、同一改写器、同一补丁库每局都整份重改（负载高时 8 分钟）。键 = 补丁记号（含改写器指纹 / 出表代码 / 补丁库版本 / 金手指 / mod）+ 逐款表指纹 + 目标
     + 原件程序模块内容 + base 里会拷进改写根的逐款表内容（改写产物本身不算，否则改一次 base 就变）+ 我方帧率表放不放行；输入一样就直接取上次的产物"""
     import json
-    h = hashlib.sha256(f"{key}\0{tid}\0{target}\0{own_table_ok(c.env())}\0{plain}\0".encode())
+    h = hashlib.sha256(f"{game['id'].upper()}\0{key}\0{tid}\0{target}\0{own_table_ok(c.env())}\0{plain}\0".encode())   # 游戏号也进键：补丁按游戏号选，两款程序字节相同也不能共用产物
     for p in sorted(Path(exefs).iterdir()):
         if p.is_file():
             h.update(b"x/" + p.name.encode() + b"\0" + p.read_bytes() + b"\0")

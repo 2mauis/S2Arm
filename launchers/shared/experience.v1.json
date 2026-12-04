@@ -153,6 +153,7 @@
        "title": {"zh-Hans": "Windows宿主不受支持", "en": "Unsupported Windows host"},
        "detail": {"zh-Hans": "此环境检查需要64位Windows主机。", "en": "This environment check requires a 64-bit Windows host."},
        "next_action": {"from": "pack/jobs/errors.py"}},
+      {"code": "sgrade_failed", "severity": "error", "retryable": true, "recoverable": true, "title": {"zh-Hans": "S 级优化补丁没打进去", "en": "S-grade optimization patches were not applied"}, "detail": {"zh-Hans": "内部真机测试链里补丁打入失败，没有用没打补丁的原程序起局。", "en": "In the internal device-test chain the patches failed to apply, so the unpatched program was not started."}, "next_action": {"from": "pack/jobs/errors.py"}},
       {"code": "win_metal_missing", "severity": "error", "retryable": false, "recoverable": true,
        "title": {"zh-Hans": "缺少Windows版Metal工具", "en": "Windows Metal tools unavailable"},
        "detail": {"zh-Hans": "未找到能报告有效版本的官方Windows版Metal编译器。", "en": "No official Windows Metal compiler reporting a valid version was found."},

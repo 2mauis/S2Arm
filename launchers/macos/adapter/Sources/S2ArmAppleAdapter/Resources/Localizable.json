@@ -11294,5 +11294,9 @@
  {
   "source": "游戏照常能玩，只是第一次遇到的画面要手机现编，开头会卡一下、更费电（编过的会记住）。导出时勾上要装的设备，或先把设备连到这台电脑一次，再重新出包就能带上。",
   "en": "The game still plays normally, but scenes you meet for the first time have to be compiled on the device, so the start stutters a little and uses more power (compiled ones are remembered). Tick the device you will install on when exporting, or connect it to this computer once, then export again to include them."
+ },
+ {
+  "source": "这是内部真机测试用的检查：S 级优化补丁没打进程序，这次不起局。修好补丁或改写器后再跑一次。",
+  "en": "This is an internal device-test check: the S-grade optimization patches did not go into the program, so this run was not started. Fix the patch or the rewriter and run it again."
  }
 ]
