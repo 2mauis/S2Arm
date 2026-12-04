@@ -146,6 +146,9 @@ final class BootContract {
     /** 私有版本目录里的原地登记：{"version":1,"root":"<共享存储上的绝对路径>"}。只有 App 自己写（私有目录），
      *  在就表示内容文件不在本目录、在 root 下原地读；起局只认 root 之下的文件（canonical 不出根）。 */
     static final String IN_PLACE = "in-place.json";
+    /** 两件套布局（TwoFileImport）的游戏资源：版本目录里一个链接，指向媒体目录 games/&lt;程序号&gt;/game.img（IMG v1，pack/img.py）。
+     *  index.tsv 里那行是「game.img\t字节数\t资源包号」（同 pack/img.py convert），不是 SHA-256：几 GB 不整份哈希，同 iOS 认领口径只核头。 */
+    static final String IMAGE = "game.img";
     private static final int MAX_GRAPHICS_DESCRIPTOR = 1 << 20;
 
     /** Maps the validated module list; the app passes its exact images to NativeBridge.checkModulePaths. */
@@ -349,6 +352,7 @@ final class BootContract {
         requireFile(content, control, "control");
         // 镜像形态（make_pack.romfs_image）：artifact 写 romfs.std，是文件；否则是 romfs/ 目录
         if (romfs.equals("romfs.std")) requireFile(content, romfs, "romfs");
+        else if (romfs.equals(IMAGE)) requireImage(revision, content);   // 两件套：RomFS 在 game.img 里，服务层按 programDir/game.img 读（RomFsIndex.OpenImg）
         else requireDirectory(content, romfs, "romfs");
         if (art.containsKey("systemData")) requireDirectory(content, path(art, "systemData", artifactRel), "systemData");
 
@@ -692,6 +696,47 @@ final class BootContract {
         File f = under(root, relative, what);
         if (!f.isFile()) throw new BadGame(what + " is missing: " + relative);
         return f;
+    }
+
+    // game.img 不走 under()：它是指向共享存储媒体目录的链接，按设计在版本目录之外。版本目录只有本 App 写得进，链接由安装事务建；
+    //   身份靠头里的资源包号对 index.tsv 那行（内容根已把这行算进去），长度对整个文件长
+    private static void requireImage(File revision, File content) throws BadGame, IOException {
+        String[] row;
+        try (InputStream index = new FileInputStream(new File(revision, "index.tsv"))) { row = imageRow(index); }
+        if (row == null) throw new BadGame("artifact romfs is game.img but index.tsv has no game.img row");
+        checkImage(new File(content, IMAGE), Long.parseLong(row[0]), row[1]);
+    }
+
+    /** index.tsv 里 game.img 那行 → {字节数, 资源包号}；没有这行返回 null。逐行读、读到就停（pack/img.py convert 把它写在第一行）。 */
+    static String[] imageRow(InputStream index) throws IOException {
+        try (java.io.BufferedReader in = new java.io.BufferedReader(new java.io.InputStreamReader(index, StandardCharsets.UTF_8), 1 << 16)) {
+            for (String line; (line = in.readLine()) != null; ) {
+                if (!line.startsWith(IMAGE + "\t")) continue;
+                String[] col = line.split("\t", -1);
+                return col.length == 3 && col[1].matches("[0-9]{1,18}") ? new String[] {col[1], col[2]} : null;
+            }
+        }
+        return null;
+    }
+
+    /** IMG v1 头（pack/img.py）：0 魔数 S2AIMG01、32 起 64 字节资源包号（ASCII，0 填充）、128 整个文件长。 */
+    static void checkImage(File img, long size, String packId) throws BadGame, IOException {
+        if (!img.isFile()) throw new BadGame("game.img is missing (its .img was moved or deleted): " + img);
+        byte[] h = new byte[136];
+        try (InputStream in = new FileInputStream(img)) {
+            for (int got = 0, n; got < h.length; got += n)
+                if ((n = in.read(h, got, h.length - got)) <= 0) throw new BadGame("game.img is shorter than its header");
+        }
+        if (!new String(h, 0, 8, StandardCharsets.US_ASCII).equals("S2AIMG01")) throw new BadGame("game.img is not an S2Arm IMG");
+        long total = 0;
+        for (int i = 7; i >= 0; i--) total = (total << 8) | (h[128 + i] & 0xff);
+        if (total != img.length() || total != size)
+            throw new BadGame("game.img is " + img.length() + " bytes, header says " + total + ", index.tsv says " + size);
+        int n = 0;
+        while (n < 64 && h[32 + n] != 0) n++;
+        String pid = new String(h, 32, n, StandardCharsets.US_ASCII);
+        if (!pid.equals(packId))
+            throw new BadGame("game.img resource id " + pid + " is not the package's " + packId + " (the .img and .s2arm are from different exports)");
     }
 
     private static void requireDirectory(File root, String relative, String what) throws BadGame, IOException {

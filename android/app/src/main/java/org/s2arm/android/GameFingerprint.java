@@ -372,6 +372,8 @@ final class GameFingerprint {
                     throw new IOException("revision directory is a symbolic link: " + root.relativize(path));
                 String name=root.relativize(path).toString().replace(File.separatorChar,'/');
                 Integer n=ord.get(name);
+                // 两件套的 game.img：版本目录根上指向媒体目录的链接，不在内容索引里（GamePack.readIndex 跳过那行），BootContract.requireImage 按头核
+                if (n==null && name.equals(BootContract.IMAGE) && attrs.isSymbolicLink()) return FileVisitResult.CONTINUE;
                 if (n==null && !name.contains("/") && attrs.isRegularFile() && metadataName(name))
                     return FileVisitResult.CONTINUE;
                 if (n==null) {
