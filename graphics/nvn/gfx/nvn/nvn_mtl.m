@@ -1770,6 +1770,14 @@ static vis_slot *g_vs; static int g_nvs, g_vscap;      // Slots since the last r
 static uint64_t g_vis_base;                            // Samples of the slots since the last reset already folded (their submission completed)
 static uint64_t g_cnt_report[32], g_cnt_reset[32];       // Report / reset counts per counter type (diagnostics)
 static void vis_clear(void) { for (int i = 0; i < g_nvs; i++) CFRelease(g_vs[i].buf); g_nvs = 0; g_vis_base = 0; g_vis_cur = -1; }
+// Samples-passed counting starts (or restarts from 0): at a ResetCounter, and at the first ReportCounter when the game never reset the counter.
+// On the console the counter accumulates from boot whether or not it was reset, and a game may only ever report it and use the difference between two
+//   reports (RAGE engine titles: 01007820196A6000 #2486). Counting only after a reset left every report 0 there (2.99 million reports, all 0, in a Mac run):
+//   the game took every area as hidden and spawned no townspeople and no mission contact. Counting from the first report gives that report 0 and every
+//   later one the samples since, so differences are exact.
+// The first start can come inside a render pass that was begun without a visibility buffer (Octopath Traveler 0: Unreal's occlusion queries, once at boot): split the pass
+//   here, so the continuation is begun with the buffer and its samples are counted (they used not to be: RED "occlusion query counting began in a pass without a visibility buffer")
+static void vis_count_begin(void);   // defined after the encoder state (before defer_replay)
 // Fold the slots whose submission has completed into g_vis_base (encode thread; g_done read without the lock as elsewhere: a stale value only folds less).
 // Called before a report snapshots the table and before a ring visibility buffer is reused (sub begin), so a slot is never read after its buffer was handed to a new submission.
 static void vis_fold(void);
@@ -17941,6 +17949,11 @@ static int defer_begin_q(const uint8_t *op) {
     }
     return 1;
 }
+// Samples-passed counting starts (see the declaration by vis_clear)
+static void vis_count_begin(void) {
+    g_vis_on = 1; g_vis_counting = 1; vis_clear();
+    if (g_enc && !g_enc_has_vis) { PD("M %llu occlusion query counting starts: render pass split here", g_stat_pass); rp_end(); }
+}
 static void defer_replay(void) {
     if (g_defer_replaying) return;
     int any = 0; for (int i = 0; i < 4; i++) if (g_defer_slots[i].active && g_defer_slots[i].at_q) any = 1;
@@ -22431,7 +22444,7 @@ void nvn_be_exec(const uint8_t *p) {
         // An occlusion-query reset (SAMPLES_PASSED) stays inside the run as well, unless it would split the pass (the first reset inside a pass begun without a visibility buffer, below):
         //   it encodes nothing either, it empties the slot table (vis_clear) and the next draw takes a new slot in order, as after a report. 0100B8E016F76000 (#1449, main 11-22) resets
         //   before every geometry draw: once reports and signals stayed in the run, these ended 4,295,710 runs of 1.008 draws in a 17,100-frame Mac run
-        if (g_gr.active && !geo_run_keeps(h.op) && !((h.op == OP_REPORT_COUNTER || (h.op == OP_RESET_COUNTER && !(g_enc && !g_enc_has_vis)))
+        if (g_gr.active && !geo_run_keeps(h.op) && !(((h.op == OP_REPORT_COUNTER && g_vis_counting) || ((h.op == OP_REPORT_COUNTER || h.op == OP_RESET_COUNTER) && !(g_enc && !g_enc_has_vis)))
                                                       && h.size >= 16 && *(const uint64_t *)a == NVN_COUNTER_TYPE_SAMPLES_PASSED)
             && !(h.op == OP_SIGNAL_EVENT && h.size >= 24 && !(*(const uint32_t *)((const uint8_t *)a + 8) & NVN_EV_WAIT))) {
             g_gr_why = GEO_END_OP; g_gr_why_op = (int)h.op; geo_run_flush(); }   // only state settings, draws, occlusion reports / resets and event signals stay inside a geometry run (nvn_geometry.inc ①)
@@ -22486,7 +22499,8 @@ void nvn_be_exec(const uint8_t *p) {
             case OP_REPORT_COUNTER: { uint64_t t, ad; memcpy(&t, a, 8); memcpy(&ad, (const uint8_t *)a + 8, 8); g_cnt_report[t & 31]++;
                 PD("Q report type=%llu cmd=%p dst=%#llx", (unsigned long long)t, p, (unsigned long long)ad);
                 if (DM_GAME_RENDER_COND) rc_note(ad, t == 0 || t == 0x10 ? 1 : 2);
-                if (t == NVN_COUNTER_TYPE_SAMPLES_PASSED) { post((post_op){3, NULL, 0, 0, ad, (uint32_t)t, vis_snapshot()}); g_vis_cur = -1; }
+                if (t == NVN_COUNTER_TYPE_SAMPLES_PASSED) { if (!g_vis_counting) vis_count_begin();   // never reset: counting starts here (vis_count_begin)
+                    post((post_op){3, NULL, 0, 0, ad, (uint32_t)t, vis_snapshot()}); g_vis_cur = -1; }
                 else mtl_sub_counter(ad, (uint32_t)t);
                 break; }
             case OP_RENDER_COND: { const p_render_cond *rc = a;   // recorded only with the profile key render_cond (hle_nvn.c)
@@ -22506,10 +22520,7 @@ void nvn_be_exec(const uint8_t *p) {
 #ifdef NVN_RT_RANGE_TEST
                     rr_reset();
 #endif
-                    g_vis_on = 1; g_vis_counting = 1; vis_clear();
-                    // The first reset can come inside a render pass that was begun without a visibility buffer (Octopath Traveler 0: Unreal's occlusion queries, once at boot): split the pass
-                    // here, so the continuation is begun with the buffer and its samples are counted (they used not to be: RED "occlusion query counting began in a pass without a visibility buffer")
-                    if (g_enc && !g_enc_has_vis) { PD("M %llu occlusion query counting starts: render pass split here", g_stat_pass); rp_end(); } }
+                    vis_count_begin(); }
                 break; }
             case OP_CLEAR_BUF: { const p_clear_buf *cb = a; dsnap_stale_addr(cb->addr, cb->size); mtl_sub_fill(cb->addr, cb->size, cb->value); break; }
             case OP_COPY_B2B: { uint64_t s_, d, n; memcpy(&s_, a, 8); memcpy(&d, (const uint8_t *)a + 8, 8); memcpy(&n, (const uint8_t *)a + 16, 8); dsnap_stale_addr(d, n);

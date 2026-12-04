@@ -409,7 +409,13 @@ static nvn_gpu_cmd occ_first_reset_cut(nvn_gpu_cmd c) {
     return g_cmd;
 }
 static void occ_reset(nvn_gpu_cmd c) { g_occ_used = 1; c = occ_first_reset_cut(c); occ_stop(c); g_occ_counting = 1; occ_event(0, 0); }
-static void occ_report(nvn_gpu_cmd c, uint64_t addr) { g_occ_used = 1; occ_stop(c); occ_event(1, addr); }
+// 从没复位过就报告（真机计数器开机起一直累加，游戏可以只报告、取两次报告之差；#2486 01007820196A6000 从不复位，只等复位才计时每次报告都是 0、
+//   游戏当整片区域被挡住、不生成镇民和任务联系人）：第一次报告当一次复位开始计数（同 iOS nvn_mtl.m vis_count_begin），这次报告 0，之后的报告都是从这里起的累计
+static void occ_report(nvn_gpu_cmd c, uint64_t addr) {
+    struct rp_rec *const R = rp_rec_cur;
+    if (!g_occ_counting) { int main_ = c == g_cmd; occ_reset(c); if (main_) c = g_cmd; }   // 第一次复位可能就地交段：之后用新段的命令
+    g_occ_used = 1; occ_stop(c); occ_event(1, addr);
+}
 
 // ---------- 条件渲染（nvn_mtl.m @893–@945 rc_*） ----------
 // 游戏拿两条计数器报告的计数值做条件（相等 / 不等才画）。回放时这些报告还没被 GPU 做到，内存里是旧值：

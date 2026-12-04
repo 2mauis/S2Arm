@@ -113,10 +113,11 @@ int main(void) { @autoreleasepool {
 
     // ⑭ 段内遮挡查询上报：不结束段；别的计数器上报照旧结束段
     {   uint64_t rq[2] = {NVN_COUNTER_TYPE_SAMPLES_PASSED, (uint64_t)(uintptr_t)(mem + 0x8000)};
-        reset_mem(); nvn_be_sub_begin(); geo_run_begin(); lane_kernel(1);
+        reset_mem(); nvn_be_sub_begin(); geo_run_begin(); lane_kernel(1); g_vis_on = g_vis_counting = 0;
         g_on = 0; put(OP_REPORT_COUNTER, rq, sizeof rq); put(OP_END, NULL, 0); nvn_be_exec(g_ops);
-        int kept = g_gr.active; finish();
-        CHECK(kept && count() == 1 && outv(0) == 1, "⑭ [上报 SAMPLES_PASSED][结束] 之后段仍开着（%d，期望 1）；收尾后几何核照常执行（计数 %u，期望 1）", kept, count());
+        int kept = g_gr.active, counting = g_vis_counting; finish(); g_vis_on = g_vis_counting = 0;   // 后面各项按没开遮挡计数写
+        // 从没重置就上报（#2486：真机计数器一直累加，游戏只报告、取差）：从这次上报开始计数，之后的绘制要挂槽位
+        CHECK(kept && counting && count() == 1 && outv(0) == 1, "⑭ [上报 SAMPLES_PASSED][结束] 之后段仍开着（%d，期望 1）、没重置过也开始计数（%d，期望 1）；收尾后几何核照常执行（计数 %u，期望 1）", kept, counting, count());
         uint64_t rt[2] = {NVN_COUNTER_TYPE_TIMESTAMP, (uint64_t)(uintptr_t)(mem + 0x8000)};
         reset_mem(); nvn_be_sub_begin(); geo_run_begin(); lane_kernel(1);
         uint64_t e_op = g_gr_end[GEO_END_OP], e_rc = g_gr_end_op[OP_REPORT_COUNTER];
