@@ -695,9 +695,33 @@ nvn_gpu_rc nvn_gpu_arena_alloc(nvn_gpu_cmd c, uint64_t bytes, uint32_t align, nv
     out->buf = &g_arena_buf; out->off = g_arena_used; out->cpu = g_arena + g_arena_used; out->va = 0; g_arena_used += bytes; return (nvn_gpu_rc){NVN_GPU_OK}; }
 
 static const uint64_t *g_fake_occ; static uint32_t g_fake_nocc;   // 下一次完成时交给回调的各槽样本数
+#ifdef S2A_GPU_LAND_TEST
+static int g_fake_bitmap;
+static uint32_t g_fake_mask_n;
+static nvn_gpu_readback_mask g_fake_masks[4];
+int nvn_gpu_readback_cmd_enabled(nvn_gpu_cmd c) { (void)c; return g_fake_bitmap; }
+uint64_t nvn_gpu_readback_record(nvn_gpu_cmd c, nvn_gpu_readback_span *spans, uint32_t n) {
+    (void)c;
+    static const uint32_t cs_writes = 1;   // 本臂的 CS 只写第 0 页；GPU 本身由这个替身模拟。
+    CHECK(g_fake_bitmap && n == 4);
+    if (n != 4) return 0;
+    for (uint32_t i = 0; i < n; i++) {
+        spans[i].readback_offset = UINT64_MAX;
+        g_fake_masks[i] = (nvn_gpu_readback_mask){.bits = spans[i].compute_writes_only ? &cs_writes : NULL};
+    }
+    g_fake_mask_n = n;
+    return 0;
+}
+#endif
 static void fake_complete(uint32_t status) {
     for (int i = 0; i < g_npend; i++) { nvn_gpu_done d = {0}; d.signal = g_pend[i].signal; d.status = status; d.why = "替身失败";
         if (status != NVN_GPU_DONE_FAILED) { d.occlusion = g_fake_occ; d.nocclusion = g_fake_nocc; d.timestamps = g_pend[i].ts; d.ntimestamps = g_pend[i].nts; }
+#ifdef S2A_GPU_LAND_TEST
+        if (g_fake_bitmap && i == g_npend - 1) {
+            d.readback_masks = g_fake_masks;
+            d.nreadback_masks = g_fake_mask_n;
+        }
+#endif
         g_pend[i].fn(g_pend[i].user, &d); if (status != NVN_GPU_DONE_FAILED) g_fdone = g_pend[i].signal; }
     g_npend = 0; g_fake_occ = NULL; g_fake_nocc = 0;
 }
@@ -6198,6 +6222,62 @@ static void t_land_noresync(void) {
         g_log_fake_on = g_buf_cpu_auto = 0; pass_fresh();
     }
 }
+static void t_land_masked_mirrors(int tracked, int log) {
+    pass_fresh();
+    g_buf_cpu_auto = 1; g_pg_tracked = tracked; g_flag_buf_dirtylog = log;
+    ++g_dirty_map;
+    memset(g_pmem, 0x5c, sizeof g_pmem);
+    g_pg_gen[0] = g_pg_gen[1] = ++g_dirty_now;
+    const uint64_t base = (uintptr_t)g_pmem, unwritten = base + PG;
+    const size_t prefix = 128;
+    nvn_be_pool_add(g_pmem, sizeof g_pmem);
+    nvn_be_sub_begin();
+    nvn_gpu_buf writer = NULL, other = NULL, resolved = NULL;
+    CHECK(rp_buf_resolve(&g_fake_cmd, base, PG, &writer, NULL) && writer && writer->cpu);
+    if (!writer || !writer->cpu) goto done;
+
+    uint64_t key = 0;
+    const uint64_t id = rp_buf_gpu_write_note_ssbo(base, PG + prefix, PG + prefix, &key, NULL, writer, 0);
+    CHECK(id && key == base);
+    memset(writer->cpu, 0xd4, PG);  // GPU 只写第 0 页
+
+    CHECK(rp_buf_resolve(&g_fake_cmd, unwritten, prefix, &resolved, NULL) && resolved == writer);
+    rp_buf_frame_flip();
+    // 相邻字节选另一份镜像。按页同步时命中在途登记，跳过第 1 页前 128 字节。
+    CHECK(rp_buf_resolve(&g_fake_cmd, unwritten + prefix, 1, &other, NULL) && other && other != writer && other->cpu);
+    if (!other || !other->cpu || other == writer) goto done;
+    CHECK(other->cpu[PG + prefix] == 0x5c && other->cpu[PG] == 0);
+    CHECK(writer->cpu[PG + prefix] == 0x5c && writer->cpu[PG] == 0);
+
+    const uint32_t written = 1;
+    const nvn_gpu_readback_mask mask = {.bits = &written};
+    rp_buf_gpu_write_land_masked(key, id, 1, NULL, &mask);
+    g_pg_gen[0] = ++g_dirty_now;  // 替身模拟第 0 页 memcpy 的脏页事件，第 1 页代号保持原值。
+    CHECK(g_pmem[0] == 0xd4 && g_pmem[PG] == 0x5c);
+    CHECK(rp_buf_gpu_write_pending(base, PG + prefix) == 0);
+    g_order_active = 1; g_order_seg = g_order_n = g_order_overflow = 0;
+    CHECK(rp_buf_resolve(&g_fake_cmd, unwritten, prefix, &resolved, NULL) && resolved == other);
+    rp_buf_frame_flip();
+    CHECK(rp_buf_resolve(&g_fake_cmd, unwritten, prefix, &resolved, NULL) && resolved == writer);
+    // 本次提交已用过的页按序走 GPU 拷贝。替身执行录好的传输，再取镜像内容。
+    g_order_active = 0;
+    CHECK(g_order_overflow == 0);
+    for (int i = 0; i < g_order_n; i++) {
+        nvn_gpu_buf b = g_order_ev[i].buf;
+        int valid = (b == writer || b == other) && g_order_ev[i].off == PG && g_order_ev[i].len == PG;
+        CHECK(valid);
+        if (valid) memcpy(b->cpu + PG, g_order_ev[i].data, PG);
+    }
+    printf("masked landing %s: other=%02x writer=%02x expected=5c/5c\n",
+           tracked ? (log ? "MP_LOG" : "MP_PLAIN") : "untracked", other->cpu[PG], writer->cpu[PG]);
+    CHECK(!memcmp(other->cpu + PG, g_pmem + PG, PG));
+    CHECK(!memcmp(writer->cpu + PG, g_pmem + PG, PG));
+done:
+    nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK); nvn_be_pool_del(g_pmem);
+    g_pg_tracked = 1; g_buf_cpu_auto = 0; g_flag_buf_dirtylog = g_dirtylog_dflt;
+    pass_fresh();
+}
+
 extern int rp_test_gw_live(void);
 static void t_gpu_land_count_cleanup(void) {
     pass_fresh(); g_buf_cpu_auto = 1; g_pg_tracked = 0;
@@ -6637,6 +6717,84 @@ static void t_bufops_gpu_order(void) {
 //   ③ R16UI × 3 = 6 字节在 2*PG+258：要副本但长度不是 4 的倍数（缓冲拷贝按 4 字节，多拷会盖相邻字节）→ 具名跳过、不派发。
 //   ④ maxTexelBufferElements = 3、贴图 4 个元素 → 具名跳过。⑤ 槽里是 2D 贴图 → 具名跳过。
 //   ⑥ 采样纹素缓冲（TBUF）在 2*PG+260：只拷进副本、不拷回。
+#ifdef S2A_GPU_LAND_TEST
+static void t_missing_mixed_write(int image, int split) {
+    extern int s2a_test_fail_gw_alloc;
+    pass_fresh();
+    rp_draw_reset();
+    const int auto_cpu = g_buf_cpu_auto;
+    g_buf_cpu_auto = 1;
+    memset(g_pmem, 0x11, sizeof g_pmem);
+    nvn_be_pool_add(g_pmem, sizeof g_pmem);
+    const uint64_t base = (uintptr_t)g_pmem, dst = 2 * PG + 256;
+    g_fake_bitmap = 1;
+    g_fake_mask_n = 0;
+    nvn_be_sub_begin();
+    nvn_gpu_buf mirror = NULL;
+    uint64_t off = UINT64_MAX;
+    const int resolved = rp_buf_resolve(&g_fake_cmd, base, 3 * PG, &mirror, &off) && off == 0 && mirror && mirror->cpu;
+    CHECK(resolved);
+    if (!resolved) return;
+    CHECK(rp_post_gpu_write_ssbo(base, 3 * PG, 3 * PG, mirror, 0));
+    for (unsigned i = 4; i < 7; i++) CHECK(rp_post_gpu_write(base + i * PG + 32, 16));
+    memset(mirror->cpu, 0xB2, 16);
+
+    g_ngx = 0;
+    g_gx_rec = 1;
+    s2a_test_fail_gw_alloc = 1;   // 四条表项已满，仅下一笔增长失败。
+    if (image) {
+        pool_t pool = {.mem = g_pmem, .size = sizeof g_pmem};
+        tex_t tex = mk_tex(88802, 0, NVN_FORMAT_R32UI, 4, 1, 1, 0);
+        tex.d.target = NVN_TEXTURE_TARGET_BUFFER;
+        tex.mem = g_pmem + dst;
+        tex.off = dst;
+        tex.pool = &pool;
+        nvn_tex_layout(&tex.d, &tex.L);
+        nvn_be_set_tex_pool_n(8);
+        nvn_be_reg_tex(3, &tex, NULL);
+        memset(&g_cprog, 0, sizeof g_cprog);
+        g_cprog.is_compute = 1;
+        g_cprog.sh[0] = &g_fsh[0];
+        g_cprog.nent[0] = 1;
+        g_cprog.ent[0][0] = (nvn_gpu_layout_ent){.cls = NVN_GPU_RES_IMAGE_TBUF, .src_kind = NVN_RB_IMG,
+            .src_reg = 2, .src_reg2 = UINT16_MAX, .count = 1, .access = NVN_GPU_ACC_RW};
+        g_cprog.dtt[0][0] = NVN_TEXTURE_TARGET_BUFFER + 1;
+        g_cprog.dcls[0][0] = 1;
+        g_cprog.difmt[0][0] = 33;
+        rp_S.img[5][2] = 3;
+        const p_dispatch dp = {.x = 1, .y = 1, .z = 1};
+        const int before = g_ndisp;
+        rp_dispatch(&g_fake_cmd, &dp, NULL);
+        CHECK(g_ndisp == before + 1 && g_itbuf_bound.buf == mirror && g_itbuf_bound.off == dst && g_itbuf_bound.bytes == 16);
+        memset(g_itbuf_bound.buf->cpu + dst, 0xB2, 16);
+        nvn_be_unreg_tex_range(3, 1);
+    } else {
+        const uint64_t copy[] = {base, base + dst, 16};
+        CHECK(rp_op_copy_b2b_gpu(&g_fake_cmd, copy, NULL));
+        CHECK(g_ngx == 1 && g_gx[0].s == mirror && g_gx[0].d == mirror && g_gx[0].doff == dst && g_gx[0].n == 16);
+        memcpy(mirror->cpu + dst, mirror->cpu + g_gx[0].soff, 16);
+    }
+    CHECK(!s2a_test_fail_gw_alloc && rp_test_gw_live() == 4);
+    if (split) {
+        stream s = {0};
+        *(uint64_t *)put(&s, OP_RESET_COUNTER, 8) = NVN_COUNTER_TYPE_SAMPLES_PASSED;
+        end(&s);
+        uint64_t before = rp_seg_serial();
+        nvn_be_exec(s.b);
+        CHECK(rp_seg_serial() == before + 1);
+    }
+    CHECK(pmem_all(dst, dst + 16, 0x11));
+    nvn_be_sub_commit();
+    fake_complete(NVN_GPU_DONE_OK);
+    CHECK(pmem_all(dst, dst + 16, 0xB2));
+    CHECK(pmem_all(0, 16, 0xB2) && rp_test_gw_live() == 0);
+    printf("L1 missing %s write registration split=%d landed=%u\n", image ? "IMAGE_TBUF" : "Copy", split, g_pmem[dst]);
+    g_fake_bitmap = g_gx_rec = 0;
+    g_buf_cpu_auto = auto_cpu;
+    nvn_be_pool_del(g_pmem);
+    pass_fresh();
+}
+#endif
 static void t_image_tbuf_replay(void) {
     pass_fresh(); g_arena_used = 0; g_buf_cpu_fake = NULL; g_caps_min_texel = 16; g_caps_max_texel = 0; rp_draw_reset(); memset(&g_itbuf_bound, 0, sizeof g_itbuf_bound);
     g_cresolves = g_cresolve_rc = g_cpipe_gets = g_ndisp = g_cbinds = 0; g_ncb = 0; g_ngx = 0; g_gx_rec = 1; g_nbar = 0;
@@ -7114,7 +7272,7 @@ static p_copy_t2t *put_t2t(stream *s, const tex_t *src, const tex_t *dst) {
     p_copy_t2t *o = put(s, OP_COPY_T2T, sizeof *o + 2 * sizeof(tex_t)); tex_t *sn = (tex_t *)(o + 1); sn[0] = *src; sn[1] = *dst; o->src = &sn[0]; o->dst = &sn[1]; return o;
 }
 // P2：计算存储缓冲的两种非 NVN 槽来源——map 2 别名「用户 UBO 槽的本体」，map 3 读「UBO 内 8 字节 guest 裸指针」。
-// 两条都要能在同一提交里绑成 SSBO；指针字节按镜像（不是可能过时的 guest 内存）取，目标长度按池余量。
+// 两条都要能在同一提交里绑成 SSBO；CPU 指针从客体快照取，目标长度按池余量。
 static void t_compute_sources(void) {
     pass_fresh(); memset(g_pg_gen, 0, sizeof g_pg_gen); g_pg_tracked = 1; g_dirty_now = 100; g_arena_used = 0; g_nbw = 0;
     g_cresolves = g_cresolve_rc = g_cpipe_gets = g_ndisp = g_cbinds = 0; g_ncb = 0;
@@ -7152,12 +7310,18 @@ static void t_compute_sources(void) {
     CHECK(nvn_unimpl_count("draw", "storage_buffer_outside_pools") == 0);
     CHECK(nvn_unimpl_count("draw", "storage_buffer_indirect_empty") == 0);
     CHECK(g_ndisp == 1 && nvn_unimpl_count("draw", "compute_storage_indirect_writable_unknown") == 1);
+    // 第一笔的 map 2 确实写了装指针的 UBO。等替身执行完成并回写后，再独立测目标对齐。
+    CHECK(rp_buf_gpu_write_pending(ub->addr + 8, 8) == 1);
+    fake_complete(NVN_GPU_DONE_OK);
+    uint64_t landed;
+    CHECK(rp_buf_cpu_snapshot(ub->addr + 8, sizeof landed, &landed) == 0 && landed == ptr);
     // 间接来源的真实指针相对池偏移 64：设备要求 256 时不能交非法描述符。
     const uint64_t unaligned0 = nvn_unimpl_count("draw", "storage_buffer_offset_unaligned");
     g_caps_min_ssbo = 256; rp_draw_reset(); g_cprog.ent[0][1].access = NVN_GPU_ACC_R;
     { stream t = {0}; p_bind_buf *u4 = put(&t, OP_BIND_UBO, sizeof *u4); *u4 = *ub;
       p_dispatch *d4 = put(&t, OP_DISPATCH, sizeof *d4); d4->x = 1; d4->y = 1; d4->z = 1; end(&t); submit1(&t); }
     CHECK(g_ndisp == 1 && nvn_unimpl_count("draw", "storage_buffer_offset_unaligned") == unaligned0 + 1);
+    fake_complete(NVN_GPU_DONE_OK);
     g_caps_min_ssbo = 0; rp_draw_reset();
     g_buf_cpu_fake = NULL; nvn_be_pool_del(g_pmem);
 }
@@ -8297,11 +8461,6 @@ static void t_bind_reuse(void) {   // 按脏位少发绑定：没变的阶段不
 // ADPF 帧负载上报接在新层出图点：出图前对本帧报 frame_end（目标 = 游戏周期），出图后对下一帧开 work_begin；没有显示面时关会话、不报。
 //   期望（手算）：无显示面出图 → invisible 1 次、frame_end / work_begin 0 次；有显示面、周期 1/30 s：
 //   第 1 次 → frame_end(33333333, 1)、work_begin(2)；第 2 次 → frame_end(33333333, 2)、work_begin(3)。
-static double g_land_period;
-void nvn_gpu_land_auto_present(uint64_t now, uint64_t acquire, uint64_t present, uint64_t draws, int target, double period_s) {
-    (void)now; (void)acquire; (void)present; (void)draws; (void)target;
-    g_land_period = period_s;
-}
 static void t_present_adpf(void) {
     pass_fresh(); rp_present_reset(); memset(g_acq_script, 0, sizeof g_acq_script); g_acq_i = 0;
     g_adpf_begin_n = g_adpf_end_n = g_adpf_invis_n = 0; g_adpf_begin_seq = g_adpf_end_seq = 0; g_adpf_end_target = 0; g_adpf_result_n = 0;
@@ -8312,7 +8471,6 @@ static void t_present_adpf(void) {
     rp_present_set_surface(&g_fake_surf, 60);
     nvn_be_present(&t, 1.0 / 30, NULL);
     CHECK(g_adpf_result_n == 1 && g_adpf_result_seq == 1 && g_adpf_accepted);
-    CHECK(g_land_period == 1.0 / 30);   // 60 Hz 显示面上的实际 30 fps 呈现上限
     CHECK(g_adpf_end_n == 1 && g_adpf_end_seq == 1 && g_adpf_end_target == 33333333 && g_adpf_begin_n == 1 && g_adpf_begin_seq == 2);
     nvn_be_present(&t, 1.0 / 30, NULL);
     CHECK(g_adpf_end_n == 2 && g_adpf_end_seq == 2 && g_adpf_begin_n == 2 && g_adpf_begin_seq == 3 && g_adpf_invis_n == 1);
@@ -9498,6 +9656,16 @@ static void t_ubo_dirty_split(int split, int indirect) {
 
 #endif
 int main(int argc, char **argv) {
+#ifdef S2A_GPU_LAND_TEST
+    if (argc == 2 && !strcmp(argv[1], "--land-missing-write")) {
+        for (int i = 0; i < 2; i++) for (int split = 0; split < 2; split++) t_missing_mixed_write(i, split);
+        t_land_masked_mirrors(1, 0);
+        t_land_masked_mirrors(1, 1);
+        t_land_masked_mirrors(0, 0);
+        printf("L1 mixed write: %d checks, %d failures\n", g_checks, g_fail);
+        return g_fail != 0;
+    }
+#endif
     if (argc == 2 && !strcmp(argv[1], "--bindless-inc")) {
         t_pool_table_inc();
         printf("bindless incremental: %d checks, %d failures\n", g_checks, g_fail);

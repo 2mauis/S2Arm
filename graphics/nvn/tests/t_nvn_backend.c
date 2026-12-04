@@ -90,6 +90,8 @@ SIG(nvn_gpu_buf_wrap, nvn_gpu_rc (*)(void *, uint64_t, nvn_gpu_buf *, nvn_gpu_er
 SIG(nvn_gpu_buf_create, nvn_gpu_rc (*)(uint64_t, int, const void *, nvn_gpu_buf *, nvn_gpu_err *));
 SIG(nvn_gpu_buf_va, uint64_t (*)(nvn_gpu_buf));
 SIG(nvn_gpu_buf_cpu, uint8_t *(*)(nvn_gpu_buf));
+SIG(nvn_gpu_buf_mirror_track, void (*)(nvn_gpu_buf, nvn_gpu_mirror_snapshot_fn, const void *));
+SIG(nvn_gpu_buf_mirror_upload, int (*)(nvn_gpu_buf, uint64_t, const void *, uint64_t));
 SIG(nvn_gpu_buf_release, void (*)(nvn_gpu_buf, nvn_gpu_retired_fn, void *));
 SIG(nvn_gpu_buf_use, void (*)(nvn_gpu_cmd, nvn_gpu_buf));
 SIG(nvn_gpu_buf_write, void (*)(nvn_gpu_cmd, nvn_gpu_buf, uint64_t, const void *, uint64_t));
@@ -140,9 +142,12 @@ SIG(nvn_gpu_draw, void (*)(nvn_gpu_cmd, const nvn_gpu_draw_args *));
 SIG(nvn_gpu_dispatch, void (*)(nvn_gpu_cmd, nvn_gpu_pipe, uint32_t, uint32_t, uint32_t, nvn_gpu_buf, uint64_t));
 SIG(nvn_gpu_copy_buf, void (*)(nvn_gpu_cmd, nvn_gpu_buf, uint64_t, nvn_gpu_buf, uint64_t, uint64_t));
 SIG(nvn_gpu_copy_bufs_uniform, void (*)(nvn_gpu_cmd, const nvn_gpu_buf_copy *, uint32_t, uint32_t));
+SIG(nvn_gpu_readback_next, int (*)(const nvn_gpu_readback_mask *, uint64_t, uint64_t *, uint64_t *, uint64_t *));
 SIG(nvn_gpu_readback_enabled, int (*)(void));
 SIG(nvn_gpu_readback_cmd_enabled, int (*)(nvn_gpu_cmd));
 SIG(nvn_gpu_readback_record, uint64_t (*)(nvn_gpu_cmd, nvn_gpu_readback_span *, uint32_t));
+SIG(nvn_gpu_readback_dirty_take, struct nvn_gpu_dirty_submit *(*)(nvn_gpu_cmd));
+SIG(nvn_gpu_readback_dirty_put, void (*)(nvn_gpu_cmd, struct nvn_gpu_dirty_submit *));
 SIG(nvn_gpu_fill_buf, void (*)(nvn_gpu_cmd, nvn_gpu_buf, uint64_t, uint64_t, uint32_t));
 SIG(nvn_gpu_copy_buf_tex, void (*)(nvn_gpu_cmd, nvn_gpu_buf, uint64_t, uint64_t, uint64_t, nvn_gpu_tex, uint32_t, uint32_t, const NVNcopyRegion *));
 SIG(nvn_gpu_copy_tex_buf, void (*)(nvn_gpu_cmd, nvn_gpu_tex, uint32_t, uint32_t, const NVNcopyRegion *, nvn_gpu_buf, uint64_t, uint64_t, uint64_t));
@@ -179,7 +184,7 @@ SIG(nvn_vsync_start, int (*)(uint32_t, nvn_vsync_fn, void *, char *, size_t));
 SIG(nvn_vsync_stop, void (*)(void));
 // #968 消费审查定稿 ①（10-30）：组合采样项 view 与 samp 同时装得下、互不重叠（原稿两者在同一个 union 里，只能放一个）
 _Static_assert(offsetof(nvn_gpu_binding, u.ts.samp) >= offsetof(nvn_gpu_binding, u.ts.view) + sizeof(nvn_gpu_view), "TEX_SAMP 的 view 与 samp 重叠");
-#define N_SIG 95   // 上面 SIG 的条数（.mk 核对声明数）
+#define N_SIG 100   // 上面 SIG 的条数（.mk 核对声明数）
 
 int main(void) {
     // 运行期只做一件不依赖实现的事：典型调用点的结构体能按契约填出来（零初始化 + 字段可写），证明头文件里的类型完整可用

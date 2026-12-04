@@ -10,13 +10,18 @@ mkdir -p "$out/shaders"
 : "${S2A_LAVAPIPE_ICD:?lavapipe required}"
 : "${S2A_VK_LAYER_DIR:?validation required}"
 [ -f "$repo/build/c883-ndk/vulkan/vulkan_core.h" ] || { echo 'NDK 29 headers missing' >&2; exit 2; }
-for shader in linear dynamic atomic translated shift; do
+for shader in linear dynamic atomic translated shift dirty dirty-multi dirty-atomic dirty-uncovered dirty-static; do
     flags=()
     case "$shader" in
         translated) flags+=(-DDRIVER_BASE);;
         dynamic) flags+=(-DDATA_INDEX);;
         atomic) flags+=(-DATOMIC_WRITE);;
         shift) flags+=(-DSIGNED_SHIFT);;
+        dirty) flags+=(-DDIRTY_PAGES);;
+        dirty-multi) flags+=(-DDIRTY_PAGES -DDIRTY_MULTI);;
+        dirty-atomic) flags+=(-DDIRTY_PAGES -DDIRTY_ATOMIC);;
+        dirty-uncovered) flags+=(-DDIRTY_UNCOVERED);;
+        dirty-static) flags+=(-DDIRTY_STATIC);;
     esac
     "${GLSLC:-glslc}" --target-env=vulkan1.1 "${flags[@]}" "$repo/android/tests/vk/shaders/land_bound.comp" -o "$out/shaders/$shader.spv"
 done
@@ -30,8 +35,9 @@ for f in graphics/nvn/replay/rp_draw.c graphics/nvn/replay/rp_buf.c graphics/nvn
 done
 build_test() {
     cc -D_POSIX_C_SOURCE=200809L -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter \
-    -ffunction-sections -fdata-sections -DS2A_GPU_LAND_TEST -DS2A_ANDROID_VK_BACKEND_NVN_VK=1 "${inc[@]}" "${src[@]}" \
-    -Wl,--gc-sections -Wl,--wrap=vkGetDeviceProcAddr -lvulkan -lpthread -lm -o "$out/test"
+    -ffunction-sections -fdata-sections -DS2A_GPU_LAND_TEST -DS2A_LAND_READBACK_TEST -DS2A_ANDROID_VK_BACKEND_NVN_VK=1 "${inc[@]}" "${src[@]}" \
+    -Wl,--gc-sections -Wl,--wrap=vkGetDeviceProcAddr -Wl,--wrap=vkInvalidateMappedMemoryRanges \
+    -lvulkan -lpthread -lm -o "$out/test"
 }
 build_test
 export VK_DRIVER_FILES="$S2A_LAVAPIPE_ICD" VK_LAYER_PATH="$S2A_VK_LAYER_DIR" VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
@@ -46,6 +52,21 @@ grep -E "reason=index-expression fail_opcode=195 fail_id=$shift_id fail_word=[1-
 atomic_id=$(spirv-dis --raw-id "$out/shaders/atomic.spv" | awk '/OpAtomicIAdd/{sub(/^%/, "", $1); print $1; exit}')
 test -n "$atomic_id"
 grep -E "reason=store-pointer-use fail_opcode=234 fail_id=$atomic_id fail_word=[1-9]" "$out/atomic.log"
+fault_failed=0
+for dq in 0 1; do
+    for arm in dirty dirty-zero dirty-off dirty-stage dirty-zero-stage dirty-tail-stage dirty-static-stage dirty-atomic-stage dirty-multi-stage dirty-split-stage dirty-uncovered-stage dirty-cap-stage dirty-inflight; do
+        log="$out/$arm-dq$dq.log"
+        S2A_REPLAY_DB_DQ="$dq" timeout 120 "$out/test" "$out/shaders" "$arm" 2>&1 | tee "$log"
+        if grep -qE 'Validation Error|VUID-|SYNC-HAZARD-' "$log"; then exit 1; fi
+    done
+    for arm in dirty-arena-oom dirty-invalidate-fail-stage; do
+        log="$out/$arm-dq$dq.log"
+        S2A_REPLAY_DB_DQ="$dq" timeout 120 "$out/test" "$out/shaders" "$arm" 2>&1 | tee "$log" || fault_failed=1
+        if grep -qE 'Validation Error|VUID-|SYNC-HAZARD-' "$log"; then exit 1; fi
+    done
+done
+[[ $fault_failed == 0 ]]
+
 # Both mutations must fail on the intended assertion after completing a real dispatch.
 original=${src[1]}
 for mutation in whole short; do
@@ -63,4 +84,24 @@ for mutation in whole short; do
     grep -F "$assertion" "$out/mutation-$mutation.log"
     if grep -qE 'Validation Error|VUID-|SYNC-HAZARD-' "$out/mutation-$mutation.log"; then exit 1; fi
 done
-echo 'RESULT: PASS（客体回写逐字节，写界拒绝指令及 Result ID，双负控）'
+
+# Drop the first bitmap word while keeping the GPU writes and valid allocation.
+src[1]="$original"
+backend="$repo/android/native/nvn/backend_vulkan.c"
+landing="$repo/android/native/nvn/backend_vulkan_dirty_landing.inc"
+sed 's/out\[dst >> 5\] |=/if (dst >= 32) out[dst >> 5] |=/' "$landing" > "$out/dirty-landing-missing.inc"
+cmp -s "$landing" "$out/dirty-landing-missing.inc" && exit 1
+for i in "${!src[@]}"; do
+    if [[ ${src[i]} == "$backend" ]]; then
+        src[i]="$out/backend-vulkan-missing.c"
+        sed 's/"backend_vulkan_dirty_landing.inc"/"dirty-landing-missing.inc"/' "$backend" > "${src[i]}"
+        break
+    fi
+done
+build_test
+rc=0
+timeout 120 "$out/test" "$out/shaders" dirty > "$out/mutation-missing.log" 2>&1 || rc=$?
+[[ $rc == 2 ]]
+grep -F '!memcmp(guest, expected, sizeof guest)' "$out/mutation-missing.log"
+if grep -qE 'Validation Error|VUID-|SYNC-HAZARD-' "$out/mutation-missing.log"; then exit 1; fi
+echo 'RESULT: PASS（客体回写逐字节、写界拒绝诊断、脏页位图及三项负控）'
