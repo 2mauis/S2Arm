@@ -36,7 +36,7 @@ cat > $R/pack/refresh.sh <<EOF
 #!/bin/bash
 cur="\$S2A_ROOTS/\$(cat "\$S2A_ROOTS/\$1@现行")"; [ -z "\${FAKE_AOC_MISS:-}" ] || printf '追加内容缺\t%s\t假原因\n' "\$FAKE_AOC_MISS" > "\$cur/aoc.log"   # 追加内容阶段记下没解出的包（审计 P2-30）
 mkdir -p "\$cur/shaders/direct"; printf 'keys.tsv\n' > "\$cur/shaders/direct/keys.tsv"; cp "\$cur/exefs/main.npdm" "\$cur/main.npdm"; cp "\$cur/exefs/main" "\$cur/main"
-echo "PLAT=\${S2A_PACK_PLAT:-无} WPKG=\${S2A_WIDEN_PKG:-无} WAUTO=\${S2A_WIDEN_AUTO_RUN:-无}" >> $T/refresh.log; echo "LITE=\${S2A_PACK_LITE:-无}" >> $T/lite.log; echo "🟢 刷新桩"
+echo "CP=\${S2A_CPATCH_DIRS:-无}" >> $T/cpatch.log; echo "PLAT=\${S2A_PACK_PLAT:-无} WPKG=\${S2A_WIDEN_PKG:-无} WAUTO=\${S2A_WIDEN_AUTO_RUN:-无}" >> $T/refresh.log; echo "LITE=\${S2A_PACK_LITE:-无}" >> $T/lite.log; echo "🟢 刷新桩"
 EOF
 cat > $R/pack/ipa.sh <<EOF
 #!/bin/bash
@@ -174,4 +174,13 @@ rm -f "$T/refresh.log" "$T/ipa.log"; o11i=$(MOC ios "$T/o11i"); r11i=$?; root11i
 ck "⑪ iPhone 多程序：rc=${r11i}、出包前已有 programs/1、IPA 桩调用 1 次" '[ $r11i = 0 ] && [ -f "$T/o11i/roots/$root11i/programs/1/main.npdm" ] && [ "$(grep -c . "$T/ipa.log")" = 1 ]'
 o11x=$(env -u S2A_SUBPROGRAM_SOURCES FAKE_MAIN_TID=0100C6F01C4F8000 S2A_NX_UNPACK="$T/multi-nxu" bash "$R/pack/oneclick/oneclick.sh" --from-extract "$T/multi-x" --keys "$T/multi.keys" --out "$T/o11x" --target mac 2>&1); r11x=$?
 ck "⑪ 只给序号 0 的解包目录且无原件：rc=${r11x}、明确报红、不交缺程序包" '[ $r11x != 0 ] && [[ "$o11x" == *"原件没一起给"* ]] && [ ! -e "$T/o11x/logs/mac_root.txt" ]'
+# ⑫ --patches（12-04 Mac 出包机道补取社区补丁）：解包后调 pack/orch/community_env.py，输出的 export 行进本进程环境、刷新阶段收到；期望手写：
+#   带 --patches → 刷新收到桩给的 S2A_CPATCH_DIRS（含空格的路径原样）；不带 → 收不到；取补丁的脚本自己失败 → 照常出完（rc 0）、说一句黄字
+mkdir -p "$R/pack/orch"; printf '#!/usr/bin/env python3\nimport os,sys\nif os.environ.get("FAKE_CE_FAIL"): print("假失败", file=sys.stderr); sys.exit(3)\nprint("社区补丁：桩 1 类索引", file=sys.stderr); print("export S2A_CPATCH_DIRS=\x27/x y/idx\x27")\n' > "$R/pack/orch/community_env.py"
+rm -f $T/cpatch.log; o12=$(OC --from-extract $R/x --target mac --out $T/o12 --patches); r12=$?
+ck "⑫ 带 --patches：rc=${r12}、刷新收到「$(tail -1 $T/cpatch.log 2> /dev/null)」" '[ $r12 = 0 ] && [ "$(tail -1 $T/cpatch.log)" = "CP=/x y/idx" ] && [[ "$o12" == *"社区补丁：桩 1 类索引"* ]]'
+rm -f $T/cpatch.log; o12b=$(OC --from-extract $R/x --target mac --out $T/o12b); r12b=$?
+ck "⑫ 不带 --patches：rc=${r12b}、刷新收到「$(tail -1 $T/cpatch.log 2> /dev/null)」" '[ $r12b = 0 ] && [ "$(tail -1 $T/cpatch.log)" = "CP=无" ]'
+rm -f $T/cpatch.log; o12c=$(FAKE_CE_FAIL=1 OC --from-extract $R/x --target mac --out $T/o12c --patches); r12c=$?
+ck "⑫ 取补丁失败：rc=${r12c}、照常出完、黄字、刷新收不到" '[ $r12c = 0 ] && [[ "$o12c" == *"社区补丁：取不成"* ]] && [ "$(tail -1 $T/cpatch.log)" = "CP=无" ]'
 [ $bad = 0 ] && echo "oneclick_census 单测全过" || { echo "oneclick_census 单测有不通"; exit 1; }
