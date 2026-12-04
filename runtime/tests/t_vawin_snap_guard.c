@@ -7,9 +7,12 @@
 //   模式 A（恢复）：构造后护栏两端都占着；模拟 GC 往护栏里保留落不进去；恢复局起宿主前 → 窗口 = 快照窗口、命令记录区 = 快照值
 //   模式 B（有快照、普通局）：构造后护栏占着；起宿主前 → 护栏放掉（还给宿主），窗口不动
 //     GC 上限在 main 开头按护栏占着时的低区选（D-6QWZ：只量到 1447 MB、落「不设」），放掉护栏后要重选一次
+//     GC 选档（gclimit.c，12-04 D-8NEJ 组）看护栏放掉后的低区：把 4 GB 到护栏底的空洞全占上（只占地址），放掉后最大一块 = 护栏 [0x7000000000, 0x7180000000)
+//     6144 MB（下面占满、上面是窗口，两侧没有空洞），此刻最大一块 < 6144 MB（占满后进程里别的分配还可能放出零头）；核完放回
 //   模式 C（反证：没有快照 = 改前行为）：构造后 0x70c0000000 空着，模拟 GC 落进去；恢复 → 原址占不到，窗口退回 0x7180000000
 #include "../src/native.h"
 #include <sys/mman.h>
+#include <mach/mach.h>
 __attribute__((constructor(100))) static void need(void) { setenv("S2A_WIN_NEED_MB", "81920", 1); setenv("S2A_IPHONE_VA", "0", 1); }   // 先于 vawin.c 的构造函数（101）
 int s2a_window_reserve_late(void);
 void s2a_snap_arena_get(uint64_t *base, uint64_t *used, uint64_t *vused);
@@ -29,6 +32,19 @@ static int bad;
 static int g_reapply;   // GC 上限重选（gclimit.c s2a_gc_limit_reapply，vawin.c 按名 dlsym 取）的调用次数
 __attribute__((used, visibility("default"))) void s2a_gc_limit_reapply(void) { g_reapply++; }
 static void eq(uint64_t got, uint64_t want, const char *what) { printf("%s [%c] %s：%#llx（期望 %#llx）\n", got == want ? "✓" : "✗", mode(), what, (unsigned long long)got, (unsigned long long)want); if (got != want) bad++; }
+static uint64_t g_fill[2 * 4096]; static int g_nfill;
+static void fill_low(uint64_t hi) {   // 把 [4 GB, hi) 里的空洞全占上（只占地址，MAP_FIXED 只落在空洞上）
+    vm_address_t a = 0x100000000ull;
+    for (;;) {
+        vm_size_t sz = 0; vm_region_basic_info_data_64_t info; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj = MACH_PORT_NULL; vm_address_t r = a;
+        int ok = vm_region_64(mach_task_self(), &r, &sz, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) == KERN_SUCCESS;
+        uint64_t e = ok && r < hi ? r : hi;
+        if (e > a && g_nfill < 4096 && mmap((void *)a, e - a, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) == (void *)a) { g_fill[2 * g_nfill] = a; g_fill[2 * g_nfill + 1] = e - a; g_nfill++; }
+        if (!ok || r >= hi) break;
+        a = r + sz;
+    }
+}
+static void unfill_low(void) { for (int i = 0; i < g_nfill; i++) munmap((void *)g_fill[2 * i], g_fill[2 * i + 1]); g_nfill = 0; }
 static int taken(uint64_t a) { void *p = mmap((void *)a, 16384, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0); int t = p != (void *)a; if (p != MAP_FAILED) munmap(p, 16384); return t; }
 int main(void) {
     char m = mode(); uint64_t wb, ws, cb, cu, cv;
@@ -37,6 +53,11 @@ int main(void) {
     void *gc = mmap((void *)SWB, 2 * GB, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);   // 模拟 GC 在库界面起来时往宿主段里保留
     eq((uint64_t)(gc == (void *)SWB), m == 'C', "模拟 GC 落进快照窗口原址");
     if (gc != (void *)SWB && gc != MAP_FAILED) { munmap(gc, 2 * GB); gc = NULL; }
+    { uint64_t t = 0, now = 0, later = 0;
+      if (m == 'C') { s2a_low_holes(&t, &now); s2a_low_holes_unguarded(&later); eq(later, now, "没有护栏：放掉后最大一块 = 此刻最大一块"); }
+      else { fill_low(SCB); s2a_low_holes(&t, &now); s2a_low_holes_unguarded(&later); unfill_low();
+          eq((uint64_t)(now < 6144 * MB), 1, "低区占满、护栏占着：此刻最大一块 < 护栏 6144 MB");
+          eq(later, 6144 * MB, "护栏放掉后最大一块 = 护栏 6144 MB（GC 选档按它算余量）"); } }
     if (m != 'B') { g_restoring = 1; s2a_window_reserve_late(); s2a_window_get(&wb, &ws); s2a_snap_arena_get(&cb, &cu, &cv);
         if (m == 'A') { eq(wb, SWB, "恢复：窗口基址 = 快照"); eq(ws, SWS, "恢复：窗口长度 = 快照"); eq(cb, SCB, "恢复：命令记录区 = 快照"); eq(s2a_snap_arena_len(), SCL, "恢复：命令记录区 + 虚拟池区长"); }
         else { eq(wb, 0x7180000000ull, "反证：原址占不到，窗口退回"); eq(ws, 59392 * MB, "反证：窗口长度退回"); } }
