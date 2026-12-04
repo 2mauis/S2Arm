@@ -312,9 +312,17 @@ def library_offline(root):
     return Failure("游戏库未连接或标识不符，请重新选择游戏库。", code="library_offline")
 
 
+_WINDOWS = os.name == "nt"
+
+
 def make_dirs(path, *, exist_ok=True, mode=0o777, create_root=False):
-    """建目录 path（同 path.mkdir(parents=True, exist_ok=…, mode=…)），但不把不在的游戏库根建回来（见上）。返回 path"""
+    """建目录 path（同 path.mkdir(parents=True, exist_ok=…, mode=…)），但不把不在的游戏库根建回来（见上）。返回 path
+    Windows 上不传 0o700（D-FNC6 / D-QDTV / D-BW75）：CPython 3.12.4 起（随包 3.12.10）mkdir(mode=0o700) 给新目录设受保护的 ACL
+    「D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)」——不继承上级，只给 SYSTEM、管理员组和属主。以管理员身份运行时建的目录属主是管理员组，
+    之后普通身份运行就进不去（读 state.json WinError 5、开 .state.lock PermissionError 13）。私有目录本来在用户自己的配置目录下，按上级继承已经只有本人能进"""
     path = Path(path)
+    if _WINDOWS and mode == 0o700:
+        mode = 0o777
     here = Path(os.path.realpath(path.expanduser()))   # 同 guard_library_root 按真实路径比：路上有符号链接时 abspath 对不上登记的根，守卫会悄悄不生效
     root = None if create_root else next((r for r in _LIBRARY_ROOTS if here == r or here.is_relative_to(r)), None)
     if root is None:

@@ -10924,6 +10924,14 @@
   "en": "Apple's sign-in server refused this sign-in request (it answered \"service unavailable\" before checking your account). This is not a problem with this computer's network, your Apple ID or your password, and switching networks or DNS will not help. Apple most likely changed its rules for third-party signing tools: update S2Arm to the latest version and sign in again. If the latest version still shows this, click \"Copy error summary\" and send it to us. Your phone, installed apps and saves were not touched."
  },
  {
+  "source": "开发者证书设置文件夹被系统锁住、S2Arm 进不去（多半是以前用管理员身份运行过 S2Arm），已把它挪到一边、建了新的：如果你用过自己的开发者证书，请在设置里重新导入一次。",
+  "en": "Windows locked S2Arm out of its developer certificate settings folder (most likely because S2Arm was once run as administrator), so S2Arm moved it aside and made a new one. If you used your own developer certificate, import it again in Settings."
+ },
+ {
+  "source": "用过自己的开发者证书的，在设置里重新导入一次证书；以后不用管理员身份打开 S2Arm。没用过开发者证书可以不管这条。",
+  "en": "If you used your own developer certificate, import it again in Settings, and don't open S2Arm as administrator from now on. If you never used a developer certificate, you can ignore this."
+ },
+ {
   "source": "这次没能读到开发者证书设置（这台电脑拒绝 S2Arm 读它自己的证书设置文件夹），按 Apple ID 签名。如果你启用过自己的开发者证书，这次没有用它。",
   "en": "Could not read your developer certificate settings this time (this computer denied S2Arm access to its own certificate settings folder), so this was signed with your Apple ID. If you had turned on your own developer certificate, it was not used this time."
  },
