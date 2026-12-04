@@ -10,7 +10,8 @@
 清单一行一条、按时间顺序（# 开头是注释）：
   release <发版号> <翻译器指纹>     这一版启动器出包用的翻译器
   step    <改前指纹> <改后指纹> <扫了几款> <说明>   一次翻译器改动
-  key     <改后指纹> <着色器键>      这一步改动让产物变了的键（16 位十六进制）
+  key     <改后指纹> <着色器键>      这一步改动让产物变了的键（16 位十六进制）；写 * = 这一步改了每个库里几乎所有片元（例：#1369 混合状态改函数常量，
+                                     两款实测 98% 的片元产物都变），在它之前出的直连库一律算受影响，不再逐键列（手上没有客体输入的款也能提示更新）
 包的位置：兼容记录里出库时的翻译器指纹（ios.xlateFp，本模块之后出的包才有）出现在哪一行，就在哪一行之后；
 没有指纹的旧包按出它的启动器发版号（ios.builtBy.version）对 release 行。认不出（开发版、清单开始之前）→ 不标：宁可漏标，不误报。
 包在某一步之前，就把这一步和之后每一步的受影响键算到它头上（修的缺陷在更早的翻译器里同样有）。
@@ -18,6 +19,7 @@
 from pathlib import Path
 
 LIST = "translator/xlate_affected.tsv"
+ALL = "*"   # key 行写 *：这一步之前出的库全算受影响
 
 
 def parse(text):
@@ -100,7 +102,8 @@ def affected(engine, ios, direct):
         after = keys_after(rows, keys, version=version)
     if not after:
         return 0
-    return len(after & pack_keys(direct))
+    have = pack_keys(direct)
+    return len(have) if ALL in after else len(after & have)
 
 
 def release_ok(rows, version, xfp):

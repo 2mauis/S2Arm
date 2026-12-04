@@ -86,6 +86,18 @@ class Affected(unittest.TestCase):
         self.assertEqual(self.count([K1, K2], dict(builtBy=dict(version="0.6.10"), xlateFp="DEV")), 2, "指纹认不出（开发版）→ 按发版号 0.6.10")
         self.assertEqual(self.count([K1, K2], {}), 0, "兼容记录里两样都没有 → 不标")
 
+    def test_all_keys_step(self):
+        """key 行写 *（这一步改了几乎所有片元）：期望手写——这一步之前出的包，包里不管有哪些键都标（标的数 = 包里的键数）；
+        这一步改后出的包不标；包里没有键（不是直连库）不标；只有普通键的步照旧取交集（反证）"""
+        (self.root / "engine" / xa.LIST).write_text(LIST + "step\tX3\tX4\t2\t全受影响\nkey\tX4\t*\n", encoding="utf-8")
+        old = dict(builtBy=dict(version="0.6.10"))
+        self.assertEqual(self.count([K3, "00000000000000d4"], old), 2, "清单里没有包的键，但有 * 步在之后 → 标")
+        self.assertEqual(self.count([K3], dict(old, xlateFp="X3")), 1, "第二步改后、* 步之前出的 → 标")
+        self.assertEqual(self.count([K1, K2, K3], dict(old, xlateFp="X4")), 0, "* 步改后出的 → 不标")
+        self.assertEqual(self.count([], old), 0, "包里没有键 → 不标")
+        (self.root / "engine" / xa.LIST).write_text(LIST, encoding="utf-8")
+        self.assertEqual(self.count([K3], dict(old, xlateFp="X2")), 0, "反证：没有 * 步时照旧取交集")
+
     def test_no_list_in_engine(self):
         (self.root / "engine" / xa.LIST).unlink()
         self.assertEqual(self.count([K1], dict(builtBy=dict(version="0.6.10"))), 0, "引擎没带清单（之前的版本）→ 不标")
