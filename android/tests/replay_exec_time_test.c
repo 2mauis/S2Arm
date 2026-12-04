@@ -138,6 +138,10 @@ void rp_pass_set_rt(nvn_gpu_cmd c, const p_set_rt *r) { (void)c; (void)r; g_vt +
 // （所以「分项和 ≤ 帧回放」是手算得出的）。g_draw_plan：0 = 前面的计时用例（一笔 1 毫秒、不记分项）；
 // 1 = 归因用例，3 笔：第 1 笔含 1 次开通道（1 毫秒）与 1 次取管线（1 毫秒，其中后端取与设 0.5 毫秒）。
 static int g_draw_plan, g_draw_n;
+// 录制上下文的定义在 rp_draw.c（本用例不链它）：缺省实例替身，初值同 rp_draw.c
+static struct rp_rec g_rec_stub = { .prim = ~0u, .quads = -1, .raster = -1 };
+__thread struct rp_rec *rp_rec_cur = &g_rec_stub;
+int rp_rec_on_default(void) { return rp_rec_cur == &g_rec_stub; }
 void rp_draw(nvn_gpu_cmd c, const p_draw *dr, const p_draw_idx *di, const void *rec) {
     (void)c; (void)dr; (void)di; (void)rec;
     if (!g_draw_plan) { g_vt += MS; return; }
