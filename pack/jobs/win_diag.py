@@ -61,7 +61,7 @@ def windows_events(run=subprocess.run):
         text, err = _query(log, xpath, run=run)
         evs = events_of(text); hit = ours(evs)
         summary[name] = dict(scanned=len(evs), kept=len(hit), error=err)
-        out.append(f"===== {log}（近 {DAYS} 天，查到 {len(evs)} 条，提到 S2Arm 工具的 {len(hit)} 条{'；读不了：' + err if err else ''}）=====\n")
+        out.append(f"===== {log}（近 {DAYS} 天，查到 {len(evs)} 条，提到 S2Arm 工具的 {len(hit)} 条{'；读不了：' + err if err else ''}）=====\n")  # 非玩家句
         out.extend(hit)
     return "".join(out), summary
 
