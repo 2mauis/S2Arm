@@ -200,7 +200,9 @@ int main(int argc, char **argv) {
     EXPECT(strstr(json, want) != NULL, "caps JSON 里没有 %s", want);
     snprintf(want, sizeof want, "\"maxPerStageDescriptorUniformBuffers\":%u,", s->props.limits.maxPerStageDescriptorUniformBuffers);
     EXPECT(strstr(json, want) != NULL, "caps JSON 里没有 %s", want);
-    snprintf(want, sizeof want, "\"shaderStorageImageReadWithoutFormat\":%s}", s->features.shaderStorageImageReadWithoutFormat ? "true" : "false");
+    // 字段顺序与 device_caps.c 一致：读写无格式之后是变换反馈（建设备时真启用了才 true），再收尾
+    snprintf(want, sizeof want, "\"shaderStorageImageReadWithoutFormat\":%s,\"transformFeedback\":%s}", s->features.shaderStorageImageReadWithoutFormat ? "true" : "false",
+             d.transform_feedback_enabled ? "true" : "false");
     EXPECT(strstr(json, want) != NULL, "caps JSON 里没有 %s", want);
     // 格式表覆盖：建设备与出 caps JSON 时查过的每个格式（device_caps.c 的查询在上面这步）、NVN 映射（本形态下的深度替换 / 16 位退回）出来的每个格式，都得在设备事实的格式表里
     for (uint32_t i = 0; i < cs_queried_fmt_count; i++)
