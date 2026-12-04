@@ -10456,6 +10456,10 @@
   "en": "adb devices failed: "
  },
  {
+  "source": "adb 出错：{0}: {0}",
+  "en": "adb error: {0}: {0}"
+ },
+ {
   "source": "下载的 platform-tools 里没有 adb。",
   "en": "The downloaded platform-tools has no adb."
  },
