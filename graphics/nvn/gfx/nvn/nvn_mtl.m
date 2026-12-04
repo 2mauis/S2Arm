@@ -2066,7 +2066,7 @@ static void dsnap_stale(void);   // #387 (with fb_prepare)
 static void up_pool_trim(void);   // upload staging pool (with up_flush)
 static void pool_age(void);   // below (with gmem_scan)
 static int g_dsp_game_bar;
-static uint32_t g_game_barrier;   // pending NVN barrier bits issued since the last draw pass began (draw_barriers=game)
+static uint32_t g_game_barrier;   // pending NVN barrier bits issued since the last draw pass began (enc_r_begin_pass)
 static void gpu_land_eager(void);   // below (with gpu_land)
 void nvn_be_sub_begin(void) {
     adhoc_drop();   // 上一次提交里地址兜底登记的池（addr_adhoc）
@@ -2133,7 +2133,7 @@ static void gp_end(id e);
 // Metal 3 (#278): the old encoders have no queue barriers. Every encoder of g_q3 waits for g_fence3 when it begins (m3_wait) and updates it when it ends (m4_end), so each one runs after
 // the one before it, across command buffers too. The resources are tracked, but what shaders reach through argument buffers or GPU addresses is not, so tracking alone does not order them.
 // Encoders of the old queue g_q (readbacks, diagnostics) end with a plain endEncoding: a fence orders only the encoders of one queue. relaxed: a draw pass begun without the consumer
-// barrier (DM_NVN_BARRIER=game) waits before its fragment stage only, as on Metal 4 its vertex work may overlap the previous pass's fragments
+// barrier (a draw pass after a draw pass, no barrier beyond fragment ordering between) waits before its fragment stage only, as on Metal 4 its vertex work may overlap the previous pass's fragments
 // Metal 3 稀疏贴图（nvn_sparse_tex.inc，老式稀疏堆）：驻留集收不了这种堆（AGX 驱动 commit 崩），渲染 / 计算编码器要逐个 useHeap 才看得到（不然 GPU 缺页）。
 //   活着的稀疏堆记在这里（弱引用，贴图一放堆就没），每个 Metal 3 编码器开头（m3_wait）声明一遍；blit 编码器没有 useHeap，也不需要
 static NSHashTable<id<MTLHeap>> *g_sp_live_heaps; static pthread_mutex_t g_sp_live_mu = PTHREAD_MUTEX_INITIALIZER; static _Atomic int g_sp_live_any;
@@ -2201,11 +2201,12 @@ static inline void m4_end(id e) {
 //   自己先收。11-01 异度3：DrawTransformFeedback 的计数换算（tfd_args）只收了渲染遍、没收 g_blit 就开计算编码器，两个编码器同时开着（校验层：Command buffer
 //   already has an open command encoder），不开校验层时状态被写坏，到几何路径收尾 g_blit 才崩（SIGSEGV 0x84 ← performEndEncoding ← m4_end ← draw，帧号 3000–7000 不定）
 static inline void enc_close_blit(void) { if (g_blit) { m4_end(g_blit); g_blit = nil; } }
-// Profile key draw_barriers game (default full; DM_NVN_BARRIER=game / full overrides it): draw passes are ordered by the game's own barriers. A draw pass ends with a barrier from its object, mesh, vertex and fragment stages to the object, mesh, fragment, compute and copy stages of
-// later work, so the next pass's vertex work can overlap this pass's fragments (with the full barriers every pass waited for the previous one to finish completely: about 350 passes a frame in Breath of
-// the Wild). The next draw pass adds the full consumer barrier when the game called nvnCommandBufferBarrier since the last one (NVN asks for one before results of rendering are read as textures, shader data or
-// indirect arguments), or when anything other than a draw pass ran in between (compute, copies and uploads keep their full barriers). Only vertex-stage reads of the previous pass's results without a barrier change order
-static int barrier_game(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_BARRIER"); v = e && *e ? !strcmp(e, "game") : DM_GAME_DRAW_BARRIERS_GAME; if (v) MLOG("draw_barriers game (profile key; DM_NVN_BARRIER overrides): draw passes are ordered by the game's own barriers (object, mesh and fragment work still have barriers between passes; vertex work may overlap the previous pass's fragments)"); } return v; }
+// Draw passes are ordered by the game's own barriers (the only scheme since 12-03: the per-game draw_barriers key, DM_NVN_BARRIER and DM_NVN_BAR_FRAG_SKIP are gone). A draw pass ends with a
+// barrier from its object, mesh, vertex and fragment stages to the object, mesh, fragment, compute and copy stages of later work, so the next pass's vertex work can overlap this pass's
+// fragments (with full barriers every pass waited for the previous one to finish completely: about 350 passes a frame in 01007EF00011E000; an upstream reference (MIT) profile
+// with this ordering halved the full barriers and took GPU time from 25 to 18 ms). The next draw pass adds the full consumer barrier when the game issued a barrier that needs more than
+// fragment ordering since the last one (BAR_FRAG_ONLY_BITS below, from 40d24f6d6c), or when anything other than a draw pass ran in between (compute, copies and uploads keep their full
+// barriers). Only vertex-stage reads of an earlier pass's results with no ORDER_PRIMITIVES barrier between change order (NVN does not promise them either)
 void nvn_be_barrier_stats(uint64_t *skip, uint64_t *full) { *skip = g_bar_skip; *full = g_bar_full; }
 uint64_t nvn_be_cut_count(void);
 // DM_NVN_GPUPROF=first frame[-last frame] (diagnostic): GPU time of every encoder of the main command buffers in those frames. A relaxed timestamp is written into a counter heap when an
@@ -2344,18 +2345,13 @@ static inline void m3_bind_dispatch(id e) { m3_table_apply(e, 2, g_m3_tab[2]); }
 static inline void m3_bind_mesh(id e) { m3_table_apply(e, 1, g_m3_tab[1]); m3_table_apply(e, 3, g_m3_tab[3]); m3_table_apply(e, 4, g_m3_tab[4]); }   // a task / mesh draw: fragment, object, mesh (no vertex stage)
 #define BAR_FRAG_ONLY_BITS ((uint32_t)(NVN_BARRIER_ORDER_FRAGMENTS_BIT | NVN_BARRIER_ORDER_FRAGMENTS_TILED_BIT | NVN_BARRIER_INVALIDATE_TEXTURE_BIT | \
     NVN_BARRIER_INVALIDATE_TEXTURE_DESCRIPTOR_BIT | NVN_BARRIER_INVALIDATE_ZCULL_BIT))
-static int bar_frag_skip_on(void) {
-    static int v = -1;
-    if (v < 0) { const char *e = getenv("DM_NVN_BAR_FRAG_SKIP"); v = !(e && !strcmp(e, "0")); }
-    return v;
-}
-static inline id<MTL4RenderCommandEncoder> enc_r_begin_pass(MTL4RenderPassDescriptor *d) {   // the draw passes (rp_begin_ex); see barrier_game
+static inline id<MTL4RenderCommandEncoder> enc_r_begin_pass(MTL4RenderPassDescriptor *d) {   // the draw passes (rp_begin_ex); see enc_r_end_pass and the note above nvn_be_barrier_stats
     if (!g_rlane) geo_run_flush();
     enc_close_blit();
     g_half_mask_sent = -1;
     gp_pre(d, 'R');   // Metal 3: the sample points go on the pass descriptor before the encoder is made (no-op elsewhere)
     id<MTL4RenderCommandEncoder> e = [g_cb renderCommandEncoderWithDescriptor:d]; fault_enc_pass(e, d);
-    int frag_only = g_game_barrier && bar_frag_skip_on() && !(g_game_barrier & ~BAR_FRAG_ONLY_BITS);
+    int frag_only = g_game_barrier && !(g_game_barrier & ~BAR_FRAG_ONLY_BITS);   // fragment-only NVN bits are covered by the end barrier of the pass before (40d24f6d6c)
     int relaxed = g_last_end_relaxed && (!g_game_barrier || frag_only);
     int full = !relaxed;
     if (g_m3) m3_wait(e, 1, relaxed);
@@ -2365,7 +2361,6 @@ static inline id<MTL4RenderCommandEncoder> enc_r_begin_pass(MTL4RenderPassDescri
     enc_r_table(e, g_vt, MTLRenderStageVertex); enc_r_table(e, g_ft, MTLRenderStageFragment); gp_begin(e, 'R', d); return e;
 }
 static inline void enc_r_end_pass(id e) {
-    if (!barrier_game()) { m4_end(e); return; }
     if (g_m3) { m4_end(e); g_last_end_relaxed = 1; return; }   // the fence is updated after the fragment stage either way; the next pass waits before its fragments only (enc_r_begin_pass)
     gp_end(e);
     if (@available(macOS 26.0, iOS 26.0, *)) {
@@ -22561,7 +22556,7 @@ void nvn_be_exec(const uint8_t *p) {
             case OP_PUSH_CONST: case OP_PUSH_CONST_PTR: state_op(h.op, a, h.size); break;
             case OP_CLEAR_TEX: dsnap_stale_tex(((const p_clear_tex *)a)->tex); clear_tex(a); break;   // it may clear the depth texture the copy was taken from (audit P2-247)
             case OP_DISPATCH: dispatch(a); break;   // 精确失效：由 dispatch -> dsnap_stale_dispatch 按写图像与首次写入地址判是否重叠 g_dsnap
-            case OP_BARRIER: { int32_t bits; memcpy(&bits, a, 4);   // ordered at the next draw pass (barrier_game); inside a pass with shader writes, the pass ends first (swrite_note)
+            case OP_BARRIER: { int32_t bits; memcpy(&bits, a, 4);   // ordered at the next draw pass (enc_r_begin_pass); inside a pass with shader writes, the pass ends first (swrite_note)
                 int split = g_enc && g_pass_swrite && (bits & (NVN_BARRIER_ORDER_FRAGMENTS_BIT | NVN_BARRIER_ORDER_FRAGMENTS_TILED_BIT));
                 PD("I %llu barrier bits %#x%s", g_stat_pass, bits, split ? ": ends the pass (shader writes)" : g_enc ? " (render pass open)" : "");
                 if (split) { rp_end(); static int once; if (!once++) MLOG("a game barrier (bits %#x) after shader writes in a draw pass: the pass ends there (first case pass %llu)", bits, (unsigned long long)g_stat_pass); }

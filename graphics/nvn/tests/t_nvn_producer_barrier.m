@@ -74,7 +74,8 @@ static void color(id<MTLTexture> target,id<MTLBuffer> data) {
     enc_r_draw(e,MTLPrimitiveTypeTriangle,0,3);
     g_stat_draw++; // This direct encoder draw participates in the real cut budget.
     enc_r_end_pass(e);
-    if(!g_m3 && barrier_game()) CHECK(!g_bar_main_full,"relaxed producer cannot certify full coverage");
+    CHECK(g_last_end_relaxed,"draw passes are ordered by game barriers by default: the pass end is relaxed");   // 12-03: the only scheme (negative control in nvn_producer_barrier.mk restores full ends)
+    if(!g_m3) CHECK(!g_bar_main_full,"relaxed producer cannot certify full coverage");
 }
 
 static void read_pixels(id<MTLTexture> target,id<MTLBuffer> out) {
@@ -128,7 +129,7 @@ int main(int argc,char **argv) {
         nvn_be_sub_begin(); CHECK(!g_bar_main_full,"first encoder has no inherited producer");
         add_seven(data); color(target,data); read_pixels(target,out); add_seven(out); finish();
         pixels(out,0xff38220cu+7); // (5,27,49)+7 -> RGBA(12,34,56,255), then uint +7.
-        CHECK(g_bar_covered-covered_before==(g_m3||!producer_cover_on()?0u:barrier_game()?2u:3u),"only full-producer same-CB successor entries are covered");
+        CHECK(g_bar_covered-covered_before==(g_m3||!producer_cover_on()?0u:2u),"only full-producer same-CB successor entries are covered");
 
         nvn_be_sub_begin();
         add_seven(data);
@@ -175,8 +176,8 @@ int main(int argc,char **argv) {
         CHECK(g_bar_covered==prior,"first copy after sub_cut keeps its consumer");
         add_seven(out); finish(); pixels(out,0xff4d3721u+7);
 
-        if(barrier_game()) {
-            // In draw_barriers=game mode, fragment-only ordering/invalidate bits stay relaxed, while primitive/indirect ordering forces a full consumer barrier.
+        {
+            // Draw passes ordered by game barriers (the only scheme): fragment-only ordering/invalidate bits stay relaxed, while primitive/indirect ordering forces a full consumer barrier.
             nvn_be_sub_begin();
             color(target,data); // establishes g_last_end_relaxed=1
             uint64_t skip0=g_bar_skip, full0=g_bar_full;

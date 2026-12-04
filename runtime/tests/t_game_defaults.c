@@ -15,8 +15,8 @@ static void expect(const char *what, const char *want, const char *got) {
     printf("%s %s 期望 %s → 真结果 %s\n", ok ? "PASS" : "FAIL", what, want ? want : "(未设)", got ? got : "(未设)");
     if (!ok) fails++;
 }
-static const char *E[] = {"S2A_DOCKED", "S2A_SCALING_FILTER", "S2A_FPS_PICK", "DM_NVN_BARRIER"};
-static void clear(void) { for (int i = 0; i < 4; i++) unsetenv(E[i]); }
+static const char *E[] = {"S2A_DOCKED", "S2A_SCALING_FILTER", "S2A_FPS_PICK"};
+static void clear(void) { for (int i = 0; i < 3; i++) unsetenv(E[i]); }
 static void put(const char *dir, const char *name, const void *b, size_t n) {
     char p[600]; snprintf(p, sizeof p, "%s/%s", dir, name); FILE *f = fopen(p, "wb"); fwrite(b, 1, n, f); fclose(f);
 }
@@ -47,7 +47,6 @@ int main(void) {
     expect("② * 行：档位主机 → S2A_DOCKED", "1", getenv("S2A_DOCKED"));
     expect("② 平台 mac 行优先于别的平台：画质 Nearest", "Nearest", getenv("S2A_SCALING_FILTER"));
     expect("② 帧率档 60（清单有帧率来源）", "60", getenv("S2A_FPS_PICK"));
-    expect("② 引擎档案键：按游戏屏障", "game", getenv("DM_NVN_BARRIER"));
     s2a_game_defaults_reset();
     expect("② 重启前撤销：自己写的撤掉", NULL, getenv("S2A_DOCKED"));
 
@@ -68,7 +67,7 @@ int main(void) {
     s2a_game_defaults_reset();
 
     clear(); s2a_game_defaults_apply_rows(s2a_game_default_rows, d, d);
-    int none = 1; for (int i = 0; i < 4; i++) if (getenv(E[i])) none = 0;
+    int none = 1; for (int i = 0; i < 3; i++) if (getenv(E[i])) none = 0;
     expect("⑥ 表里没有的款：一个都不写", "1", none ? "1" : "0");
 
     clear(); s2a_game_defaults_apply_rows(s2a_game_default_rows, e, e);

@@ -4,4 +4,3 @@
 0100000000ABC000	*	ios	quality	MetalFX	# 夹具：锐度 vs 标准；测过 1111111111111111
 0100000000ABC000	*	mac	quality	Nearest	# 夹具：2D 清晰 vs 标准；测过 1111111111111111
 0100000000ABC000	*	*	fpsPick	60	# 夹具：60 档 p99 16 ms vs 自动；测过 1111111111111111
-0100000000ABC000	*	*	drawBarriers	game	# 夹具：GPU 18 ms vs full 25 ms；测过 1111111111111111

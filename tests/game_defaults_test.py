@@ -51,7 +51,6 @@ class Lookup(unittest.TestCase):
         self.assertEqual(L("1111111111111111", "mac", "quality"), "Nearest")
         self.assertEqual(L("1111111111111111", "ios", "quality"), "MetalFX")
         self.assertEqual(L("1111111111111111", "android", "quality"), None)
-        self.assertEqual(L("1111111111111111", "mac", "drawBarriers"), "game")
         self.assertEqual(g.lookup(self.rows, "0100000000DEF000", "1111111111111111", "mac", "docked"), None)
         self.assertEqual(g.env_of(g.settings_items()["docked"], "docked"), ("S2A_DOCKED", "1"))
         self.assertEqual(g.env_of(g.settings_items()["quality"], "MetalFX"), ("S2A_SCALING_FILTER", "MetalFX"))
