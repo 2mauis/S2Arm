@@ -155,7 +155,8 @@ def devices_job(c):
 
 APP_PACKAGE = "org.s2arm.android"   # 通用 S2Arm 安卓 App 的包名
 IMPORT_DIR = f"/sdcard/Android/media/{APP_PACKAGE}/放这里导入"   # App 扫的导入文件夹（getExternalMediaDirs()[0]/放这里导入/，App 读写免权限）  # 非玩家句
-INSTALL_REASONS = ("unauthorized", "offline", "storage", "app_missing", "other")   # android_install_failed 的 facts.reason
+INSTALL_REASONS = ("unauthorized", "offline", "storage", "app_missing", "adb_missing", "other")   # android_install_failed 的 facts.reason
+#   adb_missing：推送那一步拿不到 adb（下载失败、锁等超时），不经 install_reason 按原文判，build_job 直接给；前端认不出时按 other
 
 
 def install_reason(text, app_found=True):
@@ -223,8 +224,14 @@ def build_job(c):
     if banner.is_file():
         extra["S2A_ANDROID_BANNER"] = str(banner)
     serial = c.r.get("installSerial") or None
-    adb = fetch_adb(c) if serial else None   # 先备好 adb（要下载就在出包前下，出完包再失败白等一场）
-    result = adapter.build(c, extra_env=extra)
+    result = adapter.build(c, extra_env=extra)   # 两件套照出：出包不用 adb，adb 下不到也不能拦在出包前
     if serial:   # 推两件套不另起阶段名（翻译表里还没有「推到手机」这句）
+        try:
+            adb = fetch_adb(c)
+        except Exception as error:   # 推送那一步才取 adb；取不到按推送失败报（两个文件已出好，facts 带路径），reason=adb_missing
+            info = adb_error(error)
+            raise Failure("安卓包已出好，装到手机没成功。", code="android_install_failed", internal=f"{info['code']}: {info['message']}"[-600:],
+                          facts=dict(reason="adb_missing", serial=serial, s2arm=str(result["s2arm"]), img=str(result["img"]),
+                                     folder=str(result["folder"]))) from None
         push_to_phone(adb, serial, result["s2arm"], result["img"], result["folder"])
     return dict(result, installedSerial=serial)

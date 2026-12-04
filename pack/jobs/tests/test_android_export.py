@@ -379,7 +379,7 @@ def reason_mismatches(fn):
 class InstallReasonTests(unittest.TestCase):
     def test_five_reasons_from_adb_text(self):
         self.assertEqual(reason_mismatches(android_export.install_reason), [])
-        self.assertEqual(set(android_export.INSTALL_REASONS), {want for _, _, want in REASON_CASES})
+        self.assertEqual(set(android_export.INSTALL_REASONS), {want for _, _, want in REASON_CASES} | {"adb_missing"})   # adb_missing 由 build_job 直接给
 
     def test_negative_control_wrong_classifier_is_caught(self):
         print('【负对照开始】', flush=True)   # 按设计红的反证输出不进门禁红步摘要（tools/test_wired_lint.py 负对照标记）
@@ -450,6 +450,51 @@ class BuildJobTests(unittest.TestCase):
                 push.assert_called_once_with("adb", "SER1", made["s2arm"], made["img"], made["folder"])
             else:
                 push.assert_not_called()
+
+
+def adb_missing_problems(job):
+    """带 installSerial、adb 下载失败：判据 → 不符的条目；空 = 合格。
+    两件套照出（adapter.build 跑过）、报 android_install_failed、reason=adb_missing、facts 带两个文件路径、没去推"""
+    made = dict(target="android", s2arm="/l/A/G/n.s2arm", img="/l/A/G/n.img", folder="/l/A/G", outputBytes=9)
+    from pack.targets.android import adapter
+    c = types.SimpleNamespace(r=dict(installSerial="SER1"), engine=ROOT, begin=lambda *_: None)
+    bad = []
+    with mock.patch.dict(os.environ, {"S2A_ANDROID_EXPORT": "1"}), mock.patch.object(adapter, "build", return_value=dict(made)) as build, \
+            mock.patch.object(android_export, "fetch_adb", side_effect=android_export.Failure("下载失败", code="adb_download_failed")), \
+            mock.patch.object(android_export, "push_to_phone") as push, \
+            mock.patch.object(android_export.layout, "path", return_value=Path("/nonexistent/banner.jpg")):
+        try:
+            job(c)
+            bad.append("没报失败")
+        except android_export.Failure as e:
+            if e.code != "android_install_failed":
+                bad.append(f"码是 {e.code}")
+            if e.facts != dict(reason="adb_missing", serial="SER1", s2arm=made["s2arm"], img=made["img"], folder=made["folder"]):
+                bad.append(f"facts 不对：{e.facts}")
+        if not build.called:
+            bad.append("两件套没出")
+        if push.called:
+            bad.append("没有 adb 还去推")
+    return bad
+
+
+class AdbMissingTests(unittest.TestCase):
+    def test_adb_missing_still_builds_and_reports_push_failure(self):
+        self.assertEqual(adb_missing_problems(android_export.build_job), [])
+
+    def test_negative_control_fetch_before_build_is_caught(self):
+        print('【负对照开始】', flush=True)   # 按设计红的反证输出不进门禁红步摘要（tools/test_wired_lint.py 负对照标记）
+        self.addCleanup(print, '【负对照结束】', flush=True)
+        src = Path(android_export.__file__).read_text(encoding="utf-8")
+        new = '    result = adapter.build(c, extra_env=extra)   # 两件套照出'
+        self.assertEqual(src.count(new), 1)
+        old = types.ModuleType("android_export_old_fetch_first")   # 改前：出包前先 fetch_adb
+        old.__file__ = android_export.__file__
+        exec(compile(src.replace(new, '    fetch_adb(c)\n' + new), android_export.__file__, "exec"), old.__dict__)
+        with mock.patch.object(old, "fetch_adb", side_effect=android_export.Failure("下载失败", code="adb_download_failed")):
+            problems = adb_missing_problems(old.build_job)
+        self.assertIn("两件套没出", problems)
+        self.assertTrue(any(p.startswith("码是 adb_download_failed") for p in problems), problems)
 
 
 if __name__ == "__main__":
