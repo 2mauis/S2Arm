@@ -5,6 +5,7 @@
 // 4 of which differ from the automatic algorithm); when present it takes precedence.
 #include "nvn_tex.h"
 #include "nvn_fmt_info.h"
+#include <string.h>
 
 typedef struct { uint8_t bpb, bw, bh; } fmt_t;   // Bytes per block, block width, block height (for uncompressed formats block width and height = 1)
 
@@ -90,9 +91,10 @@ static int sparse_page(const nvn_texdesc *d, fmt_t t, unsigned *x, unsigned *y, 
 static int sparse_levels(const nvn_texdesc *d) { uint32_t tl[4]; nvn_tex_sparse_layout(d, tl); return tl[0] != 0; }
 // Packaged layout byte 1, low nibble: log2 of the width alignment in GOBs (0 = none). Byte 0: low nibble log2 block height, high nibble log2 block depth (#676, after nxnative nvn_tex.c)
 static unsigned packaged_width_log2(const nvn_texdesc *d) { return d->pkg_layout ? ((unsigned)(d->pkg_layout - 1) >> 8) & 0xf : 0; }
-// Offset of level `level` from the start of its layer, and the GOB columns it is laid out with (*gobs, may be NULL)
+// Offset of level `level` from the start of its layer, and the GOB columns it is laid out with (*gobs, may be NULL).
+// offv / gobv（可为 NULL）：同一趟顺手记下第 0..level 级的偏移与 GOB 列数（排布记忆一次填满各级用）
 static uint64_t level_walk(const nvn_texdesc *d, unsigned level, unsigned dpl, uint32_t w, uint32_t h, uint32_t z,
-                           unsigned tileH, unsigned tileD, fmt_t t, uint32_t *gobs) {
+                           unsigned tileH, unsigned tileD, fmt_t t, uint32_t *gobs, uint64_t *offv, uint32_t *gobv) {
     uint32_t sx, sy; samples_xy(d->samples, &sx, &sy);
     unsigned pw = packaged_width_log2(d);
     uint32_t tw = pw ? 1u << pw : 128u >> (tileH + tileD); if (!tw) tw = 1;   // GOB columns of a tile: the packaged width alignment, else those of a 64 KB tile
@@ -107,13 +109,14 @@ static uint64_t level_walk(const nvn_texdesc *d, unsigned level, unsigned dpl, u
         uint32_t wg = (lwb + 63) / 64, hg = (lh + 7) / 8;
         tiled = tiled && lwb >= tw * 64 && lh >= 8u << tileH && ld >= 1u << tileD;
         if (tiled) wg = (wg + tw - 1) / tw * tw;
+        if (offv) { offv[i] = off; gobv[i] = wg; }
         if (i == level) { if (gobs) *gobs = wg; return off; }
         uint32_t ht = (hg + (1u << th) - 1) >> th, dt = (ld + (1u << td) - 1) >> td;
         off += (uint64_t)wg * ht * dt << (9 + th + td);
     }
 }
 static uint64_t level_offset(const nvn_texdesc *d, unsigned level, unsigned dpl, uint32_t w, uint32_t h, uint32_t z, unsigned tileH, unsigned tileD, fmt_t t) {
-    return level_walk(d, level, dpl, w, h, z, tileH, tileD, t, 0);
+    return level_walk(d, level, dpl, w, h, z, tileH, tileD, t, 0, 0, 0);
 }
 // Bytes of one layer (all levels): a sparse texture's whole 64 KB tiles, a layered texture's layer aligned to its block (to its whole block times the width alignment of a packaged layout with one)
 static uint64_t layer_bytes(const nvn_texdesc *d, unsigned dpl, int layered, uint32_t w, uint32_t h, uint32_t z, unsigned tileH, unsigned tileD, fmt_t t) {
@@ -130,7 +133,7 @@ static uint64_t layer_bytes(const nvn_texdesc *d, unsigned dpl, int layered, uin
     return ls;
 }
 
-void nvn_tex_layout(const nvn_texdesc *d, nvn_texlayout *o) {
+static void layout_calc(const nvn_texdesc *d, nvn_texlayout *o) {
     fmt_t t = fmt_of(d->format);
     unsigned dpl; int layered; uint32_t w, h, z;
     shape(d, &dpl, &layered, &w, &h, &z);
@@ -171,22 +174,65 @@ void nvn_tex_layout(const nvn_texdesc *d, nvn_texlayout *o) {
     if (compress_big(d)) { o->align = 0x10000; o->size = (o->size + 0xffff) & ~(uint64_t)0xffff; }   // 见 compress_big：同真驱动大页
 }
 
+// 排布记忆（#2303 提交路径热点 ⑤）：排布是描述的纯函数（只读 *d 的字段与常量格式表），而提交线程每次绘制 / 绑定都对同几份描述重算整套
+//   （共享存储键 alias_key_of 每次取键算一遍；按级取偏移的每次先算整套排布、再从第 0 级走到该级，逐级循环的调用方是级数平方）。
+//   这里按描述全部字段（整个 nvn_texdesc 逐字节比）记下排布，另记前 MEMO_LV 级的偏移 / GOB 列数，同描述只算一次；结果与现算逐位相同。
+//   每线程两张 4 路组相联小表（不加锁）；组满按轮换覆盖，覆盖即整项重算，没有失效问题（输入只有描述本身）
+_Static_assert(sizeof(nvn_texdesc) == 10 * sizeof(uint32_t), "nvn_texdesc 有填充或改了字段：排布记忆的键按整个结构逐字节比，先核 memo_key_eq / memo_hash");
+enum { MEMO_WAYS = 4, LAY_SETS = 32, LV_SETS = 8, MEMO_LV = 17 };
+typedef struct { nvn_texdesc d; nvn_texlayout L; } lay_e;
+typedef struct { lay_e e[MEMO_WAYS]; uint8_t used, next; } lay_set;
+typedef struct { nvn_texdesc d; uint32_t nlv; uint64_t off[MEMO_LV]; uint32_t gobs[MEMO_LV]; } lv_e;   // nlv：off / gobs 已填的级数
+typedef struct { lv_e e[MEMO_WAYS]; uint8_t used, next; } lv_set;
+static _Thread_local lay_set g_lay[LAY_SETS];
+static _Thread_local lv_set g_lv[LV_SETS];
+static int memo_key_eq(const nvn_texdesc *a, const nvn_texdesc *b) { return !memcmp(a, b, sizeof *a); }
+static uint32_t memo_hash(const nvn_texdesc *d) {
+    uint32_t w[10]; memcpy(w, d, sizeof w);
+    uint32_t h = 2166136261u;
+    for (int i = 0; i < 10; i++) h = (h ^ w[i]) * 16777619u;
+    return h ^ (h >> 15);
+}
+static unsigned memo_way(uint8_t *used, uint8_t *next) { return *used < MEMO_WAYS ? (*used)++ : (*next)++ % MEMO_WAYS; }   // 空位先用，满了轮换
+static const nvn_texlayout *lay_get(const nvn_texdesc *d) {
+    lay_set *s = &g_lay[memo_hash(d) % LAY_SETS];
+    for (unsigned i = 0; i < s->used; i++) if (memo_key_eq(&s->e[i].d, d)) return &s->e[i].L;
+    lay_e *e = &s->e[memo_way(&s->used, &s->next)];
+    e->d = *d; layout_calc(d, &e->L);
+    return &e->L;
+}
+static void layout_put(nvn_texlayout *o, const nvn_texlayout *L) {   // 逐字段写（同 layout_calc 只写字段，不动调用方结构体的填充字节）
+    o->size = L->size; o->layer_size = L->layer_size; o->align = L->align; o->layers = L->layers; o->bpb = L->bpb; o->tileH = L->tileH; o->tileD = L->tileD;
+}
+void nvn_tex_layout(const nvn_texdesc *d, nvn_texlayout *o) { layout_put(o, lay_get(d)); }
+
+// 第 level 级（块线性）：记忆里有就取，没有就现走（超出 MEMO_LV 级的）。调用方已排除线性 / 缓冲 / 未知格式
+static uint64_t level_at(const nvn_texdesc *d, unsigned level, uint32_t *gobs) {
+    lv_set *s = &g_lv[memo_hash(d) % LV_SETS]; lv_e *v = NULL;
+    for (unsigned i = 0; i < s->used; i++) if (memo_key_eq(&s->e[i].d, d)) { v = &s->e[i]; break; }
+    fmt_t t; unsigned dpl; int layered; uint32_t w, h, z;
+    if (!v) {   // 一趟走完第 0 级到 levels 级（含 levels：最后一级的结束），最多 MEMO_LV 级
+        v = &s->e[memo_way(&s->used, &s->next)];
+        const nvn_texlayout *L = lay_get(d);
+        t = fmt_of(d->format); shape(d, &dpl, &layered, &w, &h, &z);
+        unsigned n = (d->levels ? d->levels : 1) + 1; if (n > MEMO_LV) n = MEMO_LV;
+        v->d = *d; level_walk(d, n - 1, dpl, w, h, z, L->tileH, L->tileD, t, 0, v->off, v->gobs); v->nlv = n;
+    }
+    if (level < v->nlv) { if (gobs) *gobs = v->gobs[level]; return v->off[level]; }
+    const nvn_texlayout *L = lay_get(d);
+    t = fmt_of(d->format); shape(d, &dpl, &layered, &w, &h, &z);
+    return level_walk(d, level, dpl, w, h, z, L->tileH, L->tileD, t, gobs, 0, 0);
+}
+static int level_linear(const nvn_texdesc *d) { return !fmt_of(d->format).bpb || (d->flags & (0x10 | 0x40)) || d->target == 10; }   // linear (LINEAR / LINEAR_RENDER_TARGET, as nvn_tex_layout): one level at 0
+
 uint64_t nvn_tex_level_offset(const nvn_texdesc *d, unsigned level) {
-    fmt_t t = fmt_of(d->format);
-    unsigned dpl; int layered; uint32_t w, h, z;
-    shape(d, &dpl, &layered, &w, &h, &z);
-    if (!t.bpb || (d->flags & (0x10 | 0x40)) || d->target == 10) return 0;   // linear (LINEAR / LINEAR_RENDER_TARGET, as nvn_tex_layout): one level at 0
-    nvn_texlayout L; nvn_tex_layout(d, &L);
-    return level_offset(d, level, dpl, w, h, z, L.tileH, L.tileD, t);
+    if (level_linear(d)) return 0;
+    return level_at(d, level, 0);
 }
 
 uint32_t nvn_tex_level_gobs(const nvn_texdesc *d, unsigned level) {
-    fmt_t t = fmt_of(d->format);
-    unsigned dpl; int layered; uint32_t w, h, z, g = 0;
-    shape(d, &dpl, &layered, &w, &h, &z);
-    if (!t.bpb || (d->flags & (0x10 | 0x40)) || d->target == 10) return 0;   // linear (LINEAR / LINEAR_RENDER_TARGET, as nvn_tex_layout): one level at 0
-    nvn_texlayout L; nvn_tex_layout(d, &L);
-    level_walk(d, level, dpl, w, h, z, L.tileH, L.tileD, t, &g);
+    if (level_linear(d)) return 0;
+    uint32_t g = 0; level_at(d, level, &g);
     return g;
 }
 
@@ -195,11 +241,11 @@ void nvn_tex_level_tiles(const nvn_texdesc *d, unsigned level, unsigned *tileH, 
     unsigned dpl; int layered; uint32_t w, h, z;
     shape(d, &dpl, &layered, &w, &h, &z);
     uint32_t sx, sy; samples_xy(d->samples, &sx, &sy);
-    nvn_texlayout L; nvn_tex_layout(d, &L);
+    const nvn_texlayout *L = lay_get(d);
     uint32_t lh = dpl >= 2 ? blk(mip(h * sy, level), t.bh) : 1;
     uint32_t ld = dpl >= 3 ? mip(z, level) : 1;
-    *tileH = adj_tile(L.tileH, 8, lh);
-    *tileD = adj_tile(L.tileD, 1, ld);
+    *tileH = adj_tile(L->tileH, 8, lh);
+    *tileD = adj_tile(L->tileD, 1, ld);
 }
 
 void nvn_tex_sparse_layout(const nvn_texdesc *d, uint32_t tile[4]) {
