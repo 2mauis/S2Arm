@@ -1,4 +1,3 @@
-#include <string.h>
 // SPDX-License-Identifier: Apache-2.0
 // 用真实回放、上传和拷贝验证无关传输保留清除与重叠区间的顺序。
 #define main backend_fixture_main
@@ -23,8 +22,46 @@ static pool_t pool;
 struct list { alignas(8) uint8_t bytes[8192]; size_t size; };
 static struct list commands;
 int g_s2a_logfd = 2, s2a_nvn_rast_flip;
-static int hide_fold_cap, clear_delay_off;
+static int hide_fold_cap, clear_delay_off, use_general, batch_clear, explicit_flags;
+static pthread_mutex_t trace_mutex = PTHREAD_MUTEX_INITIALIZER;
+static VkCommandBuffer trace_cb;
+static unsigned clear_run, max_clear_run, general_clears, other_clears;
+
+static VKAPI_ATTR void VKAPI_CALL trace_clear(VkCommandBuffer cb, VkImage image, VkImageLayout layout,
+        const VkClearColorValue *value, uint32_t count, const VkImageSubresourceRange *ranges) {
+    pthread_mutex_lock(&trace_mutex);
+    if (trace_cb != cb) clear_run = 0;
+    trace_cb = cb;
+    if (++clear_run > max_clear_run) max_clear_run = clear_run;
+    if (layout == VK_IMAGE_LAYOUT_GENERAL) general_clears++;
+    else other_clears++;
+    pthread_mutex_unlock(&trace_mutex);
+    vkCmdClearColorImage(cb, image, layout, value, count, ranges);
+}
+static VKAPI_ATTR void VKAPI_CALL trace_barrier(VkCommandBuffer cb, VkPipelineStageFlags src, VkPipelineStageFlags dst,
+        VkDependencyFlags flags, uint32_t nm, const VkMemoryBarrier *mem, uint32_t nb, const VkBufferMemoryBarrier *buf,
+        uint32_t ni, const VkImageMemoryBarrier *img) {
+    pthread_mutex_lock(&trace_mutex);
+    if (trace_cb == cb) clear_run = 0;
+    pthread_mutex_unlock(&trace_mutex);
+    vkCmdPipelineBarrier(cb, src, dst, flags, nm, mem, nb, buf, ni, img);
+}
+extern __typeof__(vkGetDeviceProcAddr) __real_vkGetDeviceProcAddr;
+VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL __wrap_vkGetDeviceProcAddr(VkDevice device, const char *name) {
+    PFN_vkVoidFunction real = __real_vkGetDeviceProcAddr(device, name);
+    if (real && !strcmp(name, "vkCmdClearColorImage")) {
+        PFN_vkCmdClearColorImage typed = trace_clear;
+        return (PFN_vkVoidFunction)typed;
+    }
+    if (real && !strcmp(name, "vkCmdPipelineBarrier")) {
+        PFN_vkCmdPipelineBarrier typed = trace_barrier;
+        return (PFN_vkVoidFunction)typed;
+    }
+    return real;
+}
 int nvn_plat_flag(const char *name, int dflt) {
+    if (!strcmp(name, "nvk_xfer_general")) return explicit_flags ? use_general : dflt;
+    if (!strcmp(name, "nvk_clear_batch")) return explicit_flags ? batch_clear : dflt;
     if (clear_delay_off && !strcmp(name, "nvk_clear_tex_delay")) return 0;
     return backend_fixture_flag(name, dflt);
 }
@@ -124,6 +161,35 @@ static void clear_xfer_scene(const char *directory) {
     }
     queue_t queue = {0};
     submit_clear_xfer(&queue);
+    // Two writes to the same subresource must remain ordered, even when peers can be batched.
+    for (unsigned i = 0; i < 2; i++) {
+        p_clear_tex *clear = record(OP_CLEAR_TEX, sizeof *clear);
+        *clear = (p_clear_tex){.tex = &tex[0], .r = full, .mask = 15, .value_type = CLEAR_TEX_FLOAT,
+                               .c.f = {(float)!i, (float)i, 0, 1}};
+    }
+    copy_buffer_texture(OP_COPY_T2B, &tex[0], download, full);
+    submit_clear_xfer(&queue);
+    for (unsigned i = 0; i < BYTES; i += 4)
+        REQUIRE(!memcmp((const void *)(uintptr_t)(download + i), green, 4));
+    struct rp_tex_fold_stats prior;
+    rp_tex_fold_stats_take(&prior);
+    // End this command stream while all N disjoint clears are still parked.
+    // Both switch settings use the same natural landing point.
+    for (unsigned i = 0; i < N; i++) {
+        p_clear_tex *clear = record(OP_CLEAR_TEX, sizeof *clear);
+        *clear = (p_clear_tex){.tex = &tex[i], .r = full, .mask = 15, .value_type = CLEAR_TEX_FLOAT,
+                               .c.f = {(float)(i & 1), (float)!(i & 1), 0, 1}};
+    }
+    submit_clear_xfer(&queue);
+    printf("clear-xfer boundary clears=%u max_run=%u batch=%d\n", N, max_clear_run, batch_clear);
+    if (!hide_fold_cap) REQUIRE(max_clear_run == (batch_clear ? N : 1));
+    // Each destination has separate host storage, so one good clear cannot mask another.
+    for (unsigned i = 0; i < N; i++)
+        copy_buffer_texture(OP_COPY_T2B, &tex[i], (uintptr_t)(memory + 0x38000 + i * 4),
+                            (NVNcopyRegion){0, 0, 0, 1, 1, 1});
+    submit_clear_xfer(&queue);
+    for (unsigned i = 0; i < N; i++) REQUIRE(!memcmp(memory + 0x38000 + i * 4, i & 1 ? red : green, 4));
+    rp_tex_fold_stats_take(&prior);
     for (unsigned i = 0; i < N; i++) {
         p_clear_tex *clear = record(OP_CLEAR_TEX, sizeof *clear);
         *clear = (p_clear_tex){.tex = &tex[i], .r = full, .mask = 15,
@@ -156,17 +222,32 @@ static void clear_xfer_scene(const char *directory) {
     nvn_gpu_err err = {0};
     nvn_gpu_cmd cmd;
     nvn_gpu_buf rb;
-    REQUIRE(OK(nvn_gpu_buf_create(N * BYTES, NVN_GPU_MEM_SHARED, NULL, &rb, &err)));
+    REQUIRE(OK(nvn_gpu_buf_create((N + 1) * BYTES, NVN_GPU_MEM_SHARED, NULL, &rb, &err)));
     REQUIRE(OK(nvn_gpu_cmd_begin(NULL, &cmd, &err)));
     for (unsigned i = 0; i < N; i++) {
         nvn_gpu_tex image = rp_tex_backend_by_serial(tex[i].serial);
         REQUIRE(image);
         nvn_gpu_copy_tex_buf(cmd, image, 0, 0, NULL, rb, i * BYTES, WIDTH * 4, BYTES);
     }
+    // 两个独立视图都指向同一张底图。直接调后端，绕过回放层的提前兑现。
+    nvn_gpu_tex shared = rp_tex_backend_by_serial(tex[N + 1].serial);
+    REQUIRE(shared);
+    nvn_gpu_view first = make_view(shared), second = make_view(shared);
+    REQUIRE(first && second && first != second);
+    REQUIRE(nvn_gpu_cmd_keep_clear_view(cmd, first) && nvn_gpu_cmd_keep_clear_view(cmd, second));
+    const nvn_gpu_clear a = {.value.f = {1, 0, 0, 1}}, b = {.value.f = {0, 1, 0, 1}};
+    const nvn_gpu_kept_clear both[] = {{first, &a, 0}, {second, &b, 0}};
+    nvn_gpu_clear_kept_batch(cmd, both, 2);
+    nvn_gpu_copy_tex_buf(cmd, shared, 0, 0, NULL, rb, N * BYTES, WIDTH * 4, BYTES);
+    nvn_gpu_view_release(first);
+    nvn_gpu_view_release(second);
     REQUIRE(OK(nvn_gpu_cmd_commit(cmd, signal + 1, NULL, NULL, &err)));
     REQUIRE(OK(nvn_gpu_fence_wait(signal + 1, S2A_TEST_FENCE_NS, &err)));
     const uint8_t *pixels = nvn_gpu_buf_cpu(rb);
     REQUIRE(pixels);
+    for (unsigned p = 0; p < WIDTH * WIDTH; p++)
+        REQUIRE(!memcmp(pixels + N * BYTES + p * 4, green, 4));
+    printf("clear-xfer shared-image second-write=%u/%u\n", WIDTH * WIDTH, WIDTH * WIDTH);
     unsigned bad = 0;
     for (unsigned i = 0; i < N; i++) {
         for (unsigned p = 0; p < WIDTH * WIDTH; p++) {
@@ -195,6 +276,11 @@ static void clear_xfer_scene(const char *directory) {
             counts[RP_TF_FALL_TARGET] == (expect_fold && clear_delay_off ? N - 2u : 0u) &&
             counts[RP_TF_FALL_AREA] == (expect_fold && !clear_delay_off ? N - 2u : 0u) &&
             counts[RP_TF_FALL_TRANSFER] == (expect_fold ? 2u : 0u));
+    printf("clear-xfer Vulkan general=%u other=%u longest_without_barrier=%u\n",
+           general_clears, other_clears, max_clear_run);
+    if (use_general) REQUIRE(general_clears >= N && other_clears == 0);
+    else REQUIRE(other_clears > 0);
+    if (batch_clear && !hide_fold_cap) REQUIRE(max_clear_run >= N - 2);
     nvn_gpu_buf_release(rb, NULL, NULL);
 }
 
@@ -202,7 +288,10 @@ int main(int argc, char **argv) {
     REQUIRE(argc == 3);
     clear_delay_off = !strcmp(argv[2], "no-delay");
     hide_fold_cap = !strcmp(argv[2], "no-cap");
-    REQUIRE(!strcmp(argv[2], "default") || clear_delay_off || hide_fold_cap);
+    explicit_flags = strlen(argv[2]) == 2 && strspn(argv[2], "01") == 2;
+    REQUIRE(!strcmp(argv[2], "default") || clear_delay_off || hide_fold_cap || explicit_flags);
+    use_general = !explicit_flags || argv[2][0] == '1';
+    batch_clear = !explicit_flags || argv[2][1] == '1';
     char why[256];
     REQUIRE(!s2a_vk_device_create(&g_dev, why, sizeof why));
     printf("device: %s\n", g_dev.properties.deviceName);
