@@ -396,9 +396,24 @@ LOCK_WAIT_S = 30
 ROOT_FILES = ("cert.p12", "profile.mobileprovision", "password.dpapi")
 
 
+RECLAIMED = "开发者证书设置文件夹被系统锁住、S2Arm 进不去（多半是以前用管理员身份运行过 S2Arm），已把它挪到一边、建了新的：如果你用过自己的开发者证书，请在设置里重新导入一次。"
+
+
 def folder(c):
     d = c.private / "devcert"
     make_dirs(d, mode=0o700)
+    try:
+        os.listdir(d)
+    except PermissionError as error:   # 旧版在 Windows 上建出的受保护目录（见 core.make_dirs）：本人进不去，但上级允许挪走它
+        aside = d.with_name(f"devcert.denied-{datetime.datetime.now():%Y%m%d-%H%M%S}")
+        try:
+            d.rename(aside)
+        except OSError:
+            return d   # 挪不走：照旧（读时当作没启用证书，_raw）
+        make_dirs(d, mode=0o700)
+        print(f"[s2a] 【黄】开发者证书文件夹进不去（{error}），已挪到 {aside.name}、建了新的", file=sys.stderr, flush=True)  # 非玩家句
+        if callable(getattr(c, "diagnostic", None)):
+            c.diagnostic(RECLAIMED, code="devcert_reclaimed", severity="warning", internal=f"{error} → {aside.name}")
     return d
 
 

@@ -5,6 +5,10 @@
 建库（create_root）照常把玩家选的文件夹建出来。解内置引擎退回私有目录见 test_engine_heal（同样三种）。"""
 import os
 import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 from jobcase import JobCase
 
@@ -102,3 +106,16 @@ class SetupDoesNotRecreateTests(JobCase):
 def read_id(lib):
     import json
     return json.loads((lib / ".s2arm-library.json").read_text(encoding="utf-8"))["id"]
+
+
+class WindowsNo700(unittest.TestCase):
+    """D-FNC6 / D-QDTV：Windows 上 mkdir(mode=0o700) 会设受保护 ACL（CPython 3.12.4 起），以管理员身份建的目录普通身份进不去。
+    期望手写：make_dirs 在 Windows 分支不把 0o700 传下去（这里看建出来的权限位：Windows 分支 ≠ 0o700，非 Windows 分支 = 0o700）"""
+    def test_mode(self):
+        import core, stat as st
+        t = Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, t, True)
+        old = os.umask(0o022); self.addCleanup(os.umask, old)
+        with patch.object(core, "_WINDOWS", True):
+            make_dirs(t / "w", mode=0o700)
+        make_dirs(t / "u", mode=0o700)
+        self.assertEqual((st.S_IMODE((t / "w").stat().st_mode), st.S_IMODE((t / "u").stat().st_mode)), (0o755, 0o700))

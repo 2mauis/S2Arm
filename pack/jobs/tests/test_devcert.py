@@ -5,6 +5,8 @@ import datetime
 import hashlib
 import json
 import os
+import contextlib
+import io
 from pathlib import Path
 import plistlib
 import shutil
@@ -603,6 +605,32 @@ class StateUnreadable(unittest.TestCase):
         # 不悄悄换签法：结果页一条黄字（码 devcert_unreadable、warning），说清这次没读到证书设置、改按 Apple ID 签名
         self.assertEqual([(d[1], d[2]) for d in diags], [("devcert_unreadable", "warning")])
         self.assertIn("按 Apple ID 签名", diags[0][0])
+
+
+class FolderDenied(unittest.TestCase):
+    """D-FNC6 / D-QDTV（Windows 0.6.13）：signModeSet → _locked 开 devcert\\.state.lock 时 PermissionError 13，devcert 目录本人进不去
+    （旧版以管理员身份运行时 mkdir(0o700) 建的受保护目录，见 core.make_dirs）。这里用 chmod 000 造一个本人进不去、上级可写的目录。
+    期望手写：拿锁成功；旧目录原样挪到 devcert.denied-*（里面的 state.json 还在）；新 devcert 可用；结果页一条黄字 devcert_reclaimed"""
+    def test_denied_folder_moved_aside(self):
+        if os.geteuid() == 0:
+            self.skipTest("root 不受目录权限限制")
+        t = Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, t, True)
+        d = t / "private" / "devcert"; d.mkdir(parents=True); (d / "state.json").write_text("{}")
+        d.chmod(0)
+        self.addCleanup(lambda: [p.chmod(0o700) for p in (t / "private").glob("devcert*")])
+        with self.assertRaises(PermissionError):   # 前提：这个目录里确实开不了锁文件（修前 _locked 就死在这）
+            open(d / ".state.lock", "a")
+        diags = []
+        c = types.SimpleNamespace(private=t / "private", diagnostic=lambda msg, **k: diags.append((k.get("code"), k.get("severity"))))
+        with contextlib.redirect_stderr(io.StringIO()):
+            with devcert._locked(c):
+                pass
+        aside = [p for p in (t / "private").iterdir() if p.name.startswith("devcert.denied-")]
+        self.assertEqual(len(aside), 1)
+        aside[0].chmod(0o700)
+        self.assertTrue((aside[0] / "state.json").is_file())
+        self.assertTrue((d / ".state.lock").is_file())
+        self.assertEqual(diags, [("devcert_reclaimed", "warning")])
 
 
 class AdoptP12Only(unittest.TestCase):
