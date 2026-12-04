@@ -10444,10 +10444,6 @@
   "en": "Android export isn't open yet."
  },
  {
-  "source": "装到手机没成功：按失败原因处理后点「重试」（拒绝 → 手机弹窗点允许；未授权 → 重插数据线并在手机上允许 USB 调试；断开 → 插好数据线再刷新；空间不足 → 清出空间；签名不同 → 先在手机上卸载这款旧包，卸载会删存档，需要先备份）。",
-  "en": "Installing on the phone failed. Fix the cause, then click Retry (declined → tap Allow on the phone's prompt; not authorized → reconnect the cable and allow USB debugging on the phone; disconnected → plug the cable back in and refresh; out of space → free up space; different signature → uninstall the old copy of this game on the phone first, which deletes its saves, so back them up first)."
- },
- {
   "source": "安卓包已出好，装到手机没成功。",
   "en": "The Android build is ready, but installing it on the phone failed."
  },
@@ -11298,5 +11294,9 @@
  {
   "source": "这是内部真机测试用的检查：S 级优化补丁没打进程序，这次不起局。修好补丁或改写器后再跑一次。",
   "en": "This is an internal device-test check: the S-grade optimization patches did not go into the program, so this run was not started. Fix the patch or the rewriter and run it again."
+ },
+ {
+  "source": "推到手机没成功：按原因处理后点「重新推到手机」（没允许调试 → 在手机上允许这台电脑的 USB 调试；断开或没找到 → 检查数据线、重新连上；空间不足 → 在手机上腾出空间，游戏有几 GB；没装 S2Arm → 先在手机上装一次 S2Arm-Android 安装包（.apk）；其他 → 也可以手动把两个文件拷进手机的「放这里导入」文件夹，或复制错误摘要发给我们）。",
+  "en": "Sending to the phone failed. Fix the cause, then click Send to phone again (USB debugging not allowed → allow USB debugging from this computer on the phone; disconnected or not found → check the cable and reconnect; out of space → free up space on the phone, a game takes several GB; S2Arm not installed → install the S2Arm-Android .apk on the phone once; anything else → copy the two files into the phone's 放这里导入 folder yourself, or copy the error summary and send it to us)."
  }
 ]

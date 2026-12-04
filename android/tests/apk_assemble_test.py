@@ -1,170 +1,137 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 S2Arm contributors
-"""预编引擎 APK 组装（apk_assemble.py / axml.py / apk_sign.py / engine_template.icon_entries）：
-引擎 APK 由真 SDK 的 aapt2 compile + link 造（占位身份、@string 显示名、@mipmap 图标、派生自包名的 taskAffinity / authorities），
-组装结果交给 SDK 自己的 aapt2 dump 与 apksigner verify 判；期望全部来自本测试的输入，不跑被测实现推导。没有 SDK 时跳过（不冒充通过）。"""
-import hashlib
-import json
+"""通用 App 的未签名 APK（engine_template.check_universal / apk_assemble.unsigned_copy / apk_sign.sign_file）：
+不要 SDK，合成 APK（手写的最小二进制清单、STORED 原生库、DEFLATED dex、META-INF 签名文件、真 v2 签名块）。
+判据按发版要求手写：包名 org.s2arm.android、没有 assets/game/、没有签名块与签名文件、原生库 16 KB 对齐 / 其余不压缩条目 4 字节对齐、
+发版的 sign_file 能直接签；每条带负对照（不去签名、留签名文件、带游戏、别的包名、不重写对齐，同一判据要红）。"""
 import os
 from pathlib import Path
-import shutil
 import struct
-import subprocess
 import sys
 import tempfile
 import unittest
 import zipfile
-import zlib
 
 ANDROID = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ANDROID / 'tools'))
 sys.path.insert(0, str(ANDROID.parent))
 import apk_assemble  # noqa: E402
+import apk_sign  # noqa: E402
 import engine_template  # noqa: E402
-import game_apk  # noqa: E402
+from pack.targets.android import package as pkg  # noqa: E402
 
-TEMPLATE = 'org.s2arm.game.t0000000000000000'
-DENSITIES = ('mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi')
-
-
-def png(size, rgb):
-    def chunk(kind, data):
-        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
-    raw = b''.join(b'\0' + bytes(rgb) * size for _ in range(size))
-    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', size, size, 8, 2, 0, 0, 0))
-            + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b''))
+ANDROID_NS = 'http://schemas.android.com/apk/res/android'
+NO_INDEX = 0xffffffff
 
 
-def sdk_tools():
-    sdk = os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT')
-    if not sdk:
-        return None
-    aapt2 = Path(sdk) / 'build-tools/36.0.0/aapt2'
-    jar = Path(sdk) / 'platforms/android-36/android.jar'
-    signer = Path(sdk) / 'build-tools/36.0.0/apksigner'
-    return (aapt2, jar, signer) if aapt2.is_file() and jar.is_file() else None
+def manifest(package):
+    """最小二进制清单：<manifest package=… android:versionCode=1>（字符串池 UTF-8）"""
+    strings = ['package', 'versionCode', ANDROID_NS, 'manifest', package]
+    data, offsets = bytearray(), []
+    for s in strings:
+        b = s.encode('utf-8')
+        offsets.append(len(data))
+        data += bytes([len(s), len(b)]) + b + b'\0'
+    data += b'\0' * (-len(data) % 4)
+    start = 28 + 4 * len(strings)
+    pool = struct.pack('<HHIIIIII', 0x0001, 28, start + len(data), len(strings), 0, 1 << 8, start, 0) \
+        + struct.pack(f'<{len(strings)}I', *offsets) + bytes(data)
+    attrs = struct.pack('<IIIHBBI', NO_INDEX, 0, 4, 8, 0, 0x03, 4) + struct.pack('<IIIHBBI', 2, 1, NO_INDEX, 8, 0, 0x10, 1)
+    ext = struct.pack('<IIHHHHHH', NO_INDEX, 3, 20, 20, 2, 0, 0, 0)
+    element = struct.pack('<HHIII', 0x0102, 16, 16 + len(ext) + len(attrs), 1, NO_INDEX) + ext + attrs
+    body = pool + element
+    return struct.pack('<HHI', 0x0003, 8, 8 + len(body)) + body
 
 
-@unittest.skipUnless(sdk_tools(), 'real SDK (ANDROID_HOME build-tools 36.0.0 + platform 36) required')
-class AssembleTest(unittest.TestCase):
+def write_apk(path, package='org.s2arm.android', extra=()):
+    with zipfile.ZipFile(path, 'w') as z:
+        z.writestr(zipfile.ZipInfo('AndroidManifest.xml'), manifest(package), zipfile.ZIP_DEFLATED)
+        z.writestr(zipfile.ZipInfo('classes.dex'), b'dex\n035\0' + b'\1' * 3000, zipfile.ZIP_DEFLATED)
+        z.writestr(zipfile.ZipInfo('resources.arsc'), b'\2\0\x0c\0' + b'\0' * 101)   # STORED，要 4 字节对齐
+        z.writestr(zipfile.ZipInfo('lib/arm64-v8a/libs2arm_android.so'), b'\x7fELF' + b'\0' * 5001)   # STORED，要 16 KB 对齐
+        for name, data in extra:
+            z.writestr(zipfile.ZipInfo(name), data)
+
+
+def payload_offset(data, info):
+    name_len, extra_len = struct.unpack_from('<HH', data, info.header_offset + 26)
+    return info.header_offset + 30 + name_len + extra_len
+
+
+class UniversalApkTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.key = apk_sign.gen_key(1024)   # 测试用小钥（发版钥另由发版机保管）
+        cls.cert = apk_sign.make_cert(cls.key)
+
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
-        self.aapt2, self.jar, self.signer = sdk_tools()
-        self.engine = self.tmp / 'engine'
-        self.engine.mkdir()
-        self.placeholder = {d: png(48 + 24 * i, (200, 200, 200)) for i, d in enumerate(DENSITIES)}
-        res = self.tmp / 'res'
-        (res / 'values').mkdir(parents=True)
-        (res / 'values/strings.xml').write_text('<resources><string name="game_name">S2Arm</string></resources>')
-        for d, data in self.placeholder.items():
-            (res / f'mipmap-{d}').mkdir()
-            (res / f'mipmap-{d}/game_icon.png').write_bytes(data)
-        manifest = self.tmp / 'AndroidManifest.xml'
-        manifest.write_text(
-            '<manifest xmlns:android="http://schemas.android.com/apk/res/android" '
-            f'package="{TEMPLATE}" android:versionCode="1" android:versionName="0 (S2Arm 0.1.0-dev)">'
-            '<uses-sdk android:minSdkVersion="29" android:targetSdkVersion="36"/>'
-            '<application android:label="@string/game_name" android:icon="@mipmap/game_icon">'
-            f'<activity android:name="org.s2arm.android.GameActivity" android:taskAffinity="{TEMPLATE}.game" android:exported="false"/>'
-            f'<provider android:name="org.s2arm.android.DiagnosticShareProvider" android:authorities="{TEMPLATE}.diag" android:exported="false"/>'
-            '</application></manifest>')
-        compiled = self.tmp / 'res.zip'
-        subprocess.run([self.aapt2, 'compile', '--dir', res, '-o', compiled], check=True, capture_output=True)
-        apk = self.engine / 'engine.apk'
-        linked = self.tmp / 'linked.apk'
-        subprocess.run([self.aapt2, 'link', '-I', self.jar, '--manifest', manifest, '-o', linked, compiled], check=True, capture_output=True)
-        # 同 AGP 正式构建：资源路径缩短（res/xx.png），组装不能按 res/mipmap-*/ 路径找图标
-        subprocess.run([self.aapt2, 'optimize', '--shorten-resource-paths', '-o', apk, linked], check=True, capture_output=True)
-        with zipfile.ZipFile(apk, 'a') as z:   # 原生库（STORED，组装要按 16 KB 对齐）与 dex 照搬
-            z.writestr(zipfile.ZipInfo('lib/arm64-v8a/libs2arm_android.so'), b'\x7fELF' + b'\0' * 5000)
-            z.writestr('classes.dex', b'dex\n035\0' + b'\1' * 300, compress_type=zipfile.ZIP_DEFLATED)
-        (self.engine / 'identity.json').write_text('{}')
-        icons = engine_template.icon_entries(apk, self.placeholder)
-        (self.engine / 'engine.json').write_text(json.dumps(dict(
-            schema=apk_assemble.ENGINE_SCHEMA, package=TEMPLATE, versionNameSuffix=' (S2Arm 0.1.0-dev)', icons=icons,
-            apkSha256=hashlib.sha256(apk.read_bytes()).hexdigest())))
-        self.icons = icons
-        self.game = self.tmp / 'game'
-        (self.game / 'res/values').mkdir(parents=True)
-        (self.game / 'assets/game/modules').mkdir(parents=True)
-        props = 'titleId=0100000000ABCDEF\nname=Test\nversion=1.2\nversionCode=7\nlauncherIcon=game\nmodules=main\n'
-        (self.game / 'game.properties').write_text(props)
-        (self.game / 'assets/game/game.properties').write_text(props)
-        self.module = os.urandom(70000)
-        (self.game / 'assets/game/modules/main.patched.bin').write_bytes(self.module)
-        (self.game / 'res/values/game_name.xml').write_text(   # game_apk.resource_string 写法：XML 转义 + aapt 反斜杠转义
-            '<resources><string name="game_name" translatable="false">测试 \\"A&amp;B\\" S2Arm</string></resources>', encoding='utf-8')
-        self.game_png = {d: png(48 + 24 * i, (10 * i, 120, 30)) for i, d in enumerate(DENSITIES)}
-        for d, data in self.game_png.items():
-            (self.game / f'res/mipmap-{d}').mkdir()
-            (self.game / f'res/mipmap-{d}/game_icon.png').write_bytes(data)
-        self.key = self.tmp / 'key.json'
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        # 同 Gradle 正式构建产物：已签名（构建机本地钥），META-INF 下可有 JAR 签名文件
+        self.built = self.tmp / 'app-release.apk'
+        write_apk(self.built, extra=[('META-INF/CERT.SF', b'sf'), ('META-INF/CERT.RSA', b'rsa'), ('META-INF/MANIFEST.MF', b'mf')])
+        apk_sign.sign_file(self.built, self.key, self.cert)
 
-    def badging(self, apk):
-        return subprocess.run([self.aapt2, 'dump', 'badging', apk], check=True, capture_output=True, text=True).stdout
-
-    def test_assembled_identity_signature_and_entries(self):
-        out = self.tmp / 'game.apk'
-        result = apk_assemble.assemble(self.engine, self.game, out, self.key)
-        badging = self.badging(out)
-        self.assertIn("package: name='org.s2arm.game.t0100000000abcdef' versionCode='7' versionName='1.2 (S2Arm 0.1.0-dev)'", badging)
-        self.assertIn('application-label:\'测试 "A&B" S2Arm\'', badging.replace('\\"', '"'))
-        tree = subprocess.run([self.aapt2, 'dump', 'xmltree', '--file', 'AndroidManifest.xml', out], check=True, capture_output=True, text=True).stdout
-        self.assertIn('org.s2arm.game.t0100000000abcdef.game', tree)
-        self.assertIn('org.s2arm.game.t0100000000abcdef.diag', tree)
-        self.assertNotIn(TEMPLATE, tree)
-        self.assertIn('org.s2arm.android.GameActivity', tree, '类名不是包名派生的，不能被换')
-        with zipfile.ZipFile(out) as z:
-            for entry, density in self.icons.items():
-                self.assertEqual(z.read(entry), self.game_png[density], entry)
-            self.assertEqual(z.read('assets/game/modules/main.patched.bin'), self.module)
-            infos = {i.filename: i for i in z.infolist()}
+    def test_unsigned_copy_meets_release_requirements_and_signs(self):
+        out = apk_assemble.unsigned_copy(self.built, self.tmp / engine_template.APK_NAME)
+        engine_template.check_universal(out)
         data = out.read_bytes()
-        for name, align in (('assets/game/modules/main.patched.bin', 4), ('lib/arm64-v8a/libs2arm_android.so', 16384)):
-            info = infos[name]
-            self.assertEqual(info.compress_type, zipfile.ZIP_STORED, name)
-            start = info.header_offset + 30 + struct.unpack_from('<HH', data, info.header_offset + 26)[0] + struct.unpack_from('<HH', data, info.header_offset + 26)[1]
-            self.assertEqual(start % align, 0, name)
-        cert = hashlib.sha256(bytes.fromhex(json.loads(self.key.read_text())['cert'])).hexdigest()
-        self.assertEqual(game_apk.apk_signer_sha256(out), cert)
-        self.assertEqual(result['signingCertSha256'], cert)
-        self.assertEqual(game_apk.apk_identity(out), ('org.s2arm.game.t0100000000abcdef', 7, False))
-        java = subprocess.run(['bash', str(ANDROID / 'tools/jdk17.sh')], capture_output=True, text=True).stdout.strip()
-        if not self.signer.is_file() or not java:
-            self.skipTest('apksigner / JDK 17 not found: v2 signature not checked by the SDK verifier')
-        env = dict(os.environ, JAVA_HOME=str(Path(java).parent.parent))
-        verify = subprocess.run([self.signer, 'verify', '-v', out], capture_output=True, text=True, env=env)
-        self.assertEqual(verify.returncode, 0, verify.stdout + verify.stderr)
-        self.assertIn('Verified using v2 scheme (APK Signature Scheme v2): true', verify.stdout)
+        eocd = data.rfind(b'PK\x05\x06')
+        cd_off = struct.unpack_from('<I', data, eocd + 16)[0]
+        self.assertNotEqual(data[cd_off - 16:cd_off], b'APK Sig Block 42')
+        with zipfile.ZipFile(out) as z:
+            infos = {i.filename: i for i in z.infolist()}
+            self.assertEqual(sorted(infos), ['AndroidManifest.xml', 'classes.dex', 'lib/arm64-v8a/libs2arm_android.so', 'resources.arsc'])
+            self.assertIsNone(z.testzip())
+            with zipfile.ZipFile(self.built) as src:
+                for name in infos:
+                    self.assertEqual(z.read(name), src.read(name), name)
+        self.assertEqual(payload_offset(data, infos['lib/arm64-v8a/libs2arm_android.so']) % 16384, 0)
+        self.assertEqual(payload_offset(data, infos['resources.arsc']) % 4, 0)
+        apk_sign.sign_file(out, self.key, self.cert)   # 发版钥签名：只在中央目录前插签名块，原样接受
+        with zipfile.ZipFile(out) as z:
+            self.assertIsNone(z.testzip())
 
-    def test_same_key_reused_across_builds(self):
-        a, b = self.tmp / 'a.apk', self.tmp / 'b.apk'
-        first = apk_assemble.assemble(self.engine, self.game, a, self.key)
-        second = apk_assemble.assemble(self.engine, self.game, b, self.key)
-        self.assertEqual(first['signingCertSha256'], second['signingCertSha256'], '同一台机器再出包要同一把钥，才能覆盖装保住存档')
+    def test_negative_controls(self):
+        print('【负对照开始】', flush=True)   # 按设计红的反证输出不进门禁红步摘要（tools/test_wired_lint.py 负对照标记）
+        self.addCleanup(print, '【负对照结束】', flush=True)
+        # 不去签名：Gradle 正式构建原样交出去 → 签名块 / 签名文件判红，sign_file 也拒签
+        with self.assertRaisesRegex(ValueError, '签名'):
+            engine_template.check_universal(self.built)
+        with self.assertRaisesRegex(ValueError, '签过名'):
+            apk_sign.sign_file(self.built, self.key, self.cert)
+        # 只少了签名块、还留着 META-INF 签名文件
+        kept = self.tmp / 'kept.apk'
+        write_apk(kept, extra=[('META-INF/CERT.SF', b'sf')])
+        with self.assertRaisesRegex(ValueError, '签名文件'):
+            engine_template.check_universal(kept)
+        # 带了游戏 / 用了每款包名
+        game = self.tmp / 'game.apk'
+        write_apk(game, extra=[('assets/game/modules/main.patched.bin', b'm')])
+        with self.assertRaisesRegex(ValueError, 'assets/game'):
+            engine_template.check_universal(game)
+        per_game = self.tmp / 'per-game.apk'
+        write_apk(per_game, package='org.s2arm.game.t0100000000abcdef')
+        with self.assertRaisesRegex(ValueError, '包名'):
+            engine_template.check_universal(per_game)
+        # 不重写对齐：zipfile 直写的包，原生库落点不在 16 KB 上（判据真在量对齐）
+        plain = self.tmp / 'plain.apk'
+        write_apk(plain)
+        data = plain.read_bytes()
+        with zipfile.ZipFile(plain) as z:
+            self.assertNotEqual(payload_offset(data, z.getinfo('lib/arm64-v8a/libs2arm_android.so')) % 16384, 0)
 
-    def test_no_game_icon_keeps_template_icon(self):
-        props = (self.game / 'game.properties').read_text().replace('launcherIcon=game', 'launcherIcon=default')
-        (self.game / 'game.properties').write_text(props)
-        out = self.tmp / 'game.apk'
-        apk_assemble.assemble(self.engine, self.game, out, self.key)
-        with zipfile.ZipFile(out) as z, zipfile.ZipFile(self.engine / 'engine.apk') as t:
-            for entry in self.icons:
-                self.assertEqual(z.read(entry), t.read(entry))
-
-    def test_modified_engine_refused(self):
-        with zipfile.ZipFile(self.engine / 'engine.apk', 'a') as z:
-            z.writestr('extra.txt', b'x')
-        with self.assertRaisesRegex(ValueError, 'SHA-256'):
-            apk_assemble.assemble(self.engine, self.game, self.tmp / 'x.apk', self.key)
-
-    def test_missing_modules_refused(self):
-        (self.game / 'assets/game/modules/main.patched.bin').unlink()
-        with self.assertRaisesRegex(ValueError, 'modules'):
-            apk_assemble.assemble(self.engine, self.game, self.tmp / 'x.apk', self.key)
-        self.assertFalse((self.tmp / 'x.apk').exists())
+    def test_universal_build_gives_gradle_no_game_dir(self):
+        """通用 App 不带游戏：构建环境不给 S2ARM_ANDROID_GAME_DIR，build.gradle 没游戏目录时包名就是 org.s2arm.android"""
+        env = pkg.build_environment({'PATH': os.defpath, 'HOME': str(self.tmp), 'ANDROID_HOME': '/sdk'})
+        self.assertNotIn('S2ARM_ANDROID_GAME_DIR', env)
+        gradle = (ANDROID / 'app/build.gradle').read_text(encoding='utf-8')
+        self.assertIn("applicationId gameDir ? \"org.s2arm.game.t${game.titleId.toLowerCase()}\" : 'org.s2arm.android'", gradle)
+        source = (ANDROID / 'tools/engine_template.py').read_text(encoding='utf-8')
+        self.assertNotIn('android-game', source)
+        self.assertIn("':app:assembleRelease'", source)
 
 
 if __name__ == '__main__':

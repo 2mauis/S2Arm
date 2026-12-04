@@ -59,6 +59,20 @@ final class GameInstall {
         /** 这份文件的内容已核过（SHA-256 与大小都等于索引）时，直接改名挪到 target、返回 true，不读不复制；
          *  做不到返回 false，调用方照常复制并核对。直传收进来的文件走这条（ImportReceiver 边写边算过 SHA）。 */
         default boolean adopt(String path, String sha256, long size, File target) throws IOException { return false; }
+        /** 两件套（TwoFileImport）：index.tsv 列着 game.img 时，它在共享存储媒体目录里的位置；版本目录里建一个指向它的链接，不复制。
+         *  null = 这个来源没带 .img。 */
+        default File image() { return null; }
+    }
+
+    /** source 加上 game.img 的位置（TwoFileImport：.img 已同卷改名到 media/games/&lt;程序号&gt;/game.img）。 */
+    static Source withImage(Source source, File image) {
+        return new Source() {
+            @Override public InputStream open(String path) throws IOException { return source.open(path); }
+            @Override public boolean adopt(String path, String sha256, long size, File target) throws IOException {
+                return source.adopt(path, sha256, size, target);
+            }
+            @Override public File image() { return image; }
+        };
     }
 
     interface Progress { void update(long done, long total); }
@@ -333,6 +347,8 @@ final class GameInstall {
             // The previous revision stays intact. Only adopt incoming bytes.
             return incoming.adopt(path, sha256, size, target);
         }
+
+        @Override public File image() { return incoming.image(); }
     }
 
     private static String[] readDelta(Source incoming, List<GamePack.Entry> entries, String nextRoot)
@@ -515,6 +531,7 @@ final class GameInstall {
                 }
             }
             result.placeMs = elapsedMs(placing);
+            linkImage(staging, index, source);
             long verifying = System.nanoTime();
             writeSynced(new File(staging, "manifest.json"), manifest);
             writeSynced(new File(staging, "index.tsv"), index);
@@ -553,6 +570,16 @@ final class GameInstall {
     }
 
     private static long elapsedMs(long start) { return (System.nanoTime() - start) / 1_000_000; }
+
+    // 两件套：index.tsv 列着 game.img → 版本目录里建指向来源给的 .img 的绝对路径链接；头（资源包号 / 长度同那行）随后由
+    //   BootContract.validateRevision 核（requireImage，起局同一处）。服务层按 programDir/game.img 读（Application.cs → RomFsIndex.OpenImg），
+    //   programDir 就是版本目录，跟着链接读到媒体目录里那份
+    private static void linkImage(File staging, byte[] index, Source source) throws GamePack.BadPack, IOException {
+        if (BootContract.imageRow(new java.io.ByteArrayInputStream(index)) == null) return;
+        File img = source.image();
+        if (img == null) throw new GamePack.BadPack("package lists game.img but no .img was given (put <name>.img beside <name>.s2arm)");
+        Files.createSymbolicLink(new File(staging, BootContract.IMAGE).toPath(), img.getAbsoluteFile().toPath());
+    }
 
     private static void requireRealDirectory(Path dir) throws IOException {
         if (Files.exists(dir, LinkOption.NOFOLLOW_LINKS) && !Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS))
