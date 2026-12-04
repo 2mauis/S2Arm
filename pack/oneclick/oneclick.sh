@@ -68,7 +68,7 @@ FX=; MAC=0; SRC=; TGT=ios
 if [ "$1" = --from-extract ]; then FX=$(cd "${2:-/nonexistent}" 2> /dev/null && pwd -P) || die "解包目录 ${2:-（没给）} 不在（--from-extract）"
   [ -f "$FX/exefs/main" ] && [ -f "$FX/unpack.tsv" ] || die "解包目录 ${FX} 要有 exefs/main 与 unpack.tsv（一键出包 <输出>/extract 或 pack/stages/unpack.sh extract 的产物）"; shift 2
 else SRC=$(cd "$1" 2>/dev/null && pwd -P) || die "源包文件夹 $1 不在"; shift; fi
-KEYS=$HOME/.switch/prod.keys; FONTS=; SYSDATA=; OUT=; SIGN=; BUNDLE=; NAME=; WANT_TID=; DEVICE=
+KEYS=$HOME/.switch/prod.keys; FONTS=; SYSDATA=; OUT=; SIGN=; BUNDLE=; NAME=; WANT_TID=; DEVICE=; PATCHES=0
 while [ $# -gt 0 ]; do case $1 in
   --keys) KEYS=${2:?}; shift 2;; --fonts) FONTS=${2:?}; shift 2;; --sysdata) SYSDATA=${2:?}; shift 2;; --out) OUT=${2:?}; shift 2;;
   --sign) SIGN=${2:?}; shift 2;; --bundle-id) BUNDLE=${2:?}; shift 2;; --name) NAME=${2:?}; shift 2;;
@@ -76,6 +76,7 @@ while [ $# -gt 0 ]; do case $1 in
   --title-id) WANT_TID=$(printf '%s' "${2:?}" | tr 'a-f' 'A-F'); shift 2;;   # 文件夹里有不止一个本体（游戏 + 同系列小工具）时指定要出哪一款（16 位程序号）
   --device) DEVICE=${2:?}; shift 2;;   # 目标设备（UDID 或设备名）：按它的 GPU 架构 / 系统大版本出着色器归档（见文件头 --device）
   --events) EVF=${2:?}; : > "$EVF" || die "事件文件写不了：$EVF"; shift 2;;   # 机器读事件流（见文件头 ev()）
+  --patches) PATCHES=1; shift;;   # 维护方出包机道（12-04）：解包后按真构建号取社区补丁统一包与云端管线种子（pack/orch/community_env.py，同 Windows 道 oneclick_win --patches）
   *) die "不认得的参数 $1";; esac; done
 case $TGT in
   ios) ;; mac) MAC=1;;
@@ -277,6 +278,11 @@ fi
 #   （11-03 22:42 01002DA013484000 手测单：packq 从原件播种没补旁注，刷新停在 missing content version）。
 #   目录里已有旁注（调用方给的 / 上次出的）→ 保留不覆盖；没有才按 unpack.tsv 写。
 "$PY" "$P/direct_profile_input.py" "$X" || die "直连配置版本旁注没写成（解包目录 ${X}）：解包产物太旧就用当前 nx_unpack 重新解包"
+# --patches：社区补丁索引交改写阶段（S2A_CPATCH_DIRS）、云端管线种子交种子阶段（S2A_PSO_SOURCES_EXTRA）；取不到只说一句、照常出包
+if [ "$PATCHES" = 1 ]; then
+  pe=$("$PY" "$P/orch/community_env.py" "$X" "$TID" "$TGT" "$OUT/community" 2> "$OUT/logs/community.log") && eval "$pe" || t "【黄】社区补丁：取不成，这次不带（$OUT/logs/community.log）"
+  while IFS= read -r l; do t "   $l"; done < "$OUT/logs/community.log"
+fi
 
 # ④ 私有产物根：播种 → 全阶段刷新 → 出包
 export S2A_ROOTS=$OUT/roots S2A_ROOTS_SHARED=$OUT/.no-shared-root S2A_SEED_AOC=1
