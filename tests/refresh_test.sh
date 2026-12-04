@@ -98,25 +98,31 @@ ck "⑦ 启动器传 A → 各阶段都是 A（${dd_A}）；传 B → 都是 B�
 #   逐段与末行标 skipped（…#1434 接上后恢复）、不跑抽取 / 直连库；enabled=true 或文件读不出 → 照旧跑。
 # 夹具目标描述：ATE <enabled> 写 $T/repo/pack/targets/android/target.json（缺省 false）
 mkdir -p $T/repo/pack/targets/android; cp "$H/pack/targets/android/package.py" $T/repo/pack/targets/android/   # 开关判断在 package.py direct_enabled（refresh.sh 调 --direct-enabled）
-ATE() { cat > $T/repo/pack/targets/android/target.json <<EOF
-{"schema":"s2a.target.v1","id":"android","stages":[{"id":"direct","description":"x","implementation":"pack/stage_direct.sh","execution":"build","startsGame":false,"observation":"declared","enabled":${1:-false}}]}
-EOF
+ATE() {   # 用仓库里真的 target.json（阶段清单 refresh 只此一处），只改 direct 阶段的 enabled
+  python3 - "$H/pack/targets/android/target.json" "$T/repo/pack/targets/android/target.json" "${1:-false}" <<'PYEOF'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+next(s for s in d["stages"] if s["id"] == "direct")["enabled"] = sys.argv[3] == "true"
+json.dump(d, open(sys.argv[2], "w", encoding="utf-8"), ensure_ascii=False)
+PYEOF
 }
 ATE false
 o=$(rm -f $T/android-prog; S2A_PACK_PLAT=android S2A_PROGRESS=$T/android-prog R); r=$?; ran=$(grep ' 起 ' $T/log | cut -d' ' -f1 | LC_ALL=C sort | tr '\n' ' '); pg=$(cut -f3,4 $T/android-prog 2> /dev/null | tr '\t\n' '/ ')
 ck "⑫ Android enabled=false：跑系统数据 / 追加内容 / 能力清单 / 索引，抽取与直连库 skipped、不跑，rc=${r}，阶段 ${ran}，进度 ${pg}" \
-  '[ $r = 0 ] && [ "$ran" = "aoc caps romfsidx sysdata " ] && [ "$pg" = "2/6 3/6 4/6 5/6 6/6 " ] && grep -q "^extract skipped（安卓运行时未读 LibPack，#1434 接上后恢复）$" <<< "$o" && grep -q "^direct skipped（安卓运行时未读 LibPack，#1434 接上后恢复）$" <<< "$o" && ! grep -q "^extract " $T/log && ! grep -q "^direct " $T/log'
+  '[ $r = 0 ] && [ "$ran" = "aoc caps romfsidx sysdata " ] && [ "$pg" = "1/6 2/6 3/6 4/6 5/6 6/6 " ] && grep -q "^extract skipped（安卓运行时未读 LibPack，#1434 接上后恢复）$" <<< "$o" && grep -q "^direct skipped（安卓运行时未读 LibPack，#1434 接上后恢复）$" <<< "$o" && ! grep -q "^extract " $T/log && ! grep -q "^direct " $T/log'
 ck "⑫ Android enabled=false：末行带 skipped 黄项（一键出包的 result warnings 从这行取，rc=${r}）" \
   'grep -q "^🟢 acnh Android 共享资源已刷新：.*；🟡 1 项：离线 Vulkan 直连库 skipped（安卓运行时未读 LibPack，#1434 接上后恢复）$" <<< "$o"'
 ck "⑫ Android enabled=false：⏱ 分阶段用时里 extract / direct 记 0 秒" '[[ "$(grep "^⏱" <<< "$o")" =~ extract\ 0\ .*direct\ 0 ]]'
 ATE true
 o=$(rm -f $T/android-prog; S2A_PACK_PLAT=android S2A_PROGRESS=$T/android-prog R); r=$?; ran=$(grep ' 起 ' $T/log | cut -d' ' -f1 | LC_ALL=C sort | tr '\n' ' '); pg=$(cut -f3,4 $T/android-prog 2> /dev/null | tr '\t\n' '/ ')
-ck "⑪ Android enabled=true：系统数据、追加内容、能力清单、索引、抽取、直连库，rc=${r}，阶段 ${ran}，进度 ${pg}" '[ $r = 0 ] && [ "$ran" = "aoc caps direct extract romfsidx sysdata " ] && [ "$pg" = "2/6 3/6 4/6 5/6 6/6 " ]'
+ck "⑪ Android enabled=true：系统数据、追加内容、能力清单、索引、配置推导、抽取、直连库（清单 target.json refresh 六组），rc=${r}，阶段 ${ran}，进度 ${pg}" '[ $r = 0 ] && [ "$ran" = "aoc caps direct direct_profile extract romfsidx sysdata " ] && [ "$pg" = "1/6 2/6 3/6 4/6 5/6 6/6 " ]'
 ck "⑪ Android 抽取在 RomFS 索引之后、直连库在抽取之后，各跑一次" 'python3 -c "import sys; e,i,d,x=map(float,sys.argv[1:]); sys.exit(0 if e >= i and d >= x else 1)" $(t extract 起) $(t romfsidx 止) $(t direct 起) $(t extract 止) && [ "$(grep -c "^extract 起" $T/log)" = 1 ] && [ "$(grep -c "^direct 起" $T/log)" = 1 ]'
 for stage in sysdata aoc caps romfsidx; do
   o=$(S2A_PACK_PLAT=android FAKE_FAIL=$stage R); r=$?
   ck "⑪ Android ${stage} 失败即红" '[ $r = 1 ] && [[ "$o" == *"刷新停在 $stage 阶段"* ]]'
 done
+o=$(S2A_PACK_PLAT=android FAKE_FAIL=direct_profile R); r=$?
+ck "⑪ Android 配置推导出错 → 打黄、不跑抽取 / 直连库、照常出包（rc=${r}）" '[ $r = 0 ] && [[ "$o" == *"安卓直连库没出（direct_profile rc=1"* ]] && [ "$(grep -c "^extract 起" $T/log)" = 0 ] && [ "$(grep -c "^direct 起" $T/log)" = 0 ]'
 ar() { grep '^🟢 acnh Android 共享资源已刷新：' <<< "$o" | tail -1; }
 o=$(S2A_PACK_PLAT=android R); r=$?
 ck "⑪ Android 直连库出成 → 那行不带黄项（rc=${r}）" '[ $r = 0 ] && [ -n "$(ar)" ] && [[ "$(ar)" != *🟡* ]]'

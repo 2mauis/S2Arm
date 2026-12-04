@@ -538,7 +538,9 @@ def stages(run, game, x, src_dir, own=False):
     proj = R / 'services/romfs_index'
     if not prebuilt(ROMFS_EXE) and not (proj / 'obj/project.assets.json').is_file():   # 用预编 RomFS 索引（stages.py 同口径）就不编、不用还原
         run.step('还原 RomFS 索引依赖', lambda: run.sh(['dotnet', 'restore', str(proj), '-nologo', '-v', 'q'], 'romfs_index_restore.log'))
-    run.step('八个轻阶段', lambda: run.sh([PY, '-X', 'utf8', '-m', 'pack.orch.refresh', game, '--roots', str(roots), '--stages', 'all-light'], 'light.log', env=env))
+    # 安卓：轻阶段取自唯一的阶段清单（pack/targets/android/target.json refresh 里不在 direct 链上、Windows 要跑的那些；Mac pack/refresh.sh 读同一份）
+    names, label = ('all-light', '八个轻阶段') if os.environ.get('S2A_PACK_PLAT') != 'android' else (android_light(), '安卓轻阶段')
+    run.step(label, lambda: run.sh([PY, '-X', 'utf8', '-m', 'pack.orch.refresh', game, '--roots', str(roots), '--stages', names], 'light.log', env=env))
     from pack.orch import current   # 现行指针文件（轻阶段刚提交过：已是指针，不会走到迁移）
     found = current.read(roots, game)
     if found is None:
@@ -844,22 +846,53 @@ def Early(run, a, cur, game):
     return early.Overlap(build, install)
 
 
-def android_direct(run, cur, jobs, tid):
-    """安卓抽取 + 直连库（离线 Vulkan 库 shaders/direct/b-<链>-vk/）：同 Mac 刷新安卓段（pack/refresh.sh → stage_extract.sh / stage_direct.sh），
-    出库同一个 direct_lib.py、目标 android（direct()，S2A_DIRECT_TARGETS / S2A_DIRECT_PUBLISH = android）；跑不跑问同一个开关
-    （pack/targets/android/package.py direct_enabled）。口径同 Mac：任何失败打黄、照常出包，手机首遇现编。→ 库目录或 None
-    （11-19 起 Windows 安卓段一直没接这两段，Windows 出的安卓包从来不带直连库，12-04 补上）"""
+def android_package():
+    """pack/targets/android/package.py（按文件路径加载）：安卓刷新阶段清单 refresh_plan 与链开关 direct_enabled 只在那里定义"""
     spec = importlib.util.spec_from_file_location('s2a_android_package', R / 'pack/targets/android/package.py')
     pkg = importlib.util.module_from_spec(spec); spec.loader.exec_module(pkg)
+    return pkg
+
+
+def android_light():
+    """安卓轻阶段：清单里 Windows 要跑、不在链上的阶段，按 pack.orch.refresh 要的先后（LIGHT_ORDER）连成 --stages 参数"""
+    from pack.orch.stages import LIGHT_ORDER
+    return ','.join(sorted((r['id'] for r in android_package().refresh_plan('windows') if not r['chain']), key=LIGHT_ORDER.index))
+
+
+def refresh_stage(run, game, name):
+    """单跑一个产物根阶段（pack.orch.refresh --stages <名>）→ 跑完的现行根"""
+    roots = run.out / 'roots'
+    run.step(f'安卓 {name}', lambda: run.sh([PY, '-X', 'utf8', '-m', 'pack.orch.refresh', game, '--roots', str(roots), '--stages', name], f'{name}.log'))
+    from pack.orch import current
+    return Path(os.path.realpath(current.read(roots, game)))
+
+
+def android_chain(run, game, cur, jobs, tid):
+    """安卓 direct 链（配置推导 → 抽取 → 直连库，出离线 Vulkan 库 shaders/direct/b-<链>-vk/）：按唯一的阶段清单逐段跑，同 Mac pack/refresh.sh 安卓段——
+    标 windows=direct_lib 的几段由 direct()（同 iOS，调 graphics/tools/direct/direct_lib.py，目标 android）一次做完，其余经 pack.orch.refresh 单跑；
+    跑不跑问同一个开关（package.py direct_enabled）；黄口径的一段失败打黄、后面不跑、照常出包（手机首遇现编）。
+    （11-19 起 Windows 安卓段一直没接这条链，Windows 出的安卓包从来不带直连库，12-04 补上）→ (现行根, 库目录或 None)"""
+    pkg = android_package()
+    chain = [r for r in pkg.refresh_plan('windows') if r['chain']]
+    if not chain:
+        return cur, None
     if not pkg.direct_enabled():
-        run.say('extract / direct skipped（pack/targets/android/target.json direct 阶段关着）')
-        return None
-    try:
-        return direct(run, cur, 'android', jobs, tid)
-    except Fail as e:
-        run.say(f'🟡 安卓直连库没出（{e}；运行时现编），接着出包')
-        run.ev('direct_skipped', reason='android_direct_failed')
-        return None
+        run.say(' / '.join(r['id'] for r in chain) + ' skipped（pack/targets/android/target.json direct 阶段关着）')
+        return cur, None
+    dlib = None
+    for r in chain:
+        try:
+            if r['windows'] == 'direct_lib':
+                dlib = dlib or direct(run, cur, 'android', jobs, tid)
+            else:
+                cur = refresh_stage(run, game, r['id'])
+        except Fail as e:
+            if r['fail'] == 'red':
+                raise
+            run.say(f'🟡 安卓直连库没出（{r["id"]}：{e}；运行时现编），接着出包')
+            run.ev('direct_skipped', reason='android_' + r['id'] + '_failed')
+            return cur, None
+    return cur, dlib
 
 
 def android(run, cur):
@@ -1001,7 +1034,7 @@ def main(argv=None):
         game = 't' + tid.lower()
         cur = stages(run, game, x, src_dir, own=not a.from_extract)   # 本单自己解的包（下次解包整目录重建）：播种整目录搬 RomFS；--from-extract 是别人的目录，照旧克隆
         if a.target == 'android':   # 同 Mac 一键出包：抽取 + 直连库 → 工作根（shaders/direct → 库）→ package.py
-            dlib = android_direct(run, cur, a.jobs, tid)
+            cur, dlib = android_chain(run, game, cur, a.jobs, tid)
             w = run.step('组工作根', lambda: product(run, cur, dlib))
             program, res = android(run, w)
             run.say(f'🟢 {tid} 安卓程序 → {program} + 资源包 {res}；合计 {time.time() - t0:.0f} 秒')

@@ -538,9 +538,27 @@ def direct_enabled(target_json=TARGET_JSON):
         return True
 
 
+def refresh_plan(platform, target_json=TARGET_JSON):
+    """安卓刷新阶段清单（target.json「refresh」，唯一一处）里这一端要跑的 → [{id, group, fail, chain, windows}]，按组号排（同组保持清单顺序）。
+    platform：bash（pack/refresh.sh）或 windows（pack/orch/oneclick_win.py）；platforms 缺省两端都跑。清单读不出抛错（出包停：不猜阶段）"""
+    doc = json.loads(Path(target_json).read_text(encoding='utf-8'))
+    rows = []
+    for e in doc['refresh']['stages']:
+        if platform not in e.get('platforms', ('bash', 'windows')):
+            continue
+        if not re.fullmatch(r'[a-z_]+', e['id']) or e['fail'] not in ('red', 'yellow') or type(e['group']) is not int:
+            raise ValueError(f'target.json refresh 阶段写得不对：{e}')
+        rows.append(dict(id=e['id'], group=e['group'], fail=e['fail'], chain=e.get('chain', ''), windows=e.get('windows', '')))
+    return sorted(rows, key=lambda r: r['group'])
+
+
 def main():
     if sys.argv[1:] == ['--direct-enabled']:   # pack/refresh.sh：打 run / skip
         print('run' if direct_enabled() else 'skip')
+        return 0
+    if sys.argv[1:2] == ['--refresh-plan'] and len(sys.argv) == 3:   # pack/refresh.sh：每行「组号 \t 阶段 \t 失败口径 \t 链名」
+        for r in refresh_plan(sys.argv[2]):
+            print(f"{r['group']}\t{r['id']}\t{r['fail']}\t{r['chain']}")
         return 0
     parser = argparse.ArgumentParser()
     parser.add_argument('--root', required=True)
