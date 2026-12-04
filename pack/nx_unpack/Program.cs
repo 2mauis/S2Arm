@@ -677,9 +677,9 @@ static partial class P {
         var ents = new List<(string Name, long Size, Func<IStorage> Open, bool HashOk)>();
         try {
             if (xci) {
-                foreach (var h in SecureEntries(src)) { long o = h.Offset, sz = h.Size; ents.Add((h.Name, sz, () => new SubStorage(new LocalStorage(src, FileAccess.Read), o, sz), h.HashOk)); }
+                foreach (var h in SecureEntries(src)) { long o = h.Offset, sz = h.Size; ents.Add((h.Name, sz, () => SourceSlice.Of(src, o, sz), h.HashOk)); }
             } else {
-                Func<IFileSystem> openFs = () => { var pfs = new PartitionFileSystem(); pfs.Initialize(new LocalStorage(src, FileAccess.Read)).ThrowIfFailure(); return pfs; };
+                Func<IFileSystem> openFs = () => { var pfs = new PartitionFileSystem(); pfs.Initialize(SourceSlice.Whole(src)).ThrowIfFailure(); return pfs; };
                 IFileSystem fs0 = openFs();
                 foreach (DirectoryEntryEx e in fs0.EnumerateEntries("*", SearchOptions.Default)) {
                     string path = e.FullPath;
