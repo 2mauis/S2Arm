@@ -89,8 +89,9 @@ static const char k_pblend[] =
 "    if (st.x == 0x3u) return pd - ps;\n"
 "    return ps + pd;\n"
 "}\n"
-"static inline float4 s2a_pblend(float4 s, float4 d, float4 s1, constant S2APBlend &b, uint i) {\n"
-"    float4 rgb = s2a_pb_eq(b.f[i][0], s, s1, d, b.k), a = s2a_pb_eq(b.f[i][1], s, s1, d, b.k);\n"
+"static inline uint4 s2a_pb_st(uint c) { return uint4(c & 0xffu, c >> 8 & 0xffu, c >> 16 & 0xffu, c >> 24); }\n"
+"static inline float4 s2a_pblend(float4 s, float4 d, float4 s1, float4 k, uint rgb_c, uint a_c) {\n"
+"    float4 rgb = s2a_pb_eq(s2a_pb_st(rgb_c), s, s1, d, k), a = s2a_pb_eq(s2a_pb_st(a_c), s, s1, d, k);\n"
 "    return float4(rgb.xyz, a.w);\n"
 "}\n"
 "#endif\n";
@@ -233,7 +234,13 @@ static char *color_round_impl(const char *msl, const char *entry, int pb, char *
     if (pb) {
         lstr(&o, k_pblend);
         for (int i = 0; i < 8; i++) if (floats >> i & 1)
+        {
             lfmt(&o, "constant bool s2a_pb%d_c [[function_constant(%d)]]; constant bool s2a_pb%d = is_function_constant_defined(s2a_pb%d_c) && s2a_pb%d_c;\n", i, GAL_PB_FC0 + i, i, i, i);
+            // 混合方程与系数也是函数常量（#1369）：宿主按管线键特化，编译器把 s2a_pb_eq 的系数 switch / 方程分支折成定式，运行时只读常量色。
+            //   只在 s2a_pb<n> 为真时用到，宿主设开关时同一次特化一并设这两个；不做可编程混合的管线用未特化的 main0，所以带「已定义」判断
+            lfmt(&o, "constant uint s2a_pbr%d_c [[function_constant(%d)]]; constant uint s2a_pbr%d = is_function_constant_defined(s2a_pbr%d_c) ? s2a_pbr%d_c : 0u;\n", i, GAL_PBST_FC0 + 2 * i, i, i, i);
+            lfmt(&o, "constant uint s2a_pba%d_c [[function_constant(%d)]]; constant uint s2a_pba%d = is_function_constant_defined(s2a_pba%d_c) ? s2a_pba%d_c : 0u;\n", i, GAL_PBST_FC0 + 2 * i + 1, i, i, i);
+        }
     }
     lput(&o, en.ls, (size_t)(en.rp - en.ls));
     const char *p = en.lp + 1; while (p < en.rp && isspace((unsigned char)*p)) p++;
@@ -267,8 +274,8 @@ static char *color_round_impl(const char *msl, const char *entry, int pb, char *
                 char s1[200] = "float4(0.0f)";
                 if (i == 0 && (floats & 2)) snprintf(s1, sizeof s1, "%.*s.%.*s", (int)(ve - v), v, (int)(colors[1].ne - colors[1].nb), colors[1].nb);
                 lput(&o, line, indentation);
-                lfmt(&o, "    if (s2a_pb%d) %.*s.%.*s = s2a_pblend(%.*s.%.*s, s2a_dst%d, %s, s2a_pb, %du);\n", i,
-                     (int)(ve - v), v, (int)(c->ne - c->nb), c->nb, (int)(ve - v), v, (int)(c->ne - c->nb), c->nb, i, s1, i);
+                lfmt(&o, "    if (s2a_pb%d) %.*s.%.*s = s2a_pblend(%.*s.%.*s, s2a_dst%d, %s, s2a_pb.k, s2a_pbr%d, s2a_pba%d);\n", i,
+                     (int)(ve - v), v, (int)(c->ne - c->nb), c->nb, (int)(ve - v), v, (int)(c->ne - c->nb), c->nb, i, s1, i, i);
             }
             lput(&o, line, indentation);
             lfmt(&o, "    if (%s & %uu) %.*s.%.*s = s2a_half_rtz(%.*s.%.*s);\n", mask, 1u << i,

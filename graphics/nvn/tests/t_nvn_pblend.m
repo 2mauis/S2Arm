@@ -220,7 +220,7 @@ int main(void) { @autoreleasepool {
       CHECK(atomic_load(&g_advb_made) == made0 + 46, "⑧ 出了 46 个变体（每种模式一个，同一模式不同重叠 / 预乘共用）：%llu", (unsigned long long)(atomic_load(&g_advb_made) - made0));
       { char vp[256]; snprintf(vp, sizeof vp, "%s/dddddddddddddddd_ab17.metal", fbdir);
         NSString *v = [NSString stringWithContentsOfFile:@(vp) encoding:NSUTF8StringEncoding error:nil];
-        CHECK(v && [v containsString:@"s2a_adv_f"] && ![v containsString:@"s2a_adv_x4"] && ![v containsString:@"s2a_adv_setlum"] && [v containsString:@"b.f[i][0].w == 23u"],
+        CHECK(v && [v containsString:@"s2a_adv_f"] && ![v containsString:@"s2a_adv_x4"] && ![v containsString:@"s2a_adv_setlum"] && [v containsString:@"(rgb_c >> 24) == 23u"],
               "⑧ OVERLAY 的变体文件只带它自己的公式（有 s2a_adv_f、没有 X.4 / HSL 的、只认模式 0x17）"); }
       S.blend[0].adv_mode = 0; S.blend[0].adv_overlap = 0; S.blend[0].adv_premul = 0;
       program->sh[1] = keep_fs;
