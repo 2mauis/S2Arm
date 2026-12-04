@@ -1,5 +1,5 @@
 #!/bin/bash
-# 一键出包：pack/oneclick/oneclick.sh <源包文件夹> [--keys <prod.keys>] [--fonts <共享字体目录>] [--sysdata <系统数据目录>] [--out <输出目录>] [--sign adhoc|dev] [--bundle-id <包名>] [--name <款>] [--events <事件文件>] [--target ios|mac|android|ohos] [--lite] [--title-id <程序号>] [--device <UDID|设备名>] [--install-serial <安卓序列号>]
+# 一键出包：pack/oneclick/oneclick.sh <源包文件夹> [--keys <prod.keys>] [--fonts <共享字体目录>] [--sysdata <系统数据目录>] [--out <输出目录>] [--sign adhoc|dev] [--bundle-id <包名>] [--name <款>] [--events <事件文件>] [--target ios|mac|android|ohos] [--lite] [--title-id <程序号>] [--device <UDID|设备名>]
 # 一个游戏的 NSP / XCI（本体 + 更新 + DLC，放同一文件夹，子目录深 4 层内都算）+ prod.keys → 可侧载的 <款>.ipa + <款>资源包/。
 #   ① 认游戏：nx_unpack --inspect 读每个包的内容清单，按程序号分组；恰好一个本体才往下走，32 位程序报红（S2Arm 只跑 AArch64）
 #   ② 款名：pack/oneclick/titles.tsv 里有的用已知款名（宽屏启用表 / 界面布局 / 显示名靠它对上），没有用 t<程序号小写>；--name 可指定
@@ -18,7 +18,8 @@
 #   ios（缺省）：iPhone / iPad 同一个 IPA，平台段 = ipa.sh；
 #   mac：只出 Mac 能跑的私有产物根（刷新按 S2A_PACK_PLAT=macos，直连库出 Mac 侧；不起宽屏自动出表），跳过 ④ 出包（iOS 编译 / 签名 / 资源包）与 ⑤ 交付；
 #     最后一行打出产物根，Mac 局 S2A_IN=<它>（原 --mac 并进来，不另留入口）；
-#   android：出单游戏 APK + 资源包（pack/targets/android/package.py；S2A_ANDROID_ENGINE 给了预编引擎目录就组装、不跑 Gradle），--install-serial 接着装机；
+#   android：出改写模块 + IMG 形态资源包（pack/targets/android/package.py → <输出>/android-delivery/{program,pack}；S2A_ANDROID_ENGINE 给了预编引擎目录就取其 identity.json），
+#     启动器作业层再打成 <名字>.s2arm + <名字>.img（pack/targets/android/adapter.py）；
 #   ohos：开发中，开跑前就报红、退出 3（鸿蒙只有原生层目标文件 runtime/ohos，没有 HAP 打包）。不认得的目标 → 报红、退出 2
 # --device <UDID|设备名>（ios 目标，10-27 R13）：着色器的管线归档与函数体动态库按「目标 GPU 架构 × 系统大版本」出，对不上的设备整份不命中。
 #   出包缺省按三种模式（pack/jobs/archs.py）：1. 显式 S2A_PSO_ARCHS > 2. S2A_PSO_ARCHS_ALL=1 全机型 > 3. 我方真机集合（pack/our_devices.tsv）。
@@ -67,13 +68,12 @@ FX=; MAC=0; SRC=; TGT=ios
 if [ "$1" = --from-extract ]; then FX=$(cd "${2:-/nonexistent}" 2> /dev/null && pwd -P) || die "解包目录 ${2:-（没给）} 不在（--from-extract）"
   [ -f "$FX/exefs/main" ] && [ -f "$FX/unpack.tsv" ] || die "解包目录 ${FX} 要有 exefs/main 与 unpack.tsv（一键出包 <输出>/extract 或 pack/stages/unpack.sh extract 的产物）"; shift 2
 else SRC=$(cd "$1" 2>/dev/null && pwd -P) || die "源包文件夹 $1 不在"; shift; fi
-KEYS=$HOME/.switch/prod.keys; FONTS=; SYSDATA=; OUT=; SIGN=; BUNDLE=; NAME=; WANT_TID=; DEVICE=; INSTALL_SERIAL=
+KEYS=$HOME/.switch/prod.keys; FONTS=; SYSDATA=; OUT=; SIGN=; BUNDLE=; NAME=; WANT_TID=; DEVICE=
 while [ $# -gt 0 ]; do case $1 in
   --keys) KEYS=${2:?}; shift 2;; --fonts) FONTS=${2:?}; shift 2;; --sysdata) SYSDATA=${2:?}; shift 2;; --out) OUT=${2:?}; shift 2;;
   --sign) SIGN=${2:?}; shift 2;; --bundle-id) BUNDLE=${2:?}; shift 2;; --name) NAME=${2:?}; shift 2;;
   --target) TGT=${2:-}; shift; [ $# -gt 0 ] && shift;; --target=*) TGT=${1#*=}; shift;;
   --title-id) WANT_TID=$(printf '%s' "${2:?}" | tr 'a-f' 'A-F'); shift 2;;   # 文件夹里有不止一个本体（游戏 + 同系列小工具）时指定要出哪一款（16 位程序号）
-  --install-serial) INSTALL_SERIAL=${2:?}; shift 2;;
   --device) DEVICE=${2:?}; shift 2;;   # 目标设备（UDID 或设备名）：按它的 GPU 架构 / 系统大版本出着色器归档（见文件头 --device）
   --events) EVF=${2:?}; : > "$EVF" || die "事件文件写不了：$EVF"; shift 2;;   # 机器读事件流（见文件头 ev()）
   *) die "不认得的参数 $1";; esac; done
@@ -83,12 +83,11 @@ case $TGT in
   ohos) t "🔴 目标 ohos：开发中，出不了能玩的包（鸿蒙只有原生层目标文件 runtime/ohos，没有 HAP 打包）；没跑任何阶段"; exit 3;;
   *) t "🔴 不认得的目标「${TGT}」：--target 只认 ios / mac / android / ohos"; exit 2;;
 esac
-[ -z "$INSTALL_SERIAL" ] || [ "$TGT" = android ] || die "--install-serial 只用于安卓目标"
 if [ "$TGT" = android ]; then
-  [ -z "$SIGN$BUNDLE$DEVICE" ] || die "安卓测试包使用 debug 签名；设备安装请用 --install-serial，不支持 --sign、--bundle-id 或 --device"
+  [ -z "$SIGN$BUNDLE$DEVICE" ] || die "安卓出包不签名、不认设备：不支持 --sign、--bundle-id 或 --device"
   command -v xxd > /dev/null || die "缺 xxd：请安装 xxd（用于读取游戏模块构建号），再重试安卓出包。"
 fi
-EVN=$([ "$MAC" = 1 ] && echo 4 || { [ -n "$INSTALL_SERIAL" ] && echo 7 || echo 6; })   # 事件流的总步数：认游戏 / 解包 / 播种 / 刷新各阶段（+ iOS 的 出包 / 交付）
+EVN=$([ "$MAC" = 1 ] && echo 4 || echo 6)   # 事件流的总步数：认游戏 / 解包 / 播种 / 刷新各阶段（+ iOS 的 出包 / 交付）
 # 缺省签名按这台机器（10-25 运维线：原先一律 adhoc，维护者出给测试设备的包装不上）：配了签名团队（tools/machine.local 的 S2A_TEAM_DEFAULT 或 S2A_TEAM）→ dev 开发直签；没配 → adhoc 自签（不要开发者账号）
 SW="--sign 指定"; [ -n "$SIGN" ] || { . "$P/../tools/machine.sh" 2> /dev/null; if [ -n "${S2A_TEAM:-${S2A_TEAM_DEFAULT:-}}" ]; then SIGN=dev; SW="本机配了签名团队"; else SIGN=adhoc; SW="本机没配签名团队"; fi; }
 case $SIGN in adhoc|dev) ;; *) die "--sign 只认 adhoc / dev";; esac
@@ -130,7 +129,7 @@ PYMIN=$(sed -n 's/^PYTHON_MINIMUM = (\([0-9]*\), \([0-9]*\)).*/\1.\2/p' "$P/jobs
 #   不会在装了 anaconda 的机器上拿到 PATH 最前面那个 3.9（缺包 / 版本不对，在后面某个阶段再停）
 export S2A_PYTHON=$PY S2A_PY=$PY PATH="$(dirname "$PY"):$PATH"
 #   .NET：只在源码树现编 C# 时要——发版应用（启动器 pack/jobs/ipa.py 给齐预编件 / 读取器 / 随包壳）的 C# 件全为随 App 预编的原生单文件（NativeAOT），运行不再要 .NET 运行时
-if [ -z "${S2A_PREBUILT_TOOLS:-}" ] || [ -z "${S2A_NX_UNPACK:-}" ] || [ -z "${S2A_SHELL:-}" ]; then
+if [ -z "${S2A_PREBUILT_TOOLS:-}" ] || [ -z "${S2A_NX_UNPACK:-}" ] || { [ -z "${S2A_SHELL:-}" ] && [ "$TGT" != android ]; }; then   # 安卓不出 iOS 壳，不看 S2A_SHELL
   #   源码树现编 C#：SDK 版本按 compat/tree/global.json 判（#449：只 grep 10.x 会放过 10.0.301，到编 C# 时才红）：选哪个 dotnet、够不够版本、报什么，都用 pack/jobs/ipa.py
   #   dotnet_sdk() / dotnet_missing() 那一处（applenv.py 与启动器环境检查同一判法）；它按 DOTNET → DOTNET_ROOT → ~/.dotnet → PATH → 常见安装位置找
   #   读取器的 apphost 要 DOTNET_ROOT，按 --list-sdks 给的真实 SDK 根补（在 Python 之后查：选 SDK 用 Python 那一处判法）
@@ -319,17 +318,11 @@ if [ "$TGT" = android ]; then
   "$PY" "$P/targets/android/package.py" --root "$(root_cur "$G")" --out "$OUT" > "$OUT/logs/android.log" 2>&1 || { unbeat; die "Android 出包失败（$OUT/logs/android.log）：$(tail -1 "$OUT/logs/android.log" | cut -c1-300)"; }
   unbeat
   delivery=$(tail -1 "$OUT/logs/android.log")
-  APK=$("$PY" -c 'import json,sys; print(json.load(sys.stdin)["apk"])' <<< "$delivery") || die "Android 出包没有 APK 路径"
-  RES=$("$PY" -c 'import json,sys; print(json.load(sys.stdin)["resources"])' <<< "$delivery") || die "Android 出包没有资源包路径"
-  ART=$("$PY" -c 'import json,sys; print(json.load(sys.stdin)["artifact"])' <<< "$delivery") || die "Android 出包没有账本路径"
-  [ -f "$APK" ] && [ -f "$RES/manifest.json" ] && [ -f "$ART" ] || die "Android 交付不完整"
-  if [ -n "$INSTALL_SERIAL" ]; then
-    lap 安装与导入
-    t "   装到手机 ${INSTALL_SERIAL}：手机上弹出安装确认（如「未经安全检测」）时，勾选并点「继续安装」；同款旧包签名不同时要先在手机上卸载"
-    "$PY" "$P/../android/tools/deploy_game.py" --apk "$APK" --resources "$RES" --serial "$INSTALL_SERIAL" --no-start > "$OUT/logs/android-install.log" 2>&1 || die "设备安装或导入失败（$OUT/logs/android-install.log）：$(tail -1 "$OUT/logs/android-install.log" | cut -c1-300)"
-  fi
-  lap; t "🟢 完成：$APK + $RES + $ART$(root_aoc_note "$(root_cur "$G")")${AW:+；$AW}"
-  ev result ",\"ok\":true,\"apk\":\"$(jesc "$APK")\",\"pack\":\"$(jesc "$RES")\",\"artifact\":\"$(jesc "$ART")\",$(aocj)${AW:+\"warnings\":[\"$(jesc "$AW")\"],}\"elapsed\":$((SECONDS - T0))"; EVDONE=1
+  PROG=$("$PY" -c 'import json,sys; print(json.load(sys.stdin)["program"])' <<< "$delivery") || die "Android 出包没有程序目录"
+  RES=$("$PY" -c 'import json,sys; print(json.load(sys.stdin)["pack"])' <<< "$delivery") || die "Android 出包没有资源包路径"
+  [ -f "$PROG/main.patched.bin" ] && [ -f "$RES/game.img" ] && [ -f "$RES/manifest.json" ] || die "Android 交付不完整"
+  lap; t "🟢 完成：程序 ${PROG} + 资源包 ${RES}$(root_aoc_note "$(root_cur "$G")")${AW:+；$AW}"
+  ev result ",\"ok\":true,\"program\":\"$(jesc "$PROG")\",\"pack\":\"$(jesc "$RES")\",$(aocj)${AW:+\"warnings\":[\"$(jesc "$AW")\"],}\"elapsed\":$((SECONDS - T0))"; EVDONE=1
   exit 0
 fi
 if [ "$MAC" = 1 ]; then   # --target mac：到此为止，不出 iOS 包 / 资源包

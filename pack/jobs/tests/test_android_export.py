@@ -1,13 +1,24 @@
-"""启动器出安卓包（pack/jobs/android_export.py）：开关缺省开（0.7.0 Beta）、关着不碰 adb、出包编排只在开关开时认安卓、adb devices 输出解析。"""
+"""启动器出安卓包（pack/jobs/android_export.py、pack/targets/android/adapter.py）：开关缺省开（0.7.0 Beta）、关着不碰 adb、出包编排只在开关开时认安卓、
+adb devices 输出解析；两件套（<名字>.s2arm + <名字>.img，格式同 iOS）的形状与配对、作业回报字段、随包模式不要 .NET SDK、推到手机的失败原因与命令顺序。
+期望值都按接口约定手写（s2arm.json 字段、host_abi、资源包号 = 原始资源各行的 sha256），不跑被测实现推导；每条判据带负对照（把实现改坏一处，同一判据要红）。"""
+import contextlib
+import hashlib
+import io
+import json
 import os
 from pathlib import Path
+import struct
 import sys
+import tarfile
 import tempfile
+import types
 import unittest
 from unittest import mock
 
 JOBS = Path(__file__).resolve().parents[1]
+ROOT = JOBS.parents[1]
 sys.path.insert(0, str(JOBS))
+sys.path.insert(0, str(ROOT))
 import android_export  # noqa: E402
 import export_plan  # noqa: E402
 
@@ -71,8 +82,313 @@ class DevicesTests(unittest.TestCase):
             self.assertIsNone(android_export.engine_dir(c))
             d = Path(tmp) / "Binaries/Android/engine"
             d.mkdir(parents=True)
-            (d / "engine.json").write_text("{}")
+            (d / "engine.json").write_text("{}")   # 旧的每款组装模板清单：不再认
+            self.assertIsNone(android_export.engine_dir(c))
+            (d / "identity.json").write_text("{}")
             self.assertEqual(android_export.engine_dir(c), d)
+
+
+GID = "0100000000ABCDEF"
+NAME = "Fixture Game"
+MODULE = b"\x7fmodule" * 1000
+RAW = {"exefs/main.npdm": b"npdm" * 9, "ctl/control.nacp": b"nacp" * 50, "aoc.tsv": b"aoc\n"}   # 进 .img 的游戏原始资源
+DERIVED = {"s2a_caps.tsv": b"plat\tandroid\n", "icon.jpg": b"\xff\xd8jpg", "exefs/addr_need.tsv": b"need\n",
+           "shaders/direct/b-x-vk/lib.idx": b"lib"}   # 照旧按文件进 .s2arm 的 pack/
+PROGRAM = {"modules/main.patched.bin": MODULE, "modules/main.fixups.tsv": b"# TARGET\tandroid\n", "modules/nro/a.patched.bin": b"nro"}
+ROMFS = {"romfs.std": b"std-romfs-image"}   # make_pack 包里的 RomFS 行：产物根没有 RomFS（不跑 romfs_index），这行只核「不列进 index、不进 .s2arm」
+REWRITE_ABI = "android-sp-safe-v1"   # 安卓改写约定（make_pack.REWRITE_ABI / BootContract.REWRITE_ABI），手机导入按 s2arm.json rewriter_id 严格比对
+
+
+def zstd_decompress(data):
+    try:
+        from compression import zstd
+        return zstd.decompress(data)
+    except ImportError:
+        import zstandard
+        return zstandard.ZstdDecompressor().decompressobj().decompress(data)
+
+
+def fake_make_pack(out):
+    """make_pack 输出同形的包：index.tsv 列全部文件（含 modules/），game-build-artifact.json 在 index 外"""
+    rows = []
+    for rel, data in sorted({**RAW, **DERIVED, **PROGRAM, **ROMFS}.items()):
+        (out / rel).parent.mkdir(parents=True, exist_ok=True)
+        (out / rel).write_bytes(data)
+        rows.append(f"{rel}\t{len(data)}\t{hashlib.sha256(data).hexdigest()}\n")
+    (out / "index.tsv").write_text("".join(rows))
+    (out / "game-build-artifact.json").write_text(json.dumps({"titleId": GID, "rewriteAbi": REWRITE_ABI, "romfs": "romfs.std",
+                                                              "modules": [{"name": "main", "source": "revision", "image": "modules/main.patched.bin"}]}))
+    (out / "manifest.json").write_text("{}")
+
+
+def two_piece_problems(folder):
+    """两件套形状的判据（期望按接口约定手写）→ 不符的条目列表；空 = 合格"""
+    bad = []
+    names = sorted(p.name for p in Path(folder).iterdir())
+    if names != [NAME + ".img", NAME + ".s2arm"]:
+        return [f"文件夹里应只有 <名字>.s2arm + <名字>.img，实为 {names}"]
+    raw = zstd_decompress((Path(folder) / (NAME + ".s2arm")).read_bytes())
+    with tarfile.open(fileobj=io.BytesIO(raw), format=tarfile.USTAR_FORMAT) as t:
+        members = t.getmembers()
+        files = {m.name: t.extractfile(m).read() for m in members}
+    if members[0].name != "s2arm.json":
+        bad.append("第一个条目不是 s2arm.json")
+    head = json.loads(files["s2arm.json"])
+    for key, want in (("format", "s2arm"), ("schema", 1), ("title_id", GID), ("name", NAME), ("host_abi", "android-arm64"),
+                      ("signer", None), ("image", "main.patched.bin"), ("image_sha256", hashlib.sha256(MODULE).hexdigest()),
+                      ("source_sha256", hashlib.sha256(MODULE).hexdigest()), ("chain", "c1"), ("rewriter_id", REWRITE_ABI)):
+        if head.get(key) != want:
+            bad.append(f"s2arm.json {key} = {head.get(key)!r}，应为 {want!r}")
+    if head.get("bytes") != sum(len(v) for k, v in files.items() if k != "s2arm.json"):
+        bad.append("s2arm.json bytes 不等于其余条目字节合计")
+    want_members = {"program/catalogue.json", *("program/" + k[len("modules/"):] for k in PROGRAM), *("pack/" + k for k in DERIVED),
+                    "pack/index.tsv", "pack/manifest.json", "pack/game-build-artifact.json"}
+    if set(files) - {"s2arm.json"} != want_members:
+        bad.append(f".s2arm 条目不对：多 {sorted(set(files) - {'s2arm.json'} - want_members)}，少 {sorted(want_members - set(files))}")
+    cat = json.loads(files.get("program/catalogue.json", b"{}"))
+    if (cat.get("host_abi"), cat.get("team"), cat.get("title_id")) != ("android-arm64", None, GID):
+        bad.append(f"catalogue.json host_abi / team / title_id 不对：{cat}")
+    # 资源包号：清单 index_sha256 = pack/index.tsv 的 sha256（iOS 同口径）；.img 头资源包号 = 原始资源各行（按路径排序）的 sha256，
+    #   pack/index.tsv 的 game.img 行第 3 列与它相同（手机配对读这一列，pack_apply.c idx_img_pid）
+    index = files.get("pack/index.tsv", b"")
+    if head.get("pack") != hashlib.sha256(index).hexdigest():
+        bad.append("s2arm.json pack 不等于 pack/index.tsv 的 sha256")
+    if json.loads(files.get("pack/manifest.json", b"{}")).get("index_sha256") != head.get("pack"):
+        bad.append("s2arm.json pack 不等于 pack/manifest.json index_sha256")
+    img = (Path(folder) / (NAME + ".img")).read_bytes()
+    pid = img[32:96].rstrip(b"\0").decode()
+    # 资源包号同 iOS（pack/img.py image_id）：派生件以外各行（含 RomFS 行）按 index 顺序的 sha256
+    want_pid = hashlib.sha256("".join(f"{k}\t{len(v)}\t{hashlib.sha256(v).hexdigest()}\n" for k, v in sorted({**RAW, **ROMFS}.items())).encode()).hexdigest()
+    if img[:8] != b"S2AIMG01" or struct.unpack_from("<I", img, 8)[0] != 1 or img[16:32].decode() != GID:
+        bad.append(".img 头不是 IMG v1 / 游戏号不对")
+    if pid != want_pid:
+        bad.append(f".img 头资源包号 {pid} 不是原始资源各行的 sha256 {want_pid}")
+    row = next((l.split("\t") for l in index.decode().splitlines() if l.startswith("game.img\t")), None)
+    if not row or row[2] != pid or int(row[1]) != len(img):
+        bad.append("pack/index.tsv 的 game.img 行不是「game.img、.img 字节数、.img 头资源包号」")
+    # index.tsv 列手机版本目录里的全部文件：modules/（program/ 落过去）、从 .img 解出的原始资源、派生件，各带字节数与 sha256；RomFS 行不列（在 game.img 里）
+    lines = set(index.decode().splitlines())
+    want_rows = {f"{k}\t{len(v)}\t{hashlib.sha256(v).hexdigest()}" for k, v in {**PROGRAM, **RAW, **DERIVED}.items()} | {f"game.img\t{len(img)}\t{pid}"}
+    if lines != want_rows:
+        bad.append(f"pack/index.tsv 行不对：多 {sorted(lines - want_rows)}，少 {sorted(want_rows - lines)}")
+    manifest = json.loads(files.get("pack/manifest.json", b"{}"))
+    artifact = json.loads(files.get("pack/game-build-artifact.json", b"{}"))
+    if (manifest.get("version"), artifact.get("romfs"), artifact.get("contentRoot")) != (2, "game.img", "sha256-" + hashlib.sha256(index).hexdigest()):
+        bad.append(f"manifest 版本 / artifact romfs / contentRoot 不对：{manifest.get('version')} {artifact.get('romfs')} {artifact.get('contentRoot')}")
+    for rel, data in RAW.items():
+        if data not in img:
+            bad.append(f".img 里没有原始资源 {rel}")
+    for rel, data in {**DERIVED, **PROGRAM, **ROMFS}.items():
+        if data in img:
+            bad.append(f"派生件 / 程序 / 包里的 RomFS 镜像 {rel} 不该进 .img")
+    for rel in {**RAW, **PROGRAM, **ROMFS}:
+        if "pack/" + rel in files:
+            bad.append(f"{rel} 不该进 .s2arm 的 pack/（原始资源在 .img 里，模块在 program/）")
+    return bad
+
+
+class TwoPieceTests(unittest.TestCase):
+    """adapter.build 全程（oneclick 换成替身：照 package.py 的 split_program + pack/img.py convert 出交付目录）→ 两件套与作业回报"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name).resolve()   # 作业层按真实路径比对（macOS 临时目录在 /private 下）
+        self.library = self.base / "library"
+        self.library.mkdir()
+        self.product = self.base / "product"   # 产物根：没有 RomFS（不跑 romfs_index），只要 unpack.tsv 认游戏号
+        self.product.mkdir()
+        (self.product / "unpack.tsv").write_text(f"title_id\t{GID}\n")
+        from pack.targets.android import adapter, package
+        self.adapter, self.package = adapter, package
+
+    def context(self, **request):
+        runs = []
+        events = {}
+
+        def run(cmd, log, env=None, cwd=None):
+            runs.append(dict(cmd=[str(x) for x in cmd], env=dict(env or {})))
+            out = Path(str(cmd[cmd.index("--out") + 1]))
+            delivery = out / self.package.DELIVERY
+            made = self.base / "made"
+            made.mkdir()
+            fake_make_pack(made)
+            delivery.mkdir(parents=True)
+            modules = self.package.split_program(made, delivery / "program")
+            os.replace(made, delivery / "pack")
+            self.package.image_pack(self.package.load_img(), self.product, delivery / "pack", modules)
+            Path(str(cmd[cmd.index("--events") + 1])).write_text(json.dumps(dict(ev="result", ok=True, program=str(delivery / "program"), pack=str(delivery / "pack"))) + "\n")
+        private = self.base / "private"
+        private.mkdir(exist_ok=True)
+        c = types.SimpleNamespace(library=self.library, private=private, task="t1", keys=self.base / "keys", engine=ROOT,
+                                  r=dict(gameId=GID, **request), lock=lambda _: contextlib.nullcontext(), begin=lambda *_: None,
+                                  catalog=lambda: {"games": [{"id": GID, "name": NAME, "display": "1.0.0"}]},
+                                  fonts_dir=lambda: self.base, env=lambda: {"PATH": os.defpath}, run=run, runs=runs, events=events)
+        return c
+
+    def build(self, c):
+        import library
+        import core
+        with mock.patch.object(library, "require_game"), mock.patch.object(library, "selected_packages", return_value=[]), \
+                mock.patch.object(self.adapter, "selected_sources", return_value=["src"]), \
+                mock.patch("host_update.engine_compat", return_value=dict(hostAbi=3, dmshChain="c1")), \
+                mock.patch.object(core, "packed_by", return_value={"packed_by_version": "v0.7.0", "packed_by_build": "abcdef012"}), \
+                mock.patch("ipa.dotnet_sdk", return_value=(self.base, self.base / "dotnet")):
+            return self.adapter.build(c)
+
+    def test_two_piece_shape_pairing_and_result_fields(self):
+        result = self.build(self.context())
+        folder = self.library / "Android" / GID
+        self.assertEqual(set(result), {"target", "s2arm", "img", "folder", "outputBytes"})
+        self.assertEqual(result["target"], "android")
+        self.assertEqual((result["s2arm"], result["img"], result["folder"]),
+                         (str(folder / (NAME + ".s2arm")), str(folder / (NAME + ".img")), str(folder)))
+        self.assertEqual(result["outputBytes"], (folder / (NAME + ".s2arm")).stat().st_size + (folder / (NAME + ".img")).stat().st_size)
+        self.assertEqual(two_piece_problems(folder), [])
+
+    def test_negative_controls_make_the_shape_check_red(self):
+        print('【负对照开始】', flush=True)   # 按设计红的反证输出不进门禁红步摘要（tools/test_wired_lint.py 负对照标记）
+        self.addCleanup(print, '【负对照结束】', flush=True)
+        # 负对照 1：派生件不留在外面（convert 只用 iOS 的 KEEP）→ 能力表 / 封面进了 .img、.s2arm 的 pack/ 少了它们
+        with mock.patch.object(self.package, "DERIVED", ()):
+            self.build(self.context())
+        problems = two_piece_problems(self.library / "Android" / GID)
+        self.assertTrue(any("不该进 .img" in p for p in problems), problems)
+        # 负对照 2：host_abi 照抄 iOS 的约定号 → 判据红
+        (self.library / "Android" / GID).joinpath(NAME + ".s2arm").unlink()
+        with mock.patch.object(self.adapter, "HOST_ABI", 3):
+            self.build(self.context())
+        problems = two_piece_problems(self.library / "Android" / GID)
+        self.assertTrue(any("host_abi" in p for p in problems), problems)
+        # 负对照 3：交付目录没清 / 文件夹里多出别的东西 → 「只两个文件」红
+        (self.library / "Android" / GID / "game.apk").write_bytes(b"old")
+        self.assertTrue(two_piece_problems(self.library / "Android" / GID))
+
+    def test_packaged_build_needs_no_dotnet_sdk(self):
+        """随包模式（请求带 engineBundle）、本机没有 .NET SDK：不报 dotnet_sdk_missing，子进程环境也不塞 DOTNET / DOTNET_ROOT"""
+        def attempt(module, c):
+            import library
+            with mock.patch.object(library, "require_game"), mock.patch.object(library, "selected_packages", return_value=[]), \
+                    mock.patch.object(module, "selected_sources", return_value=["src"]), mock.patch("ipa.dotnet_sdk", return_value=(None, None)), \
+                    mock.patch("toolchain.reader", return_value=Path("/App/Binaries/Reader/nx_unpack")), \
+                    mock.patch.object(module, "deliver", return_value=(Path(os.devnull), Path(os.devnull))):
+                try:
+                    module.build(c)
+                except android_export.Failure as e:
+                    return e.code
+            return "ok"
+        c = self.context(engineBundle=True)
+        self.assertEqual(attempt(self.adapter, c), "ok")
+        self.assertEqual(len(c.runs), 1)
+        self.assertNotIn("DOTNET", c.runs[0]["env"])
+        self.assertNotIn("DOTNET_ROOT", c.runs[0]["env"])
+        if os.name != "nt":   # 自带读取器交给 oneclick.sh（同 iPhone 出包）：它见到 S2A_PREBUILT_TOOLS + S2A_NX_UNPACK 就不找 .NET SDK
+            self.assertEqual(c.runs[0]["env"].get("S2A_NX_UNPACK"), "/App/Binaries/Reader/nx_unpack")
+        self.assertEqual(attempt(self.adapter, self.context()), "dotnet_sdk_missing" if os.name != "nt" else "ok")   # 源码树开发构建照旧要 SDK
+        # 负对照：判法恢复成旧的（不看 engineBundle，只要 SDK）→ 随包模式也报 dotnet_sdk_missing
+        print('【负对照开始】', flush=True)   # 按设计红的反证输出不进门禁红步摘要（tools/test_wired_lint.py 负对照标记）
+        self.addCleanup(print, '【负对照结束】', flush=True)
+        src = Path(self.adapter.__file__).read_text(encoding="utf-8")
+        new = "packaged = os.name == 'nt' or bool(c.r.get('engineBundle'))"
+        self.assertEqual(src.count(new), 1)
+        old = types.ModuleType("adapter_old_dotnet_rule")
+        old.__file__ = self.adapter.__file__
+        exec(compile(src.replace(new, "packaged = os.name == 'nt'"), self.adapter.__file__, "exec"), old.__dict__)
+        self.assertEqual(attempt(old, self.context(engineBundle=True)), "dotnet_sdk_missing" if os.name != "nt" else "ok")
+
+
+REASON_CASES = [   # (adb 原文, pm path 查到通用 App 没有, 期望原因)：按接口约定手写
+    ("error: device unauthorized.\nThis adb server's $ADB_VENDOR_KEYS is not set", False, "unauthorized"),
+    ("error: device offline", True, "offline"),
+    ("adb: device 'R5CT' not found", True, "offline"),
+    ("error: no devices/emulators found", False, "offline"),
+    ("adb: error: failed to copy 'a.img' to '/sdcard/…': remote couldn't create file: No space left on device", True, "storage"),
+    ("write failed: ENOSPC", True, "storage"),
+    ("手机空间不足", True, "storage"),
+    ("", False, "app_missing"),
+    ("package:/data/app/x/base.apk", False, "app_missing"),
+    ("adb: error: failed to copy: Permission denied", True, "other"),
+    ("", True, "other"),
+]
+
+
+def reason_mismatches(fn):
+    return [(text, found, want, fn(text, found)) for text, found, want in REASON_CASES if fn(text, found) != want]
+
+
+class InstallReasonTests(unittest.TestCase):
+    def test_five_reasons_from_adb_text(self):
+        self.assertEqual(reason_mismatches(android_export.install_reason), [])
+        self.assertEqual(set(android_export.INSTALL_REASONS), {want for _, _, want in REASON_CASES})
+
+    def test_negative_control_wrong_classifier_is_caught(self):
+        print('【负对照开始】', flush=True)   # 按设计红的反证输出不进门禁红步摘要（tools/test_wired_lint.py 负对照标记）
+        self.addCleanup(print, '【负对照结束】', flush=True)
+        self.assertTrue(reason_mismatches(lambda text, app_found=True: "other"))   # 一律 other：五种分不出
+        self.assertTrue(reason_mismatches(lambda text, app_found=True: "app_missing" if not app_found else android_export.install_reason(text)))   # 未授权排在缺 App 后面：错
+
+
+class PushTests(unittest.TestCase):
+    def setUp(self):
+        self.calls = []
+        self.answers = {}
+
+    def fake_run(self, cmd, **kw):
+        cmd = [str(x) for x in cmd]
+        self.calls.append(cmd[3:])
+        key = cmd[3] if cmd[3] != "shell" else cmd[4]
+        rc, out = self.answers.get(key, (0, ""))
+        return mock.Mock(returncode=rc, stdout=out, stderr="")
+
+    def push(self):
+        with mock.patch.object(android_export.subprocess, "run", side_effect=self.fake_run):
+            android_export.push_to_phone("adb", "SER1", Path("/lib/G/名字.s2arm"), Path("/lib/G/名字.img"), Path("/lib/G"))
+
+    def test_success_pushes_img_then_s2arm_then_starts_app(self):
+        self.answers["pm"] = (0, "package:/data/app/org.s2arm.android/base.apk\n")
+        self.push()
+        inbox = "/sdcard/Android/media/org.s2arm.android/放这里导入"
+        self.assertEqual(self.calls, [
+            ["shell", "pm", "path", "org.s2arm.android"],
+            ["shell", "mkdir", "-p", inbox],
+            ["push", "/lib/G/名字.img", inbox + "/名字.img"],
+            ["push", "/lib/G/名字.s2arm", inbox + "/名字.s2arm"],
+            ["shell", "monkey", "-p", "org.s2arm.android", "-c", "android.intent.category.LAUNCHER", "1"]])
+        self.assertFalse(any(c[0] == "install" for c in self.calls))   # 不再 adb install 每款 APK
+
+    def test_app_missing_pushes_nothing(self):
+        self.answers["pm"] = (1, "")
+        with self.assertRaises(android_export.Failure) as raised:
+            self.push()
+        self.assertEqual(raised.exception.code, "android_install_failed")
+        self.assertEqual(raised.exception.facts, dict(reason="app_missing", serial="SER1", s2arm="/lib/G/名字.s2arm", img="/lib/G/名字.img", folder="/lib/G"))
+        self.assertEqual(len(self.calls), 1)   # 只查了 pm path：不推、不拉起
+
+    def test_push_failure_reason_and_facts(self):
+        self.answers["pm"] = (0, "package:/x\n")
+        self.answers["push"] = (1, "adb: error: failed to copy: No space left on device")
+        with self.assertRaises(android_export.Failure) as raised:
+            self.push()
+        self.assertEqual((raised.exception.code, raised.exception.facts["reason"]), ("android_install_failed", "storage"))
+        self.assertEqual(set(raised.exception.facts), {"reason", "serial", "s2arm", "img", "folder"})
+        self.assertNotIn("monkey", sum(self.calls, []))
+
+
+class BuildJobTests(unittest.TestCase):
+    def test_result_fields_and_optional_push(self):
+        made = dict(target="android", s2arm="/l/A/G/n.s2arm", img="/l/A/G/n.img", folder="/l/A/G", outputBytes=9)
+        from pack.targets.android import adapter
+        for serial in (None, "SER1"):
+            c = types.SimpleNamespace(r=dict(installSerial=serial) if serial else {}, engine=ROOT, begin=lambda *_: None)
+            with mock.patch.dict(os.environ, {"S2A_ANDROID_EXPORT": "1"}), mock.patch.object(adapter, "build", return_value=dict(made)), \
+                    mock.patch.object(android_export, "fetch_adb", return_value="adb"), \
+                    mock.patch.object(android_export, "push_to_phone") as push:
+                result = android_export.build_job(c)
+            self.assertEqual(result, dict(made, installedSerial=serial))
+            if serial:
+                push.assert_called_once_with("adb", "SER1", made["s2arm"], made["img"], made["folder"])
+            else:
+                push.assert_not_called()
 
 
 if __name__ == "__main__":

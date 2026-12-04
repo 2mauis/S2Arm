@@ -294,11 +294,11 @@ def pack_rows(pack_dir):
     return out
 
 
-def image_id(pack_dir):
+def image_id(pack_dir, keep=KEEP):
     """IMG 的资源包号：清单里进 IMG 那部分行（除着色器库 / 覆盖层之外，各行带每个文件的 SHA-256）的 SHA-256。
-    只随游戏原始资源变：着色器库重编、覆盖层更新都不改它，IMG 字节不变、启动器续传认得出是同一份"""
+    只随游戏原始资源变：着色器库重编、覆盖层更新都不改它，IMG 字节不变、启动器续传认得出是同一份。keep 同 convert"""
     import hashlib
-    return hashlib.sha256(''.join(l for r, l in pack_rows(pack_dir) if not r.startswith(KEEP)).encode('utf-8')).hexdigest()
+    return hashlib.sha256(''.join(l for r, l in pack_rows(pack_dir) if not r.startswith(keep)).encode('utf-8')).hexdigest()
 
 
 def tool_error(text):
@@ -404,39 +404,40 @@ def program_romfs(pack_dir, rel):
     return rel, src
 
 
-def write(root, pack_dir, out_path, progress=None, romfs_index=None, gid=None, consume=False, work=None):
+def write(root, pack_dir, out_path, progress=None, romfs_index=None, gid=None, consume=False, work=None, keep=KEEP):
     """产物根 root 的完整原始 romfs/ 建标准 RomFS 段（库里的 romfs.files 缺被覆盖层替换的原文件，不能用它建；产物根只有 romfs.std 时原样拷这段），
     资源包 pack_dir 清单（index.tsv）里的其余原始资源进其余文件段；游戏号 gid（没给取 root/unpack.tsv），资源包号 = image_id。
     多程序合集序号 1.. 的 programs/<n>/…（#1545）同其余资源一样进其余文件段：手机解包（pack_apply.c img_extract）按原路径解回 资源包/programs/<n>/，
-    宿主照旧按文件读。原先报红不出 IMG，资源包永远是旧形态，「导出自签包」永远判旧格式、重出包也一样。原子写（先 .part 再改名）"""
+    宿主照旧按文件读。原先报红不出 IMG，资源包永远是旧形态，「导出自签包」永远判旧格式、重出包也一样。原子写（先 .part 再改名）。keep 同 convert"""
     say = progress or (lambda *_: None)
     gid = gid or next((l.rstrip('\n').split('\t', 1)[1] for l in open(os.path.join(root, 'unpack.tsv'), encoding='utf-8') if l.startswith('title_id\t')), '')
     others = []
     for rel, _ in pack_rows(pack_dir):
-        if rel.startswith(SKIP): continue
+        if rel.startswith(SKIP) or rel.startswith(keep): continue
         rel, src = program_romfs(pack_dir, rel)
         if not os.path.isfile(src): raise Red(f'资源包清单里的 {rel} 不在 {pack_dir}')
         others.append((rel, src))
     rom, tmp = orig_romfs(root, os.path.dirname(os.path.abspath(out_path)))
     try:
         if consume and rom: free_clones(root, rom, pack_dir, work)
-        return build(rom, others, out_path, gid, image_id(pack_dir), romfs_index or default_romfs_index(), say=say, consume=consume and bool(rom))
+        return build(rom, others, out_path, gid, image_id(pack_dir, keep), romfs_index or default_romfs_index(), say=say, consume=consume and bool(rom))
     finally:
         if tmp:
             import shutil; shutil.rmtree(tmp, ignore_errors=True)
 
 
-def convert(root, pack_dir, progress=None, romfs_index=None, gid=None, consume=False, work=None):
+def convert(root, pack_dir, progress=None, romfs_index=None, gid=None, consume=False, work=None, keep=KEEP):
     """出包交付（pack/jobs/ipa.py deliver）：资源包目录就地转成 IMG 形态——game.img（游戏原始资源）+ 照旧按文件的着色器库 / 覆盖层 +
     新 index.tsv（game.img 一行，第三列 = 资源包号；其余行原样）+ manifest.json v3（format img、imgFile、index_sha256 = 新 index.tsv 的 SHA-256）。
-    进了 IMG 的旧形态文件删掉（多程序合集的 programs/ 同样进 IMG，见 write）。→ game.img 路径"""
+    进了 IMG 的旧形态文件删掉（多程序合集的 programs/ 同样进 IMG，见 write）。
+    keep：照旧按文件留在资源包里、不进 IMG 的派生件前缀（缺省 KEEP；安卓出包另把能力表、封面等派生件留在外面，pack/targets/android/package.py）。→ game.img 路径"""
     import hashlib, json
     rows = pack_rows(pack_dir)
     out = os.path.join(pack_dir, 'game.img')
-    write(root, pack_dir, out, progress, romfs_index, gid, consume, work)
+    write(root, pack_dir, out, progress, romfs_index, gid, consume, work, keep)
     h = header(out)
     mp = write_map(pack_dir, out)
-    ix = f"game.img\t{h['total']}\t{h['pack_id']}\n" + ''.join(l for r, l in rows if r.startswith(KEEP))
+    ix = f"game.img\t{h['total']}\t{h['pack_id']}\n" + ''.join(l for r, l in rows if r.startswith(keep))
     if mp: ix += f"{MAP}\t{os.path.getsize(mp)}\t{hashlib.sha256(open(mp, 'rb').read()).hexdigest()}\n"
     def put(name, text):
         tmp = os.path.join(pack_dir, name + '.tmp')
@@ -449,7 +450,7 @@ def convert(root, pack_dir, progress=None, romfs_index=None, gid=None, consume=F
     put('manifest.json', json.dumps({'version': 3, 'format': 'img', 'imgFile': 'game.img', 'files': len(ix.splitlines()), 'total': total,
                                      'index_sha256': hashlib.sha256(ix.encode('utf-8')).hexdigest()}, indent=1) + '\n')
     for rel, _ in rows:
-        if not rel.startswith(KEEP):
+        if not rel.startswith(keep):
             try: os.unlink(program_romfs(pack_dir, rel)[1])   # 多程序合集的 RomFS 行库内是 romfs.std（#1782）：删的是实际那份
             except FileNotFoundError: pass
     import shutil

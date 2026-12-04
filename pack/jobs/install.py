@@ -1466,6 +1466,56 @@ def link_resource(src, dst):
     return dst
 
 
+def pack_files(pack):
+    """.s2arm 的 pack/ 条目：资源包目录里除 game.img 以外的派生件（资源本体 game.img 另作 .img 交）→ [(条目名, 文件)]，iOS / 安卓同一取法"""
+    return [("pack/" + p.relative_to(pack).as_posix(), p) for p in sorted(Path(pack).rglob("*"))
+            if p.is_file() and p.relative_to(pack).as_posix() != "game.img"]
+
+
+def s2arm_bytes(gid, cat, files, *, source_sha, pack_id, signer):
+    """.s2arm 容器（iOS 与安卓同一份格式，《文件与程序管理体系》B 项）→ 压好的字节：tar（只用 ustar、只有普通文件条目；路径放不进 ustar 就报错）
+    整体压一个带内容校验的 zstd 帧；第一个条目 s2arm.json（格式、程序号、名字版本、host_abi、约定号、改写器指纹、程序 sha、资源包号、
+    bytes = 其余条目内容字节合计、signer、出包版本），第二个 program/catalogue.json（= cat），其后 files（[(条目名, 文件)]，program/… 与 pack/…）。
+    cat 给 name / display_version / host_abi / chain / rewriter_id / image / image_sha256 与出包版本；pack_id = 配对的资源包号；signer = None 表示未签"""
+    import io as _io, tarfile
+    import program_pack
+    import programs
+    cat_bytes = json.dumps(cat, ensure_ascii=False, indent=1).encode("utf-8")
+    nbytes = len(cat_bytes) + sum(p.stat().st_size for _, p in files)   # 解压后其余条目内容字节合计（手机导入前看空间、显示进度）
+    head = dict(format=S2ARM_FORMAT, schema=1, title_id=gid, name=cat["name"], display_version=cat["display_version"],
+                host_abi=cat["host_abi"], chain=cat["chain"], rewriter_id=cat["rewriter_id"], image=cat["image"],
+                image_sha256=cat["image_sha256"], source_sha256=source_sha, pack=pack_id, bytes=nbytes, signer=signer,
+                **{k: cat[k] for k in program_pack.PACKED_BY if cat.get(k)})   # 出包版本（同程序包清单）
+    buf = _io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as t:
+        def add(name, data=None, path=None):
+            info = tarfile.TarInfo(name)
+            info.mode, info.mtime = 0o644, 0
+            if path is not None:
+                info.size = path.stat().st_size
+                with open(path, "rb") as f:
+                    t.addfile(info, f)
+            else:
+                info.size = len(data)
+                t.addfile(info, _io.BytesIO(data))
+        try:
+            add("s2arm.json", json.dumps(head, ensure_ascii=False, indent=1).encode("utf-8"))
+            add("program/catalogue.json", cat_bytes)
+            for name, p in files:
+                add(name, path=p)
+        except ValueError as e:   # ustar 放不下的路径（name 100 + prefix 155）：不改用 pax / GNU 长名（手机只认 ustar）
+            raise Failure(f"{gid} 有文件路径太长，打不进 .s2arm：{e}", code="job_failed") from e  # 非玩家句
+    return programs._compress(buf.getvalue(), checksum=True)   # 带内容校验（与手机导入侧对定）；核数只在 programs 里取（tools/pool_size_lint.py 白名单）
+
+
+def put_s2arm(out, data):
+    """.s2arm 原子写到 out（先写同目录临时名再改名，半路断了不留半个文件）→ out"""
+    tmp = out.with_name(f".{out.name}.{os.getpid()}.partial")
+    tmp.write_bytes(data)
+    os.replace(tmp, out)
+    return out
+
+
 def export_s2arm(c, gid, *, folder=None, sign=True, step=0, total=3):
     """0.6.0 通用壳（开关后面）两件套导出里的小游戏包 .s2arm（《文件与程序管理体系》B 项、⑦ ①，11-17 维护者定）：
     tar（只用 ustar、只有普通文件条目；路径放不进 ustar 就报错）整体压一个带内容校验的 zstd 帧；
@@ -1475,7 +1525,7 @@ def export_s2arm(c, gid, *, folder=None, sign=True, step=0, total=3):
     不加锁不加权限，玩家删了下次导出重新生成；只换这一款自己的 .s2arm，同文件夹里别的东西不动。这一款的改写、出程序包都在这里前台按需做。
     folder：独立 App 导出（export_app）写进这款自己的游戏文件夹、不写「S2Arm 游戏包」的说明；sign=False：程序不签（独立 App 起局只认包内程序，launchctx.c）；
     step / total：进度在调用方整段里的位置"""
-    import hashlib, io as _io, tarfile
+    import hashlib
     import program_pack
     import ipa as packer
     gid = gid.upper()
@@ -1518,45 +1568,14 @@ def export_s2arm(c, gid, *, folder=None, sign=True, step=0, total=3):
         c.begin("打包 .s2arm", step + 2, total)
         files = [("program/" + p.relative_to(pkg).as_posix(), p) for p in sorted(pkg.rglob("*"))
                  if p.is_file() and p.name not in (program_pack.META, program_pack.KEY, program_pack.CATALOGUE)]
-        derived = [("pack/" + p.relative_to(pack).as_posix(), p) for p in sorted(Path(pack).rglob("*"))
-                   if p.is_file() and p.relative_to(pack).as_posix() != "game.img"]
         manifest = read(Path(pack) / "manifest.json", {})
-        cat_bytes = json.dumps(cat, ensure_ascii=False, indent=1).encode("utf-8")
-        nbytes = len(cat_bytes) + sum(p.stat().st_size for _, p in files + derived)   # 解压后其余条目内容字节合计（手机导入前看空间、显示进度）；不叫 total：那是参数里的步数，#2177 原先盖掉它，下一步报「后面还有 12 亿步」
-        head = dict(format=S2ARM_FORMAT, schema=1, title_id=gid, name=cat["name"], display_version=cat["display_version"],
-                    host_abi=cat["host_abi"], chain=cat["chain"], rewriter_id=cat["rewriter_id"], image=cat["image"],
-                    image_sha256=cat["image_sha256"], source_sha256=source_sha, pack=(manifest or {}).get("index_sha256", ""),
-                    bytes=nbytes, signer=dict(mode=signed_with["mode"], team=signed_with["team"]) if signed_with else None,
-                    **{k: cat[k] for k in program_pack.PACKED_BY if cat.get(k)})   # 出包版本（同程序包清单）
-        buf = _io.BytesIO()
-        with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as t:
-            def add(name, data=None, path=None):
-                info = tarfile.TarInfo(name)
-                info.mode, info.mtime = 0o644, 0
-                if path is not None:
-                    info.size = path.stat().st_size
-                    with open(path, "rb") as f:
-                        t.addfile(info, f)
-                else:
-                    info.size = len(data)
-                    t.addfile(info, _io.BytesIO(data))
-            try:
-                add("s2arm.json", json.dumps(head, ensure_ascii=False, indent=1).encode("utf-8"))
-                add("program/catalogue.json", cat_bytes)
-                for name, p in files + derived:
-                    add(name, path=p)
-            except ValueError as e:   # ustar 放不下的路径（name 100 + prefix 155）：不改用 pax / GNU 长名（手机只认 ustar）
-                raise Failure(f"{gid} 有文件路径太长，打不进 .s2arm：{e}", code="job_failed") from e  # 非玩家句
+        data = s2arm_bytes(gid, cat, files + pack_files(pack), source_sha=source_sha, pack_id=(manifest or {}).get("index_sha256", ""),
+                           signer=dict(mode=signed_with["mode"], team=signed_with["team"]) if signed_with else None)
     c.begin("写进「S2Arm 游戏包」文件夹" if folder is None else "写进这款的游戏文件夹", step + 3, total)
-    import programs
-    data = programs._compress(buf.getvalue(), checksum=True)   # 带内容校验（与 iOS 导入侧对定）；核数只在 programs 里取（tools/pool_size_lint.py 白名单）
     own = folder is None
     folder = s2arm_dir(c) if own else Path(folder)
     make_dirs(folder)   # 玩家删了文件夹也照样重建；不设特殊权限
-    out = folder / s2arm_name(c, gid)
-    tmp = folder / f".{out.name}.{os.getpid()}.partial"
-    tmp.write_bytes(data)
-    os.replace(tmp, out)
+    out = put_s2arm(folder / s2arm_name(c, gid), data)
     if own:
         write_s2arm_readme(folder, ui_lang(c))   # 这份文件夹的说明（玩家删了下次导出照样写回）
     game_img = Path(pack) / "game.img"
