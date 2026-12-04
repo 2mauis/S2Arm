@@ -23,8 +23,10 @@ printf '#!/bin/sh\necho curl >> %s/curl.calls; exit 1\n' "$T" > $T/bin/curl; chm
 F() { env -u DOTNET_SYSTEM_GLOBALIZATION_INVARIANT PATH="$T/bin:$PATH" S2A_BUILD_CACHE=$T/cache "$@" python3 $P/graphics/tools/direct/vklib/dsh_vklib.py fp 2>&1; }
 o=$(F S2A_ANDROID_DOTNET=$T/a/dotnet); r=$?
 ck "① 给了 S2A_ANDROID_DOTNET → 用它（rc=${r}，实 ${o}；PATH 上那个会打 …bb），调用时全球化设 invariant（实 $(cat $T/a/dotnet.env 2> /dev/null)）" '[ $r = 0 ] && [ "$o" = 00000000000000aa ] && [ "$(cat $T/a/dotnet.env)" = 1 ]'
+echo "【负对照开始】② 版本不对按设计报 [RED]"
 o=$(F S2A_ANDROID_DOTNET=$T/old/dotnet); r=$?
 ck "② S2A_ANDROID_DOTNET 版本不对 → 退非 0、[RED]、带 build.sh 原话（rc=${r}）" '[ $r != 0 ] && [[ "$o" == *"[RED]"* ]] && [[ "$o" == *"要求固定 10.0.403"* ]]'
+echo "【负对照结束】"
 o=$(env -u S2A_ANDROID_DOTNET bash -c "$(declare -f F); T=$T P=$P; F"); r=$?
 ck "③ 没给 S2A_ANDROID_DOTNET → 用私有固定 SDK（rc=${r}，实 ${o}）、不下载（curl 调了 $(cat $T/curl.calls 2> /dev/null | wc -l | tr -d ' ') 次）" '[ $r = 0 ] && [ "$o" = 00000000000000cc ] && [ ! -e $T/curl.calls ]'
 DG=$(python3 $P/graphics/tools/direct/vklib/dsh_vklib.py --src-digest)
@@ -35,12 +37,14 @@ rm -f $T/a/dotnet.env; o=$(G S2A_PREBUILT_TOOLS=$PB python3 $P/graphics/tools/di
 ck "④ 发版内置件摘要相同 → fp 读 .vkfpv（rc=${r}，实 ${o}），不调 dotnet" '[ $r = 0 ] && [ "$o" = 00000000000000ee ] && [ ! -e $T/a/dotnet.env ]'
 o=$(G S2A_PREBUILT_TOOLS=$PB python3 $P/graphics/tools/direct/vklib/dsh_vklib.py build --pkg x); r=$?
 ck "④ 发版内置件摘要相同 → build 直接执行内置件、退出码原样（rc=${r}，实 ${o}）" '[ $r = 7 ] && [ "$o" = "内置件 --pkg x" ] && [ ! -e $T/a/dotnet.env ]'
+echo "【负对照开始】⑤ 内置件摘要差一字节 / 文件缺按设计报 [RED] 要重装"
 echo "${DG%?}0" > $PB/dsh_vklib/.src_digest; [ "${DG%?}0" = "$DG" ] && echo "${DG%?}1" > $PB/dsh_vklib/.src_digest
 for cmd in fp "build --pkg x"; do o=$(G S2A_PREBUILT_TOOLS=$PB python3 $P/graphics/tools/direct/vklib/dsh_vklib.py $cmd); r=$?
   ck "⑤ 负对照：内置件摘要差一个字节 → $cmd 退非 0、[RED] 重新安装、不调 dotnet（rc=${r}）" '[ $r != 0 ] && [[ "$o" == *"[RED]"* ]] && [[ "$o" == *"重新安装"* ]] && [ ! -e $T/a/dotnet.env ]'; done
 echo "$DG" > $PB/dsh_vklib/.src_digest; rm $PB/dsh_vklib/dsh_vklib
 o=$(G S2A_PREBUILT_TOOLS=$PB python3 $P/graphics/tools/direct/vklib/dsh_vklib.py build --pkg x); r=$?
 ck "⑤ 负对照：内置件文件缺 → 退非 0、[RED] 重新安装、不调 dotnet（rc=${r}）" '[ $r != 0 ] && [[ "$o" == *"重新安装"* ]] && [ ! -e $T/a/dotnet.env ]'
+echo "【负对照结束】"
 printf '#!/bin/sh\necho "内置件 $*"; exit 7\n' > $PB/dsh_vklib/dsh_vklib; chmod +x $PB/dsh_vklib/dsh_vklib
 o=$(env -u S2A_PREBUILT_TOOLS bash -c "$(declare -f G); T=$T; G python3 $P/graphics/tools/direct/vklib/dsh_vklib.py fp"); r=$?
 ck "⑥ 开发机（没给 S2A_PREBUILT_TOOLS）→ 现编路径、调 dotnet（rc=${r}，实 ${o}）" '[ $r = 0 ] && [ "$o" = 00000000000000aa ] && [ -e $T/a/dotnet.env ]'
