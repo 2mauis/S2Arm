@@ -79,6 +79,57 @@ class CheatsTests(unittest.TestCase):
         with self.assertRaises(Failure):
             cheats.save(self.c, self.game, {"nope.txt/X": True})
 
+    @unittest.skipIf(sys.platform == "win32", "Mac 和启动器的共同写入锁")
+    def test_save_merges_with_panel_writer(self):
+        import fcntl
+        from threading import Event, Thread
+        self.d.mkdir(parents=True, exist_ok=True)
+        (self.d / f"{BID}.txt").write_text(TEXT)
+        key1, key2 = f"{BID}.txt/Gold x2", f"{BID}.txt/Infinite Health"
+        enabled = self.d / "enabled.txt"
+        attempted, done = Event(), Event()
+        errors = []
+
+        def launcher_save():
+            attempted.set()
+            try:
+                cheats.save(self.c, self.game, {key2: True})
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                done.set()
+
+        with (self.d / ".enabled.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            worker = Thread(target=launcher_save)
+            worker.start()
+            try:
+                self.assertTrue(attempted.wait(1))
+                self.assertFalse(done.wait(0.15), "launcher bypassed the game panel’s write lock")
+                cheats.atomic_text(enabled, key1 + "\n")
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+                worker.join(2)
+        self.assertEqual(errors, [])
+        self.assertEqual(enabled.read_text().splitlines(), sorted([key1, key2]))
+
+    def test_live_cheat_only_save_preserves_launch_settings(self):
+        self.d.mkdir(parents=True, exist_ok=True)
+        (self.d / f"{BID}.txt").write_text(TEXT)
+        key = f"{BID}.txt/Gold x2"
+        self.c.r = {"gameId": GID, "cheats": {key: True}}
+        launch = community.launch_path(self.c, GID)
+        original_save = cheats.save
+
+        def save_during_game_exit(c, game, want):
+            original_save(c, game, want)
+            launch.write_text('{"settings":{"fps60":false},"patches":{}}')
+
+        with mock.patch.object(cheats, "save", side_effect=save_during_game_exit):
+            result = community.save(self.c)
+        self.assertEqual([entry["key"] for entry in result["cheats"]["items"] if entry["enabled"]], [key])
+        self.assertIs(json.loads(launch.read_text())["settings"]["fps60"], False)
+
     def test_no_build_id_unusable_on_windows_only(self):
         # #1321：文件名不是 16 位构建号、首行也没 BID= → Windows（只能出 iPhone 包，出包核不了版本、整份不收）列成用不了并写原因；
         #   Mac 本机运行时照常认（Cheats.cs BuildMatches 不核），照常可开。期望手写

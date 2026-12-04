@@ -3930,6 +3930,7 @@
   "没写构建号：文件名改成「<16 位构建号>.txt」或首行加 BID=<构建号> 才能编进 iPhone 包。": "Pas d'ID de build : renommez le fichier en « <ID de build à 16 chiffres>.txt » ou ajoutez BID=<ID de build> en première ligne pour l'inclure dans le paquet iPhone.",
   "金手指开关格式不对。": "Les commutateurs de codes de triche sont mal formés.",
   "没有这条金手指：{0}。": "Code de triche inexistant : {0}.",
+  "金手指开关没有保存，请重试。": "Impossible d’enregistrer le réglage du code de triche. Réessayez.",
   "回答不对。": "Réponse invalide.",
   "更新 iPhone 上的 S2Arm": "Mettre à jour S2Arm sur l'iPhone",
   "准备更新 iPhone 上的 S2Arm": "Préparation de la mise à jour de S2Arm pour l'iPhone",

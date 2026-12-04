@@ -50,6 +50,9 @@ void nxgal_window_set_layer(void *layer) {
 void nxgal_window_set_size(int32_t w, int32_t h) { width = w; height = h; }
 static int fit_w, fit_h;
 int s2a_screen_fit(int pw, int ph) { fit_w = pw; fit_h = ph; return 0; }   // 宽屏跟窗口比例（runtime/src/widen.c）：只记前端交出的像素尺寸
+const char *s2a_cheats_dir(void) { return ""; }
+const char *s2a_main_build_id(void) { return ""; }
+uint64_t s2a_program_id(void) { return 0; }
 int s2a_hud_on(void) { return 0; }   // 开发浮层（runtime/src/hud.c）在这里不测，关着
 int s2a_hud_text(char *out, size_t n, const s2a_hud_host *h) { (void)h; return snprintf(out, n, "%s", ""); }
 int s2a_hud_brief(char *out, size_t n) { return snprintf(out, n, "%s", ""); }   // 帧率浮层（macos/perf_brief.m，#2207）在这里不测
@@ -69,6 +72,127 @@ int s2a_widen_full(void) { return fake_widen_full; }
 int s2a_screen_w(void) { return fake_screen_w; }
 int s2a_screen_h(void) { return fake_screen_h; }
 static void expect(int ok, const char *what) { if (!ok) { fprintf(stderr, "FAIL: %s\n", what); exit(1); } }
+static void test_cheat_shortcut(void) {
+    S2AMacDelegate *delegate = [S2AMacDelegate new];
+    delegate.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 640, 360)
+        styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+    NSEvent *(^key)(NSEventType, NSEventModifierFlags, BOOL) = ^(NSEventType type, NSEventModifierFlags flags, BOOL repeat) {
+        return [NSEvent keyEventWithType:type location:NSZeroPoint modifierFlags:flags timestamp:0
+            windowNumber:delegate.window.windowNumber context:nil characters:@"Ω" charactersIgnoringModifiers:@"z"
+            isARepeat:repeat keyCode:6];
+    };
+    NSEventModifierFlags option = NSEventModifierFlagOption;
+    NSEvent *plain = key(NSEventTypeKeyDown, 0, NO);
+    NSEvent *extra = key(NSEventTypeKeyDown, option | NSEventModifierFlagControl, NO);
+    expect([delegate routeCheatKey:plain] == plain && [delegate routeCheatKey:extra] == extra,
+           "other Z bindings pass through to the game");
+    NSEvent *down = key(NSEventTypeKeyDown, option, NO);
+    expect(![delegate routeCheatKey:down] && cheat_panel.superview == delegate.window.contentView,
+           "Option-Z opens the cheat panel when the generated character is Omega");
+    S2ACheatPanel *opened = cheat_panel;
+    [delegate routeCheatKey:key(NSEventTypeKeyDown, option, YES)];
+    [delegate routeCheatKey:key(NSEventTypeKeyUp, option, NO)];
+    expect(cheat_panel == opened, "repeat and key up leave the panel open");
+    expect(![delegate routeCheatKey:down] && !cheat_panel, "second Option-Z closes the panel");
+}
+// 用真实 AppKit 开关与轮询视图；合成服务回写用于验证界面不会用勾选状态冒充生效。
+static BOOL wait_cheat_ui(BOOL (^ready)(void)) {
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:2];
+    while (!ready() && deadline.timeIntervalSinceNow > 0)
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    return ready();
+}
+
+static void test_cheat_files(void) {
+    NSURL *dir = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString]];
+    expect([NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:NO attributes:nil error:nil], "make cheat fixture");
+    NSString *activeKey = @"matched.txt/Guest register";
+    NSString *otherKey = @"matched.txt/Other entry";
+    BOOL (^write)(NSString *, NSString *) = ^BOOL(NSString *file, NSString *contents) {
+        return [contents writeToURL:[dir URLByAppendingPathComponent:file] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    };
+    NSString *(^enabled)(void) = ^NSString *{
+        return [NSString stringWithContentsOfURL:[dir URLByAppendingPathComponent:@"enabled.txt"] encoding:NSUTF8StringEncoding error:nil];
+    };
+    expect(write(@"matched.txt", @"[Fixture BID=aBcDeF0123456789AABBCCDDEEFF0011]\n[Guest register]\n40000000 00000000 00000001\n[Other entry]\n40000000 00000000 00000002\n")
+           && write(@"outdated.txt", @"[Fixture BID=0000000000000000]\n[Wrong library version]\n40000000 00000000 00000003\n")
+           && write(@"wrong.txt", @"[Fixture BID = 0000000000000000]\n[Wrong version]\n40000000 00000000 00000003\n")
+           && write(@"zz-unregistered.txt", @"[Fixture BID=0000000000000000]\n[Unregistered wrong version]\n40000000 00000000 00000003\n")
+           && write(@"sources.json", @"{\"matched.txt\":{\"from\":\"library\"},\"outdated.txt\":{\"from\":\"library\"},\"wrong.txt\":{\"from\":\"player\"}}"),
+           "write synthetic cheats and source metadata");
+    NSView *container = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 450, 350)];
+    S2ACheatPanel *panel = [[S2ACheatPanel alloc] initWithDirectory:dir titleID:1 buildID:@"abcdef01234567890011223344556677" close:^{}];
+    panel.frame = container.bounds;
+    [container addSubview:panel];
+    [panel layoutSubtreeIfNeeded];
+    NSTableView *table = nil;
+    for (NSView *child in panel.subviews) if ([child isKindOfClass:NSScrollView.class]) table = ((NSScrollView *)child).documentView;
+    expect(table.numberOfRows == 7, "wrong-build library file and its entries are hidden");
+    NSButton *(^switchAt)(NSInteger) = ^NSButton *(NSInteger row) {
+        return (NSButton *)[table viewAtColumn:0 row:row makeIfNecessary:YES];
+    };
+    expect(table.selectedRow == 1 && [switchAt(1).title isEqual:@"Guest register"] && switchAt(1).enabled,
+           "library entry matches the first 16 build ID digits regardless of case or suffix");
+    [panel toggleSelection];
+    expect(wait_cheat_ui(^BOOL{ return [enabled() isEqual:[activeKey stringByAppendingString:@"\n"]]; }), "game toggle writes the shared enabled.txt");
+    NSTextField *(^statusAt)(NSInteger) = ^NSTextField *(NSInteger row) {
+        return (NSTextField *)[table viewAtColumn:1 row:row makeIfNecessary:YES];
+    };
+    expect([statusAt(1).stringValue isEqual:@"Waiting to take effect…"], "checked without engine acknowledgement stays pending");
+    expect(write(@"status.txt", [activeKey stringByAppendingString:@"\t生效中\n"]), "simulate engine acknowledgement");
+    expect(wait_cheat_ui(^BOOL{ return [statusAt(1).stringValue isEqual:@"Active"]; }), "UI shows real status after the engine file changes");
+    // 启动器保留本条并另开一条；窗口一直开着，界面必须读到新的第二个开关。
+    expect(write(@"enabled.txt", [NSString stringWithFormat:@"%@\n%@\n", activeKey, otherKey]), "simulate launcher adding another entry");
+    expect(wait_cheat_ui(^BOOL{
+        return switchAt(2).state == NSControlStateValueOn;
+    }), "open game panel reflects launcher changes");
+    [panel toggleSelection];
+    expect(wait_cheat_ui(^BOOL{ return [enabled() isEqual:[otherKey stringByAppendingString:@"\n"]]; }), "disabling one item preserves launcher selection");
+    expect(write(@"status.txt", [activeKey stringByAppendingString:@"\t关\n"]), "simulate engine off acknowledgement");
+    expect(wait_cheat_ui(^BOOL{ return [statusAt(1).stringValue isEqual:@"Off"]; }), "off acknowledgement is rendered");
+    [table selectRowIndexes:[NSIndexSet indexSetWithIndex:4] byExtendingSelection:NO];
+    [panel toggleSelection];
+    expect([switchAt(4).title isEqual:@"Wrong version"] && !switchAt(4).enabled &&
+           [statusAt(4).stringValue isEqual:@"Build mismatch"] && ![enabled() containsString:@"Wrong version"],
+           "manually imported wrong build is shown with a disabled switch and cannot turn on");
+    expect([switchAt(6).title isEqual:@"Unregistered wrong version"] && !switchAt(6).enabled &&
+           [statusAt(6).stringValue isEqual:@"Build mismatch"],
+           "unregistered wrong build is treated as a player file");
+    [panel removeFromSuperview];
+    [NSFileManager.defaultManager removeItemAtURL:dir error:nil];
+    puts("Mac cheat panel: shared files, readback, build ID and source filtering passed");
+}
+
+static void test_cheat_navigation(void) {
+    NSURL *dir = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString]];
+    expect([NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:NO attributes:nil error:nil],
+           "create navigation fixture directory");
+    NSMutableString *entries = [NSMutableString string];
+    for (int i = 0; i < 12; i++) [entries appendFormat:@"[Entry %d]\n40000000 00000000 00000000\n", i];
+    expect([entries writeToURL:[dir URLByAppendingPathComponent:@"entries.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil],
+           "write navigation fixture");
+    S2ACheatPanel *panel = [[S2ACheatPanel alloc] initWithDirectory:dir titleID:1 buildID:@"" close:^{}];
+    NSTableView *table = nil;
+    for (NSView *child in panel.subviews) if ([child isKindOfClass:NSScrollView.class]) table = ((NSScrollView *)child).documentView;
+    expect(table != nil && table.selectedRow == 1, "first entry selected after the file heading");
+    [panel navigateHeld:1 atTime:0];
+    [panel navigateHeld:1 atTime:0.25];
+    expect(table.selectedRow == 2, "tap moves immediately and waits before repeating");
+    [panel navigateHeld:1 atTime:0.27];
+    [panel navigateHeld:1 atTime:0.34];
+    expect(table.selectedRow == 4, "held direction advances repeatedly");
+    [panel navigateHeld:1 atTime:1.05];
+    [panel navigateHeld:1 atTime:1.09];
+    expect(table.selectedRow == 6, "long hold accelerates without catching up missed frames");
+    [panel navigateHeld:-1 atTime:1.10];
+    [panel navigateHeld:0 atTime:1.11];
+    [panel navigateHeld:0 atTime:1.9];
+    expect(table.selectedRow == 5, "reversal is immediate and release stops navigation");
+    expect(table.selectedRow == 5, "selection survives idle samples");
+    [panel navigateHeld:-1 atTime:1.91];
+    expect(table.selectedRow == 4, "a fresh tap moves immediately after release");
+    [NSFileManager.defaultManager removeItemAtURL:dir error:nil];
+}
 static uint64_t g_fake_mouse_ns;   // #2131 鼠标时间窗的假时钟
 static uint64_t fake_mouse_now(void) { return g_fake_mouse_ns; }
 static void expectf(int ok, const char *fmt, ...) { if (!ok) { va_list a; va_start(a, fmt); fputs("FAIL: ", stderr); vfprintf(stderr, fmt, a); fputc('\n', stderr); va_end(a); exit(1); } }
@@ -1525,6 +1649,7 @@ static void test_shared_input_config(void) {
 #undef CONFIG_EXPECT
 }
 int main(int argc, const char **argv) {
+    setenv("S2A_UI_LANGUAGE", "en", 1);
     setenv("S2A_PAD_ORDER_FILE", "/nonexistent/s2arm-pad-order.json", 1);   // 不读本机分配过的顺序表（#520 E）
     setenv("S2A_PAD_FACE_FILE", "/nonexistent/s2arm-face.json", 1);
     // 兜底手柄体感（11-16 第三方 Switch 模式手柄）：0x30 报告第 13 字节起 3 组 IMU，取最后一组（13 + 24）。期望手算：
@@ -2175,6 +2300,9 @@ int main(int argc, const char **argv) {
         view.wantsLayer = YES; view.layer = [CAMetalLayer layer]; [view layout];
         expect(width == 640 && height == 360, "view publishes native pixel size");
         expect(fit_w == 640 && fit_h == 360, "view hands the same pixel size to the widen screen (P1-83: the window's aspect follows)");
+        test_cheat_shortcut();
+        test_cheat_navigation();
+        test_cheat_files();
         puts("Mac input/guide: mappings, identity, snapshots and graphics-mode layer checks passed");
     }
     return 0;

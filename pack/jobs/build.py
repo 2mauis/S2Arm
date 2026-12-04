@@ -490,16 +490,55 @@ def launch(c):
 
 VAGUARD = "libs2a_vaguard.dylib"
 HOST_ICON = "S2ArmGame.icns"   # 宿主包默认图标（#994 无封面时的回退）：compile_host 用 make_icns.sh 从 Branding/AppIcon-1024.png 编出
+HOST_LANGS = ("en", "es", "fr", "ja", "zh-Hans", "zh-Hant")   # 宿主界面文字的六种语言（runtime/include/s2a_ui_lang.h s2a_ui_lang_pick 选出的那六个）
+HOST_LPROJ = "S2ArmHost.strings"   # 宿主界面字符串表：源 ios/l10n/<语言>.lproj/S2ArmHost.strings（#316，与 iOS 宿主同一份源），Mac 宿主包拷一份进自己的 Resources
+
+
+def host_lproj_digest(app):
+    """宿主包里六张字符串表的摘要（按语言序）：缓存复用时核对——建时还没拷表的旧缓存摘要对不上，不许复用（否则面板只剩英文兜底）"""
+    h = hashlib.sha256()
+    for lang in HOST_LANGS:
+        table = app / "Contents/Resources" / f"{lang}.lproj" / HOST_LPROJ
+        h.update(lang.encode())
+        h.update(table.read_bytes() if table.is_file() else b"")
+    return h.hexdigest()
+
+
+def stage_host_lproj(c, app):
+    """宿主包带上宿主界面字符串表（六语）：游戏内金手指面板等界面文字按界面语言出。
+    源表在引擎快照的 ios/l10n/<语言>.lproj/S2ArmHost.strings（与 iOS 宿主同一份源），拷进宿主包 Contents/Resources/<语言>.lproj/：
+    面板按 S2A_UI_LANGUAGE（没有就按系统语言）算出语言，再从主 bundle 的 <语言>.lproj 里读这张表（macos/cheat_panel.m s2a_mac_cheat_text）。
+    缺表不挡起局（面板退回英文兜底），只在作业日志里留一行（不是给玩家看的句子）。返回拷进去的语言列表。"""
+    source = Path(c.engine) / "ios" / "l10n"
+    resources = app / "Contents/Resources"
+    staged = []
+    for lang in HOST_LANGS:
+        table = source / f"{lang}.lproj" / HOST_LPROJ
+        if not table.is_file():
+            continue
+        dest = resources / f"{lang}.lproj" / HOST_LPROJ
+        make_dirs(dest.parent)
+        shutil.copy2(table, dest)
+        staged.append(lang)
+    for stale in resources.glob("*.lproj/" + HOST_LPROJ):   # 语言表改名 / 删表后不留旧的，免得读到过期文案
+        if stale.parent.name[: -len(".lproj")] not in HOST_LANGS:
+            stale.unlink(missing_ok=True)
+    if not staged:
+        print("[s2a] 宿主包没有宿主界面字符串表（引擎快照里没有 ios/l10n）：界面文字按英文兜底显示。", file=sys.stderr, flush=True)
+    return staged
 
 
 def host_cache_ok(app, stamp):
     """缓存的 Mac 宿主能不能复用：可执行文件摘要对、地址窗口护栏库在且摘要对、两者签名都验得过（10-24 #100 作者：删掉副本里的护栏库仍判命中，
-    返回缺库的 App，macOS 27 上起局即占不到窗口）。旧格式的 ready.json 没记护栏库摘要 → 不复用、重新构建"""
+    返回缺库的 App，macOS 27 上起局即占不到窗口）。旧格式的 ready.json 没记护栏库摘要 → 不复用、重新构建；
+    没记六张界面文字表的摘要（建时还没拷表的旧缓存）→ 也不复用、重新构建：面板的界面文字得是打包时那张表"""
     executable = app / "Contents/MacOS/s2arm-host"
     guard = executable.parent / VAGUARD
     if not executable.is_file() or stamp.get("sha256") != digest(executable):
         return False
     if not guard.is_file() or not stamp.get("guard_sha256") or stamp.get("guard_sha256") != digest(guard):
+        return False
+    if stamp.get("schema") != 2 or stamp.get("lproj_sha256") != host_lproj_digest(app):
         return False
     for target in (guard, app):
         if subprocess.run(["codesign", "--verify", "--strict", str(target)], capture_output=True).returncode != 0:
@@ -579,12 +618,14 @@ def compile_host(c, fingerprint, env, log_root):
     shutil.copy2(guard, executable.parent / guard.name)
     c.run(["codesign", "--force", "--sign", "-", executable.parent / guard.name], log_root / "sign.log", env)
     host_icon = write_host_icon(c, app, log_root / "icon.log")   # 宿主包默认图标（#994 无封面时的回退）：玻璃 S 标，与启动器 App 同一原图
+    stage_host_lproj(c, app)   # 宿主界面字符串表（六语）进宿主包 Resources/<语言>.lproj/：面板等界面文字按界面语言出（缺表只报一行、不挡起局）
     # 不进系统「游戏模式」：游戏模式下 GPU 忙着也被压在最低频（上游参考实现（MIT）cb59a672 / frame-rate.md：一个约 100 行、不含宿主代码的全屏 Metal 程序
     #   游戏模式下约 160 秒后 618 → 338 MHz、9.5 → 18 ms 一帧；关掉 924 MHz、约 7 ms；一款大型开放世界游戏 10.5 → 19.7 ms 落到 30 帧）。LSSupportsGameMode false 是苹果给的关法，
     #   保留游戏类别。系统记得认过游戏的包名，同一包名改成 false 仍开着游戏模式：包名换成 org.s2arm.macos.host，老玩家机器也从头算（第一次起会再问一次蓝牙权限）；
     #   手柄重连记忆的存储名 org.s2arm.macos.game（NS2LauncherController 的 UserDefaults 套件）与包名无关，不改
     plist = dict(CFBundleIdentifier="org.s2arm.macos.host", CFBundleName="S2Arm Game",
                  CFBundleExecutable="s2arm-host", CFBundlePackageType="APPL", LSMinimumSystemVersion="15.0",
+                 CFBundleDevelopmentRegion="en",   # 宿主包带六张界面文字表（stage_host_lproj）；系统语言不在其中时按英文出
                  NSBluetoothAlwaysUsageDescription="连接 Switch 2 Pro 手柄，接收按键与体感并发送游戏震动。",  # 非玩家句
                  # 游戏开输入流（麦克风，#2151）时收音；没有这键系统拒绝收音。授权记在宿主还是启动器上没实测，两处都写（launchers/macos/build_app.py）
                  NSMicrophoneUsageDescription="Lets games that use the microphone (such as humming or blowing into it) hear you.",  # 非玩家句
@@ -597,7 +638,8 @@ def compile_host(c, fingerprint, env, log_root):
         plist["CFBundleIconFile"] = HOST_ICON   # Dock / Cmd+Tab 无封面起局时的回退（#994；有封面时 front_mac.m 按 S2A_GAME_COVER 换成游戏封面）
     (app / "Contents/Info.plist").write_bytes(plistlib.dumps(plist))
     c.run(["codesign", "--force", "--sign", "-", app], log_root / "sign.log", env)
-    atomic(host_root / "ready.json", dict(schema=1, sha256=digest(executable), guard_sha256=digest(executable.parent / VAGUARD)))
+    atomic(host_root / "ready.json", dict(schema=2, sha256=digest(executable), guard_sha256=digest(executable.parent / VAGUARD),
+                                           lproj_sha256=host_lproj_digest(app)))
     return app
 
 

@@ -51,6 +51,34 @@ import S2ArmAppleAdapter
         XCTAssertEqual(runner.requests.last?["cheatsImport"] as? [String], ["/tmp/a.txt"])
     }
 
+    func testCheatTogglesRemainAvailableDuringPlay() {
+        model.playSession = JobSession(kind: .play, gameID: gid, name: "Fixture")
+        XCTAssertTrue(model.gameFilesHeld(gid), "other game settings stay locked during play")
+        XCTAssertFalse(model.gameFilesHeld(gid, includingPlay: false), "the shared cheat switch remains available")
+        model.session = JobSession(kind: .setupLibrary, gameID: nil, name: "Fixture")
+        XCTAssertTrue(model.gameFilesHeld(gid, includingPlay: false), "whole-library jobs still lock the cheat switch")
+    }
+
+    func testGamePanelFileChangesAreVisibleWhileSettingsIsOpen() throws {
+        let directory = root.appendingPathComponent("cheats")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let initial = LaunchCheatFiles(in: directory)
+        let key = "fixture.txt/Register check"
+        let enabled = directory.appendingPathComponent("enabled.txt")
+        let status = directory.appendingPathComponent("status.txt")
+        try Data("\(key)\n".utf8).write(to: enabled, options: .atomic)
+        let checked = LaunchCheatFiles(in: directory)
+        XCTAssertNotEqual(initial, checked)
+        XCTAssertEqual(checked.enabled, Data("\(key)\n".utf8))
+        try Data("\(key)\t生效中\n".utf8).write(to: status, options: .atomic)
+        let active = LaunchCheatFiles(in: directory)
+        XCTAssertNotEqual(checked, active)
+        XCTAssertEqual(active.status, Data("\(key)\t生效中\n".utf8))
+        XCTAssertEqual(active, LaunchCheatFiles(in: directory))
+        try Data().write(to: enabled, options: .atomic)
+        XCTAssertNotEqual(active, LaunchCheatFiles(in: directory))
+    }
+
     /// S 级每类状态（作业层 sgradeState，定稿表）：模型按类读出状态 / 自动关原因与时间 / 版本；「重新打开」走 sgradeReenable、带 key
     func testSgradeStateAndReenable() async throws {
         runner.sgrade = ["widescreen": ["state": "off_auto", "autoOff": ["cause": "crash", "at": 1794740000]],

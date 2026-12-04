@@ -9376,6 +9376,10 @@
   "en": "No such cheat: {0}."
  },
  {
+  "source": "金手指开关没有保存，请重试。",
+  "en": "The cheat setting couldn’t be saved. Please try again."
+ },
+ {
   "source": "回答不对。",
   "en": "Invalid answer."
  },

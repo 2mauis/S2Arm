@@ -651,7 +651,9 @@ def save(c):
                 for other in every.values():
                     if other["exclusive"] == it["exclusive"] and other["id"] != key:
                         data["patches"][other["id"]] = False
-    atomic(launch_path(c, game["id"]), data)
+    # 单独切金手指时只更新 cheats/，不覆盖收局可能刚更新的 launch.json。
+    if want or graphics or c.r.get("cheats") is None:
+        atomic(launch_path(c, game["id"]), data)
     if any(table[k]["scope"] == "app" for k in want):
         atomic(app_path(c), shared)
     out = describe_game(c, game)

@@ -245,13 +245,20 @@ def save(c, game, want):
         raise Failure("金手指开关格式不对。", code="job_failed")
     d = cheats_dir(c, game["id"].upper())
     known = {it["key"] for it in listing(c, game)["items"]}
+    for key in want:
+        if key not in known:
+            raise Failure("没有这条金手指：%s。" % key, code="job_failed")
+    from filelock import Busy, held
     p = d / "enabled.txt"
-    on = set(p.read_text(encoding="utf-8").splitlines()) - {""} if p.is_file() else set()
-    for k, v in want.items():
-        if k not in known:
-            raise Failure("没有这条金手指：%s。" % k, code="job_failed")
-        (on.add if v else on.discard)(k)
-    atomic_text(p, "".join(k + "\n" for k in sorted(on)))
+    try:
+        # Mac 游戏内面板锁同一个文件。锁住整次读改写，否则原子替换仍可能丢掉另一端刚写的条目。
+        with held(d / ".enabled.lock", wait_s=1, poll=0.02):
+            on = set(p.read_text(encoding="utf-8").splitlines()) - {""} if p.is_file() else set()
+            for key, value in want.items():
+                (on.add if value else on.discard)(key)
+            atomic_text(p, "".join(key + "\n" for key in sorted(on)))
+    except Busy:
+        raise Failure("金手指开关没有保存，请重试。", code="job_failed") from None
 
 
 # 崩了能恢复（11-13 维护者改定：金手指 / 补丁是玩家主动开的，开局前不再问；崩了就关掉、下次进来告诉玩家关了什么，想用去设置里再开）：

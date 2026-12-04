@@ -571,9 +571,10 @@ public final class S2ArmLauncherModel: ObservableObject {
     ///   这款正在玩——收局时写它的 launch.json / 金手指记录（build.launch → cheats.note_good / note_crash），同时改会丢一边；
     ///   手机槽在推这一款（或推所选几款，会话不带游戏号）——推送读它的 mods/（install.push_mods）。
     /// 主槽在出别的款、做与这款无关的事：照常能改（原先任何作业在跑都灰）。按款作业槽（别的款的删除 / 搬家）同主槽判
-    func gameFilesHeld(_ gameID: String) -> Bool {
+    /// 金手指逐条开关有独立的写入锁，可与这款的游戏进程同时操作。
+    func gameFilesHeld(_ gameID: String, includingPlay: Bool = true) -> Bool {
         if mainJobs.contains(where: { $0.gameID == gameID || ($0.gameID == nil && ($0.kind == .importGames || $0.kind == .setupLibrary)) }) { return true }
-        if playHolds(gameID) { return true }
+        if includingPlay && playHolds(gameID) { return true }
         if phoneBusy, let s = phoneSession, s.gameID == gameID || (s.gameID == nil && s.kind == .pushSelected) { return true }
         return false
     }

@@ -45,6 +45,8 @@ __attribute__((constructor)) static void cheats_register_host(void) { void (*f)(
 #include "../runtime/include/s2a_gfx_mode.h"
 #include "../runtime/include/s2a_hud.h"
 #import "perf_brief.h"
+#import "cheat_panel.h"
+#include "../runtime/include/s2a_native.h"
 #include "../runtime/include/s2a_home_quit.h"
 #include "../runtime/include/s2a_mac_focus.h"
 #include "../runtime/include/s2a_ui_text.h"
@@ -699,8 +701,14 @@ __attribute__((visibility("default"), used)) int s2a_pad_read_mouse_pair(s2a_pad
 }
 // 实体手柄退出游戏（#276）：决策在 runtime/include/s2a_home_quit.h，界面（提示条、失焦、退出）在 S2AMacDelegate 后面的 home_quit_ui
 static s2a_hq_state g_hq;
+static S2ACheatPanel *cheat_panel;
+static BOOL cheat_wait_release;
+static uint32_t cheat_previous;
+static void close_cheats(void);
+static BOOL cheats_own_input(void) { return cheat_panel != nil || cheat_wait_release; }
+
 // 静音标记跟随 focused / 退出确认条就地刷新（都在主线程）：失焦 / 开条那一拍就生效，不等下一轮 120Hz 定时采样
-static void input_mute_refresh(void) { atomic_store(&input_muted, !pads_live() || g_hq.open); }
+static void input_mute_refresh(void) { atomic_store(&input_muted, !pads_live() || g_hq.open || cheats_own_input()); }
 static void home_quit_ui(s2a_hq_action action);
 static void sample_home_quit(GCExtendedGamepad *pad) {
     if (!pad) return;
@@ -1552,10 +1560,11 @@ static void sample_input(void) {
     GCExtendedGamepad *lead = pads_live() && pad_owner[0].extendedGamepad ? pad_owner[0].extendedGamepad : active;
     sample_motion(lead);
     if (lead) rumble_select(lead.controller);   // 失焦不换会话：切回来同一个手柄接着震
-    if (focused) sample_home_quit(lead);
+    if (focused && !cheats_own_input()) sample_home_quit(lead);
     // 失焦 / 退出确认条打开：照旧不喂输入（发一份全零）。手柄槽位仍然要扫，否则窗口一失焦服务层就以为只剩 1 只手柄，会把玩家 2 的格子拆掉
     //   关了「切到别的窗口时暂停」：失焦只清键盘 / 鼠标（kbd_muted），手柄照常（muted 只看 pads_live）
-    BOOL muted = !pads_live() || g_hq.open, kbd_muted = !focused || g_hq.open;
+    BOOL overlayMuted = g_hq.open || cheats_own_input();
+    BOOL muted = !pads_live() || overlayMuted, kbd_muted = !focused || overlayMuted;
     // 键盘 / 鼠标映射：键盘分配成一位玩家时照它那位的键位（顺序表第 i 位 = 玩家 i+1，玩家 2–4 的映射在 player_config_maps[0..2]）；
     //   没分配（并进槽 0 = 玩家 1）就照全局那份
     NSDictionary *kbd_cfg = config;
@@ -1754,7 +1763,10 @@ static void sample_input(void) {
         }
     }
     for (int i = 0; i < S2A_MAX_PADS; i++) if (pad_id[i] != next_id[i]) pad_id[i] = next_id[i];
-    s2a_mac_player_sheet_sample(sheet_buttons);
+    uint32_t cheatButtons = slot_buttons[0] & (3u | (1u << 13) | (1u << 15));
+    uint32_t cheatPressed = cheatButtons & ~cheat_previous;
+    cheat_previous = cheatButtons;
+    if (!cheats_own_input()) s2a_mac_player_sheet_sample(sheet_buttons);
     int ns2_style[NS2_RELAY_PLAYERS] = {0};   // 玩家 2 起的单只 Joy-Con 照它占的那一格的样式整形（下一拍读时用；没占格 = 转横握）
     for (int i = 0; i < S2A_MAX_PADS; i++) for (int p = 0; p < NS2_RELAY_PLAYERS; p++) if (pad_id[i] == &ns2_slot_id[p]) ns2_style[p] = atomic_load(&g_slot_style[i]);
     for (int p = 0; p < NS2_RELAY_PLAYERS; p++) s2a_mac_ns2_set_player_style(p, ns2_style[p]);   // 玩家 0 没占格（0）时照游戏给 P1 的样式
@@ -1808,6 +1820,16 @@ static void sample_input(void) {
     publish_keyboard(kbd_muted);   // R5：键盘区原始键态（先落键态再唤醒，泵醒来读到同一拍）
     pthread_mutex_unlock(&g_compose_mu);
     face_overlay_update(pad_owner[0], primary_chord, primary_available && !muted);
+    // Consume the release frame too. The fast path resumes on the following sample.
+    NSInteger cheatDirection = 0;
+    if (cheat_wait_release) {
+        if (!cheatButtons) cheat_wait_release = NO;
+    } else if (cheat_panel && focused && !g_hq.open && !cheat_panel.window.attachedSheet) {
+        if (cheatPressed & 2u) close_cheats();
+        else if (cheatPressed & 1u) [cheat_panel toggleSelection];
+        else cheatDirection = !!(cheatButtons & (1u << 15)) - !!(cheatButtons & (1u << 13));
+    }
+    if (cheat_panel) [cheat_panel navigateHeld:cheatDirection atTime:NSProcessInfo.processInfo.systemUptime];
 }
 // Switch 2 Pro 输入事件化（11-12 延迟管线调研，同 A2 的事件直达）：ns2_controller.c 的报文线程
 //   （直连传输回调 / 通道读线程）发现快照变化就调这里。此前 NS2 输入靠 120Hz 主线程定时器拉取快照，
@@ -2069,6 +2091,7 @@ static void esc_hold_start(NSWindow *window) {
     sample_input();
 }
 - (void)mouseDown:(NSEvent *)e {
+    if (cheats_own_input()) return;
     if (e.buttonNumber == 0 && !mouse_captured && focused && left_click_touches()) {   // 先于视角锁定：游戏声明触屏配置 + 缺省键位时左键让给触屏
         touch_begin(self.bounds.size, self.window.backingScaleFactor ?: 1, [self convertPoint:e.locationInWindow fromView:nil]); return;
     }
@@ -2176,6 +2199,14 @@ static NSString *lan_warning(void) {
 @property NSRect windowedFrame;   // 进全屏前的窗口位置大小，退全屏时放回
 @end
 static __weak S2AMacDelegate *g_delegate;
+
+static void close_cheats(void) {
+    cheat_wait_release = YES;
+    [cheat_panel removeFromSuperview];
+    cheat_panel = nil;
+    input_mute_refresh();
+    [g_delegate.window makeFirstResponder:g_delegate.window.contentView];
+}
 // 档位梯子压回 30 帧 / 放开（runtime/src/qladder_host.c 调，任意线程；runtime/src/fps.c 弱定义）：#1688 原先 Mac 不提示，玩家只看到帧率补丁「全关」、以为 60 帧开关没用。
 //   压回时横幅说清原因、带「再试 60 帧」（s2a_ql_retry60，梯子下一帧回 60 帧档）；横幅被别的提示占着就 5 秒后再试
 void s2a_ql_retry60(void);
@@ -2363,6 +2394,44 @@ static void snap_mac_restart(int result, const char *detail, void *ctx) {
 }
 - (void)toggleFullScreenItem:(id)sender { (void)sender; fullscreen_toggle(self.window); }
 // 帧率浮层（#2207，perf_brief.m）：偏好 S2APerfHUD 开关（跨局记住，与 iPhone 齿轮「性能浮层」同一个键）、S2APerfHUDMem 帧率旁带内存（缺省只看帧率）
+- (void)toggleCheats:(id)sender {
+    if (cheat_panel) { close_cheats(); return; }
+    if (!self.window.contentView || g_hq.open || self.window.attachedSheet) return;
+    const char *path = s2a_cheats_dir();
+    const char *bid = s2a_main_build_id();
+    NSURL *directory = path && *path ? [NSURL fileURLWithPath:@(path) isDirectory:YES] : nil;
+    cheat_panel = [[S2ACheatPanel alloc] initWithDirectory:directory titleID:s2a_program_id()
+                                                  buildID:bid ? @(bid) : @"" close:^{ close_cheats(); }];
+    cheat_wait_release = YES;
+    input_mute_refresh();
+    esc_hold_cancel();
+    set_mouse_capture(NO);
+    reset_input();
+    NSView *host = self.window.contentView;
+    cheat_panel.translatesAutoresizingMaskIntoConstraints = NO;
+    [host addSubview:cheat_panel];
+    NSLayoutConstraint *width = [cheat_panel.widthAnchor constraintEqualToConstant:450];
+    width.priority = NSLayoutPriorityDefaultHigh;
+    [NSLayoutConstraint activateConstraints:@[
+        width, [cheat_panel.leadingAnchor constraintGreaterThanOrEqualToAnchor:host.leadingAnchor constant:8],
+        [cheat_panel.trailingAnchor constraintEqualToAnchor:host.trailingAnchor constant:-8],
+        [cheat_panel.topAnchor constraintEqualToAnchor:host.topAnchor constant:8],
+        [cheat_panel.bottomAnchor constraintEqualToAnchor:host.bottomAnchor constant:-8]
+    ]];
+}
+// Option + 字母可生成普通字符（美式键盘的 ⌥Z 是 Ω），须在游戏视图收键前识别。
+- (NSEvent *)routeCheatKey:(NSEvent *)event {
+    if (event.window != self.window || self.window.attachedSheet || g_hq.open) return event;
+    NSEventModifierFlags modifiers = event.modifierFlags &
+        (NSEventModifierFlagShift | NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagCommand);
+    if (modifiers == NSEventModifierFlagOption && [event.charactersIgnoringModifiers.lowercaseString isEqual:@"z"]) {
+        if (event.type == NSEventTypeKeyDown && !event.isARepeat) [self toggleCheats:nil];
+        return nil;
+    }
+    if (!cheat_panel || (modifiers & NSEventModifierFlagCommand)) return event;
+    if (event.type == NSEventTypeKeyDown) [cheat_panel handleKeyDown:event];
+    return nil;
+}
 - (void)perfApply { NSUserDefaults *d = NSUserDefaults.standardUserDefaults; s2a_perf_brief_apply(self.window.contentView, [d boolForKey:@"S2APerfHUD"], [d boolForKey:@"S2APerfHUDMem"]); }
 - (void)togglePerfItem:(id)sender { (void)sender; NSUserDefaults *d = NSUserDefaults.standardUserDefaults; [d setBool:![d boolForKey:@"S2APerfHUD"] forKey:@"S2APerfHUD"]; [self perfApply]; }
 - (void)togglePerfMemItem:(id)sender { (void)sender; NSUserDefaults *d = NSUserDefaults.standardUserDefaults; [d setBool:![d boolForKey:@"S2APerfHUDMem"] forKey:@"S2APerfHUDMem"]; [self perfApply]; }
@@ -2370,6 +2439,10 @@ static void snap_mac_restart(int result, const char *detail, void *ctx) {
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
     if (item.action == @selector(togglePerfItem:)) item.state = [d boolForKey:@"S2APerfHUD"] ? NSControlStateValueOn : NSControlStateValueOff;
     if (item.action == @selector(togglePerfMemItem:)) { item.state = [d boolForKey:@"S2APerfHUDMem"] ? NSControlStateValueOn : NSControlStateValueOff; return [d boolForKey:@"S2APerfHUD"]; }   // 浮层关着时不可选
+    if (item.action == @selector(toggleCheats:)) {
+        item.state = cheat_panel ? NSControlStateValueOn : NSControlStateValueOff;
+        return !g_hq.open && !self.window.attachedSheet;
+    }
     if (item.action == @selector(toggleFullScreenItem:))
         item.title = window_fullscreen(self.window) ? (s2a_ui_zh() ? @"退出全屏幕" : @"Exit Full Screen") : (s2a_ui_zh() ? @"进入全屏幕" : @"Enter Full Screen");
     return YES;
@@ -2521,7 +2594,15 @@ void s2a_front_run(void (*guest_main)(void)) {
         NSMenuItem *perf = [viewMenu addItemWithTitle:s2a_ui_zh() ? @"显示帧率" : @"Show Frame Rate" action:@selector(togglePerfItem:) keyEquivalent:@"p"];
         perf.keyEquivalentModifierMask = NSEventModifierFlagControl | NSEventModifierFlagCommand; perf.target = delegate;
         [viewMenu addItemWithTitle:s2a_ui_zh() ? @"帧率旁显示内存占用" : @"Show Memory Use Next to Frame Rate" action:@selector(togglePerfMemItem:) keyEquivalent:@""].target = delegate;
-        viewRoot.submenu = viewMenu; [menu addItem:viewRoot]; app.mainMenu = menu;
+        viewRoot.submenu = viewMenu; [menu addItem:viewRoot];
+        NSMenuItem *settingsRoot = [NSMenuItem new];
+        NSMenu *gameSettings = [[NSMenu alloc] initWithTitle:s2a_mac_cheat_text(@"cheats.mac.settings", @"Game Settings")];
+        NSMenuItem *cheats = [gameSettings addItemWithTitle:s2a_mac_cheat_text(@"cheats.title", @"Cheats")
+                                                    action:@selector(toggleCheats:) keyEquivalent:@"z"];
+        cheats.keyEquivalentModifierMask = NSEventModifierFlagOption;
+        cheats.target = delegate;
+        settingsRoot.submenu = gameSettings; [menu addItem:settingsRoot];
+        app.mainMenu = menu;
         NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1280, 720)
             styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
             backing:NSBackingStoreBuffered defer:NO];
@@ -2604,7 +2685,11 @@ void s2a_front_run(void (*guest_main)(void)) {
             fprintf(stderr, "[Mac NS2] Connecting to the S2Arm controller relay\n");
             s2a_mac_ns2_connect();
         }
+        id cheatKeys = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown | NSEventMaskKeyUp
+            handler:^NSEvent *(NSEvent *event) { return [delegate routeCheatKey:event]; }];
         [app run];
+        [NSEvent removeMonitor:cheatKeys];
+        if (cheat_panel) close_cheats();
         s2a_pad_set_active(0);
         display_focus_publish_ex(NO, NO);
         set_mouse_capture(NO); focused = NO; input_mute_refresh(); reset_input(); s2a_mac_ns2_detach(); front_layer_detach();

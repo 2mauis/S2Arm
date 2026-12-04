@@ -46,6 +46,9 @@
 "cheats.status.versionMismatch.file" = "和当前游戏版本不符，已停用（游戏照常玩）";
 "cheats.title" = "金手指";
 "cheats.unnamed" = "未命名";
+"cheats.mac.settings" = "游戏设置";
+"cheats.mac.empty" = "此游戏没有金手指条目";
+"cheats.mac.readError" = "读不到金手指";
 "common.cancel" = "取消";
 "common.delete" = "删除";
 "common.done" = "完成";

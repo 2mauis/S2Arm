@@ -45,6 +45,9 @@
 "cheats.status.versionMismatch.file" = "このゲームのバージョンと一致しないため無効（ゲームは通常どおり遊べます）";
 "cheats.title" = "チート";
 "cheats.unnamed" = "無題";
+"cheats.mac.settings" = "ゲーム設定";
+"cheats.mac.empty" = "このゲームにチートの項目はありません";
+"cheats.mac.readError" = "チートを読み込めませんでした";
 "common.cancel" = "キャンセル";
 "common.delete" = "削除";
 "common.done" = "完了";
