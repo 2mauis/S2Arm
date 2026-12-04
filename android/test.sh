@@ -336,6 +336,8 @@ s2a_gate_step "$PY" "$android_dir/tests/direct_batch_test.py"
 s2a_gate_step "$PY" "$android_dir/tests/direct_prepare_test.py"
 # 首局预热随包种子整理（android/tools/vk_warm_seed.py）：校验 / 配对 / 按程序身份滤管线 / 与来源先后无关；宿主读种子的用例在 nvk_warm_modules_test.sh
 s2a_gate_step "$PY" "$android_dir/tests/vk_warm_seed_test.py"
+# 出包时收种子进资源包（pack/targets/android/package.py warm_seed，Mac 与 Windows 编排同一个产出点）：index 追加行、indexSha256 重绑、没有来源 / 工具坏不挡出包
+s2a_gate_step "$PY" "$android_dir/tests/pack_warm_seed_test.py"
 # 普通程序（不带存储缓冲窗口）种子补件：真编译器端到端（真实请求 → 编译 → 调试采集 → 再编译 → 资源根种子）+ 补件各臂（关 / 开 / 别的 profile / 身份被改 / 摘要被改 / 文件缺失，只有「开且补件完好」免前台翻译）
 s2a_gate_step "$PY" "$android_dir/tests/vk_warm_nowindow_test.py"
 s2a_gate_step "$PY" "$android_dir/tests/host_link_test.py"   # 宿主单测链接闭包：自动补链 / 弱引用放行 / 无提供方点名红 / 替身优先

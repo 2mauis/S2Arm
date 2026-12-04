@@ -107,10 +107,7 @@ if [ "${S2A_PACK_PLAT:-ios}" = android ]; then
       elif tail -1 "$L/direct.out" | grep -q '^🟡'; then DY=$(tail -1 "$L/direct.out" | sed 's/^🟡 *//' | cut -c1-200); fi
     fi
   fi
-  # 首局预热种子（安卓真机跑局落下的预热清单随包，pack/stage_vk_warm_seed.sh）：种子出不来本段自己打黄退 0，非 0 只有产物根出错
-  #   排在直连库之后：直连库阶段整个重建 shaders/direct，先出的 warm-vk 会被它删掉（12-01）
-  t=$SECONDS; out=$(bash "$H/stage_vk_warm_seed.sh" "$G" 2>&1); rc=$?; tm vk_warm_seed $((SECONDS - t)); echo "$out" | tail -1
-  [ "$rc" = 0 ] || { echo "$out" | sed '$d'; echo "【红】$G 刷新停在 vk_warm_seed 阶段（rc=${rc}），现行 = $(basename "$(root_cur "$G")")"; exit 1; }
+  # 首局预热种子不在刷新里出：出包时 pack/targets/android/package.py warm_seed 现收（Mac 与 Windows 编排同一个产出点）
   prog_tick 刷新各阶段 6 6
   tail_gc   # 出包收尾当场修剪（见上）：各段刚退出、钉已失效
   echo "🟢 $G Android 共享资源已刷新：$(basename "$(root_cur "$G")")${DY:+；🟡 1 项：$DY}"
