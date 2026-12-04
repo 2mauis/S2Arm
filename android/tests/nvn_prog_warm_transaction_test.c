@@ -1,5 +1,5 @@
 /* Standalone cache transaction tests. Valid bytes come ONLY from production save.
- * Profile mismatch is session-facts validation, not structural parser coverage. */
+ * A different profile is not rejected: the disk record is accepted and re-identified for this profile. */
 #define _POSIX_C_SOURCE 200809L
 #include "nvn_vk_prog_warm.h"
 #include "nvn_plat.h"
@@ -11,6 +11,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "prog_warm_input_fixture.h"
 static char directory[512], file_path[600];
 static const char *profile = "profile-A", *case_name;
 static const char closure[] = "closure-A";
@@ -38,8 +39,10 @@ ssize_t nvk_warm_transaction_test_read(int fd,void *data,size_t size) {
  }
  return result;
 }
+/* 身份 = SHA-256(规范输入)（清单只收这样的 note），原文随记录带上（用例里不回收）。 */
 static struct nvk_prog_rec record(unsigned id) {
- struct nvk_prog_rec r;memset(&r,0,sizeof r);memset(r.identity,(int)id,sizeof r.identity);
+ struct nvk_prog_rec r;memset(&r,0,sizeof r);
+ fx_identity(id,1,NULL,closure,"profile-A",7,r.identity);r.input=fx_input_dup(id,1,NULL,closure,"profile-A",7,&r.input_len);
  static uint8_t c1buf[256][NVK_PROG_REC_C1_MIN];   /* c1 整段：记录只带指针，按 id 各用一块，note 时清单拷自己的副本 */
  memset(c1buf[id&255],(int)(id+10),NVK_PROG_REC_C1_MIN);
  r.stage_mask=1;r.c1_ok=1;r.c1[0]=c1buf[id&255];r.c1_len[0]=NVK_PROG_REC_C1_MIN;r.uses=1;return r;
@@ -69,15 +72,17 @@ static void check_session_stats(void) {
  check(s.draw_hits==1,"draw hit count retained");check(s.draw_miss==1,"draw miss count retained");
 }
 static void test_load(int mode) {
- const char *names[]={"missing file","ordinary read EIO","profile validation rejection","successful merge"};
+ const char *names[]={"missing file","ordinary read EIO","other profile re-identified","successful merge"};
  case_name=names[mode];struct nvk_prog_rec disk=record(22),live=record(11);
  write_trusted(&disk);if(mode==0)remove_file();seed_session(&live);
  profile=mode==2?"profile-B":"profile-A";read_failures=0;fail_read=mode==1;
  int result=nvk_prog_warm_load();fail_read=0;
  printf("RESULT %s: load=%d read_failures=%d live=%d disk=%d\n",case_name,result,read_failures,nvk_prog_warm_contains(live.identity),nvk_prog_warm_contains(disk.identity));
- check(result==(mode==3?1:0),"load reports accepted disk count");
+ check(result==(mode>=2?1:0),"load reports accepted disk count");
  check(nvk_prog_warm_contains(live.identity),"same-session note retained");
- check(nvk_prog_warm_contains(disk.identity)==(mode==3),"only accepted disk record merged");
+ check(nvk_prog_warm_contains(disk.identity)==(mode==3),"only same-profile disk record keeps its identity");
+ if(mode==2){uint8_t moved[32];fx_identity(22,1,NULL,closure,"profile-B",7,moved);
+  check(nvk_prog_warm_contains(moved),"other-profile disk record merged under this profile's identity");}
  if(mode==1)check(read_failures==1,"ordinary read failure seam exercised");
  check_session_stats();nvk_prog_warm_reset();profile="profile-A";remove_file();
 }
@@ -94,9 +99,9 @@ static void test_duplicate(int live_uses) {
  case_name=live_uses<5?"duplicate disk uses higher":"duplicate live uses higher";
  struct nvk_prog_rec disk=record(22),live=record(22),out;
  disk.uses=5;write_trusted(&disk);
- live.uses=(uint32_t)live_uses;live.stage_mask=3;live.c1_ok=3;live.lp_ok=1;
+ live.uses=(uint32_t)live_uses;live.lp_ok=1;   /* 同身份即同阶段掩码（身份含掩码）：只换得了 lp_ok / 键 / c1 */
  static uint8_t c99[NVK_PROG_REC_C1_MIN];memset(c99,99,sizeof c99);
- memset(live.keys,77,sizeof live.keys);for(int st=0;st<2;st++){live.c1[st]=c99;live.c1_len[st]=sizeof c99;}
+ memset(live.keys,77,sizeof live.keys);live.c1[0]=c99;live.c1_len[0]=sizeof c99;
  nvk_prog_warm_note(&live);
  check(nvk_prog_warm_load()==1,"one disk record accepted");
  int have=nvk_prog_warm_take(&out);check(have==1,"one merged record planned");
@@ -158,10 +163,7 @@ static void test_reset_during_read(void) {
 int main(void) {
  char tmp[]="/tmp/nvk-warm-transaction.XXXXXX";char *p=mkdtemp(tmp);require(p!=NULL,"temporary directory");
  require(snprintf(directory,sizeof directory,"%s",p)>0,"directory name");
- s2a_sha256 hash; uint8_t digest[32]; char hex[17];
- s2a_sha256_init(&hash);s2a_sha256_update(&hash,closure,strlen(closure));s2a_sha256_final(&hash,digest);
- for(size_t i=0;i<8;i++) snprintf(hex+i*2,3,"%02x",(unsigned)digest[i]);
- int len=snprintf(file_path,sizeof file_path,"%s/programs-v1-%s.bin",p,hex);
+ int len=snprintf(file_path,sizeof file_path,"%s/programs-v5.bin",p);   /* 一款一份、固定名 */
  require(len>0&&(size_t)len<sizeof file_path,"fixture name");
  for(int mode=0;mode<4;mode++) { test_load(mode); }
  test_reset();test_duplicate(3);test_duplicate(8);test_disk_plan();test_reset_during_read();nvk_prog_warm_reset();

@@ -68,7 +68,7 @@ bash build/measure/bench.sh 40 build/measure/ab-<组>-<轮>   # 每组 3 局取�
 - 因此本清单的**完整 A/B（冷进场首用收益 + 3 局中位）仍是验收前置**；本轮只完成了「稳态无回归 + 画面安全」这一半。
 ## 7. 冷进场 A/B 的实测阻塞（2026-11-14，本机）
 
-目的：制造**冷进场**（清掉跨会话预热清单 `<files>/user/0/direct-cache/nvn-vk/{programs-v1.bin,pipes-*.bin}`）来触发首用跳过/后台建管线，量其收益与画面。
+目的：制造**冷进场**（清掉跨会话预热清单 `<files>/user/0/direct-cache/nvn-vk/{programs-v5.bin,pipes-*.bin}`）来触发首用跳过/后台建管线，量其收益与画面。
 - 缓存是**应用私有内部目录**（`state_dir = getFilesDir()/user/0`，见 provider_nvk.c:517 与 s2a_program_cache_dir），非 adb 可直接读写。
 - 本机设备（Xiaomi/HyperOS，targetSdk 36）**`run-as` 被 SELinux 拒**：`seapp_context_lookup_internal: No match ... fromRunAs ... Permission denied`；即便 APK 已 `DEBUGGABLE`（`dumpsys package` 的 flags 有 DEBUGGABLE）也进不去。
 - 无 root / 无 su；`pm clear` 会连存档一起清（不可接受）。

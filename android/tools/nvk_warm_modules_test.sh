@@ -10,31 +10,30 @@ android="$repo/android"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 cc="${CC:-cc}"
+# 程序清单模块要规范输入的编解码（载入时按本局翻译器重算身份）：编码器 + 纹理事实索引 + SHA-256
+ident_srcs="$android/native/direct/sha256.c $android/native/direct/input_identity.c $android/native/direct/texture_facts.c"
 "$cc" -std=gnu11 -O1 -Wall -Wextra -Werror -pthread -D_GNU_SOURCE \
   -I "$android/native" -I "$android/native/nvn" -I "$android/native/direct" \
   -I "$repo/graphics/nvn/replay" -I "$repo/graphics/nvn/gfx/nvn" -I "$repo/graphics/nvn/gfx/nvn/include" -I "$repo/graphics/nvn/gfx/tex" \
-  -o "$tmp/t_prog" "$android/tests/nvn_vk_prog_warm_test.c" "$android/native/nvn/nvn_vk_prog_warm.c" "$android/native/direct/sha256.c"
+  -o "$tmp/t_prog" "$android/tests/nvn_vk_prog_warm_test.c" "$android/native/nvn/nvn_vk_prog_warm.c" $ident_srcs
 "$tmp/t_prog"
 # 程序清单的身份索引（find_locked / ix_*，11-26）：与参照模型逐步对拍 2 万次 note、600 万次 contains
 "$cc" -std=gnu11 -O1 -Wall -Wextra -Werror -pthread -D_GNU_SOURCE \
-  -I "$android/native" -I "$android/native/nvn" -I "$android/native/direct" -I "$repo/graphics/nvn/replay" \
-  -o "$tmp/t_prog_ix" "$android/tests/nvn_prog_warm_index_test.c" "$android/native/nvn/nvn_vk_prog_warm.c" "$android/native/direct/sha256.c"
+  -I "$android/native" -I "$android/native/nvn" -I "$android/native/direct" -I "$repo/graphics/nvn/replay" -I "$repo/graphics/nvn/gfx/nvn/include" \
+  -o "$tmp/t_prog_ix" "$android/tests/nvn_prog_warm_index_test.c" "$android/native/nvn/nvn_vk_prog_warm.c" $ident_srcs
 "$tmp/t_prog_ix"
-# 负对照（程序清单按闭包分文件、先比闭包，offline-shader-miss 修法）：各撤一处，t_prog 必须红在对应断言（编译失败不算红）
+# 负对照（程序清单：换闭包 / 换设备 / 换 ABI 都不作废、旧版本格式整份拒打黄、旧版文件落盘后删、note 核规范输入）：各撤一处，t_prog 必须红在对应断言（编译失败不算红）
 python3 - "$android/native/nvn/nvn_vk_prog_warm.c" "$tmp" <<'PY'
-import pathlib, subprocess, sys
+import os, pathlib, subprocess, sys
 src, tmp = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 repo = src.parents[3]
 text = src.read_text()
-closure = '        if (memcmp(hdr_closure, closure_sha, 8)) { bad = "翻译器闭包不同（换了 APK / 编译器版本，清单是另一版翻译器记的）"; mismatch = 1; }\n'
-profile = '        else if (memcmp(hdr_profile, profile_sha, 32)) { bad = "设备 profile 不同（同一版翻译器；设备能力 / 驱动 / 画质开关变了）"; mismatch = 1; }\n'
+OD = '    const int other_device = !bad && (memcmp(buf + 60, device_key, 32) || (int32_t)get_u32(buf + 48) != pc_abi);'
 cases = [
-    ('profile-first', [(closure, profile.replace('        else if', '        if')), (profile, closure.replace('        if', '        else if'))], 'closure is reported before profile'),
-    ('one-file', [('"%s/" NVK_PROG_WARM_PREFIX "%s.bin", dir, hx', '"%s/programs-v1.bin%.0s", dir, hx')], 'manifest file exists after save'),   # 文件名回到一款一份：按闭包命名的那份根本不出现
-    ('no-prune', [('    if (!rc) warm_prune(dir, path);', '    if (0) warm_prune(dir, path);')], 'the oldest (A) is pruned'),
-    ('prune-keeps-legacy', [('    { char pth[NVK_PROG_WARM_MAX_PATH]; if (snprintf(pth, sizeof pth, "%s/%s", dir, NVK_PROG_WARM_FILE) < (int)sizeof pth) unlink(pth); }\n', '')], 'legacy-named file is removed'),
-    ('no-legacy-fallback', [('    if (!capture && rf && e == ENOENT) {', '    if (0 && rf && e == ENOENT) {')], 'legacy-named manifest of the same closure is accepted'),
-    ('mismatch-red', [('nvn_plat_log(mismatch ? NVN_PLAT_LOG_WARN : NVN_PLAT_LOG_RED, "warm", m);', 'nvn_plat_log(NVN_PLAT_LOG_RED, "warm", m);')], 'yellow line with its own reason'),
+    ('mismatch-red', [('nvn_plat_log(mismatch ? NVN_PLAT_LOG_WARN : NVN_PLAT_LOG_RED, "warm", m);', 'nvn_plat_log(NVN_PLAT_LOG_RED, "warm", m);')], 'version-4 manifest is dropped with a yellow line'),
+    ('device-reject', [(OD, OD + '\n    if (other_device) { bad = "设备不同"; mismatch = 1; }')], 'manifest from another device is accepted whole'),   # 恢复按设备键 / ABI 整份拒
+    ('keep-old-files', [('    if (!rc) warm_drop_old(dir);', '    (void)warm_drop_old;')], 'save drops the old-format files'),
+    ('note-no-sha-check', [('    if (memcmp(sha, r->identity, 32)) { *why = "规范输入原文的 SHA-256 与身份不符"; return -1; }\n', '')], 'notes without / with a mismatching input'),
     ('compute-warm-default-off', [('    int cs = nvn_plat_flag("nvk_compute_warm", 1);', '    int cs = nvn_plat_flag("nvk_compute_warm", 0);')], 'compute warm default includes and prioritizes compute program'),
 ]
 for name, edits, expect in cases:
@@ -45,14 +44,57 @@ for name, edits, expect in cases:
     m = tmp / f'prog_warm_{name}.c'; m.write_text(t)
     exe = tmp / f't_prog_{name}'
     inc = ['-I', str(repo/'android/native'), '-I', str(repo/'android/native/nvn'), '-I', str(repo/'android/native/direct'),
-           '-I', str(repo/'graphics/nvn/replay'), '-I', str(repo/'graphics/nvn/gfx/nvn'), '-I', str(repo/'graphics/nvn/gfx/nvn/include')]
-    subprocess.run([__import__('os').environ.get('CC', 'cc'), '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror', '-pthread', '-D_GNU_SOURCE', *inc, '-o', str(exe),
-                    str(repo/'android/tests/nvn_vk_prog_warm_test.c'), str(m), str(repo/'android/native/direct/sha256.c')], check=True)
+           '-I', str(repo/'graphics/nvn/replay'), '-I', str(repo/'graphics/nvn/gfx/nvn'), '-I', str(repo/'graphics/nvn/gfx/nvn/include'), '-I', str(repo/'graphics/nvn/gfx/tex')]
+    ident = [str(repo/'android/native/direct'/f) for f in ('sha256.c', 'input_identity.c', 'texture_facts.c')]
+    subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror', '-pthread', '-D_GNU_SOURCE', *inc, '-o', str(exe),
+                    str(repo/'android/tests/nvn_vk_prog_warm_test.c'), str(m), *ident], check=True)
     r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
     assert r.returncode != 0 and expect in r.stderr, (name, r.stdout[-400:], r.stderr[-800:])
     print(f'prog_warm 负对照 {name}：红在「{expect}」')
 print(f'PASS: 程序清单负对照 {len(cases)} 项全部变红')
 PY
+# 换翻译器 / 换设备不作废（12-02 定）：闭包 A + 支持布局 L1 + ABI 7 记，分别按「换闭包」「换设备（L2 + ABI 8）」读，
+#   程序身份逐字节 = 本局直接编码的 SHA-256，管线引用同步换，规范输入坏的条目丢掉计数。
+"$cc" -std=gnu11 -O1 -Wall -Wextra -Werror -pthread -D_GNU_SOURCE \
+  -I "$android/native" -I "$android/native/nvn" -I "$android/native/direct" \
+  -I "$repo/graphics/nvn/replay" -I "$repo/graphics/nvn/gfx/nvn" -I "$repo/graphics/nvn/gfx/nvn/include" -I "$repo/graphics/nvn/gfx/tex" \
+  -o "$tmp/t_reident" "$android/tests/nvn_vk_warm_reident_test.c" "$android/native/nvn/nvn_vk_prog_warm.c" "$android/native/nvn/nvn_vk_pipe_warm.c" $ident_srcs
+"$tmp/t_reident"
+echo '【负对照开始】'
+# 去掉重算身份 / 去掉管线身份映射 / 恢复按闭包整份拒 / 恢复按设备键整份拒：各撤一处，t_reident 必须红在对应断言（编译失败不算红）
+python3 - "$repo" "$tmp" <<'PY'
+import os, pathlib, subprocess, sys
+repo, tmp = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+prog, pipe = repo/'android/native/nvn/nvn_vk_prog_warm.c', repo/'android/native/nvn/nvn_vk_pipe_warm.c'
+OD = '    const int other_device = !bad && (memcmp(buf + 60, device_key, 32) || (int32_t)get_u32(buf + 48) != pc_abi);'
+cases = [
+    ('no-reident', prog, [('        if (reident(dec, enc, blank, il, s.rec.stage_mask, pc_abi, closure, profile_sha, now_id)) { input_bad++; continue; }',
+                           '        memcpy(now_id, s.rec.identity, 32); (void)reident;')], '身份 = 本局直接编码的 SHA-256'),
+    ('no-pipe-map', pipe, [('        if (nvk_prog_warm_remap && nvk_prog_warm_remap(e, ident) == 1) remapped++;\n        else memcpy(ident, e, 32);',
+                            '        memcpy(ident, e, 32);')], '管线引用换成本局身份'),
+    ('closure-reject', prog, [(OD, OD + '\n    if (!bad && memcmp(buf + 52, closure_sha, 8)) { bad = "翻译器闭包不同"; mismatch = 1; }')], '换闭包：载入 3 条'),
+    ('device-reject', prog, [(OD, OD + '\n    if (other_device) { bad = "设备不同"; mismatch = 1; }')], '换设备：载入 3 条'),
+]
+inc = []
+for d in ('android/native', 'android/native/nvn', 'android/native/direct', 'graphics/nvn/replay', 'graphics/nvn/gfx/nvn', 'graphics/nvn/gfx/nvn/include', 'graphics/nvn/gfx/tex'):
+    inc += ['-I', str(repo/d)]
+ident = [str(repo/'android/native/direct'/f) for f in ('sha256.c', 'input_identity.c', 'texture_facts.c')]
+for name, src, edits, expect in cases:
+    t = src.read_text()
+    for old, new in edits:
+        assert t.count(old) == 1, (name, 'mutation anchor', old[:60])
+        t = t.replace(old, new)
+    m = tmp / f'reident_{name}_{src.name}'; m.write_text(t)
+    srcs = [str(m) if s == src else str(s) for s in (prog, pipe)]
+    exe = tmp / f't_reident_{name}'
+    subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror', '-pthread', '-D_GNU_SOURCE', *inc, '-o', str(exe),
+                    str(repo/'android/tests/nvn_vk_warm_reident_test.c'), *srcs, *ident], check=True)
+    r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
+    assert r.returncode != 0 and expect in r.stderr, (name, r.stdout[-400:], r.stderr[-800:])
+    print(f'重算身份 负对照 {name}：红在「{expect}」')
+print(f'PASS: 重算身份负对照 {len(cases)} 项全部变红')
+PY
+echo '【负对照结束】'
 pipe_flags=(-std=gnu11 -O1 -Wall -Wextra -Werror -pthread -D_GNU_SOURCE
   -I "$android/native" -I "$android/native/nvn" -I "$android/native/direct"
   -I "$repo/graphics/nvn/replay" -I "$repo/graphics/nvn/gfx/nvn" -I "$repo/graphics/nvn/gfx/nvn/include" -I "$repo/graphics/nvn/gfx/tex")
@@ -138,7 +180,7 @@ PY
 "$cc" -std=gnu11 -O1 -Wall -Wextra -Werror -pthread -D_GNU_SOURCE \
   -I "$android/native" -I "$android/native/nvn" -I "$android/native/direct" \
   -I "$repo/graphics/nvn/replay" -I "$repo/graphics/nvn/gfx/nvn" -I "$repo/graphics/nvn/gfx/nvn/include" -I "$repo/graphics/nvn/gfx/tex" \
-  -o "$tmp/t_seed" "$android/tests/nvn_vk_warm_seed_test.c" "$android/native/nvn/nvn_vk_prog_warm.c" "$android/native/nvn/nvn_vk_pipe_warm.c" "$android/native/direct/program_cache.c" "$android/native/direct/sha256.c"
+  -o "$tmp/t_seed" "$android/tests/nvn_vk_warm_seed_test.c" "$android/native/nvn/nvn_vk_prog_warm.c" "$android/native/nvn/nvn_vk_pipe_warm.c" "$android/native/direct/program_cache.c" $ident_srcs
 "$tmp/t_seed"
 # Run the actual installer first so the reader sees the same relative object links as Android.
 mkdir -p "$tmp/java" "$tmp/games" "$tmp/cache"
@@ -319,7 +361,7 @@ for name, src, edits, expect in cases:
     srcs = [str(m) if s == src else str(s) for s in (repo/'android/native/nvn/nvn_vk_prog_warm.c', pipe_warm, prog_cache)]
     exe = tmp/f't_seed_nowindow_{name}'
     subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror', '-pthread', '-D_GNU_SOURCE', *inc, '-o', str(exe),
-                    str(repo/'android/tests/nvn_vk_warm_seed_test.c'), *srcs, str(repo/'android/native/direct/sha256.c')], check=True)
+                    str(repo/'android/tests/nvn_vk_warm_seed_test.c'), *srcs, *[str(repo/'android/native/direct'/f) for f in ('sha256.c', 'input_identity.c', 'texture_facts.c')]], check=True)
     try:
         scenario(exe)
     except Red as red:
@@ -338,8 +380,8 @@ cases = [
     ('seed-even-with-local', prog, [('    if (!capture && rf && e == ENOENT && !seed_dir_of(seed_dir', '    if (!capture && !seed_dir_of(seed_dir')], '有本机程序清单：用本机的 1 条'),   # 不判本机清单是否为空
     ('desc-field-swap', pipe, [('    d->dfmt = pw_get32(b, &at);\n    d->sfmt = pw_get32(b, &at);', '    d->sfmt = pw_get32(b, &at);\n    d->dfmt = pw_get32(b, &at);')], 'dfmt 0x3e / sfmt 0 / samples 4'),   # 配方映射错一个字段
     ('bad-row-kept', prog, [('        if (!rec_well_formed(&s.rec)) { filtered++; continue; }', '')], '坏条目跳过：3 条收 2 条'),   # 坏行不跳过
-    ('pipe-row-unchecked', pipe, [('        if (from_seed && !(nvk_prog_warm_contains && nvk_prog_warm_contains(e))) { dropped++; continue; }', '')], '管线清单从种子收下 2 条'),   # 种子里程序不在的管线条目不跳过
-    ('pipe-no-wait', pipe, [('        if (s < 0) return -1;', '')], '程序清单还没载入：管线 load 返回 -1 稍后重试'),   # 程序没定就当没有种子
+    ('pipe-row-unchecked', pipe, [('        if (from_seed && !(nvk_prog_warm_contains && nvk_prog_warm_contains(ident))) { dropped++; continue; }', '')], '管线清单从种子收下 2 条'),   # 种子里程序不在的管线条目不跳过
+    ('pipe-no-wait', pipe, [('    if (nvk_prog_warm_remap) { uint8_t probe[32] = {0}, tmp[32]; if (nvk_prog_warm_remap(probe, tmp) < 0) return -1; }', '')], '程序清单还没载入：管线 load 返回 -1 稍后重试'),   # 程序没定就当没有种子
 ]
 inc = []
 for d in ('android/native', 'android/native/nvn', 'android/native/direct', 'graphics/nvn/replay', 'graphics/nvn/gfx/nvn', 'graphics/nvn/gfx/nvn/include', 'graphics/nvn/gfx/tex'):
@@ -353,7 +395,7 @@ for name, src, edits, expect in cases:
     others = [str(m) if s == src else str(s) for s in (prog, pipe)]
     exe = tmp / f't_seed_{name}'
     subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror', '-pthread', '-D_GNU_SOURCE', *inc, '-o', str(exe),
-                    str(repo/'android/tests/nvn_vk_warm_seed_test.c'), *others, str(repo/'android/native/direct/program_cache.c'), str(repo/'android/native/direct/sha256.c')], check=True)
+                    str(repo/'android/tests/nvn_vk_warm_seed_test.c'), *others, str(repo/'android/native/direct/program_cache.c'), *[str(repo/'android/native/direct'/f) for f in ('sha256.c', 'input_identity.c', 'texture_facts.c')]], check=True)
     r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
     assert r.returncode != 0 and expect in r.stderr, (name, r.stdout[-400:], r.stderr[-800:])
     print(f'随包种子 负对照 {name}：红在「{expect}」')

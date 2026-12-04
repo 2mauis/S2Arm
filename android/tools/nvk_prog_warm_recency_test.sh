@@ -19,9 +19,11 @@ compile() {
         -I"$native/nvn" -I"$native" -I"$tree/graphics/nvn/replay" \
         -Dclock_gettime=nvk_recency_test_clock_gettime \
         -c "$native/nvn/nvn_vk_prog_warm.c" -o "$BUILD/$name.o"
+    # 规范输入编解码（清单载入时按本局翻译器重算身份）与夹具：纹理事实要 NVN 头
     "$CC" "$@" \
-        -I"$native/nvn" -I"$native" -I"$tree/graphics/nvn/replay" \
+        -I"$native/nvn" -I"$native" -I"$tree/graphics/nvn/replay" -I"$tree/graphics/nvn/gfx/nvn/include" \
         "$ROOT/android/tests/nvn_prog_warm_recency_test.c" "$native/direct/sha256.c" \
+        "$native/direct/input_identity.c" "$native/direct/texture_facts.c" \
         "$BUILD/$name.o" -o "$BUILD/$name"
 }
 compile "$REPO" candidate

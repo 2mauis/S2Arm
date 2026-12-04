@@ -456,7 +456,7 @@ def entries_from_root(root, staging, sysdata=None, direct_vulkan=False, game_ent
             if os.path.isdir(libs):
                 out += [(f'shaders/direct/{n}', os.path.join(libs, n)) for n in sorted(os.listdir(libs))
                         if n.startswith('b-') and n.endswith('-vk') and os.path.isdir(os.path.join(libs, n))]
-                # 首局预热种子（pack/stage_vk_warm_seed.sh）：宿主首局按 <revision>/shaders/direct/warm-vk/<闭包>-<profile>/ 读（nvn_vk_prog_warm.h「随包种子」）
+                # 首局预热种子（pack/stage_vk_warm_seed.sh）：宿主首局按 <revision>/shaders/direct/warm-vk/seed/ 读（nvn_vk_prog_warm.h「随包种子」）
                 if os.path.isdir(os.path.join(libs, 'warm-vk')): out.append(('shaders/direct/warm-vk', os.path.join(libs, 'warm-vk')))
         else:
             out += [(f'shaders/{n}', os.path.join(shaders, n)) for n in sorted(os.listdir(shaders)) if n != 'work']

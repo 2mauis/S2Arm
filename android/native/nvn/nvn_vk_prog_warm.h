@@ -9,8 +9,12 @@
 // 身份：S2AI1 v3 规范输入的 SHA-256，也就是来源缓存（g_progs）的键，等于 struct rp_prog.identity。
 // session / generation / request_id 是传输身份，换一局就变，不进清单（方案 §5.5.2 第 8 条：拿它们当
 // 盘上键会让预热永远不命中）。
-// 文件：<nvk_session_cache_dir()>/programs-v<版本>.bin（该目录已经是 <state>/direct-cache/nvn-vk，不要再套一层）。magic + 版本 + 条目大小 + 条数 + FNV-1a 校验；
-// 损坏 / 超限 / 短读一律整份拒绝，绝不喂给运行时。写：临时文件 + fsync + rename + 目录 fsync。
+// 文件：<nvk_session_cache_dir()>/programs-v5.bin（一款一份，固定名；该目录已经是 <state>/direct-cache/nvn-vk，不要再套一层）。
+// magic + 版本 + 条目大小 + 条数 + FNV-1a 校验；损坏 / 超限 / 短读一律整份拒绝，绝不喂给运行时。写：临时文件 + fsync + rename + 目录 fsync。
+// 换翻译器不作废（12-02 定：内容一样的东西不能因为我们自己的校验失效）：每条带「规范输入原文」，其中翻译器闭包编成空串、
+//   profile 摘要置 0；读清单时逐条填回本局闭包与 profile 摘要重新编码、算 SHA-256，得到本局身份（换了翻译器身份就跟着换）。
+//   旧身份 → 新身份的映射留给管线清单（nvk_prog_warm_remap）。设备 / directABI 也不核（文件头的设备键只作标注）：
+//   清单是游戏侧输入，按本机 profile 摘要与 directABI 一样重算（12-02 定）。
 // 线程：note 在提交线程（真实 resolve 成功后）；load/take/build/pending/save 由预热线程（Lead 的
 // nvn_warm.c）调用；stats 任意线程。
 #pragma once
@@ -35,7 +39,7 @@ extern "C" {
 //     从新到旧，预热带照这个顺序做：热点先准备好（真机 45 秒里出现了 4430 个不同身份，全量预热
 //     不现实，热点优先才让常见路线先安全）。
 struct nvk_prog_rec {
-    uint8_t identity[32];
+    uint8_t identity[32];                   // = SHA-256(input)（note 时由模块核对，不符不记）
     uint32_t stage_mask;                    // 图形阶段掩码，或 32 = 计算阶段
     uint8_t keys[NVK_PROG_REC_STAGES][8];
     uint8_t c1_ok;                          // 位 i = 阶段 i 的 c1 完整（口径同 views[st].c1_bytes >= 0x100）
@@ -47,9 +51,15 @@ struct nvk_prog_rec {
     uint32_t c1_len[NVK_PROG_REC_STAGES];
     const uint8_t *c1[NVK_PROG_REC_STAGES];
     uint32_t uses;                          // 只用于排序/淘汰，不进身份
+    // 规范输入原文（S2AI1，s2a_input_identity_encode 的输出，identity 就是它的 SHA-256）：只在 note 时由调用方给，只在调用期间读。
+    //   清单只在身份第一次进表时用它（换成闭包空串、profile 摘要与 directABI 置 0 的形式存一份，供下一局按当时的本机与翻译器重算身份）；
+    //   take 拿到的记录这里是 NULL。没有它（或解不开、与 identity 对不上）的 note 不进表。
+    const uint8_t *input;
+    uint32_t input_len;
 };
 
-// 读清单并用本局有效性过滤：profile_sha / direct_abi / translator closure 摘要必须与当前一致。
+// 读清单：不按翻译器 / 设备 / directABI 整份拒（文件头设备键只作标注），逐条按本机 profile + 本局闭包重算身份，
+// 规范输入解不开的条目丢掉（计入 rejected，打一行黄）。
 // 不检查 source_store（开局它本来就是空的——c1 已经随记录落盘，预热不依赖游戏先装载源）。
 // 返回本次接纳的磁盘条数；<0 = 目录/provider 未就绪。只由预热线程调用一次。
 // 缺失、读失败、整份拒绝均保留本局记录/冻结集/统计；跨 reset 的读取不提交。
@@ -58,15 +68,19 @@ struct nvk_prog_rec {
 // v1 的 64 位最近使用字段继续兼容旧时间戳，仅保留相对顺序。当前局的 note 比载入历史更新。
 int nvk_prog_warm_load(void);
 
-// 随包种子（首局预热）：本机这一版翻译器还没有清单（本闭包那份与旧名那份都不在）时，load 改读包里带的同名种子
-//   <S2A_SHADER_REVISION_ROOT>/shaders/direct/warm-vk/<闭包摘要前 8 字节 hex>-<profile 摘要前 8 字节 hex>/programs-v1-<闭包摘要 hex>.bin。
-//   种子就是一台同类设备真跑落下的本清单（同一格式、同一份整份校验与本局有效性检查），出包时由
+// 随包种子（首局预热）：本机还没有清单时，load 改读包里带的同名种子
+//   <S2A_SHADER_REVISION_ROOT>/shaders/direct/warm-vk/seed/programs-v5.bin（每款一份、固定目录名 seed：不按设备 / 翻译器分）。
+//   种子就是一台安卓真机跑局落下的本清单（同一格式、同一份整份校验，身份载入时按本机重算），出包时由
 //   graphics/tools/direct/vk_warm_seed.py 收进包；跑局知识里的苹果管线键换不出这里的身份（身份含设备 profile、纹理与绘制事实，
-//   c1 是现场捕获的），所以种子只能来自安卓真机。有本机清单一律不读种子；种子不在 / 坏 / 不属于本局只打一行，本局按没有清单走。
+//   c1 是现场捕获的），所以种子只能来自安卓真机。有本机清单一律不读种子；种子不在 / 坏只打一行，本局按没有清单走。
 //   收下种子后本局落盘照常写本机路径：第二局起读本机清单，不再读种子。
 // 本局随包种子的状态（管线清单据此决定读不读同目录的管线种子）：
 //   -1 = 本局还没定（load 还没走到能定的那一步，调用方稍后再问）；0 = 本局没用随包种子；1 = 用了，out 写入种子目录。
 int nvk_prog_warm_seed_dir(char *out, size_t n);
+
+// 载入时的身份换算（管线清单用：它按程序身份引用程序）：-1 = 本局程序清单还没定（稍后再问）；
+//   1 = old 是清单里记的旧身份、本局身份不同，new_id 写本局身份；0 = 不用换（new_id 写 old）。线程：[任意]。
+int nvk_prog_warm_remap(const uint8_t old_id[32], uint8_t new_id[32]);
 
 // 预热带游标：1 = 取到一条（游标推进）；0 = 没有更多。
 int nvk_prog_warm_take(struct nvk_prog_rec *out);
@@ -102,6 +116,11 @@ struct nvk_prog_warm_stats {
     uint64_t pending;     // 还没有处理完的条数
     uint64_t draw_hits;   // 真实 draw 命中「预建」程序对象的次数（验收用）
     uint64_t draw_miss;   // 真实 draw 没命中、自己同步准备的次数（同一身份预热过却仍 miss 的证据）
+    uint64_t remapped;    // 最近成功 load 里身份按本局翻译器 / profile 改算后与文件里记的不同的条数
+    uint64_t input_bad;   // 最近成功 load 里规范输入解不开 / 与记录对不上而丢掉的条数（也计在 rejected 里）
+    uint64_t reident_n;   // 最近成功 load 逐条重算身份的条数（含解不开的）
+    uint64_t reident_ms;  // 上面那段重算花的毫秒（预热线程，首帧前；真机读数）
+    uint64_t other_device;// 1 = 文件头的设备键 / directABI 与本机不同（只作标注，照收）
 };
 void nvk_prog_warm_stats(struct nvk_prog_warm_stats *out);
 

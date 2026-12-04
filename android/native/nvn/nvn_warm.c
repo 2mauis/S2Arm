@@ -234,7 +234,10 @@ static int warm_load(void) {
         int np = nvk_prog_warm_load();
         int nq = nvk_pipe_warm_load();
         if (np >= 0 || nq >= 0) {
-            warm_log("nvk warm 清单：程序 %d 条、管线 %d 条", np, nq);
+            // 真机读数：程序清单逐条重算身份花了多久（首帧前等待之前，就在这一段里）
+            struct nvk_prog_warm_stats ps; nvk_prog_warm_stats(&ps);
+            warm_log("nvk warm 清单：程序 %d 条、管线 %d 条；重算身份 %llu 条，耗时 %llu 毫秒%s", np, nq,
+                     (unsigned long long)ps.reident_n, (unsigned long long)ps.reident_ms, ps.other_device ? "（文件是别的设备 / 接口版本记的）" : "");
             return np + nq;
         }
         (void)warm_sleep_or_stop(100);

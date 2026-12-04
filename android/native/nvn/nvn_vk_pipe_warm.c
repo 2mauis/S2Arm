@@ -38,6 +38,8 @@ void nvn_gpu_pipe_warm_tag_set(nvn_gpu_pipe p, uint64_t tag) __attribute__((weak
 // 程序清单（nvn_vk_prog_warm.c）：随包种子的状态与「这个身份在不在程序清单里」。宿主单测只链本模块时没有它们 = 不读管线种子。
 int nvk_prog_warm_seed_dir(char *out, size_t n) __attribute__((weak));
 int nvk_prog_warm_contains(const uint8_t identity[32]) __attribute__((weak));
+// 程序清单载入时按本局翻译器改算了身份：本清单引用的旧身份经它换成本局身份（-1 = 程序清单还没定）。
+int nvk_prog_warm_remap(const uint8_t old_id[32], uint8_t new_id[32]) __attribute__((weak));
 
 // ---- 文件格式 ----
 // 头 32 字节：magic(8) + 格式版本 + 描述版本（=紧凑配方字节数）+ 条目大小 + 条数 + FNV-1a 整份校验。
@@ -936,6 +938,8 @@ int nvk_pipe_warm_load(void) {
     uint32_t cap = g.cap;
     pthread_mutex_unlock(&g.mu);
 
+    // 程序身份要按程序清单载入时的改算换成本局的：程序清单本局还没定就稍后重试（它先载入），不拿旧身份入表。
+    if (nvk_prog_warm_remap) { uint8_t probe[32] = {0}, tmp[32]; if (nvk_prog_warm_remap(probe, tmp) < 0) return -1; }
     uint8_t *buf = NULL;
     size_t bytes = 0;
     int capture = nvk_warm_capture_enabled();
@@ -950,8 +954,7 @@ int nvk_pipe_warm_load(void) {
     char seed_path[sizeof g.path + 64];
     if (!capture && enoent) {
         char sd[sizeof g.path];
-        int s = nvk_prog_warm_seed_dir ? nvk_prog_warm_seed_dir(sd, sizeof sd) : 0;
-        if (s < 0) return -1;   // 程序清单本局还没定（它先载入）：稍后重试，不把「还不知道」当「没有种子」
+        int s = nvk_prog_warm_seed_dir ? nvk_prog_warm_seed_dir(sd, sizeof sd) : 0;   // 程序清单已定（上面等过）：-1 不会出现
         if (s == 1) {
             // 普通翻译和窗口库的管线状态可以不同（如 clip_neg1）。关窗补件带完整替换清单。
             const int alternate = nvk_warm_nowindow_enabled();
@@ -1011,13 +1014,19 @@ int nvk_pipe_warm_load(void) {
     if (dg.on > 0 && dg.ev) { memset(dg.ev, 0, ((size_t)1 << PW_DG_EV_BITS) * sizeof *dg.ev); dg.ev_n = 0; }   // 诊断：换了一份清单，旧的淘汰记录作废
     // 随包种子逐条核：程序身份要在程序清单里（= 随包程序种子收下的那批，或本局已记的）。不在的那条预热时永远等不到程序发布，
     // 只会占着重试槽白等 5 秒——宁可少建，不收。本机清单照旧整份收（它的程序本来就是本机记的）。
-    uint32_t kept = 0, dropped = 0, file_cnt = cnt;
+    // 程序身份先换成本局的（程序清单换翻译器后改算过；映射不到的照旧：同一翻译器本来就对）。管线配方本身不重算：
+    //   其中取决于翻译结果的字段换翻译器后可能变——变了只是这条预建的管线
+    //   不被真实 draw 命中（后端缓存按整份描述判等），不会建错的东西给它用。
+    uint32_t kept = 0, dropped = 0, remapped = 0, file_cnt = cnt;
     for (uint32_t i = 0; i < cnt; i++) {
         const uint8_t *e = buf + NVK_PW_HDR + (size_t)i * NVK_PW_ENTRY;
-        if (from_seed && !(nvk_prog_warm_contains && nvk_prog_warm_contains(e))) { dropped++; continue; }
+        uint8_t ident[32];
+        if (nvk_prog_warm_remap && nvk_prog_warm_remap(e, ident) == 1) remapped++;
+        else memcpy(ident, e, 32);
+        if (from_seed && !(nvk_prog_warm_contains && nvk_prog_warm_contains(ident))) { dropped++; continue; }
         uint32_t k = kept++;
         struct nvk_pipe_rec *r = &g.recs[k];
-        memcpy(r->prog_identity, e, 32);
+        memcpy(r->prog_identity, ident, 32);
         memcpy(r->desc, e + 32, NVK_PW_DESC_BYTES);
         r->bytes = NVK_PW_DESC_BYTES;
         r->uses = pw_r32(e + 32 + NVK_PW_DESC_BYTES);
@@ -1055,8 +1064,8 @@ int nvk_pipe_warm_load(void) {
     g.st.loaded_disk = from_seed ? 0 : cnt;
     pthread_mutex_unlock(&g.mu);
     free(buf);
-    if (from_seed) pw_log(0, "管线预热清单（随包种子，本机还没有清单）：%u 条（程序不在程序清单里的 %u 条不收；%s）；计算配方 %u 条排最前", (unsigned)cnt, (unsigned)dropped, seed_path, (unsigned)plan_cs);
-    else pw_log(0, "管线预热清单：%u 条（%s，%zu 字节）；计算配方 %u 条排最前", (unsigned)cnt, path, bytes, (unsigned)plan_cs);
+    if (from_seed) pw_log(0, "管线预热清单（随包种子，本机还没有清单）：%u 条（程序不在程序清单里的 %u 条不收；程序身份按本局翻译器换过 %u 条；%s）；计算配方 %u 条排最前", (unsigned)cnt, (unsigned)dropped, (unsigned)remapped, seed_path, (unsigned)plan_cs);
+    else pw_log(0, "管线预热清单：%u 条（%s，%zu 字节；程序身份按本局翻译器换过 %u 条）；计算配方 %u 条排最前", (unsigned)cnt, path, bytes, (unsigned)remapped, (unsigned)plan_cs);
     return (int)cnt;
 }
 

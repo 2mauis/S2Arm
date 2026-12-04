@@ -12,11 +12,14 @@
 // nvn_warm.c，先程序后管线）；stats/contains 任意线程。内部一把清单锁保护全部可变状态；落盘另有一把
 // 串行锁（30 秒定期落盘与收尾落盘可能相撞），写盘用临时文件 + fsync + rename + 目录 fsync。
 //
-// 有效性：文件头带 profile_sha / direct_abi / translator closure 摘要（闭包只存 SHA-256 前 8 字节，
-// 隐私上不多留原文）。任一与当前会话不一致就整份拒绝——那是另一台设备 / 另一版翻译器的清单，拿来做
-// 预热只会白读盘。条目的阶段键只作日志/定位：开局 source_store 还是空的，预热不依赖它（c1 随记录落盘）。
+// 有效性：清单是游戏侧输入，不因翻译器 / 设备 / 接口版本整份拒（12-02 定：内容一样的东西不能因为我们自己过度防御的校验失效；
+// 定：编译产物失效照拒，游戏侧输入不许因版本 / 设备整份拒）。每条带规范输入原文（闭包空串、profile 摘要与 directABI 置 0），
+// 载入时填回本局闭包、本机 profile 摘要与 directABI 重算身份；解不开的条目逐条丢。文件头另记写入方的设备键（profile 原文去掉
+// translatorClosure / profileHash 两个值后的 SHA-256）、directABI、完整 profile 摘要与闭包摘要前 8 字节：宿主只拿来标注统计，
+// 出包工具（vk_warm_nowindow.py）配对用。整份拒只剩读不懂的情形：magic / 版本 / 结构 / 校验和。
+// 条目的阶段键只作日志/定位：开局 source_store 还是空的，预热不依赖它（c1 随记录落盘）。
 //
-// 有界：上限 debug.s2a.nvk_warm_max（缺省 8192 条，一条 88 字节头 + 各阶段 c1 整段，常见约 0.9 KB，约 7 MB）。满了淘汰 uses 最低
+// 有界：上限 debug.s2a.nvk_warm_max（缺省 8192 条，一条 88 字节头 + 各阶段 c1 整段 + 规范输入原文）。满了淘汰 uses 最低
 // （同 uses 淘汰最久没用）的一条，不拒绝新条目：热点优先才让常见路线先安全。
 // 缺省为什么是 8192：真机同进程 45 秒里出现 4430 个不同身份；世界场景一条路线（站着、前走、折返、转视角，约 6 分钟）
 // 一局出现 6533 个。缺省 4096 时只有走动才会用到的程序排在 uses 低位被挤掉，每次走进新区域都要在回放线程上
@@ -29,24 +32,26 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "nvn_plat.h"
 #include "direct/compile_request.h"
+#include "direct/input_identity.h"
 #include "direct/sha256.h"
 
-#define NVK_PROG_WARM_FILE "programs-v1.bin"   // 旧名（一款一份）：只读作过渡，落盘后删
-// 按翻译器闭包分文件：programs-v1-<闭包 SHA-256 前 8 字节 hex>.bin。A/B 两臂 closure 不同时各用各的，交替跑不再互相覆盖；
-// 同目录最多留 NVK_PROG_WARM_KEEP 份（本局这份 + 最近改过的另一份），多的落盘时删（offline-shader-miss 调查：ABAB 每局都冷启动）。
-#define NVK_PROG_WARM_PREFIX "programs-v1-"
-#define NVK_PROG_WARM_KEEP 2
+// 一款一份、固定名（不再按翻译器闭包分文件：身份载入时按本机 + 本局闭包重算）。旧版本的文件（programs-v1*.bin）落盘成功后删掉。
+#define NVK_PROG_WARM_NAME "programs-v5.bin"
+#define NVK_PROG_WARM_OLD_PREFIX "programs-v1"
 #define NVK_PROG_WARM_MAGIC 0x31575053u     // "SPW1" little-endian：S P W 1
-#define NVK_PROG_WARM_VERSION 4u            // 4：只记代表身份。五个 NVN 图形槽（含空槽），c1 仍按整段记。旧版整份拒收。
-#define NVK_PROG_WARM_HDR_FIELDS 60u        // magic4 版本4 条目头大小4 条数4 profile32 ABI4 闭包摘要8
+#define NVK_PROG_WARM_VERSION 5u            // 5：每条带规范输入原文（闭包空串、profile 摘要与 directABI 置 0），载入按本机 + 本局翻译器重算身份；头里的设备键只作标注。
+                                            //   4：只记代表身份，五个 NVN 图形槽（含空槽），c1 仍按整段记。更早的版本整份按「旧版清单」拒收，本局照常记、落盘写成版本 5
+#define NVK_PROG_WARM_HDR_FIELDS 92u        // magic4 版本4 条目头大小4 条数4 profile32 ABI4 闭包摘要8 设备键32（后四项都是写入方的，宿主只作标注）
 #define NVK_PROG_WARM_SUM 8u                // 末尾 FNV-1a 64
 enum {
     REC_KEYS = 36,
@@ -56,11 +61,12 @@ enum {
     REC_C1_LEN = REC_C1_OK + 4,
     REC_USES = REC_C1_LEN + NVK_PROG_REC_STAGES * 4,
     REC_LAST_USE = REC_USES + 4,
-    NVK_PROG_WARM_ENTRY = REC_LAST_USE + 8,   // 112 字节 + 有效阶段按顺序补齐到 4 字节的 c1
+    NVK_PROG_WARM_ENTRY = REC_LAST_USE + 8,   // 112 字节 + 有效阶段按顺序补齐到 4 字节的 c1，
+                                              //   再接规范输入原文：长度4 + 字节（补齐到 4 字节；闭包空串、profile 摘要与 directABI 置 0，identity 是写入方本局的身份）
 };
-#define NVK_PROG_WARM_FILE_MAX (64u << 20)  // 读文件的体积硬顶（8192 条 × 平均 c1 约 1 KB ≈ 9 MB；硬顶留余量，超了整份拒）
+#define NVK_PROG_WARM_FILE_MAX (128u << 20) // 读文件的体积硬顶（8192 条 × 平均 c1 约 1 KB + 规范输入约 1–2 KB ≈ 25 MB；硬顶留余量，超了整份拒）
 #define NVK_PROG_WARM_ABS_MAX 16384u        // 上限的硬顶（flag 调再大也不超过它）
-#define NVK_PROG_WARM_DEFAULT_MAX 8192      // 缺省上限（真机走一圈 6533 个身份；一条约 0.9 KB，约 7 MB）
+#define NVK_PROG_WARM_DEFAULT_MAX 8192      // 缺省上限（真机走一圈 6533 个身份；一条约 0.9 KB + 规范输入原文（顶点 + 片元 64 条贴图事实时 1.6 KB），满表约 20 MB）
 #define NVK_PROG_WARM_MAX_PATH 640
 
 // c1 只读副本：只追加、按内容去重、进程内不释放。记录按值拷给预热线程 / 冻结快照 / 落盘排序，指针一直有效，
@@ -120,10 +126,16 @@ static void rec_intern_c1(struct nvk_prog_rec *r) {
 }
 static uint32_t pad4(uint32_t n) { return (n + 3u) & ~3u; }
 
+// 一条清单记录。rec.input 恒为 NULL（调用方的指针不留）；blank 是本条自己的规范输入存盘形式（闭包空串、profile 摘要置 0，
+//   malloc，随淘汰 / reset 释放）：每个身份一份、互不相同，不进 c1 那种按内容去重的常驻副本（一局几万个身份，常驻就只涨不落）。
 struct slot {
     struct nvk_prog_rec rec;
     uint64_t last_use_rank;
+    uint8_t *blank;
+    uint32_t blank_len;
 };
+// 载入时身份改算的映射（旧 → 新，只存不同的；按旧身份排序，二分查）。管线清单据此把引用换成本局身份。
+struct idmap { uint8_t old_id[32], new_id[32]; };
 
 static struct {
     pthread_mutex_t mu;
@@ -140,6 +152,10 @@ static struct {
     uint8_t profile_sha[32];
     int32_t direct_abi;
     uint8_t closure_sha[32];
+    uint8_t device_key[32];
+    struct idmap *map;            // 本局 load 收下的条目里身份改算过的（旧 → 新），reset 释放
+    uint32_t map_n;
+    int map_ready;                // 1 = 本局 load 已定（映射可查）；与 seed_state >= 0 同时置位
     uint64_t max_rank;
     uint64_t reset_seq;           // 只由会话 reset 推进；锁外读盘不能跨会话提交
     // 随包种子（首局预热，nvn_vk_prog_warm.h「随包种子」）：-1 = 本局还没定（load 没走到能定的那一步）；
@@ -179,14 +195,16 @@ static void ix_clear_locked(void);   // 身份索引（见 find_locked 上方）
 static void stats_reset(void) { memset(&g.st, 0, sizeof g.st); }
 static void reset_locked(void) {
     g.reset_seq++;
+    for (uint32_t i = 0; i < g.n; i++) free(g.v[i].blank);
     free(g.v); g.v = NULL;
+    free(g.map); g.map = NULL; g.map_n = 0; g.map_ready = 0;
     free(g.plan); g.plan = NULL;
     g.n = g.cap = 0;
     ix_clear_locked();
     g.plan_n = g.plan_i = 0;
     g.limit = 0;   // 下一局（或下一个 load）按当时的 flag 重读上限
     g.dirty = 0; g.have_facts = 0; g.max_rank = 0;
-    memset(g.profile_sha, 0, sizeof g.profile_sha); memset(g.closure_sha, 0, sizeof g.closure_sha);
+    memset(g.profile_sha, 0, sizeof g.profile_sha); memset(g.closure_sha, 0, sizeof g.closure_sha); memset(g.device_key, 0, sizeof g.device_key);
     g.direct_abi = 0;
     g.seed_state = -1; g.seed_dir[0] = 0;
     stats_reset();
@@ -200,103 +218,90 @@ static int ensure_cap_locked(uint32_t need) {
     g.v = v; g.cap = cap;
     return 0;
 }
+// 设备键：profile 原文去掉 "translatorClosure" 与 "profileHash" 两个字符串值（键名留着）后的 SHA-256。
+//   profile 原文是编译器按「设备 caps + 翻译器闭包」合成的（graphics/tools/direct/compiler/DirectProfileCompose.cs），
+//   profileHash 又是对含闭包的正文算的：整份摘要随翻译器变，拿它核清单就等于又按闭包整份作废。两个值之外的都是设备能力与接口事实。
+//   值里不允许转义（闭包 / profileHash 的字符集都没有引号与反斜杠）；找不到或带转义就不去（结果只会更保守：键里带着那个值）。
+static void device_key_of(const char *json, size_t n, uint8_t out[32]) {
+    static const char *const keys[2] = { "\"translatorClosure\"", "\"profileHash\"" };
+    size_t cut_at[2], cut_n[2]; int cuts = 0;
+    for (int k = 0; k < 2; k++) {
+        const size_t kl = strlen(keys[k]);
+        for (size_t i = 0; i + kl <= n; i++) {
+            if (memcmp(json + i, keys[k], kl)) continue;
+            size_t j = i + kl;
+            while (j < n && (json[j] == ' ' || json[j] == '\t' || json[j] == '\r' || json[j] == '\n')) j++;
+            if (j >= n || json[j] != ':') break;
+            j++;
+            while (j < n && (json[j] == ' ' || json[j] == '\t' || json[j] == '\r' || json[j] == '\n')) j++;
+            if (j >= n || json[j] != '"') break;
+            size_t v = ++j;
+            while (j < n && json[j] != '"' && json[j] != '\\') j++;
+            if (j >= n || json[j] != '"') break;
+            cut_at[cuts] = v; cut_n[cuts] = j - v; cuts++;
+            break;
+        }
+    }
+    if (cuts == 2 && cut_at[1] < cut_at[0]) {
+        size_t t = cut_at[0]; cut_at[0] = cut_at[1]; cut_at[1] = t;
+        t = cut_n[0]; cut_n[0] = cut_n[1]; cut_n[1] = t;
+    }
+    s2a_sha256 c; s2a_sha256_init(&c);
+    size_t at = 0;
+    for (int k = 0; k < cuts; k++) { s2a_sha256_update(&c, json + at, cut_at[k] - at); at = cut_at[k] + cut_n[k]; }
+    s2a_sha256_update(&c, json + at, n - at);
+    s2a_sha256_final(&c, out);
+}
 // 本局有效性事实：provider 还没就绪（activate 之前）返回 -1，由调用方决定重试还是先不写。
-static int fetch_facts(uint8_t profile_sha[32], uint8_t closure_sha[32], int32_t *abi) {
+//   closure（可为 NULL）：本局闭包原文的拷贝，载入时重算身份用。
+static int fetch_facts(uint8_t profile_sha[32], uint8_t closure_sha[32], uint8_t device_key[32], int32_t *abi,
+                       char closure[S2A_INPUT_IDENTITY_CLOSURE_MAX]) {
     struct s2a_direct_compile_context pc;
     memset(&pc, 0, sizeof pc);
     if (s2a_direct_provider_compile_context(&pc) || !pc.profile_json || !pc.profile_bytes ||
-        !pc.translator_closure || !pc.translator_closure[0]) return -1;
+        !pc.translator_closure || !pc.translator_closure[0] || strlen(pc.translator_closure) >= S2A_INPUT_IDENTITY_CLOSURE_MAX) return -1;
     warm_sha256(pc.profile_json, pc.profile_bytes, profile_sha);
     warm_sha256(pc.translator_closure, strlen(pc.translator_closure), closure_sha);
+    device_key_of(pc.profile_json, pc.profile_bytes, device_key);
+    if (closure) snprintf(closure, S2A_INPUT_IDENTITY_CLOSURE_MAX, "%s", pc.translator_closure);
     *abi = pc.direct_abi;
     return 0;
 }
-// 本局清单路径（按闭包摘要命名）。0 = 好；-1 = 路径过长
-static int warm_path(char *out, size_t n, const char *dir, const uint8_t closure_sha[32]) {
-    char hx[17]; for (int i = 0; i < 8; i++) snprintf(hx + 2 * i, 3, "%02x", closure_sha[i]);
-    return snprintf(out, n, "%s/" NVK_PROG_WARM_PREFIX "%s.bin", dir, hx) >= (int)n ? -1 : 0;
+// 本局清单路径（固定名）。0 = 好；-1 = 路径过长
+static int warm_path(char *out, size_t n, const char *dir) {
+    return snprintf(out, n, "%s/" NVK_PROG_WARM_NAME, dir) >= (int)n ? -1 : 0;
 }
-// 随包种子目录：<安装 revision 根>/shaders/direct/warm-vk/<闭包摘要前 8 字节 hex>-<profile 摘要前 8 字节 hex>
-//   （revision 根与出包预编库同一个来源：环境变量 S2A_SHADER_REVISION_ROOT，nvk_shader.c libpack_fetch）。目录名带闭包与 profile：
-//   一份种子只给记下它的那一类设备 + 那一版翻译器用（文件头还会再整份核一遍）；管线种子没有自己的有效性头，靠同目录配对。
-//   0 = 拼好；-1 = 没有 revision 根 / 路径过长（= 没有随包种子）
-static int seed_dir_of(char *out, size_t n, const uint8_t closure_sha[32], const uint8_t profile_sha[32]) {
+// 随包种子目录（每款只出一份，固定名）：<安装 revision 根>/shaders/direct/warm-vk/seed
+//   （revision 根与出包预编库同一个来源：环境变量 S2A_SHADER_REVISION_ROOT，nvk_shader.c libpack_fetch）。
+//   不按设备 / 翻译器分：清单是游戏侧输入，哪台设备、哪版翻译器记的都按本机 profile + 本局闭包重算身份（12-02 定）。
+//   管线种子没有自己的有效性头，靠同目录配对。0 = 拼好；-1 = 没有 revision 根 / 路径过长（= 没有随包种子）
+#define NVK_PROG_WARM_SEED_DIR "shaders/direct/warm-vk/seed"
+static int seed_dir_of(char *out, size_t n) {
     const char *root = getenv("S2A_SHADER_REVISION_ROOT");
     if (!root || !root[0]) return -1;
-    char c[17], p[17];
-    for (int i = 0; i < 8; i++) { snprintf(c + 2 * i, 3, "%02x", closure_sha[i]); snprintf(p + 2 * i, 3, "%02x", profile_sha[i]); }
-    return snprintf(out, n, "%s/shaders/direct/warm-vk/%s-%s", root, c, p) >= (int)n ? -1 : 0;
-}
-static int seed_key_valid(const char *name) {
-    const char *hex = "0123456789abcdef";
-    return strspn(name, hex) == 16 && name[16] == '-' && strspn(name + 17, hex) == 16 && !name[33];
+    return snprintf(out, n, "%s/" NVK_PROG_WARM_SEED_DIR, root) >= (int)n ? -1 : 0;
 }
 
-// 仅作缺件归因。须在其他合法目录找到可安全打开的程序清单，才把这次 ENOENT 记为随包失配。
+// 仅作缺件归因：种子目录在、程序清单不在（只放了管线 / 补件）才打一行；连目录都没有就是包里没带种子，走常规提示。
 static void seed_missing_warning(const char *seed_dir) {
-    const char *live_key = strrchr(seed_dir, '/') + 1;   // seed_dir_of 的最后一段
-    char root[NVK_PROG_WARM_MAX_PATH];
-    const size_t root_len = (size_t)(live_key - seed_dir - 1);
-    memcpy(root, seed_dir, root_len);
-    root[root_len] = 0;
-    int fd = s2a_installed_seed_open_dir(root);
+    int fd = s2a_installed_seed_open_dir(seed_dir);
     if (fd < 0) return;
-    DIR *dir = fdopendir(fd);
-    if (!dir) { close(fd); return; }
-
-    struct stat exact;
-    const int have_exact_dir = !fstatat(fd, live_key, &exact, AT_SYMLINK_NOFOLLOW) && S_ISDIR(exact.st_mode);
-    char sibling[34] = "";
-    struct dirent *entry;
-    while ((entry = readdir(dir)) != NULL) {
-        const char *key = entry->d_name;
-        if (!seed_key_valid(key) || !strcmp(key, live_key)) continue;
-        const int same_closure = !strncmp(live_key, key, 16);
-        if (sibling[0] && !same_closure) continue;
-        char candidate[NVK_PROG_WARM_MAX_PATH];
-        int n = snprintf(candidate, sizeof candidate, "%s/%s/" NVK_PROG_WARM_PREFIX "%.16s.bin", root, key, key);
-        if (n < 0 || n >= (int)sizeof candidate) continue;
-        int program = s2a_installed_seed_open(candidate);
-        if (program < 0) continue;
-        close(program);
-        memcpy(sibling, key, sizeof sibling);
-        if (same_closure || have_exact_dir) break;
-    }
-    closedir(dir);
-    if (!sibling[0]) return;
-
-    const char *reason = "warm_seed_closure_mismatch 仅找到其他翻译器闭包的种子";
-    if (have_exact_dir) reason = "warm_seed_program_missing 精确目录内程序清单缺失";
-    else if (!strncmp(sibling, live_key, 16)) reason = "warm_seed_profile_mismatch 同闭包随包种子的 profile 不符";
-    char message[288];
-    snprintf(message, sizeof message, "【黄】程序清单随包种子不用：%s（本局 %s，包内 %s）", reason, live_key, sibling);
-    nvn_plat_log(NVN_PLAT_LOG_WARN, "warm", message);
+    close(fd);
+    nvn_plat_log(NVN_PLAT_LOG_WARN, "warm", "【黄】程序清单随包种子不用：warm_seed_program_missing 种子目录内程序清单缺失");
 }
 
-static int warm_name_is_ours(const char *name) {   // programs-v1-<16 位小写 hex>.bin
-    const size_t pl = sizeof NVK_PROG_WARM_PREFIX - 1;
-    if (strncmp(name, NVK_PROG_WARM_PREFIX, pl) || strlen(name) != pl + 16 + 4 || strcmp(name + pl + 16, ".bin")) return 0;
-    for (size_t i = pl; i < pl + 16; i++) if (!((name[i] >= '0' && name[i] <= '9') || (name[i] >= 'a' && name[i] <= 'f'))) return 0;
-    return 1;
-}
-// 落盘后修剪：本局这份留着；别的闭包的清单按修改时间只留最新的 KEEP-1 份；旧名文件删掉（它的内容已并进本局这份或已作废）。
-static void warm_prune(const char *dir, const char *keep_path) {
-    const char *keep = strrchr(keep_path, '/'); keep = keep ? keep + 1 : keep_path;
+// 落盘成功后删掉旧版本的清单文件（programs-v1.bin、programs-v1-<闭包>.bin）：新格式不读它们，留着只占盘。
+static void warm_drop_old(const char *dir) {
     DIR *d = opendir(dir); if (!d) return;
-    char names[32][64]; time_t mt[32]; int n = 0; struct dirent *e;
+    const size_t pl = sizeof NVK_PROG_WARM_OLD_PREFIX - 1;
+    struct dirent *e;
     while ((e = readdir(d)) != NULL) {
-        if (!warm_name_is_ours(e->d_name) || !strcmp(e->d_name, keep) || n >= 32) continue;
-        char pth[NVK_PROG_WARM_MAX_PATH]; struct stat st;
-        if (snprintf(pth, sizeof pth, "%s/%s", dir, e->d_name) >= (int)sizeof pth || stat(pth, &st)) continue;
-        memcpy(names[n], e->d_name, sizeof NVK_PROG_WARM_PREFIX - 1 + 16 + 4 + 1); mt[n] = st.st_mtime; n++;   // 名字长度已由 warm_name_is_ours 定死（32 + NUL）
+        const size_t n = strlen(e->d_name);
+        if (n < pl + 4 || strncmp(e->d_name, NVK_PROG_WARM_OLD_PREFIX, pl) || strcmp(e->d_name + n - 4, ".bin")) continue;
+        char pth[NVK_PROG_WARM_MAX_PATH];
+        if (snprintf(pth, sizeof pth, "%s/%s", dir, e->d_name) < (int)sizeof pth) unlink(pth);
     }
     closedir(d);
-    for (int k = 0; k < NVK_PROG_WARM_KEEP - 1 && k < n; k++) {   // 最新的几份挪到前面（n 很小，选择排序）
-        int best = k; for (int i = k + 1; i < n; i++) if (mt[i] > mt[best]) best = i;
-        if (best != k) { char t[64]; memcpy(t, names[k], 64); memcpy(names[k], names[best], 64); memcpy(names[best], t, 64); time_t tm = mt[k]; mt[k] = mt[best]; mt[best] = tm; }
-    }
-    for (int i = NVK_PROG_WARM_KEEP - 1; i < n; i++) { char pth[NVK_PROG_WARM_MAX_PATH]; if (snprintf(pth, sizeof pth, "%s/%s", dir, names[i]) < (int)sizeof pth) unlink(pth); }
-    { char pth[NVK_PROG_WARM_MAX_PATH]; if (snprintf(pth, sizeof pth, "%s/%s", dir, NVK_PROG_WARM_FILE) < (int)sizeof pth) unlink(pth); }
 }
 static uint32_t warm_limit(void) {
     int v = nvn_plat_flag("nvk_warm_max", NVK_PROG_WARM_DEFAULT_MAX);
@@ -421,6 +426,59 @@ static uint64_t get_u64(const uint8_t *p) {
     return v;
 }
 
+// ---------------- 规范输入 ----------------
+// 存盘形式：闭包空串、profile 摘要置 0、directABI 置 0（这三项是本机 / 本局事实，载入时填本局的）；其余是游戏侧事实，原样
+//   （编码器的输出本身逐字节规范）。
+static int blank_check(const struct s2a_input_identity *id) {   // 1 = 是存盘形式
+    if (!id->translator_closure || id->translator_closure[0] || id->direct_abi) return 0;
+    for (int i = 0; i < 32; i++) if (id->profile_sha[i]) return 0;
+    return 1;
+}
+// note 用的解码 / 编码存储（≈ 66 KB + 16 KB，不放栈上）。只在身份第一次进表时用。
+static pthread_mutex_t g_note_dec_mu = PTHREAD_MUTEX_INITIALIZER;
+static struct s2a_input_identity_decoded g_note_dec;
+static uint8_t g_note_enc[S2A_INPUT_IDENTITY_MAX];
+// 调用方给的规范输入 → 存盘形式（malloc）。先核 SHA-256(input) == identity：对不上就是调用方给错了原文（下一局会按错的输入重算身份），不记。
+// 0 = 好；-1 = 没给 / 对不上 / 解不开 / 内存不足（*why 写原因）
+static int blank_of(const struct nvk_prog_rec *r, uint8_t **out, uint32_t *out_len, const char **why) {
+    *out = NULL; *out_len = 0;
+    if (!r->input || !r->input_len || r->input_len > S2A_INPUT_IDENTITY_MAX) { *why = "没有规范输入原文"; return -1; }
+    uint8_t sha[32];
+    warm_sha256(r->input, r->input_len, sha);
+    if (memcmp(sha, r->identity, 32)) { *why = "规范输入原文的 SHA-256 与身份不符"; return -1; }
+    int rc = -1;
+    size_t len = 0;
+    pthread_mutex_lock(&g_note_dec_mu);
+    if (s2a_input_identity_decode(r->input, r->input_len, &g_note_dec, NULL, 0)) *why = "规范输入原文解不开";
+    else if (g_note_dec.id.stage_mask != r->stage_mask) *why = "规范输入的阶段掩码与记录不符";
+    else {
+        g_note_dec.id.translator_closure = "";
+        memset(g_note_dec.id.profile_sha, 0, sizeof g_note_dec.id.profile_sha);
+        g_note_dec.id.direct_abi = 0;
+        if (s2a_input_identity_encode(&g_note_dec.id, g_note_enc, sizeof g_note_enc, &len)) *why = "规范输入换存盘形式时编码失败";
+        else if (!(*out = (uint8_t *)malloc(len))) *why = "内存不足";
+        else { memcpy(*out, g_note_enc, len); *out_len = (uint32_t)len; rc = 0; }
+    }
+    pthread_mutex_unlock(&g_note_dec_mu);
+    return rc;
+}
+// 存盘形式 → 本局身份：填回本局闭包、本机 profile 摘要与 directABI 重新编码、算 SHA-256。核：解得开、确是存盘形式、阶段掩码与记录一致。
+// 0 = 好；-1 = 对不上（这条丢掉）
+static int reident(struct s2a_input_identity_decoded *d, uint8_t enc[S2A_INPUT_IDENTITY_MAX], const uint8_t *blank, uint32_t len,
+                   uint32_t stage_mask, int32_t abi, const char *closure, const uint8_t profile_sha[32], uint8_t out[32]) {
+    if (s2a_input_identity_decode(blank, len, d, NULL, 0) || !blank_check(&d->id) ||
+        d->id.stage_mask != stage_mask) return -1;
+    d->id.translator_closure = closure;
+    d->id.direct_abi = abi;
+    memcpy(d->id.profile_sha, profile_sha, 32);
+    size_t n = 0;
+    if (s2a_input_identity_encode(&d->id, enc, S2A_INPUT_IDENTITY_MAX, &n)) return -1;
+    warm_sha256(enc, n, out);
+    return 0;
+}
+static int idmap_cmp(const void *a, const void *b) { return memcmp(((const struct idmap *)a)->old_id, ((const struct idmap *)b)->old_id, 32); }
+static void free_slots(struct slot *v, uint32_t n) { for (uint32_t i = 0; i < n; i++) free(v[i].blank); }
+
 int nvk_prog_warm_load(void) {
     pthread_mutex_lock(&g.mu);
     uint64_t reset_seq = g.reset_seq;
@@ -428,14 +486,15 @@ int nvk_prog_warm_load(void) {
     // 本局有效性事实：拿不到（provider 还没激活）就返回 -1 让调度器重试，不拿“没有清单”糊弄过去。
     const char *dir = nvn_plat_dir(NVN_PLAT_DIR_CACHE);
     if (!dir || !dir[0]) return -1;
-    uint8_t profile_sha[32], closure_sha[32];
+    uint8_t profile_sha[32], closure_sha[32], device_key[32];
+    char closure[S2A_INPUT_IDENTITY_CLOSURE_MAX];
     int32_t direct_abi = 0;
-    if (fetch_facts(profile_sha, closure_sha, &direct_abi)) return -1;
+    if (fetch_facts(profile_sha, closure_sha, device_key, &direct_abi, closure)) return -1;
     const int32_t pc_abi = direct_abi;
 
     char path[NVK_PROG_WARM_MAX_PATH];
-    if (warm_path(path, sizeof path, dir, closure_sha)) {   // 路径过长：本局没有清单，种子也不用（定下来，管线那边不用再等）
-        pthread_mutex_lock(&g.mu); if (g.reset_seq == reset_seq) g.seed_state = 0; pthread_mutex_unlock(&g.mu);
+    if (warm_path(path, sizeof path, dir)) {   // 路径过长：本局没有清单，种子也不用（定下来，管线那边不用再等）
+        pthread_mutex_lock(&g.mu); if (g.reset_seq == reset_seq) { g.seed_state = 0; g.map_ready = 1; } pthread_mutex_unlock(&g.mu);
         return 0;
     }
     uint8_t *buf = NULL; size_t len = 0;
@@ -443,17 +502,12 @@ int nvk_prog_warm_load(void) {
     int capture = nvk_warm_capture_enabled();
     int rf = capture ? -1 : read_file(path, 0, &buf, &len);
     int e = capture ? ENOENT : rf ? errno : 0;
-    if (!capture && rf && e == ENOENT) {   // 本闭包还没有清单：读旧名那份（升级后第一局；闭包对得上才收，见下面的有效性检查）
-        char legacy[NVK_PROG_WARM_MAX_PATH];
-        if (snprintf(legacy, sizeof legacy, "%s/%s", dir, NVK_PROG_WARM_FILE) < (int)sizeof legacy) { rf = read_file(legacy, 0, &buf, &len); e = rf ? errno : 0; }
-    }
-    // 首局（本机这一版翻译器连旧名清单都没有）：读随包种子。有本机清单一律用本机的，种子不读。
+    // 首局（本机还没有清单）：读随包种子。有本机清单一律用本机的，种子不读。
     // 读不动、坏或不属于本局要给原因，按「本局没有清单」继续。包内没有种子走常规提示。
     int from_seed = 0, missing_seed = 0;
     char seed_dir[NVK_PROG_WARM_MAX_PATH] = "", seed_file[NVK_PROG_WARM_MAX_PATH] = "";
-    if (!capture && rf && e == ENOENT && !seed_dir_of(seed_dir, sizeof seed_dir, closure_sha, profile_sha)) {
-        const char *nm = strrchr(path, '/');
-        if (snprintf(seed_file, sizeof seed_file, "%s/%s", seed_dir, nm ? nm + 1 : path) < (int)sizeof seed_file) {
+    if (!capture && rf && e == ENOENT && !seed_dir_of(seed_dir, sizeof seed_dir)) {
+        if (snprintf(seed_file, sizeof seed_file, "%s/" NVK_PROG_WARM_NAME, seed_dir) < (int)sizeof seed_file) {
             uint8_t *sb = NULL; size_t sl = 0;
             int sr = read_file(seed_file, 1, &sb, &sl), se = sr ? errno : 0;
             if (!sr) { buf = sb; len = sl; rf = 0; e = 0; from_seed = 1; }
@@ -469,14 +523,13 @@ int nvk_prog_warm_load(void) {
         const int report_seed_miss = missing_seed && g.reset_seq == reset_seq && g.seed_state < 0;
         if (g.reset_seq == reset_seq && !g.have_facts) {
             g.have_facts = 1; memcpy(g.profile_sha, profile_sha, 32); g.direct_abi = pc_abi; memcpy(g.closure_sha, closure_sha, 32);
+            memcpy(g.device_key, device_key, 32);
         }
-        if (g.reset_seq == reset_seq) g.seed_state = 0;
+        if (g.reset_seq == reset_seq) { g.seed_state = 0; g.map_ready = 1; }
         pthread_mutex_unlock(&g.mu);
         if (report_seed_miss) seed_missing_warning(seed_dir);
         if (e == ENOENT) {
-            const char *nm = strrchr(path, '/');
-            char m[200]; snprintf(m, sizeof m, "程序清单：目录里还没有这一版翻译器的清单 %.48s（保留本局记录）", nm ? nm + 1 : path);
-            nvn_plat_log(NVN_PLAT_LOG_INFO, "warm", m);
+            nvn_plat_log(NVN_PLAT_LOG_INFO, "warm", "程序清单：目录里还没有本机清单 " NVK_PROG_WARM_NAME "（保留本局记录）");
             return 0;
         }
         { char m[192]; snprintf(m, sizeof m, "【红】程序清单读取失败（%d），整份拒绝", e); nvn_plat_log(NVN_PLAT_LOG_RED, "warm", m); }
@@ -494,7 +547,7 @@ int nvk_prog_warm_load(void) {
     else {
         count = get_u32(buf + 12);
         if (count > NVK_PROG_WARM_ABS_MAX) bad = "条数超过硬顶";
-        else {   // 变长条目：逐条走一遍，每条的 c1 长度在 [MIN, MAX]、合计正好落到校验和之前
+        else {   // 变长条目：逐条走一遍，每条的 c1 长度在 [MIN, MAX]、规范输入长度在 (0, S2A_INPUT_IDENTITY_MAX]、合计正好落到校验和之前
             uint64_t off = NVK_PROG_WARM_HDR_FIELDS, end = (uint64_t)len - NVK_PROG_WARM_SUM;
             for (uint32_t i = 0; i < count && !bad; i++) {
                 if (off + NVK_PROG_WARM_ENTRY > end) { bad = "长度与条数不符"; break; }
@@ -506,31 +559,90 @@ int nvk_prog_warm_load(void) {
                     else if (off + pad4(cl) > end) bad = "长度与条数不符";
                     else off += pad4(cl);
                 }
+                if (bad) break;
+                if (off + 4 > end) { bad = "长度与条数不符"; break; }
+                const uint32_t il = get_u32(buf + off);
+                if (!il || il > S2A_INPUT_IDENTITY_MAX) bad = "条目规范输入长度越界";
+                else if (off + 4 + pad4(il) > end) bad = "长度与条数不符";
+                else off += 4 + pad4(il);
             }
             if (!bad && off != end) bad = "长度与条数不符";
             if (!bad && get_u64(buf + len - NVK_PROG_WARM_SUM) != fnv1a64(buf, len - NVK_PROG_WARM_SUM)) bad = "FNV 校验不符";
         }
     }
-    const uint8_t *hdr_profile = buf + 16, *hdr_closure = buf + 52;
-    int32_t hdr_abi = (int32_t)get_u32(buf + 48);
-    if (!bad) {
-        // 本局有效性：另一台设备 / 另一版翻译器的清单整份不要（预热上去也只会编出对不上的东西）。
-        // 先比闭包、再比接口版本、最后比 profile：profile 原文里就有 translatorClosure，先比 profile 的话
-        // 「只换了 APK」也会被报成「换设备 / 驱动」（offline-shader-miss 调查：12 次整份拒绝全是换 APK）。
-        if (memcmp(hdr_closure, closure_sha, 8)) { bad = "翻译器闭包不同（换了 APK / 编译器版本，清单是另一版翻译器记的）"; mismatch = 1; }
-        else if (hdr_abi != pc_abi) { bad = "directABI 不同（换了直连接口版本）"; mismatch = 1; }
-        else if (memcmp(hdr_profile, profile_sha, 32)) { bad = "设备 profile 不同（同一版翻译器；设备能力 / 驱动 / 画质开关变了）"; mismatch = 1; }
+    // 文件头的设备键 / directABI 只作标注：清单是游戏侧输入，别的设备、别的接口版本记的也照收，下面逐条按本机重算身份
+    //   （12-02 定：编译产物失效照拒，游戏侧输入不许因版本 / 设备整份拒）。
+    const int other_device = !bad && (memcmp(buf + 60, device_key, 32) || (int32_t)get_u32(buf + 48) != pc_abi);
+    // 逐条（锁外：重算身份要解码 + 编码 + SHA-256，几千条不能压着提交线程的 note）：结构合法性；规范输入按本局闭包重算身份；
+    //   本局上限内按文件顺序（= 热点降序）保留。超过本局上限的（上次上限更大）按 rejected 记。
+    uint32_t usable = 0, filtered = 0, input_bad = 0, remapped = 0, map_n = 0;
+    uint32_t limit = warm_limit();
+    uint32_t keep_cap = bad ? 0 : count < limit ? count : limit;
+    struct slot *disk = keep_cap ? (struct slot *)calloc(keep_cap, sizeof *disk) : NULL;
+    struct idmap *map = !bad && count ? (struct idmap *)malloc((size_t)count * sizeof *map) : NULL;
+    struct s2a_input_identity_decoded *dec = !bad && count ? (struct s2a_input_identity_decoded *)malloc(sizeof *dec) : NULL;
+    uint8_t *enc = !bad && count ? (uint8_t *)malloc(S2A_INPUT_IDENTITY_MAX) : NULL;
+    if (!bad && count && ((keep_cap && !disk) || !map || !dec || !enc)) {
+        free(disk); free(map); free(dec); free(enc); free(buf);
+        nvn_plat_log(NVN_PLAT_LOG_RED, "warm", "【红】程序清单载入：内存不足，本局不预热（稍后重试）");
+        return -1;
     }
+    size_t eoff = NVK_PROG_WARM_HDR_FIELDS;   // 整份校验已走过一遍，这里按同样的步长取
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    uint32_t reident_n = 0;
+    for (uint32_t i = 0; i < count && !bad; i++) {
+        const uint8_t *e = buf + eoff; eoff += NVK_PROG_WARM_ENTRY;
+        struct slot s;
+        memset(&s, 0, sizeof s);
+        memcpy(s.rec.identity, e, 32);
+        s.rec.stage_mask = get_u32(e + 32);
+        memcpy(s.rec.keys, e + REC_KEYS, sizeof s.rec.keys);
+        s.rec.c1_ok = e[REC_C1_OK];
+        s.rec.lp_ok = e[REC_LP_OK];   // 2 = 按含「存储缓冲不对齐」的规则判可用；旧清单里的 1 当不可用
+        s.rec.lp_ssbo_window = e[REC_LP_SSBO_WINDOW];
+        for (int st = 0; st < NVK_PROG_REC_STAGES; st++) {
+            if (!(s.rec.c1_ok & (1u << st))) continue;
+            s.rec.c1_len[st] = get_u32(e + REC_C1_LEN + 4 * st); s.rec.c1[st] = buf + eoff; eoff += pad4(s.rec.c1_len[st]);
+        }
+        s.rec.uses = get_u32(e + REC_USES);
+        s.last_use_rank = get_u64(e + REC_LAST_USE);
+        const uint32_t il = get_u32(buf + eoff);
+        const uint8_t *blank = buf + eoff + 4;
+        eoff += 4 + pad4(il);
+        if (!rec_well_formed(&s.rec)) { filtered++; continue; }
+        uint8_t now_id[32];
+        reident_n++;
+        if (reident(dec, enc, blank, il, s.rec.stage_mask, pc_abi, closure, profile_sha, now_id)) { input_bad++; continue; }
+        if (memcmp(now_id, s.rec.identity, 32)) {   // 换了翻译器（或 profile 里闭包那两项）：身份改算，记下映射给管线清单
+            memcpy(map[map_n].old_id, s.rec.identity, 32); memcpy(map[map_n].new_id, now_id, 32); map_n++;
+            memcpy(s.rec.identity, now_id, 32);
+            remapped++;
+        }
+        if (usable == keep_cap) { filtered++; continue; }   // 本局上限比文件小：更冷的丢掉
+        const uint8_t c1_had = s.rec.c1_ok;
+        rec_intern_c1(&s.rec);   // 指针换成本模块的副本（buf 马上释放）
+        if (s.rec.c1_ok != c1_had || !(s.blank = (uint8_t *)malloc(il))) { filtered++; continue; }   // 内存不足拷不下：这条不收，不发布缺 c1 的程序
+        memcpy(s.blank, blank, il); s.blank_len = il;
+        disk[usable++] = s;
+    }
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    const uint64_t reident_ms = (uint64_t)((t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000);
+    free(dec); free(enc);
+    if (map_n > 1) qsort(map, map_n, sizeof *map, idmap_cmp);
+    if (usable) qsort(disk, usable, sizeof *disk, slot_cmp);
     pthread_mutex_lock(&g.mu);
     if (g.reset_seq != reset_seq || (g.have_facts &&
         (memcmp(g.profile_sha, profile_sha, 32) || g.direct_abi != pc_abi ||
          memcmp(g.closure_sha, closure_sha, 32)))) {
-        pthread_mutex_unlock(&g.mu); free(buf); return 0;
+        pthread_mutex_unlock(&g.mu); free_slots(disk, usable); free(disk); free(map); free(buf); return 0;
     }
     if (!g.have_facts) {
         g.have_facts = 1; memcpy(g.profile_sha, profile_sha, 32); g.direct_abi = pc_abi; memcpy(g.closure_sha, closure_sha, 32);
+        memcpy(g.device_key, device_key, 32);
     }
     g.seed_state = 0;   // 走到这里本局就定了：下面只有「种子整份收下」才改成 1
+    g.map_ready = 1;
     if (bad) {
         pthread_mutex_unlock(&g.mu);
         free(buf);
@@ -543,38 +655,6 @@ int nvk_prog_warm_load(void) {
           nvn_plat_log(mismatch ? NVN_PLAT_LOG_WARN : NVN_PLAT_LOG_RED, "warm", m); }
         return 0;
     }
-    // 逐条：结构合法性；本局上限内按 uses 热点保留。超过本局上限的（上次上限更大）按 rejected 记。
-    uint32_t usable = 0, filtered = 0;
-    uint32_t limit = warm_limit();
-    uint32_t keep_cap = count < limit ? count : limit;
-    struct slot *disk = keep_cap ? (struct slot *)malloc((size_t)keep_cap * sizeof *disk) : NULL;
-    if (keep_cap && !disk) { pthread_mutex_unlock(&g.mu); free(buf); return 0; }
-    size_t eoff = NVK_PROG_WARM_HDR_FIELDS;   // 整份校验已走过一遍，这里按同样的步长取
-    for (uint32_t i = 0; i < count; i++) {
-        const uint8_t *e = buf + eoff; eoff += NVK_PROG_WARM_ENTRY;
-        struct slot s;
-        memset(&s, 0, sizeof s);
-        memcpy(s.rec.identity, e, 32);
-        s.rec.stage_mask = get_u32(e + 32);
-        memcpy(s.rec.keys, e + REC_KEYS, sizeof s.rec.keys);
-        s.rec.c1_ok = e[REC_C1_OK];
-        s.rec.lp_ok = e[REC_LP_OK];   // 2 = 按含「存储缓冲不对齐」的规则判可用；旧清单里的 1 当不可用
-        s.rec.lp_ssbo_window = e[REC_LP_SSBO_WINDOW];   // 旧 v3 的保留字节为 0。
-        for (int st = 0; st < NVK_PROG_REC_STAGES; st++) {
-            if (!(s.rec.c1_ok & (1u << st))) continue;
-            s.rec.c1_len[st] = get_u32(e + REC_C1_LEN + 4 * st); s.rec.c1[st] = buf + eoff; eoff += pad4(s.rec.c1_len[st]);
-        }
-        s.rec.uses = get_u32(e + REC_USES);
-        s.last_use_rank = get_u64(e + REC_LAST_USE);
-        if (!rec_well_formed(&s.rec)) { filtered++; continue; }
-        const uint8_t c1_had = s.rec.c1_ok;
-        rec_intern_c1(&s.rec);   // 指针换成本模块的副本（buf 马上释放）
-        if (s.rec.c1_ok != c1_had) { filtered++; continue; }   // 内存不足拷不下：这条不收，不发布缺 c1 的程序
-        if (usable == keep_cap) { filtered++; continue; }   // 本局上限比文件小：更冷的丢掉
-        if (usable < keep_cap) disk[usable] = s;
-        usable++;
-    }
-    if (usable) qsort(disk, usable, sizeof *disk, slot_cmp);
     // 事务提交：当前局记录优先，磁盘按热点填空位。重合身份保留当前元数据，
     // uses 取较大值，不把可能已保存过的同一段历史再相加。
     uint32_t cap = g.n + usable;
@@ -584,22 +664,23 @@ int nvk_prog_warm_load(void) {
     struct nvk_prog_rec *plan = usable ? (struct nvk_prog_rec *)malloc((size_t)usable * sizeof *plan) : NULL;
     struct slot **refs = cap ? (struct slot **)malloc((size_t)cap * sizeof *refs) : NULL;
     if ((cap && (!merged || !refs)) || (usable && !plan)) {
-        free(merged); free(plan); free(disk); free(refs);
-        pthread_mutex_unlock(&g.mu); free(buf); return 0;
+        free(merged); free(plan); free(refs);
+        pthread_mutex_unlock(&g.mu); free_slots(disk, usable); free(disk); free(map); free(buf); return 0;
     }
     uint32_t n = g.n, plan_n = 0, loaded = 0;
     if (n) memcpy(merged, g.v, (size_t)n * sizeof *merged);
     int cs = nvn_plat_flag("nvk_compute_warm", 1);
     for (uint32_t i = 0; i < usable; i++) {
         uint32_t at;
-        // writer 的磁盘条目身份唯一；只需与 load 前的本局记录查重，
+        // writer 的磁盘条目身份唯一（改算是单射：存盘形式不同 → 编码不同）；只需与 load 前的本局记录查重，
         // 不再扫描刚合入的磁盘项，空本局的常见启动路径保持线性。
         if (!find_locked(disk[i].rec.identity, &at)) {
-            if (n >= limit) { filtered++; continue; }
+            if (n >= limit) { filtered++; free(disk[i].blank); continue; }
             at = n;
             merged[n++] = disk[i];
-        } else if (merged[at].rec.uses < disk[i].rec.uses) {
-            merged[at].rec.uses = disk[i].rec.uses;
+        } else {
+            if (merged[at].rec.uses < disk[i].rec.uses) merged[at].rec.uses = disk[i].rec.uses;
+            free(disk[i].blank);   // 本局记录已带自己的存盘形式（同身份即同输入）
         }
         // 冻结集仅来自本次接纳的磁盘条目，不把本局新 note 送去额外编译。
         if (cs || merged[at].rec.stage_mask != 32u) plan[plan_n++] = merged[at].rec;
@@ -622,17 +703,30 @@ int nvk_prog_warm_load(void) {
     free(g.v); g.v = merged; g.n = n; g.cap = cap;
     ix_rebuild_locked();
     free(g.plan); g.plan = plan; g.plan_n = plan_n; g.plan_i = 0;
+    free(g.map); g.map = map; g.map_n = map_n;
     g.limit = limit; g.max_rank = max_rank;
     g.st.loaded = loaded;
-    g.st.rejected = filtered;
+    g.st.rejected = filtered + input_bad;
+    g.st.remapped = remapped;
+    g.st.input_bad = input_bad;
+    g.st.reident_n = reident_n;
+    g.st.reident_ms = reident_ms;
+    g.st.other_device = (uint64_t)other_device;
     if (from_seed) { g.seed_state = 1; snprintf(g.seed_dir, sizeof g.seed_dir, "%s", seed_dir); }
     // recorded / dirty / 构建与命中统计属于本局，不因读取成功或失败清零。
     pthread_mutex_unlock(&g.mu);
     free(buf);
+    if (input_bad) {
+        char m[200];
+        snprintf(m, sizeof m, "【黄】程序清单：%u 条的规范输入解不开 / 与记录对不上，丢掉（其余照收）", (unsigned)input_bad);
+        nvn_plat_log(NVN_PLAT_LOG_WARN, "warm", m);
+    }
     {
-        char m[224];
-        snprintf(m, sizeof m, "程序清单%s：可用 %u 条（上限 %u，过滤 %u 条），热点优先；计算程序 %u 条排最前", from_seed ? "（随包种子，本机还没有清单）" : "",
-                 (unsigned)loaded, (unsigned)limit, (unsigned)filtered, (unsigned)plan_cs);
+        char m[256];
+        snprintf(m, sizeof m, "程序清单%s：可用 %u 条（上限 %u，过滤 %u 条，规范输入坏 %u 条），重算身份 %u 条 %llu 毫秒、与文件里记的不同 %u 条%s，热点优先；计算程序 %u 条排最前",
+                 from_seed ? "（随包种子，本机还没有清单）" : "",
+                 (unsigned)loaded, (unsigned)limit, (unsigned)filtered, (unsigned)input_bad, (unsigned)reident_n, (unsigned long long)reident_ms,
+                 (unsigned)remapped, other_device ? "（文件是别的设备 / 接口版本记的，照收）" : "", (unsigned)plan_cs);
         nvn_plat_log(NVN_PLAT_LOG_INFO, "warm", m);
     }
     return (int)loaded;
@@ -664,6 +758,21 @@ int nvk_prog_warm_seed_dir(char *out, size_t n) {
     return s;
 }
 
+int nvk_prog_warm_remap(const uint8_t old_id[32], uint8_t new_id[32]) {
+    if (!old_id || !new_id) return 0;
+    pthread_mutex_lock(&g.mu);
+    int r = g.map_ready ? 0 : -1;
+    const struct idmap *m = NULL;
+    if (!r && g.map_n) {
+        struct idmap key; memcpy(key.old_id, old_id, 32);
+        m = (const struct idmap *)bsearch(&key, g.map, g.map_n, sizeof *g.map, idmap_cmp);
+    }
+    if (m) { memcpy(new_id, m->new_id, 32); r = 1; }
+    else memmove(new_id, old_id, 32);
+    pthread_mutex_unlock(&g.mu);
+    return r;
+}
+
 int nvk_prog_warm_contains(const uint8_t identity[32]) {
     if (!identity) return 0;
     pthread_mutex_lock(&g.mu);
@@ -690,13 +799,32 @@ int nvk_prog_warm_touch(const uint8_t identity[32]) {
 void nvk_prog_warm_note(const struct nvk_prog_rec *rec_in) {
     if (!rec_in || !rec_well_formed(rec_in)) return;
     struct nvk_prog_rec copy = *rec_in; const struct nvk_prog_rec *rec = &copy;
+    copy.input = NULL; copy.input_len = 0;   // 调用方的规范输入只在本次调用期间有效：表里只存自己的存盘形式
     rec_intern_c1(&copy);   // 调用方的 c1 只在本次调用期间有效：换成本模块的只读副本（锁外做，拷贝不占清单锁）
+    // 身份第一次进表才要存盘形式（解码 + 编码，锁外做）；已有的只加使用，不重复做。
+    uint8_t *blank = NULL; uint32_t blank_len = 0;
     pthread_mutex_lock(&g.mu);
-    if (!g.cap && ensure_cap_locked(64)) { pthread_mutex_unlock(&g.mu); return; }
+    const int known = find_locked(rec->identity, NULL);
+    pthread_mutex_unlock(&g.mu);
+    if (!known) {
+        const char *why = "";
+        if (blank_of(rec_in, &blank, &blank_len, &why)) {
+            static _Atomic unsigned said;
+            if (atomic_fetch_add(&said, 1) < 4) {
+                char m[200];
+                snprintf(m, sizeof m, "【红】程序清单不记这一条：%s（身份 %02x%02x%02x%02x…）", why, rec->identity[0], rec->identity[1], rec->identity[2], rec->identity[3]);
+                nvn_plat_log(NVN_PLAT_LOG_RED, "warm", m);
+            }
+            pthread_mutex_lock(&g.mu); g.st.input_bad++; pthread_mutex_unlock(&g.mu);
+            return;
+        }
+    }
+    pthread_mutex_lock(&g.mu);
+    if (!g.cap && ensure_cap_locked(64)) { pthread_mutex_unlock(&g.mu); free(blank); return; }
     if (!g.limit) g.limit = warm_limit();
     if (g.max_rank == UINT64_MAX) {
         struct slot **refs = g.n ? (struct slot **)malloc((size_t)g.n * sizeof *refs) : NULL;
-        if (g.n && !refs) { pthread_mutex_unlock(&g.mu); return; }
+        if (g.n && !refs) { pthread_mutex_unlock(&g.mu); free(blank); return; }
         g.max_rank = rebase_ranks(g.v, g.n, refs, 0);
         free(refs);
     }
@@ -718,6 +846,11 @@ void nvk_prog_warm_note(const struct nvk_prog_rec *rec_in) {
         g.st.recorded++;
         g.dirty = 1;
         pthread_mutex_unlock(&g.mu);
+        free(blank);   // 锁外查时还没有、此刻已有（别的线程先记了）：用表里那份
+        return;
+    }
+    if (!blank) {   // 锁外查时已有、此刻被淘汰了：这一笔不补记（下一次用到再记）
+        pthread_mutex_unlock(&g.mu);
         return;
     }
     uint32_t limit = g.limit;
@@ -735,7 +868,8 @@ void nvk_prog_warm_note(const struct nvk_prog_rec *rec_in) {
                     cold = i;
             }
         ix_del_locked(cold);
-        g.v[cold] = (struct slot){ .rec = *rec, .last_use_rank = rank };
+        free(g.v[cold].blank);
+        g.v[cold] = (struct slot){ .rec = *rec, .last_use_rank = rank, .blank = blank, .blank_len = blank_len };
         ix_add_locked(cold);
         g.v[cold].rec.uses = rec->uses ? rec->uses : 1;
         g.st.recorded++;
@@ -743,8 +877,8 @@ void nvk_prog_warm_note(const struct nvk_prog_rec *rec_in) {
         pthread_mutex_unlock(&g.mu);
         return;
     }
-    if (ensure_cap_locked(g.n + 1)) { pthread_mutex_unlock(&g.mu); return; }
-    g.v[g.n] = (struct slot){ .rec = *rec, .last_use_rank = rank };
+    if (ensure_cap_locked(g.n + 1)) { pthread_mutex_unlock(&g.mu); free(blank); return; }
+    g.v[g.n] = (struct slot){ .rec = *rec, .last_use_rank = rank, .blank = blank, .blank_len = blank_len };
     if (!g.v[g.n].rec.uses) g.v[g.n].rec.uses = 1;
     g.n++;
     ix_add_locked(g.n - 1);
@@ -822,16 +956,16 @@ void nvk_prog_warm_save(void) {
     {
         pthread_mutex_lock(&g.mu);
         if (!g.have_facts) {   // note 可能早于 load（提交线程先记一笔）：落盘时再取一次会话事实
-            uint8_t ps[32], cs[32];
+            uint8_t ps[32], cs[32], dk[32];
             int32_t abi = 0;
-            if (!fetch_facts(ps, cs, &abi)) {
-                memcpy(g.profile_sha, ps, 32); memcpy(g.closure_sha, cs, 32); g.direct_abi = abi; g.have_facts = 1;
+            if (!fetch_facts(ps, cs, dk, &abi, NULL)) {
+                memcpy(g.profile_sha, ps, 32); memcpy(g.closure_sha, cs, 32); memcpy(g.device_key, dk, 32); g.direct_abi = abi; g.have_facts = 1;
             }
         }
         if (!g.have_facts || !g.dirty || !g.n) { pthread_mutex_unlock(&g.mu); pthread_mutex_unlock(&g_save_mu); return; }
         const char *d = nvn_plat_dir(NVN_PLAT_DIR_CACHE);
         if (!d || !d[0] || snprintf(dir, sizeof dir, "%s", d) >= (int)sizeof dir ||
-            warm_path(path, sizeof path, dir, g.closure_sha)) {
+            warm_path(path, sizeof path, dir)) {
             pthread_mutex_unlock(&g.mu);
             pthread_mutex_unlock(&g_save_mu);
             return;
@@ -840,6 +974,7 @@ void nvk_prog_warm_save(void) {
         for (uint32_t i = 0; i < g.n; i++) {
             len += NVK_PROG_WARM_ENTRY;
             for (int st = 0; st < NVK_PROG_REC_STAGES; st++) if (g.v[i].rec.c1_ok & (1u << st)) len += pad4(g.v[i].rec.c1_len[st]);
+            len += 4 + pad4(g.v[i].blank_len);
         }
         buf = (uint8_t *)malloc(len);
         if (!buf) { pthread_mutex_unlock(&g.mu); pthread_mutex_unlock(&g_save_mu); nvn_plat_log(NVN_PLAT_LOG_RED, "warm", "【红】程序清单落盘：内存不足，本局不写"); return; }
@@ -864,6 +999,7 @@ void nvk_prog_warm_save(void) {
         memcpy(p, g.profile_sha, 32); p += 32;
         put_u32(&p, (uint32_t)g.direct_abi);
         memcpy(p, g.closure_sha, 8); p += 8;
+        memcpy(p, g.device_key, 32); p += 32;
         for (uint32_t i = 0; i < g.n; i++) {
             const struct slot *s = &g.v[idx[i]];
             memcpy(p, s->rec.identity, 32); p += 32;
@@ -878,6 +1014,8 @@ void nvk_prog_warm_save(void) {
                 const uint32_t cl = s->rec.c1_len[st];
                 memcpy(p, s->rec.c1[st], cl); memset(p + cl, 0, pad4(cl) - cl); p += pad4(cl);
             }
+            put_u32(&p, s->blank_len);
+            memcpy(p, s->blank, s->blank_len); memset(p + s->blank_len, 0, pad4(s->blank_len) - s->blank_len); p += pad4(s->blank_len);
         }
         free(idx);
         put_u64(&p, fnv1a64(buf, len - NVK_PROG_WARM_SUM));
@@ -886,7 +1024,7 @@ void nvk_prog_warm_save(void) {
     }
     int rc = write_atomic(dir, path, buf, len);
     free(buf);
-    if (!rc) warm_prune(dir, path);
+    if (!rc) warm_drop_old(dir);
     pthread_mutex_unlock(&g_save_mu);
     if (rc) {
         pthread_mutex_lock(&g.mu);
