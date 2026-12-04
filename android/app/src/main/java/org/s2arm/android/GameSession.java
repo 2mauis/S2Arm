@@ -24,6 +24,9 @@ final class GameSession implements AutoCloseable {
     private GameStorage storage;
     private Map<String, String> moduleSha256 = Collections.emptyMap();
     private Map<String, GamePack.Entry> admittedFiles = Collections.emptyMap();
+    // 私有版本目录里的准入文件 → 准入时核过（指纹命中或刚重算）的身份；原地来源不放（共享存储谁都能写，每次读都整份核）
+    private Map<String, GameFingerprint.Stamp> admittedStamps = Collections.emptyMap();
+    static final java.util.concurrent.atomic.AtomicLong nativeStampHits = new java.util.concurrent.atomic.AtomicLong();   // 单测读：原生读面按身份放行的次数
     String resourceValidation = "";
     GameFingerprint.Timing bootTiming;
     private static volatile GameSession nativeSession;
@@ -152,9 +155,14 @@ final class GameSession implements AutoCloseable {
             phase = GameFingerprint.Timing.start(timing);
             // Index paths are already checked clean, so the admitted key is a plain join.
             String admittedPrefix = content.toPath().toAbsolutePath().normalize().toString() + File.separator;
-            for (GamePack.Entry entry : entries) {
+            Map<String, GameFingerprint.Stamp> stamps = new LinkedHashMap<>();
+            for (int n = 0; n < entries.size(); n++) {
+                GamePack.Entry entry = entries.get(n);
                 hashes.put(entry.path, entry.sha256); bytes += entry.size;
-                admitted.put(admittedPrefix + entry.path.replace('/', File.separatorChar), entry);
+                String key = admittedPrefix + entry.path.replace('/', File.separatorChar);
+                admitted.put(key, entry);
+                GameFingerprint.Stamp stamp = checked.stamps.get(n);
+                if (game.inPlaceRoot == null && stamp != null) stamps.put(key, stamp);
             }
             // 两件套：game.img 那行算在 artifact 的文件数 / 字节数里，但 readIndex 不把它放进 entries（文件在媒体目录、不哈希）——对数时加回
             String[] imageRow = BootContract.imageRow(new java.io.ByteArrayInputStream(index));
@@ -278,6 +286,7 @@ final class GameSession implements AutoCloseable {
             session.bootTiming = timing;
             session.moduleSha256 = Collections.unmodifiableMap(modules);
             session.admittedFiles = Collections.unmodifiableMap(admitted);
+            session.admittedStamps = Collections.unmodifiableMap(stamps);
             session.resourceValidation = "资源校验：指纹命中 " + checked.hits + " / 重算 " + checked.recalculated + " / 用时 " + resourceNanos / 1_000_000 + " ms";
             return session;
         } catch (IllegalArgumentException error) {
@@ -296,10 +305,24 @@ final class GameSession implements AutoCloseable {
     }
 
     /** Called on stable native memory, after copying and before handing bytes to the loader. Never reopens a path. */
-    static boolean verifyNativeBytes(String path, java.nio.ByteBuffer bytes) {
+    static boolean verifyNativeBytes(String path, java.nio.ByteBuffer bytes) { return verifyNativeBytes(path, bytes, null); }
+
+    /**
+     * 同上；stamp = 原生读这份时 fd 上的身份 {大小, dev, inode, 修改时间秒, 纳秒}（读前读后 fstat 一样才给）。
+     * 私有版本目录里的文件、身份等于准入时核过的那个（指纹命中或刚重算过 SHA-256）→ 不再整份算 SHA-256（12-04 起局效率：
+     * 主模块 137 MB 每次起局整份重算）。口径同 GameFingerprint：私有目录单写者约定下的缓存，不是认证——换文件（inode 变）、
+     * 原地改写（修改时间变）都按身份对不上、整份核。原地来源（共享存储）准入时不登记身份，照旧每次整份核。
+     */
+    static boolean verifyNativeBytes(String path, java.nio.ByteBuffer bytes, long[] stamp) {
         GameSession session = nativeSession;
         GamePack.Entry entry = session == null ? null : session.admittedFiles.get(path);
         if (entry == null || bytes == null || entry.size != bytes.remaining()) return false;
+        GameFingerprint.Stamp known = session.admittedStamps.get(path);
+        if (known != null && stamp != null && stamp.length == 5 && stamp[0] == entry.size
+                && known.same(new GameFingerprint.Stamp(stamp[0], stamp[1], stamp[2], stamp[3], (int) stamp[4]))) {
+            nativeStampHits.incrementAndGet();
+            return true;
+        }
         var digest = GamePack.digest(); digest.update(bytes.asReadOnlyBuffer());
         return entry.sha256.equals(GamePack.hex(digest.digest()));
     }

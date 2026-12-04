@@ -35,6 +35,8 @@
     <string name="import_games">Import games…</string>
     <string name="import_refresh">Refresh</string>
     <string name="import_how">How to copy them in</string>
+    <string name="library_image_missing_title">Needs game data</string>
+    <string name="library_image_missing_text">%1$s\'s game data (its .img) is gone – it may have been moved or deleted. Put %1$s.s2arm and %1$s.img from your computer back into the \"%2$s\" folder; it imports again when you come back here.</string>
     <string name="import_how_title">Import games</string>
     <string name="import_how_text">Each game is two files: NAME.s2arm and NAME.img. Put both into this folder on your phone:\n%1$s\nCome back to S2Arm and they\'re imported automatically; the folder is emptied afterwards.\n\n• USB cable to a computer: on the phone choose \"File transfer\", open this folder on the computer and drag the two files in.\n• File manager on the phone: move the two downloaded files into this folder.\n• S2Arm on your computer: with the phone connected by cable, S2Arm can push the two files straight into this folder after exporting.\n• Tapping a .s2arm in a chat or download app and choosing \"Open with S2Arm\" works too; the .img still goes into this folder.</string>
     <string name="import_dismiss">OK</string>
@@ -42,7 +44,8 @@
     <string name="import_opening">Importing %1$s…</string>
     <string name="import_missing_img">Still need %1$s.img: put it into the \"%2$s\" folder too. Come back here and the two pair up automatically.</string>
     <string name="import_missing_s2arm">Still need %1$s.s2arm: put it into the \"%2$s\" folder too (or open it with S2Arm). Come back here and the two pair up automatically.</string>
-    <string name="import_pair_mismatch">%1$s: these two files aren\'t a pair. Use the .s2arm and .img from the same export.</string>
+    <string name="import_pair_mismatch">%1$s: these two files belong to different games. Put in the .s2arm and .img of the same game.</string>
+    <string name="import_version_mismatch">%1$s: the .s2arm and the .img were exported from different versions of this game (base game or update differ). Use a pair exported from the same version.</string>
     <string name="import_format_unsupported">%1$s: this file\'s format isn\'t recognized. Export the game again with the latest S2Arm on your computer.</string>
     <string name="import_abi_mismatch">%1$s: this was exported for iPhone / iPad. In S2Arm on your computer, choose \"Android\" and export it again.</string>
     <string name="import_app_too_old">%1$s: this S2Arm Android app is too old. Update it (download the latest S2Arm-Android installer from the GitHub releases page).</string>
@@ -50,6 +53,7 @@
     <string name="import_no_space_need">%1$s: not enough space on this phone – about %2$s more is needed. Free up some space, then tap Refresh.</string>
     <string name="import_no_space">%1$s: not enough space on this phone. Free up some space, then tap Refresh.</string>
     <string name="import_bad_file">%1$s: the file is damaged or wasn\'t copied completely. Copy it again.</string>
+    <string name="import_game_running">%1$s is running right now. Quit the game and come back here; it imports automatically.</string>
     <string name="import_failed_other">%1$s didn\'t import. Copy its .s2arm and .img in again, then tap Refresh.</string>
     <string name="player_err_all_files">The app has no \"All files access\", so it can\'t read the game files in place.</string>
     <string name="player_err_all_files_next">Turn on \"Allow access to manage all files\" for this app in the system settings, then try again.</string>
@@ -150,6 +154,8 @@
 
     <!-- Touch controls: the four-finger menu and the edit bar -->
     <string name="touch_menu_title">Touch controls</string>
+    <!-- In-game gear (top left) that opens this menu; accessibility name only (iOS common.settings) -->
+    <string name="ingame_settings">Settings</string>
     <string name="touch_menu_edit_positions">Edit button positions</string>
     <string name="touch_menu_restore_default">Restore default layout</string>
     <string name="touch_menu_show_pad">Show on-screen controller</string>
@@ -349,4 +355,24 @@
     <string name="settings_game_section">Game settings</string>
     <string name="controllers_title">Controllers</string>
     <string name="controllers_none">No controllers connected</string>
+    <!-- 首次进入游戏库的引导（FirstRunGuide，同 iOS S2ArmGuideView 三页） -->
+    <string name="guide_kicker_settings">Settings</string>
+    <string name="guide_kicker_cheats">Cheats</string>
+    <string name="guide_kicker_report">Report a problem</string>
+    <string name="guide_title_settings">Where to find the settings</string>
+    <string name="guide_title_cheats">Turn cheats on one by one</string>
+    <string name="guide_title_report">Stuck? Send us a report</string>
+    <string name="guide_settings_app">**Gear at the top right**: settings for the whole app, such as picture quality, local wireless and reporting a problem.</string>
+    <string name="guide_settings_game">**Select a game, then the sliders button at the top (Game settings)**: this game\'s saves, community patches, language and mods.</string>
+    <string name="guide_settings_ingame">**In a game, the gear at the top left** opens the in-game menu at any time: button positions, cheats and more.</string>
+    <string name="guide_cheats_import">Add cheat files with **Import .txt** in the Cheats panel; they start **off**.</string>
+    <string name="guide_cheats_ingame">In a game: **top-left gear → Cheats**, then switch on the ones you want. Each takes effect in about a second.</string>
+    <string name="guide_report_where">**Gear at the top right → Report a problem** at the bottom.</string>
+    <string name="guide_report_code">Add a sentence about what happened (required) and upload. You get a short code starting with **D-**; paste it in the group chat or a GitHub issue.</string>
+    <string name="guide_report_ingame">In a game: **the report button right of the top-left gear**.</string>
+    <string name="guide_skip">Skip</string>
+    <string name="guide_back">Back</string>
+    <string name="guide_next">Next</string>
+    <string name="guide_start">Start playing</string>
+    <string name="guide_art_code_hint">Paste this code in the group chat or a GitHub issue</string>
 </resources>

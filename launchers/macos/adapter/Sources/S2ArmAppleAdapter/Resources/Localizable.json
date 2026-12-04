@@ -11298,5 +11298,9 @@
  {
   "source": "推到手机没成功：按原因处理后点「重新推到手机」（没允许调试 → 在手机上允许这台电脑的 USB 调试；断开或没找到 → 检查数据线、重新连上；空间不足 → 在手机上腾出空间，游戏有几 GB；没装 S2Arm → 先在手机上装一次 S2Arm-Android 安装包（.apk）；其他 → 也可以手动把两个文件拷进手机的「放这里导入」文件夹，或复制错误摘要发给我们）。",
   "en": "Sending to the phone failed. Fix the cause, then click Send to phone again (USB debugging not allowed → allow USB debugging from this computer on the phone; disconnected or not found → check the cable and reconnect; out of space → free up space on the phone, a game takes several GB; S2Arm not installed → install the S2Arm-Android .apk on the phone once; anything else → copy the two files into the phone's 放这里导入 folder yourself, or copy the error summary and send it to us)."
+ },
+ {
+  "source": "adb 出错：{0}: {0}",
+  "en": "adb error: {0}: {0}"
  }
 ]

@@ -40,6 +40,8 @@ final class GameLibrary {
         default void onGameAvailable(String titleId, String name) { }
         /** 游戏库界面用：名字不带版本号；art 是这款的封面（商店横图 banner.jpg 优先，其次游戏图标 icon.jpg），都没有为 null。 */
         default void onGameAvailable(String titleId, String name, File art) { onGameAvailable(titleId, name); }
+        /** 装过的这款 game.img 不见了（玩家挪走 / 删了）：照常列进库（名字、封面照读），界面标「需要游戏数据」、点开说怎么放回。 */
+        default void onGameImageMissing(String titleId, String name, File art) { }
         /** 两件套导入（「放这里导入」文件夹）每个文件的结论，码见 TwoFileImport.Code；界面按码给提示。 */
         default void onImportResult(TwoFileImport.Result result) { }
         /** 两件套配上一对、开始解开之前（工作线程上）：界面「正在导入 X（大小）…」。名字不同、按游戏号配上的一对也报。 */
@@ -196,10 +198,38 @@ final class GameLibrary {
         });
     }
 
+    private String dropScanned;   // 只在 worker 线程读写：上次扫两件套之后导入文件夹的样子（TwoFileImport.settled）
+    private final java.util.concurrent.atomic.AtomicBoolean pollQueued = new java.util.concurrent.atomic.AtomicBoolean();
+
+    /**
+     * 前台轮询（LibraryActivity 在前台时每 2 秒调）：导入文件夹拷完了（没有还在拷的）、且和上次扫完时不一样，就扫一遍两件套并报库。
+     * 只列目录、读文件头，不碰原生库；worker 上已排着一次就不再排（长导入期间不堆积）。
+     */
+    void pollImports() {
+        if (selectedTitle != null || !pollQueued.compareAndSet(false, true)) return;
+        worker.execute(() -> {
+            pollQueued.set(false);
+            File[] media = context.getExternalMediaDirs();
+            if (media == null || media.length == 0 || media[0] == null) return;
+            String now = TwoFileImport.settled(media[0]);
+            if (now == null || now.equals(dropScanned)) return;
+            tell("Import folder changed and nothing is still copying: scanning two-file imports");
+            try { importTwoFiles(); }
+            catch (RuntimeException error) { tell("Two-file import scan failed: " + error); }
+            logLibrary();
+        });
+    }
+
     /** 两件套导入：扫「放这里导入」（getExternalMediaDirs()[0]/放这里导入/）。在 worker 线程上；文件夹空着时不碰原生库。 */
     private void importTwoFiles() {
         File[] media = context.getExternalMediaDirs();
         if (media == null || media.length == 0 || media[0] == null) return;
+        try { importTwoFilesIn(media[0]); }
+        finally { dropScanned = TwoFileImport.settled(media[0]); }   // 扫完的样子（成功的已挪走、失败的留着）：没再变就不再扫
+    }
+
+    private void importTwoFilesIn(File media0) {
+        File[] media = {media0};
         TwoFileImport.scan(media[0], context.getFilesDir(), this::stageNative, progress(), new TwoFileImport.Listener() {
             @Override public void result(TwoFileImport.Result result, GameInstall.Result installed) {
                 // 玩家看到的那句由界面按结果码出（ImportNotice），这里只写日志
@@ -213,7 +243,7 @@ final class GameLibrary {
 
     private String[] stageNative(File s2arm, File img, File stage) throws IOException {
         try { loadNative(context); }
-        catch (RuntimeLibrary.Rejected rejected) { throw new IOException("native library unavailable: " + rejected.getMessage(), rejected); }
+        catch (RuntimeLibrary.Rejected rejected) { throw new TwoFileImport.Retry("native library unavailable: " + rejected.getMessage(), rejected); }   // 不是文件的错：不进失败记录
         byte[] out = NativeBridge.stageS2arm(bytes(s2arm), img == null ? null : bytes(img), bytes(stage),
             TwoFileImport.HOST_ABI, BootContract.REWRITE_ABI);
         String[] r = new String(out, java.nio.charset.StandardCharsets.UTF_8).split("\t", 4);   // 码、游戏号、原因、还差字节（no_space）
@@ -484,6 +514,16 @@ final class GameLibrary {
             }
             sb.append(String.format(Locale.ROOT, "\n%s %s [%s]: %d files, %.1f MiB; %s", info.name, info.version, info.titleId,
                 boot.packageFiles, boot.packageBytes / 1048576.0, state));
+        } catch (BootContract.ImageMissing missing) {
+            try {   // 起局要的 game.img 不在了：照常列出这款（名字、封面从内容目录照读），界面说怎么放回；不再从库里悄悄消失
+                GamePack.Info info = new GamePack.Info();
+                GamePack.describe(info, GamePack.read(new File(missing.content, missing.control)));
+                File banner = new File(missing.content, "banner.jpg"), icon = new File(missing.content, "icon.jpg");
+                listener.onGameImageMissing(info.titleId, info.name, banner.isFile() ? banner : icon.isFile() ? icon : null);
+                sb.append("\n").append(info.name).append(" [").append(info.titleId).append("]: game.img missing (").append(missing.getMessage()).append(")");
+            } catch (GamePack.BadPack | IOException e) {
+                sb.append("\n").append(g.getName()).append(": unreadable (").append(missing.getMessage()).append("; ").append(e.getMessage()).append(")");
+            }
         } catch (BootContract.BadGame | GamePack.BadPack | IOException e) {
             sb.append("\n").append(g.getName()).append(": unreadable (").append(e.getMessage()).append(")");
         }

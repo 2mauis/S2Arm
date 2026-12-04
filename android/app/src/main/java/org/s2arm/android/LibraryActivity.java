@@ -39,8 +39,10 @@ public final class LibraryActivity extends Activity {
     private LinearLayout appSection, gameSection;
     private int panelShown = -1;   // 开着的那一节；-1 = 面板收着
     private LibraryShelf shelf;
+    private FirstRunGuide guide;   // 首次进入游戏库的引导（同 iOS S2ArmGuideView）：看过就是 null
     private CheckBox fpsOverlay;
     private final Set<String> listed = new HashSet<>();
+    private final Set<String> imageMissing = new HashSet<>();   // 装过、但 game.img 不见了的款：照常列着，点开说怎么放回
     private final java.util.Map<String, String> names = new java.util.HashMap<>();
     private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
     private static final int SAVE_DIAGNOSTICS = 4,
@@ -260,6 +262,7 @@ public final class LibraryActivity extends Activity {
         opening.addView(openingActions);
         root.addView(opening, new android.widget.FrameLayout.LayoutParams(Math.round(420 * density), -2, android.view.Gravity.CENTER));
         setContentView(root);
+        guide = FirstRunGuide.showIfFirst(this);   // 第一次显示库页：三页引导（设置 / 金手指 / 故障报修在哪），看过不再弹
         library = new GameLibrary(getApplicationContext(), new GameLibrary.Listener() {
             @Override public void onStatus(String text) { runOnUiThread(() -> {
                 if (isDestroyed()) return;   // 库清单只进日志（GameLibrary.logLibrary），这里收到的都是给玩家看的状态
@@ -267,10 +270,19 @@ public final class LibraryActivity extends Activity {
                 status.setVisibility(android.view.View.VISIBLE);
             }); }
             @Override public void onGameAvailable(String titleId, String name, java.io.File art) { runOnUiThread(() -> {
-                if (isDestroyed() || !listed.add(titleId)) return;
+                if (isDestroyed()) return;
+                if (imageMissing.remove(titleId)) { shelf.addGame(titleId, name, art); shelf.setReady(titleId, true); }   // 放回 / 重导以后恢复成能玩
+                if (!listed.add(titleId)) return;
                 names.put(titleId, name);
                 shelf.addGame(titleId, name, art);
                 if (titleId.equals(focusTitle)) { focusTitle = null; shelf.select(titleId); }   // 刚导入的新款：上了库就转过去
+            }); }
+            @Override public void onGameImageMissing(String titleId, String name, java.io.File art) { runOnUiThread(() -> {
+                if (isDestroyed()) return;   // 不从库里消失：照常列着、状态点变黄，点开说怎么放回
+                names.put(titleId, name);
+                if (listed.add(titleId) || imageMissing.add(titleId)) shelf.addGame(titleId, name, art);
+                imageMissing.add(titleId);
+                shelf.setReady(titleId, false);
             }); }
             @Override public void onImportStart(String s2armName, String imgName, long bytes) { runOnUiThread(() -> {
                 if (isDestroyed()) return;   // 真开始解开这一对时才说「正在导入 X」；结论到了（importResult）就收掉
@@ -308,6 +320,7 @@ public final class LibraryActivity extends Activity {
     private void refreshImports() {
         status.setVisibility(android.view.View.GONE);
         importLines.clear();
+        TwoFileImport.clearFailures();   // 点刷新就是要再试一次：失败记录清空再扫（腾出空间 / 退出游戏以后照常重导）
         library.scanImports();
         showImports();
     }
@@ -639,6 +652,16 @@ public final class LibraryActivity extends Activity {
     // 不堵门：点的就是正在跑的那款 → 回到它；那款还在启动、收条没写出 → 等一会儿再回到它；
     //   正在跑的是别的款 → 问玩家要不要结束它（照常收局保存）再起这一款，而不是报「launch refused」
     private void launch(String titleId, int waited) {
+        if (imageMissing.contains(titleId)) {   // game.img 不见了：起不来，直接说怎么放回（同 iOS「需要游戏数据」）
+            String name = names.getOrDefault(titleId, titleId);
+            new android.app.AlertDialog.Builder(this)
+                .setTitle(R.string.library_image_missing_title)
+                .setMessage(getString(R.string.library_image_missing_text, name, folderShown()))
+                .setPositiveButton(R.string.import_refresh, (d, w) -> refreshImports())
+                .setNegativeButton(R.string.import_dismiss, null)
+                .show();
+            return;
+        }
         Intent options = new Intent(getIntent());
         options.removeExtra(GameResume.EXTRA);
         options.removeExtra(GameActivity.SWITCH_EXTRA);
@@ -712,39 +735,12 @@ public final class LibraryActivity extends Activity {
     }
 
     private void exportDiagnostics(Button button, boolean saveToFile) {
-        button.setEnabled(false);
-        show(getString(R.string.export_diagnostics_running));
-        android.content.Context app = getApplicationContext();
-        new Thread(() -> {
-            java.nio.file.Path bundle = null;
-            try {
-                bundle = DiagnosticExport.run(app);
-            } catch (java.io.IOException | RuntimeException e) {
-                android.util.Log.e("S2Arm", "Diagnostics export failed: " + e);   // 原始串只进日志
-            }
-            java.nio.file.Path done = bundle;
-            runOnUiThread(() -> {
-                if (isDestroyed()) return;
-                button.setEnabled(true);
-                if (done == null) {
-                    show(getString(R.string.export_diagnostics_failed));
-                    return;
-                }
-                if (saveToFile) {
-                    pendingSave = done.getFileName().toString();
-                    Intent create = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                        .setType("application/zip").putExtra(Intent.EXTRA_TITLE, pendingSave);
-                    startActivityForResult(create, SAVE_DIAGNOSTICS);
-                    return;
-                }
-                android.net.Uri uri = DiagnosticShareProvider.uri(this, done);
-                Intent send = new Intent(Intent.ACTION_SEND).setType("application/zip")
-                    .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                send.setClipData(android.content.ClipData.newRawUri(done.getFileName().toString(), uri));
-                show(getString(R.string.export_diagnostics_done, done.getFileName().toString()));
-                startActivity(Intent.createChooser(send, getString(R.string.export_diagnostics)));
-            });
-        }, "s2a-diag-export").start();
+        // 同游戏内报修页（MainActivity.exportDiagnostics）走 DiagnosticExportFlow；忙碌状态显示在这颗钮上
+        DiagnosticExportFlow.export(this, saveToFile, SAVE_DIAGNOSTICS, new DiagnosticExportFlow.Host() {
+            @Override public void busy(boolean busy) { button.setEnabled(!busy); }
+            @Override public void say(String text) { show(text); }
+            @Override public void pendingSave(String name) { pendingSave = name; }
+        });
     }
 
     @Override protected void onResume() {
@@ -768,9 +764,26 @@ public final class LibraryActivity extends Activity {
                 if (opened != null) { showOpening(openedName(opened)); library.receiveOpened(opened); }
             }
             showImports();   // 导入文件夹里有同名一对：状态行先说「正在导入 X（大小）…」
+            ui.removeCallbacks(importPoll);
+            ui.postDelayed(importPoll, IMPORT_POLL_MS);
         }
         checkLastSession();
     }
+    @Override protected void onPause() {
+        ui.removeCallbacks(importPoll);   // 只在前台看：回前台那一遍照常扫
+        super.onPause();
+    }
+
+    // 在前台时看导入文件夹拷完没有（12-04：玩家拷完两个文件、App 一直在前台，原先要回前台或点刷新才导）。
+    //   只列目录读文件头（TwoFileImport.settled，在 GameLibrary 的工作线程上），拷完且有变化才扫。用轮询不用 FileObserver：不依赖写入方走哪条路（adb / 文件管理器 / 电脑 USB）会不会发目录事件
+    private static final long IMPORT_POLL_MS = 2000;
+    private final Runnable importPoll = new Runnable() {
+        @Override public void run() {
+            if (isDestroyed() || library == null) return;
+            library.pollImports();
+            ui.postDelayed(this, IMPORT_POLL_MS);
+        }
+    };
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         if (pendingSave != null) state.putString(STATE_PENDING_SAVE, pendingSave);
@@ -783,24 +796,7 @@ public final class LibraryActivity extends Activity {
     }
 
     /** Copies the exported bundle into the document the player created in the system file picker. */
-    private void saveDiagnostics(android.net.Uri target, String name) {
-        android.content.Context app = getApplicationContext();
-        new Thread(() -> {
-            boolean saved = false;
-            try {
-                DiagnosticBundleWriter.saveBundle(DiagnosticShareProvider.directory(app), name,
-                    mode -> app.getContentResolver().openOutputStream(target, mode));
-                saved = true;
-            } catch (java.io.IOException | RuntimeException e) {
-                android.util.Log.e("S2Arm", "Diagnostics save failed: " + e);   // 原始串只进日志
-            }
-            boolean done = saved;
-            runOnUiThread(() -> {
-                if (isDestroyed()) return;
-                show(done ? getString(R.string.save_diagnostics_done, name) : getString(R.string.save_diagnostics_failed));
-            });
-        }, "s2a-diag-save").start();
-    }
+    private void saveDiagnostics(android.net.Uri target, String name) { DiagnosticExportFlow.save(this, target, name, this::show); }
 
     @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent); setIntent(intent); }
 
@@ -1132,5 +1128,9 @@ public final class LibraryActivity extends Activity {
         }
     }
 
-    @Override protected void onDestroy() { if (library != null) library.close(); super.onDestroy(); }
+    @Override protected void onDestroy() {
+        if (guide != null) guide.dismiss();   // 只收窗口，不算看过
+        if (library != null) library.close();
+        super.onDestroy();
+    }
 }

@@ -63,8 +63,9 @@ if [ "${API%%	*}" != gl ]; then   # OpenGL 款出库不读跑局知识（direct_
 fi
 KT="$KT know-$KNK"
 # 编译器版本与目标 iOS 大版本进键：只读 tools/toolchain.sh 解析一次的结果（10-25：各处各取，一键出包两次 refresh 键不同、直连库整份出两遍）
-# 安卓在 Linux 出包机上没有 Xcode：同 pack/refresh.sh，只在不是安卓或在 macOS 上时解析（macOS 上下面编 libdsx.dylib 用它导出的 DEVELOPER_DIR，graphics/dsx/Makefile）
-if [ "${S2A_PACK_PLAT:-ios}" != android ] || [ "$(uname -s)" = Darwin ]; then
+# 安卓不解析（同 pack/refresh.sh，12-04 走查 P2）：安卓库不经 Metal 编译器（下面 MV 置空）；Mac 开发树现编 libdsx.dylib 只要 clang，
+#   graphics/dsx/Makefile 自己按 S2A_DEVELOPER_DIR > DEVELOPER_DIR > xcode-select 选，不要 iOS SDK / Metal Toolchain
+if [ "${S2A_PACK_PLAT:-ios}" != android ]; then
   S2A_TC_QUIET=1 source "$R/tools/toolchain.sh" || exit 2   # 上游（refresh / 出包）已解析就直接沿用；本阶段不再打工具链那一行
 fi
 MV="${S2A_TC_METAL:-}"   # 一包通用（10-30 维护者）：不带目标 iOS 大版本——iOS 库固定按 -mios-version-min=18.0 编（graphics/nvn/ios/tools/ios_metal.py，「入」文件进键），换目标大版本产物逐字节相同

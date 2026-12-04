@@ -218,7 +218,16 @@ final class GameInstall {
         }
     }
 
-    static Source directory(File dir) {
+    static Source directory(File dir) { return directory(dir, false); }
+
+    /**
+     * 两件套解开的暂存目录（TwoFileImport：files/import-s2arm/stage，与 games/ 同卷、本 App 私有、只有导入线程写）：
+     * adopt 先按索引核大小与 SHA-256（只读一遍），对上就改名挪进游戏库，不再复制一遍（12-04 导入效率：原先暂存目录整份再写一遍）。
+     * 核不上返回 false，照常走复制并核对（照样报包坏）；改名跨卷做不到也返回 false 退回复制。
+     */
+    static Source staged(File dir) { return directory(dir, true); }
+
+    private static Source directory(File dir, boolean selfChecked) {
         Path root = dir.toPath().toAbsolutePath().normalize();
         return new Source() {
             @Override public InputStream open(String path) throws IOException {
@@ -226,12 +235,24 @@ final class GameInstall {
                 return Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) ? Files.newInputStream(file) : null;
             }
             @Override public boolean adopt(String path, String sha256, long size, File target) throws IOException {
-                java.util.Map<String, String> got = ImportReceiver.verified(dir);
-                if (got == null || !sha256.equals(got.get(path))) return false;
-                Path file = resolve(path);
-                if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) != size) return false;
+                Path file;
+                if (selfChecked) {
+                    file = resolve(path);
+                    if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) != size
+                            || !sha256.equals(GameFingerprint.sha256Exact(file.toFile(), size, null))) return false;
+                } else {
+                    java.util.Map<String, String> got = ImportReceiver.verified(dir);
+                    if (got == null || !sha256.equals(got.get(path))) return false;
+                    file = resolve(path);
+                    if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) != size) return false;
+                }
                 target.getParentFile().mkdirs();
-                Files.move(file, target.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+                try {
+                    Files.move(file, target.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+                } catch (java.nio.file.AtomicMoveNotSupportedException otherVolume) {
+                    if (selfChecked) return false;   // 暂存目录不在游戏库那一卷：照常复制
+                    throw otherVolume;
+                }
                 target.setReadOnly();
                 return true;
             }

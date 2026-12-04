@@ -134,6 +134,12 @@ ck "安卓：VkFp 算不出（rc=${r}）→ 退出 1、【红】点名 Vulkan �
 tc() { S2A_TC_RESOLVED=1 DEVELOPER_DIR=$T S2A_TC_METAL="Apple metal version $1 (fixture)" "${@:2}"; }
 o=$(tc 1.0 env S2A_PACK_PLAT=android FAKE_VKFP=00000000000000bb bash $T/repo/pack/stage_direct.sh acnh 2>&1); r=$?; o2=$(tc 2.0 env S2A_PACK_PLAT=android FAKE_VKFP=00000000000000bb bash $T/repo/pack/stage_direct.sh acnh 2>&1); r2=$?
 ck "安卓键不带 Metal 编译器版本（#1425 审）：上游导出 S2A_TC_METAL、换版本 1.0 / 2.0（rc=${r} / ${r2}）→ 安卓键不变（$kb → $(cat "$(cur)/.stage_direct")）、两次都跳过、不调出库" '[ $r = 0 ] && [ $r2 = 0 ] && [ "$(cat "$(cur)/.stage_direct")" = "$kb" ] && [ "$(calls)" = $((na + 2)) ] && [[ "$o" == *跳过* ]] && [[ "$o2" == *跳过* ]]'
+# 安卓不要 Xcode（12-04 走查 P2）：工具链解析换成必红的桩（等于本机没装 Xcode）→ 安卓本阶段照常（换 VkFp 逼它重出一次）；苹果路线照旧退 2
+cp $T/repo/tools/toolchain.sh $T/toolchain.real; printf '#!/bin/bash\necho "🔴 打 iPhone 包的 Xcode 不能用：桩" >&2; return 1\n' > $T/repo/tools/toolchain.sh
+nx=$(calls); o=$(S2A_PACK_PLAT=android FAKE_VKFP=00000000000000dd S 2>&1); r=$?; o2=$(S 2>&1); r2=$?
+cp $T/toolchain.real $T/repo/tools/toolchain.sh
+o3=$(S2A_PACK_PLAT=android FAKE_VKFP=00000000000000bb S 2>&1)   # 换回上面的 VkFp：后面用例的键照旧
+ck "安卓没有 Xcode 也出直连库（rc=${r}，出库 $nx → $(calls) 次）；苹果路线照旧停（rc=${r2}，期望 2）" '[ $r = 0 ] && [ $r2 = 2 ] && [[ "$o" != *"Xcode 不能用"* ]]'
 nf=$(vk); o=$(S 2>&1); ki=$(cat "$(cur)/.stage_direct"); ni=$(calls); o=$(FAKE_VKFP=00000000000000cc S 2>&1); r=$?
 ck "iOS：不算 VkFp（$nf → $(vk) 次）；VkFp 变了 iOS 键不变、跳过" '[ $r = 0 ] && [ "$(vk)" = "$nf" ] && [ "$(cat "$(cur)/.stage_direct")" = "$ki" ] && [ "$(calls)" = "$ni" ] && [[ "$o" == *跳过* ]]'
 o=$(tc 1.0 bash $T/repo/pack/stage_direct.sh acnh 2>&1); r=$?; o2=$(tc 2.0 bash $T/repo/pack/stage_direct.sh acnh 2>&1); r2=$?; kj=$(cat "$(cur)/.stage_direct")

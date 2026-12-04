@@ -71,6 +71,32 @@ class BannerTests(unittest.TestCase):
             self.assertNotIn("S2A_ANDROID_BANNER", seen[0])
             self.assertEqual(seen[1]["S2A_ANDROID_BANNER"], str(banner))
 
+ADB_TROUBLE = [   # (fetch_adb 的行为, list_devices 的行为, 期望 adb 字段, 期望 adbError.code)：按接口约定手写
+    (android_export.Failure("下载安卓调试工具（adb）失败", code="adb_download_failed"), None, None, "adb_download_failed"),
+    ("adb", android_export.Failure("adb devices 失败：x", code="adb_failed"), "adb", "adb_failed"),
+    ("adb", OSError(8, "Exec format error"), "adb", "adb_failed"),
+    (android_export.filelock.Busy({}), None, None, "adb_failed"),
+]
+
+
+def adb_trouble_problems(job):
+    """adb 出各种错时 devices_job 的判据 → 不符的条目；空 = 合格（作业不失败、enabled=True、devices=[]、adbError 码与上屏句）"""
+    bad = []
+    for fetch, listing, adb, code in ADB_TROUBLE:
+        with mock.patch.dict(os.environ, {"S2A_ANDROID_EXPORT": "1"}), \
+                mock.patch.object(android_export, "fetch_adb", **({"side_effect": fetch} if isinstance(fetch, BaseException) else {"return_value": fetch})), \
+                mock.patch.object(android_export, "list_devices", side_effect=listing):
+            try:
+                got = job(None)
+            except Exception as e:
+                bad.append(f"{code}: 作业失败 {type(e).__name__}")
+                continue
+        err = got.get("adbError") or {}
+        if (got.get("enabled"), got.get("devices"), got.get("adb"), err.get("code"), bool(err.get("message"))) != (True, [], adb, code, True):
+            bad.append(f"{code}: {got}")
+    return bad
+
+
 class DevicesTests(unittest.TestCase):
     def test_parse_adb_devices(self):
         out = ("List of devices attached\n"
@@ -93,6 +119,22 @@ class DevicesTests(unittest.TestCase):
                     mock.patch.object(android_export, "toolchain_dir", return_value=Path(tmp) / "none"), \
                     mock.patch.object(android_export.urllib.request, "urlopen", side_effect=AssertionError("SDK 里有就不下载")):
                 self.assertEqual(android_export.fetch_adb(), adb)
+
+    def test_adb_trouble_still_reports_enabled(self):
+        """出两件套不用 adb：adb 下载失败 / adb devices 报错 / adb 起不来 / 锁等超时，作业都不失败，照回 enabled=True、devices=[]，原因进 adbError"""
+        self.assertEqual(adb_trouble_problems(android_export.devices_job), [])
+        # adb 正常：没有 adbError 键
+        with mock.patch.dict(os.environ, {"S2A_ANDROID_EXPORT": "1"}), mock.patch.object(android_export, "fetch_adb", return_value="adb"), \
+                mock.patch.object(android_export, "list_devices", return_value=[dict(serial="S", state="device", model="M")]):
+            self.assertEqual(android_export.devices_job(None), dict(enabled=True, adb="adb", devices=[dict(serial="S", state="device", model="M")]))
+
+    def test_negative_control_old_devices_job_is_caught(self):
+        print('【负对照开始】', flush=True)   # 按设计红的反证输出不进门禁红步摘要（tools/test_wired_lint.py 负对照标记）
+        self.addCleanup(print, '【负对照结束】', flush=True)
+        def old(c):   # 改前的写法：adb 一出错整个作业失败，连 enabled 都不回
+            adb = android_export.fetch_adb(c)
+            return dict(enabled=True, adb=str(adb), devices=android_export.list_devices(adb))
+        self.assertEqual(len(adb_trouble_problems(old)), len(ADB_TROUBLE))
 
     def test_engine_dir_from_bundle(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -337,7 +379,7 @@ def reason_mismatches(fn):
 class InstallReasonTests(unittest.TestCase):
     def test_five_reasons_from_adb_text(self):
         self.assertEqual(reason_mismatches(android_export.install_reason), [])
-        self.assertEqual(set(android_export.INSTALL_REASONS), {want for _, _, want in REASON_CASES})
+        self.assertEqual(set(android_export.INSTALL_REASONS), {want for _, _, want in REASON_CASES} | {"adb_missing"})   # adb_missing 由 build_job 直接给
 
     def test_negative_control_wrong_classifier_is_caught(self):
         print('【负对照开始】', flush=True)   # 按设计红的反证输出不进门禁红步摘要（tools/test_wired_lint.py 负对照标记）
@@ -408,6 +450,134 @@ class BuildJobTests(unittest.TestCase):
                 push.assert_called_once_with("adb", "SER1", made["s2arm"], made["img"], made["folder"])
             else:
                 push.assert_not_called()
+
+
+def adb_missing_problems(job):
+    """带 installSerial、adb 下载失败：判据 → 不符的条目；空 = 合格。
+    两件套照出（adapter.build 跑过）、报 android_install_failed、reason=adb_missing、facts 带两个文件路径、没去推"""
+    made = dict(target="android", s2arm="/l/A/G/n.s2arm", img="/l/A/G/n.img", folder="/l/A/G", outputBytes=9)
+    from pack.targets.android import adapter
+    c = types.SimpleNamespace(r=dict(installSerial="SER1"), engine=ROOT, begin=lambda *_: None)
+    bad = []
+    with mock.patch.dict(os.environ, {"S2A_ANDROID_EXPORT": "1"}), mock.patch.object(adapter, "build", return_value=dict(made)) as build, \
+            mock.patch.object(android_export, "fetch_adb", side_effect=android_export.Failure("下载失败", code="adb_download_failed")), \
+            mock.patch.object(android_export, "push_to_phone") as push, \
+            mock.patch.object(android_export.layout, "path", return_value=Path("/nonexistent/banner.jpg")):
+        try:
+            job(c)
+            bad.append("没报失败")
+        except android_export.Failure as e:
+            if e.code != "android_install_failed":
+                bad.append(f"码是 {e.code}")
+            if e.facts != dict(reason="adb_missing", serial="SER1", s2arm=made["s2arm"], img=made["img"], folder=made["folder"]):
+                bad.append(f"facts 不对：{e.facts}")
+        if not build.called:
+            bad.append("两件套没出")
+        if push.called:
+            bad.append("没有 adb 还去推")
+    return bad
+
+
+class AdbMissingTests(unittest.TestCase):
+    def test_adb_missing_still_builds_and_reports_push_failure(self):
+        self.assertEqual(adb_missing_problems(android_export.build_job), [])
+
+    def test_negative_control_fetch_before_build_is_caught(self):
+        print('【负对照开始】', flush=True)   # 按设计红的反证输出不进门禁红步摘要（tools/test_wired_lint.py 负对照标记）
+        self.addCleanup(print, '【负对照结束】', flush=True)
+        src = Path(android_export.__file__).read_text(encoding="utf-8")
+        new = '    result = adapter.build(c, extra_env=extra)   # 两件套照出'
+        self.assertEqual(src.count(new), 1)
+        old = types.ModuleType("android_export_old_fetch_first")   # 改前：出包前先 fetch_adb
+        old.__file__ = android_export.__file__
+        exec(compile(src.replace(new, '    fetch_adb(c)\n' + new), android_export.__file__, "exec"), old.__dict__)
+        with mock.patch.object(old, "fetch_adb", side_effect=android_export.Failure("下载失败", code="adb_download_failed")):
+            problems = adb_missing_problems(old.build_job)
+        self.assertIn("两件套没出", problems)
+        self.assertTrue(any(p.startswith("码是 adb_download_failed") for p in problems), problems)
+
+
+
+class ReuseTests(unittest.TestCase):
+    """「推到手机」重推（12-04）：上次出的两件套在、输入与游戏库这一款对得上 → 只推送（adapter.build 不跑）；
+    任一项变了（选中的原件版本、S 级优化开关、出包版本、.img 被动过、记录没了）或这次不推（纯导出）→ 照常整单出。期望按约定手写"""
+    GID = "0100000000ABCDEF"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.lib = Path(self.tmp.name)
+        self.game = {"id": self.GID, "name": "N", "packages": [
+            {"type": "base", "titleId": self.GID, "version": 0, "sha256": "a" * 64, "size": 10},
+            {"type": "update", "titleId": self.GID[:-3] + "800", "version": 65536, "sha256": "b" * 64, "size": 5}]}
+        self.builds = 0
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def fake_build(self, c, extra_env=None):
+        self.builds += 1
+        out = self.lib / "Android" / self.GID
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "N.s2arm").write_bytes(b"s2arm %d" % self.builds)
+        (out / "N.img").write_bytes(b"img %d" % self.builds)
+        return dict(target="android", s2arm=str(out / "N.s2arm"), img=str(out / "N.img"), folder=str(out), outputBytes=1)
+
+    def job(self, serial="SER1", sgrade=None, packed=("1.0", "abc")):
+        from pack.targets.android import adapter
+        r = dict(gameId=self.GID)
+        if serial:
+            r["installSerial"] = serial
+        if sgrade is not None:
+            r["sgrade"] = sgrade
+        c = types.SimpleNamespace(r=r, engine=ROOT, library=self.lib, begin=lambda *_: None, catalog=lambda: {"games": [self.game]})
+        with mock.patch.dict(os.environ, {"S2A_ANDROID_EXPORT": "1"}), mock.patch.object(adapter, "build", side_effect=self.fake_build), \
+                mock.patch.object(android_export, "fetch_adb", return_value="adb"), \
+                mock.patch.object(android_export, "push_to_phone") as push, \
+                mock.patch.object(android_export, "engine_dir", return_value=None), \
+                mock.patch("core.packed_by", return_value=dict(packed_by_version=packed[0], packed_by_build=packed[1])), \
+                mock.patch.object(android_export.layout, "path", return_value=Path("/nonexistent/banner.jpg")):
+            result = android_export.build_job(c)
+        return result, push
+
+    def test_repush_only_pushes(self):
+        first, _ = self.job()
+        self.assertEqual(self.builds, 1)
+        again, push = self.job()
+        self.assertEqual(self.builds, 1, "产物对得上还整单重出了")
+        self.assertTrue(again.get("reused"))
+        push.assert_called_once_with("adb", "SER1", first["s2arm"], first["img"], first["folder"])
+        self.assertEqual({k: again[k] for k in ("s2arm", "img", "folder", "installedSerial")},
+                         {k: first[k] for k in ("s2arm", "img", "folder", "installedSerial")})
+
+    def test_negative_controls_rebuild(self):
+        """每一项变了都要重出（同一判据：builds 加 1、没有 reused）"""
+        self.job()
+        cases = []
+        def changed(name, before=lambda: None, **kw):
+            before()
+            n = self.builds
+            r, _ = self.job(**kw)
+            cases.append((name, self.builds == n + 1 and not r.get("reused")))
+        changed("更新版本变了", lambda: self.game["packages"][1].update(version=131072))
+        changed("S 级优化取消", sgrade=False)
+        changed("出包版本变了", packed=("1.1", "def"))
+        changed(".img 被动过（修改时间变）", lambda: os.utime(self.lib / "Android" / self.GID / "N.img", ns=(1, 1)))
+        changed("记录被删", lambda: (self.lib / "Android" / self.GID / android_export.RECEIPT).unlink())
+        changed(".s2arm 被删", lambda: (self.lib / "Android" / self.GID / "N.s2arm").unlink())
+        n = self.builds
+        self.job(serial=None)
+        cases.append(("纯导出（不推）照常出", self.builds == n + 1))
+        r, _ = self.job()
+        cases.append(("各项回到一致后：又只推送", r.get("reused") is True))
+        self.assertEqual([name for name, ok in cases if not ok], [])
+
+    def test_inputs_unavailable_never_reuse(self):
+        """取不到输入（游戏库里没这款）→ 不复用、不记"""
+        self.job()
+        self.game["id"] = "0100000000000000"
+        n = self.builds
+        r, _ = self.job()
+        self.assertEqual((self.builds, r.get("reused")), (n + 1, None))
 
 
 if __name__ == "__main__":

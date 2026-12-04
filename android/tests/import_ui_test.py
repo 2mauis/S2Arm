@@ -27,6 +27,7 @@ FILES = {
     'folder': JAVA / 'ImportFolder.java',
     'twofile': JAVA / 'TwoFileImport.java',
     'gamelib': JAVA / 'GameLibrary.java',
+    'boot': JAVA / 'BootContract.java',
     'manifest': ANDROID / 'app/src/main/AndroidManifest.xml',
     'en': RES / 'values/strings.xml',
     'zh': RES / 'values-zh/strings.xml',
@@ -36,8 +37,11 @@ WANT = {
     'OK': 'library_installed', 'MISSING_IMG': 'import_missing_img', 'MISSING_S2ARM': 'import_missing_s2arm',
     'PAIR_MISMATCH': 'import_pair_mismatch', 'FORMAT_UNSUPPORTED': 'import_format_unsupported', 'ABI_MISMATCH': 'import_abi_mismatch',
     'APP_TOO_OLD': 'import_app_too_old', 'PACK_TOO_OLD': 'import_pack_too_old', 'NO_SPACE': 'import_no_space', 'BAD_FILE': 'import_bad_file',
+    'GAME_RUNNING': 'import_game_running',
+    'VERSION_MISMATCH': 'import_version_mismatch',   # 12-04 走查 P6：同一款、资源包号不同（版本 / 更新不同）与「不是同一款」分开说   # 12-04 走查 P4：存储锁忙（游戏在跑）单列，退出后自动再导
 }
-CODES = ['ok', 'missing_img', 'missing_s2arm', 'pair_mismatch', 'format_unsupported', 'abi_mismatch', 'app_too_old', 'pack_too_old', 'no_space', 'bad_file']
+CODES = ['ok', 'missing_img', 'missing_s2arm', 'pair_mismatch', 'format_unsupported', 'abi_mismatch', 'app_too_old', 'pack_too_old', 'no_space', 'bad_file',
+         'game_running', 'version_mismatch']
 
 
 def body(text, start):
@@ -145,6 +149,27 @@ def problems(src):
     need(re.search(r'finally \{\s*try \{ importTwoFiles\(\); \}', tail) is not None, 'scan: GameLibrary.scanImports scans the import folder')
     refresh = body(lib, 'private void refreshImports()')
     need('library.scanImports();' in refresh and 'showImports();' in refresh, 'scan: Refresh scans the same way')
+    # 走查 P4：点刷新就是要再试一次——先清失败记录再扫（腾出空间、退出游戏以后照常重导）
+    need(re.search(r'TwoFileImport\.clearFailures\(\);[^\n]*\n\s*library\.scanImports\(\);', refresh) is not None,
+         'refresh: clears remembered failures before scanning')
+    # 走查 P7：game.img 不见了不从库里悄悄消失——BootContract 报 ImageMissing（带内容目录 / control），库页照常列出、黄点、点开说怎么放回
+    boot = src['boot']
+    need('if (!img.isFile()) throw new ImageMissing(' in body(boot, 'private static void requireImage(File revision, File content, String control)')
+         and 'static final class ImageMissing extends BadGame' in boot, 'image missing: BootContract reports ImageMissing')
+    a0 = body(gamelib, 'private void describeA0(StringBuilder sb, File g)')
+    need('catch (BootContract.ImageMissing missing)' in a0 and 'listener.onGameImageMissing(info.titleId, info.name,' in a0
+         and a0.index('catch (BootContract.ImageMissing missing)') < a0.index('catch (BootContract.BadGame'), 'image missing: still listed')
+    gone = body(lib, 'public void onGameImageMissing(String titleId, String name, java.io.File art)')
+    need('shelf.setReady(titleId, false);' in gone and 'imageMissing.add(titleId);' in gone, 'image missing: marked on the shelf')
+    need('if (imageMissing.remove(titleId)) { shelf.addGame(titleId, name, art); shelf.setReady(titleId, true); }' in lib, 'image missing: put back -> ready again')
+    go = body(lib, 'private void launch(String titleId, int waited)')
+    need(go[go.index('{') + 1:].lstrip().startswith('if (imageMissing.contains(titleId))') and 'R.string.library_image_missing_text' in go,
+         'image missing: tapping says how to put it back instead of launching')
+    need('round.setColor(ready ? READY : ATTENTION)' in shelf and 'Color.rgb(255, 199, 61)' in shelf, 'image missing: attention dot (iOS ShellPalette.attention)')
+    for lang, table in (('en', en), ('zh', zh)):
+        t = table.get('library_image_missing_text', '')
+        need('%1$s.s2arm' in t and '%1$s.img' in t and '%2$s' in t and table.get('library_image_missing_title'),
+             'image missing: sentence (%s) names both files and the folder' % lang)
     # —— 用 S2Arm 打开
     manifest = src['manifest']
     activity = manifest[manifest.index('android:name=".LibraryActivity"'):manifest.index('</activity>', manifest.index('android:name=".LibraryActivity"'))]
@@ -233,6 +258,12 @@ class ImportUiTest(unittest.TestCase):
              'case TwoFileImport.Code.PACK_TOO_OLD: return context.getString(R.string.import_app_too_old, name);', 'codes: PACK_TOO_OLD has its own'),
             ('notice', 'return result.needBytes > 0', 'return false', 'codes: NO_SPACE says how much more'),
             ('zh', '还差约 %2$s，', '', 'sentences: import_no_space_need (zh)'),
+            ('library', '        TwoFileImport.clearFailures();', '        // cleared', 'refresh: clears remembered failures'),
+            ('boot', '        if (!img.isFile()) throw new ImageMissing(', '        if (false) throw new ImageMissing(', 'image missing: BootContract reports'),
+            ('gamelib', 'listener.onGameImageMissing(info.titleId, info.name,', 'listener.onGameAvailable(info.titleId, info.name,', 'image missing: still listed'),
+            ('library', '                shelf.setReady(titleId, false);', '', 'image missing: marked on the shelf'),
+            ('library', '        if (imageMissing.contains(titleId)) {', '        if (false) {', 'image missing: tapping says how'),
+            ('zh', '一起放回「%2$s」文件夹', '一起放回导入文件夹', 'image missing: sentence (zh)'),
         ]:
             with self.subTest(mutant=key + ': ' + (new or old).strip()[:60]):
                 src = self.sources()

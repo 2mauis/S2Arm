@@ -32,6 +32,8 @@
     <string name="import_games">导入游戏…</string>
     <string name="import_refresh">刷新</string>
     <string name="import_how">怎么拷进来</string>
+    <string name="library_image_missing_title">需要游戏数据</string>
+    <string name="library_image_missing_text">%1$s 的游戏数据（.img）不见了，可能被移走或删掉了。把电脑上出的 %1$s.s2arm 和 %1$s.img 一起放回「%2$s」文件夹，回到这里会重新导入。</string>
     <string name="import_how_title">导入游戏</string>
     <string name="import_how_text">每款游戏有两个文件：名字.s2arm 和 名字.img。把两个都放进手机上的这个文件夹：\n%1$s\n回到 S2Arm 就会自动导入，导入完文件夹会清空。\n\n• 数据线连电脑：手机上选「传输文件」，在电脑上打开这个文件夹，把两个文件拖进去。\n• 手机上的文件管理器：把下载好的两个文件移动到这个文件夹。\n• 电脑上的 S2Arm：手机用数据线连着电脑时，S2Arm 出完包可以把两个文件直接推进这个文件夹。\n• 在聊天、下载等 App 里点 .s2arm，选「用 S2Arm 打开」也行；.img 还是要放进这个文件夹。</string>
     <string name="import_dismiss">知道了</string>
@@ -39,7 +41,8 @@
     <string name="import_opening">正在导入 %1$s…</string>
     <string name="import_missing_img">还差 %1$s.img：把它也放进「%2$s」，回到这里会自动配对。</string>
     <string name="import_missing_s2arm">还差 %1$s.s2arm：把它也放进「%2$s」（或用 S2Arm 打开它），回到这里会自动配对。</string>
-    <string name="import_pair_mismatch">%1$s：这两个文件不是一对，请用同一次出包的 .s2arm 和 .img。</string>
+    <string name="import_pair_mismatch">%1$s：这两个文件不是同一款游戏的，请把同一款的 .s2arm 和 .img 放进来。</string>
+    <string name="import_version_mismatch">%1$s：.s2arm 和 .img 是这款游戏不同版本出的（本体或更新不同），请用同一版本出的一对。</string>
     <string name="import_format_unsupported">%1$s：格式不认，请用电脑上最新的 S2Arm 重新出包。</string>
     <string name="import_abi_mismatch">%1$s：这是给 iPhone / iPad 出的包，安卓要在电脑 S2Arm 里选「安卓」重新出包。</string>
     <string name="import_app_too_old">%1$s：S2Arm 安卓 App 版本太旧，请更新（从 GitHub 发布页下载最新的 S2Arm-Android 安装包）。</string>
@@ -47,6 +50,7 @@
     <string name="import_no_space_need">%1$s：手机空间不够，还差约 %2$s，先腾出空间再刷新。</string>
     <string name="import_no_space">%1$s：手机空间不够，先腾出空间再刷新。</string>
     <string name="import_bad_file">%1$s：文件坏了或没拷完整，请重新拷一次。</string>
+    <string name="import_game_running">%1$s 正在运行，退出游戏回到这里会自动导入。</string>
     <string name="import_failed_other">%1$s 没导入成功，请重新拷一次 .s2arm 和 .img 再刷新。</string>
     <string name="player_err_all_files">App 没有「所有文件访问」权限，读不到原地的游戏文件。</string>
     <string name="player_err_all_files_next">在系统设置里给本 App 打开「允许访问所有文件」，再试一次。</string>
@@ -79,6 +83,8 @@
 
     <!-- 触屏菜单（四指长按）与编辑条；术语对齐 iOS 的 zh-Hans 文案 -->
     <string name="touch_menu_title">触屏布局</string>
+    <!-- 游戏内左上角齿轮（开这个菜单）的无障碍名，同 iOS common.settings -->
+    <string name="ingame_settings">设置</string>
     <string name="touch_menu_edit_positions">编辑按键位置</string>
     <string name="touch_menu_restore_default">恢复默认布局</string>
     <string name="touch_menu_show_pad">显示虚拟手柄</string>
@@ -347,4 +353,24 @@
     <string name="settings_game_section">游戏设置</string>
     <string name="controllers_title">手柄</string>
     <string name="controllers_none">未连接手柄</string>
+    <!-- 首次进入游戏库的引导（FirstRunGuide，同 iOS S2ArmGuideView 三页） -->
+    <string name="guide_kicker_settings">设置</string>
+    <string name="guide_kicker_cheats">金手指</string>
+    <string name="guide_kicker_report">故障报修</string>
+    <string name="guide_title_settings">设置在哪</string>
+    <string name="guide_title_cheats">金手指，进游戏逐条打开</string>
+    <string name="guide_title_report">遇到问题，一键报修</string>
+    <string name="guide_settings_app">**右上角齿轮**：整个 App 的设置，画质、联机、故障报修都在这里。</string>
+    <string name="guide_settings_game">**选中一款游戏，点顶栏的调节图标（游戏设置）**：这款的存档、社区补丁、语言和 mod。</string>
+    <string name="guide_settings_ingame">**游戏里左上角的齿轮**，随时打开游戏内菜单：按键位置、金手指等。</string>
+    <string name="guide_cheats_import">在金手指面板点**「导入 txt」**放进金手指文件，**默认是关的**。</string>
+    <string name="guide_cheats_ingame">游戏里：**左上角齿轮 → 金手指**，想用哪条就打开哪条，约 1 秒生效。</string>
+    <string name="guide_report_where">**右上角齿轮 → 最下面的「故障报修」**。</string>
+    <string name="guide_report_code">写一句发生了什么（必填），点上传，会拿到一个 **D-** 开头的短码，贴到群里或 GitHub 帖子就行。</string>
+    <string name="guide_report_ingame">游戏里：**左上角齿轮右边的报修钮**。</string>
+    <string name="guide_skip">跳过</string>
+    <string name="guide_back">返回</string>
+    <string name="guide_next">下一步</string>
+    <string name="guide_start">开始玩</string>
+    <string name="guide_art_code_hint">把这个码贴到群里或 GitHub 帖子</string>
 </resources>

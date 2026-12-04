@@ -55,6 +55,7 @@ final class LibraryShelf extends FrameLayout {
 
     private static final int BACKGROUND = Color.rgb(14, 14, 15);     // ShellPalette.background
     private static final int READY = Color.rgb(64, 214, 120);        // ShellPalette.ready
+    private static final int ATTENTION = Color.rgb(255, 199, 61);    // ShellPalette.attention：「需要游戏数据」（GameState.needsGameData）
 
     private static final class Game {
         final String id, title; final Bitmap art, thumb; final View card;
@@ -184,6 +185,12 @@ final class LibraryShelf extends FrameLayout {
     }
 
     private void countControllers() { controllerCount.setText(String.valueOf(ControllerList.names().size())); }
+
+    /** 这款能不能直接玩：false = 缺游戏数据（game.img 不见了），状态点变黄；子视图下标固定 3 是点（card()）。 */
+    void setReady(String titleId, boolean ready) {
+        for (Game g : games) if (g.id.equals(titleId) && g.card instanceof ViewGroup group && group.getChildCount() > 3
+                && group.getChildAt(3).getBackground() instanceof GradientDrawable round) round.setColor(ready ? READY : ATTENTION);
+    }
 
     /** art 可为 null（画占位）。同一款再报一次只换名字和图。 */
     void addGame(String titleId, String name, File art) {

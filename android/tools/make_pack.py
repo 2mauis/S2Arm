@@ -90,14 +90,39 @@ def validate_module(directory, name, diagnostics=False):
     build = h.get('BUILD_ID', '').lower()
     if build and not re.fullmatch(r'[0-9a-f]{32}|[0-9a-f]{40}', build):
         sys.exit(f'【红】module {name}: invalid BUILD_ID')
-    if diagnostics and module_gaps(directory, name):
-        sys.exit(f'【红】module {name}: rewriter reported gaps')
     return h
 
 
 def module_gaps(directory, name):
     with open(os.path.join(directory, name + '.gaps.tsv'), encoding='utf-8') as stream:
         return any(line.strip() and not line.startswith('#') for line in stream)
+
+
+def gap_kinds(directory, name):
+    """<模块>.gaps.tsv → {类别: 处数}（第 2 列是类别，同 pack/rewrite_degrade.py）；没有表为空"""
+    path = os.path.join(directory, name + '.gaps.tsv')
+    kinds = {}
+    if os.path.isfile(path):
+        with open(path, encoding='utf-8', errors='replace') as stream:
+            for line in stream:
+                if line.startswith('#') or '\t' not in line:
+                    continue
+                kind = line.split('\t')[1]
+                kinds[kind] = kinds.get(kind, 0) + 1
+    return kinds
+
+
+def degrade_line(gaps):
+    """降级继续（同 iOS pack/stage_rewrite.sh:14 / pack/rewrite_degrade.py）：{模块: {类别: 处数}} → 一行【黄】；没有缺口为 None"""
+    kinds = {}
+    for per in gaps.values():
+        for kind, count in per.items():
+            kinds[kind] = kinds.get(kind, 0) + count
+    total = sum(kinds.values())
+    if not total:
+        return None
+    return (f'【黄】改写降级继续：没改写的缺口 {total} 处（{"、".join(f"{k} {c}" for k, c in sorted(kinds.items()))}；'
+            f'模块 {" ".join(sorted(m for m, per in gaps.items() if per))}），缺口点保持原指令，玩到用到它们的地方可能出错')
 
 
 def android_widen_enabled(exefs):
@@ -193,10 +218,21 @@ def rewrite(exefs, staging):
             if sites:
                 shutil.copy2(sites, os.path.join(work, 'widen_sites.tsv'))
 
+        gaps = {}   # 最后一轮改写各模块的缺口 {模块: {类别: 处数}}：降级继续的汇总（每轮重记）
+
+        def degrade(m):
+            """有缺口（退出码 3）的模块降级继续（同 iOS pack/stage_rewrite.sh:14，v0.3.1 拿不准不停）：缺口点保持原指令、照常进包；
+            退出码 3 却没出产物（补丁区放不下 / 丢自旋回边）做不下去，照旧报红"""
+            if not os.path.isfile(os.path.join(staging, m + '.patched.bin')):
+                sys.exit(f'【红】改写 {m}：这款有程序代码需要的改写空间超过了能放下的上限，出不了包')
+            validate_module(staging, m)
+
         def rewrite_all(rows=None):
-            """全部模块改写一遍；rows = 社区补丁行时退出码 3（有缺口）不当失败，缺口交 cpatch.py prune 认领。返回 (改写了的模块, 有缺口的模块)"""
+            """全部模块改写一遍；有缺口（退出码 3）照出：不带社区补丁行时当场降级继续；rows = 社区补丁行时先交 cpatch.py prune 认领，
+            剔不掉的再由 rewrite_community 降级。返回 (改写了的模块, 有缺口的模块)"""
             run_env = dict(env, S2A_CPATCH_TSV=rows) if rows else env
             done, gapped = [], []
+            gaps.clear()
             for m in MODULES:
                 src = os.path.join(exefs, m)
                 if not os.path.isfile(src):
@@ -205,16 +241,20 @@ def rewrite(exefs, staging):
                     r = subprocess.run(command + [src, staging, m] + ([sites] if sites is not None else []), env=run_env, capture_output=True, text=True)
                 except OSError as error:
                     sys.exit(f'【红】rewrite of {m} could not start: {error}')
-                if r.returncode and not (rows and r.returncode == 3):
+                if r.returncode not in (0, 3):   # 3 = 有缺口、产物照出：下面降级或交社区补丁剔
                     sys.exit(f'【红】rewrite of {m} failed ({r.returncode}): '
                              f'{(r.stdout + r.stderr).strip().splitlines()[-1:]}')
                 tail = (r.stdout + r.stderr).strip().splitlines()
                 if tail:
                     print(f'rewrite {m}: {tail[-1]}')
-                if r.returncode == 3:   # 有缺口的这一轮不出模块：缺口表交 prune，下一轮（或剔不掉时报红）再出
-                    if not module_gaps(staging, m):
-                        sys.exit(f'【红】rewrite of {m} returned gaps without a gap table')
+                if r.returncode == 3 and not module_gaps(staging, m):
+                    sys.exit(f'【红】rewrite of {m} returned gaps without a gap table')
+                gaps[m] = gap_kinds(staging, m)
+                if r.returncode == 3 and rows:   # 社区补丁轮：缺口表交 prune，剔得掉就下一轮重出，剔不掉的降级
                     gapped.append(m)
+                elif r.returncode == 3:
+                    degrade(m)
+                    done.append(m)
                 else:
                     validate_module(staging, m, diagnostics=True)
                     done.append(m)
@@ -230,9 +270,12 @@ def rewrite(exefs, staging):
         table = None
         if community:
             # 表随模块进 modules/（同宽屏表、同苹果模块目录的 cpatch.tsv）：APK 起局经同一资源读面验签读它（runtime/src/loader.c）
-            table = rewrite_community(work, community, rewrite_all, staging)
+            table = rewrite_community(work, community, rewrite_all, staging, degrade)
         if 'main' not in done:
             sys.exit(f'no exefs/main in {exefs}')
+        line = degrade_line(gaps)
+        if line:
+            print(line)
         rewrite_nros(os.path.join(os.path.dirname(os.path.abspath(exefs)), 'romfs'), os.path.join(staging, NRO_DIR), command, env, tmp)
     shutil.copy2(os.path.join(exefs, 'main.npdm'), os.path.join(staging, 'main.npdm'))
     return table
@@ -302,9 +345,9 @@ def rewrite_nros(romfs, out_dir, command, env, tmp):
     print(f'NRO 子模块：{len(rows)} 个改写进包' + (f'，{skipped} 个改写失败未进包' if skipped else ''))
 
 
-def rewrite_community(work, community, rewrite_all, out_dir):
+def rewrite_community(work, community, rewrite_all, out_dir, degrade):
     """社区补丁轮（同 pack/stage_rewrite.sh / pack/orch/stages.py，按安卓改写器的缺口剔）：先按不带补丁的改写点出表，再带补丁行改写；
-    补丁造成的缺口剔掉那份重来，别的缺口照旧报红。返回进包的装载器表 <out_dir>/cpatch.tsv，没有一份进包 = None"""
+    补丁造成的缺口剔掉那份重来；别的缺口（及剔满 6 轮还剩的）同 iOS 降级继续（degrade）。返回进包的装载器表 <out_dir>/cpatch.tsv，没有一份进包 = None"""
     dirs, selection = community
     py = os.environ.get('PY', sys.executable)
     script = os.path.join(REPO, 'pack/cpatch.py')
@@ -319,22 +362,21 @@ def rewrite_community(work, community, rewrite_all, out_dir):
         return r.returncode
 
     rows = os.path.join(work, 'cpatch_rows.tsv')
+    gapped = []
     for round_ in range(6):
         run('plan', work, selection.removeprefix('none'), *dirs)
         if not os.path.isfile(rows) or not os.path.getsize(rows):
             # 没有要改代码的补丁（只有数据补丁、一份都没匹配上，或带补丁的那几份都被剔了）：终稿是不带补丁行的改写。
             #   剔光以后上一轮带补丁行的产物还在 staging 里（含被剔那份的双路字和缺口），重改一遍
             if round_:
-                rewrite_all()
+                _, gapped = rewrite_all()   # 不带补丁行：有缺口的已当场降级，这里不再重复
             break
         _, gapped = rewrite_all(rows)
         if run('prune', work, allowed=(0, 10)) == 10:
             continue
-        if gapped:
-            sys.exit('【红】社区补丁以外的改写缺口：' + ','.join(gapped))
         break
-    else:
-        sys.exit('【红】社区补丁剔了 6 轮仍有缺口')
+    for m in gapped:   # 剩下的是补丁以外的缺口（或剔满 6 轮）：降级继续（同 iOS pack/stage_rewrite.sh 社区补丁轮之后）
+        degrade(m)
     table = os.path.join(work, 'cpatch.tsv')
     with open(table, encoding='utf-8') as f:
         n = sum(1 for line in f if line.strip()) - 1
