@@ -23,7 +23,7 @@ def run(exe):
     return r.returncode, r.stdout + r.stderr
 rc, out = run(build('pos'))
 print(out.rstrip())
-if rc or 't_nvn_tex_memo：✓ 全过' not in out: die(f'正版 t_nvn_tex_memo 没过（rc={rc}）')
+if rc or '✓ t_nvn_tex_memo：全过' not in out: die(f'正版 t_nvn_tex_memo 没过（rc={rc}）')
 src = open(SRC, encoding='utf-8').read()
 print('【负对照开始】', flush=True)
 NEG = [

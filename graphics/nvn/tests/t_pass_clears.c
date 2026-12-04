@@ -160,6 +160,6 @@ int main(int argc, char **argv) {
         static const char *mn[] = {"", "分层步拆走后不改载入", "渲染区域只看要清的附件", "深度模板槽取模板的尺寸", "不看影子"};
         for (int mu = 1; mu <= 4; mu++) CHECK(mut_diff[mu] > 0, "「%s」：比出 %lu / %lu 例不同（期望 > 0）", mn[mu], mut_diff[mu], n_cases);
     }
-    printf("%s\n", fail ? "【红】" : "全部通过");
+    printf("%s t_pass_clears：%s\n", fail ? "✗" : "✓", fail ? "有不通" : "全部通过");
     return fail;
 }

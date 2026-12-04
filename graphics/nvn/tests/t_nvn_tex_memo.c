@@ -135,7 +135,7 @@ int main(void) {
     }
     printf("③ memo_key_eq：10 个字段逐个翻转\n");
 
-    if (bad) { printf("t_nvn_tex_memo：✗ %d 处不对\n", bad); return 1; }
-    printf("t_nvn_tex_memo：✓ 全过\n");
+    if (bad) { printf("✗ t_nvn_tex_memo：%d 处不对\n", bad); return 1; }
+    printf("✓ t_nvn_tex_memo：全过\n");
     return 0;
 }
