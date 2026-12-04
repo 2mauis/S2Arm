@@ -19,7 +19,7 @@ except ValueError as e:
     print(f'🔴 xlate_affected：{e}'); sys.exit(1)
 steps = {b for k, a, b in rows if k == 'step'}
 bad += [f'key 行的改后指纹 {t} 没有对应的 step 行' for t in keys if t not in steps]
-bad += [f'键 {k} 不是 16 位十六进制' for t in keys for k in keys[t] if not re.fullmatch(r'[0-9a-f]{16}', k)]
+bad += [f'键 {k} 不是 16 位十六进制（或 * = 这一步全受影响）' for t in keys for k in keys[t] if not re.fullmatch(r'[0-9a-f]{16}|\*', k)]
 now = subprocess.run([sys.executable, os.path.join(h, 'translator/dmsh_chain.py'), '--xfp'], capture_output=True, text=True).stdout.strip().splitlines()
 now = now[-1] if now else ''
 last = rows[-1][2] if rows else None
