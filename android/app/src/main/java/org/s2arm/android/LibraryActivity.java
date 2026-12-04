@@ -24,6 +24,10 @@ public final class LibraryActivity extends Activity {
     private int panelWidth;
     private LinearLayout more;
     private android.widget.ScrollView moreScroll;
+    // 右侧面板分两节，各由一个圆钮打开（同 iOS：齿轮开 App 自己的设置，调节图标开正中这款的「游戏设置」）
+    static final int PANEL_APP = 0, PANEL_GAME = 1;
+    private LinearLayout appSection, gameSection;
+    private int panelShown = -1;   // 开着的那一节；-1 = 面板收着
     private LibraryShelf shelf;
     private CheckBox fpsOverlay;
     private final Set<String> listed = new HashSet<>();
@@ -78,21 +82,35 @@ public final class LibraryActivity extends Activity {
             pendingExportWhileRunning = state.getBoolean(STATE_EXPORT_RUNNING);
         }
         // 与 iOS 同一个样子（shell/Sources/ShellUI/CoverFlowView.swift）：横屏封面流，点正中的卡片开始玩。
-        //   导入 / 帧率显示 / 诊断包不在主页面：右上「游戏设置」「设置」两个圆钮打开右侧面板（iOS 的设置页还没整套搬过来，先放这三项）。
+        //   右上三个圆钮各开各的：调节图标开「游戏设置」（正中这款：存档、补丁、语言、mod），手柄钮列出已连接的手柄，
+        //   齿轮开「App 设置」（导入、画质、帧率显示、联机、诊断）；两节共用右侧一块面板。
         float density = getResources().getDisplayMetrics().density;
         android.widget.FrameLayout root = new android.widget.FrameLayout(this);
         more = new LinearLayout(this); more.setOrientation(LinearLayout.VERTICAL);
         int pad = Math.round(20 * density);
         more.setPadding(pad, pad, pad, pad);
+        appSection = new LinearLayout(this); appSection.setOrientation(LinearLayout.VERTICAL);
+        gameSection = new LinearLayout(this); gameSection.setOrientation(LinearLayout.VERTICAL);
+        more.addView(appSection); more.addView(gameSection);
+        TextView appHeader = new TextView(this); appHeader.setText(R.string.settings_app_section);
+        appHeader.setTextColor(0xFFFFFFFF); appHeader.setTextSize(20); appHeader.setPadding(0, 0, 0, pad / 2);
+        appSection.addView(appHeader);
+        TextView gameHeader = new TextView(this); gameHeader.setText(R.string.settings_game_section);
+        gameHeader.setTextColor(0xFFFFFFFF); gameHeader.setTextSize(20);
+        gameSection.addView(gameHeader);
+        // 这一节对准的是哪一款（面板打开时正中那张卡片）
+        modsGame = new TextView(this); modsGame.setTextColor(0xFFB0B0B0); modsGame.setTextSize(12); modsGame.setPadding(0, 0, 0, pad / 2);
+        gameSection.addView(modsGame);
         // 面板项多了（加了 mod 一节）横屏放不下：整块可滚
         moreScroll = new android.widget.ScrollView(this); moreScroll.setVisibility(android.view.View.GONE);
         moreScroll.setBackgroundColor(0xF01A1A1C);
         moreScroll.addView(more);
         shelf = new LibraryShelf(this, new LibraryShelf.Listener() {
             @Override public void play(String titleId) { launch(titleId); }
-            @Override public void openGameSettings() { toggleMore(); }
-            @Override public void openControllers() { toggleMore(); }
-            @Override public void openSettings() { toggleMore(); }
+            @Override public void openGameSettings() { togglePanel(PANEL_GAME); }
+            @Override public void openControllers() { ControllerList.show(LibraryActivity.this); }
+            @Override public void openSettings() { togglePanel(PANEL_APP); }
+            @Override public void importGame() { pickPackage(); }
         });
         // 封面流（连同浮在它底部的状态行）占满余下的高度；「上一局异常结束」提示排在它下面，没有提示时高度为 0，封面流照旧满屏。
         //   状态行照旧浮在卡片上（#1230 维护者选的做法：不为导入进度让卡片一缩一放）
@@ -109,14 +127,14 @@ public final class LibraryActivity extends Activity {
         stallReopen.setOnClickListener(v -> reopenStall());
         stallRow.addView(stallReopen);
         stallRow.setVisibility(android.view.View.GONE);
-        more.addView(stallRow);
+        gameSection.addView(stallRow);
         Button importButton = new Button(this); importButton.setText(R.string.import_game);
-        importButton.setOnClickListener(v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_PACKAGE));
-        more.addView(importButton);
+        importButton.setOnClickListener(v -> pickPackage());
+        appSection.addView(importButton);
         // 原地使用：游戏文件已经在手机存储里（文件管理器 / 电脑拷进去），直接用那里的，不再拷一份进 App
         Button inPlaceButton = new Button(this); inPlaceButton.setText(R.string.in_place_game);
         inPlaceButton.setOnClickListener(v -> useInPlace());
-        more.addView(inPlaceButton);
+        appSection.addView(inPlaceButton);
         android.content.SharedPreferences display = getSharedPreferences("display", MODE_PRIVATE);
         fpsOverlay = new CheckBox(this);
         fpsOverlay.setText(R.string.fps_overlay_show);
@@ -126,7 +144,7 @@ public final class LibraryActivity extends Activity {
             if (display.getBoolean("fps", false) != checked)
                 display.edit().putBoolean("fps", checked).apply();
         });
-        more.addView(fpsOverlay);
+        appSection.addView(fpsOverlay);
         // 画质：高画质（打开 EASU 等上屏增强）/ 更省电（缺省）。存在 display 偏好 quality_high，游戏进程开局时读（MainActivity → NativeBridge.configureHighQuality）
         android.widget.RadioGroup quality = new android.widget.RadioGroup(this);
         quality.setOrientation(android.widget.RadioGroup.HORIZONTAL);
@@ -140,41 +158,39 @@ public final class LibraryActivity extends Activity {
             boolean on = id == high.getId();
             if (display.getBoolean("quality_high", false) != on) display.edit().putBoolean("quality_high", on).apply();
         });
-        more.addView(quality);
+        appSection.addView(quality);
         android.widget.TextView qualityNote = new android.widget.TextView(this);
         qualityNote.setText(R.string.quality_note); qualityNote.setTextColor(0xFFB0B0B0); qualityNote.setTextSize(12);
-        more.addView(qualityNote);
+        appSection.addView(qualityNote);
         Button ldnButton = new Button(this); ldnButton.setText(R.string.ldn_settings);
         ldnButton.setOnClickListener(v -> AndroidLdnSettings.show(this));
-        more.addView(ldnButton);
+        appSection.addView(ldnButton);
         // #528 item 15: works without any game; the bundle goes to whatever app the player picks.
-        Button exportButton = new Button(this); exportButton.setText(R.string.export_diagnostics);
-        exportButton.setOnClickListener(v -> exportDiagnostics(exportButton, false));
-        more.addView(exportButton);
-        // Some share sheets (Xiaomi's, for one) have no "save as file" target: the system file picker always does.
-        Button saveButton = new Button(this); saveButton.setText(R.string.save_diagnostics);
-        saveButton.setOnClickListener(v -> exportDiagnostics(saveButton, true));
-        more.addView(saveButton);
+        // 故障报修（同 iOS 设置里唯一的诊断入口）：上传换短码；导出 / 保存到文件放在报修页底部当退路
+        //   （有的分享面板，比如小米的，没有「存成文件」，系统文件选择器总有），两条都用这颗钮显示忙碌状态。
+        Button exportButton = new Button(this); exportButton.setText(R.string.report_problem);
+        exportButton.setOnClickListener(v -> ReportDialog.show(this, () -> exportDiagnostics(exportButton, false), () -> exportDiagnostics(exportButton, true)));
+        appSection.addView(exportButton);
         importSaveButton = new Button(this);
         importSaveButton.setText(R.string.import_save);
         importSaveButton.setOnClickListener(v -> pickSave());
-        more.addView(importSaveButton);
+        gameSection.addView(importSaveButton);
         // #528 第 12 项：导出当前存档 / 恢复前备份（文案同 iOS 存档页 save.export / save.exportBackup）
         exportSaveButton = new Button(this);
         exportSaveButton.setText(R.string.export_save);
         exportSaveButton.setOnClickListener(v -> exportSave(false));
-        more.addView(exportSaveButton);
+        gameSection.addView(exportSaveButton);
         exportBackupButton = new Button(this);
         exportBackupButton.setText(R.string.export_save_backup);
         exportBackupButton.setOnClickListener(v -> exportSave(true));
-        more.addView(exportBackupButton);
+        gameSection.addView(exportBackupButton);
         patchesButton = new Button(this);
         patchesButton.setText(R.string.cpatch_open);
         patchesButton.setVisibility(android.view.View.GONE);
         patchesButton.setOnClickListener(v -> {
             if (patchesTable != null && patchesTitle != null) CommunityPatchSettings.show(this, patchesTitle, patchesTable);
         });
-        more.addView(patchesButton);
+        gameSection.addView(patchesButton);
         languageButton = new Button(this);
         languageButton.setText(R.string.game_language);
         languageButton.setVisibility(android.view.View.GONE);
@@ -182,43 +198,39 @@ public final class LibraryActivity extends Activity {
             String titleId = languageTitle;
             if (titleId != null) GameLanguageSettings.show(this, titleId, languageSupported, () -> showLanguageNote(titleId));
         });
-        more.addView(languageButton);
+        gameSection.addView(languageButton);
         languageNote = new TextView(this);
         languageNote.setTextColor(0xFFB0B0B0);
         languageNote.setVisibility(android.view.View.GONE);
-        more.addView(languageNote);
+        gameSection.addView(languageNote);
         // 资源替换类 mod（口径同 pack/jobs/mods.py）：按游戏放，落到这款起局用的 state 目录 mods/（GameMods.modsDir），下次起局叠上
         TextView modsHeader = new TextView(this); modsHeader.setText(R.string.mods_title); modsHeader.setTextColor(0xFFFFFFFF);
-        more.addView(modsHeader);
-        modsGame = new TextView(this); modsGame.setTextColor(0xFFB0B0B0); modsGame.setTextSize(12);
-        more.addView(modsGame);
+        gameSection.addView(modsHeader);
         modsZip = new Button(this); modsZip.setText(R.string.mods_import_zip);
         modsZip.setOnClickListener(v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PICK_MOD_ZIP));
-        more.addView(modsZip);
+        gameSection.addView(modsZip);
         modsFolder = new Button(this); modsFolder.setText(R.string.mods_import_folder);
         modsFolder.setOnClickListener(v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_MOD_DIR));
-        more.addView(modsFolder);
+        gameSection.addView(modsFolder);
         modsList = new LinearLayout(this); modsList.setOrientation(LinearLayout.VERTICAL);
-        more.addView(modsList);
+        gameSection.addView(modsList);
         TextView modsNote = new TextView(this);
         modsNote.setText(R.string.mods_note); modsNote.setTextColor(0xFFB0B0B0); modsNote.setTextSize(12);
-        more.addView(modsNote);
+        gameSection.addView(modsNote);
         panelWidth = Math.round(320 * density);
         root.addView(moreScroll, new android.widget.FrameLayout.LayoutParams(panelWidth, -1, android.view.Gravity.END));   // 在 column 之后加：面板盖在提示和状态行上面
         notice = new LinearLayout(this); notice.setOrientation(LinearLayout.VERTICAL); notice.setVisibility(android.view.View.GONE);
         notice.setPadding(pad, pad / 2, pad, pad / 2); notice.setBackgroundColor(0xE6332A12);
         noticeText = new TextView(this); noticeText.setTextColor(0xFFFFFFFF);
         notice.addView(noticeText);
-        // 入口复用「更多」面板里的导出 / 保存：同一条路径、同一个按钮的忙碌状态
+        // 「故障报修…」直接打开报修页：与 App 设置里那颗钮同一条路（上传拿短码，导出 / 保存在报修页里），忙碌状态也在那颗钮上
         LinearLayout noticeActions = new LinearLayout(this);
-        Button noticeExport = new Button(this); noticeExport.setText(R.string.export_diagnostics);
-        noticeExport.setOnClickListener(v -> { hideNotice(); exportDiagnostics(exportButton, false); });
-        Button noticeSave = new Button(this); noticeSave.setText(R.string.save_diagnostics);
-        noticeSave.setOnClickListener(v -> { hideNotice(); exportDiagnostics(saveButton, true); });
+        Button noticeReport = new Button(this); noticeReport.setText(R.string.report_problem);
+        noticeReport.setOnClickListener(v -> { hideNotice(); exportButton.performClick(); });
         Button noticeDismiss = new Button(this); noticeDismiss.setText(R.string.last_session_dismiss);
         noticeDismiss.setOnClickListener(v -> hideNotice());
-        noticeActions.addView(noticeExport); noticeActions.addView(noticeSave); noticeActions.addView(noticeDismiss);
+        noticeActions.addView(noticeReport); noticeActions.addView(noticeDismiss);
         notice.addView(noticeActions);
         noticeParams = new LinearLayout.LayoutParams(-1, -2);
         column.addView(notice, noticeParams);
@@ -241,14 +253,21 @@ public final class LibraryActivity extends Activity {
         });
     }
 
-    private void toggleMore() {
-        boolean open = moreScroll.getVisibility() == android.view.View.GONE;
+    /** 圆钮开面板的一节：再点同一个收起，点另一个换到那一节（面板不收）。游戏设置每次打开都对准正中那款重读。 */
+    private void togglePanel(int section) {
+        boolean open = panelShown != section;
+        panelShown = open ? section : -1;
+        appSection.setVisibility(section == PANEL_APP ? android.view.View.VISIBLE : android.view.View.GONE);
+        gameSection.setVisibility(section == PANEL_GAME ? android.view.View.VISIBLE : android.view.View.GONE);
         moreScroll.setVisibility(open ? android.view.View.VISIBLE : android.view.View.GONE);
         // 面板开着时提示让出右边：三个按钮都露在面板左边，面板最下面几行也点得到
         noticeParams.setMarginEnd(open ? panelWidth : 0);
         notice.setLayoutParams(noticeParams);
-        if (open) openMods(shelf.selectedId());
+        if (open && section == PANEL_GAME) openMods(shelf.selectedId());
     }
+
+    /** 导入游戏包：系统文件夹选择器选包所在的文件夹（App 设置里那个钮和空库的钮同一条路）。 */
+    private void pickPackage() { startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_PACKAGE); }
 
     // ---- 资源替换类 mod ----
 
@@ -285,19 +304,19 @@ public final class LibraryActivity extends Activity {
         android.content.Context app = getApplicationContext();
         new Thread(() -> {
             CommunityPatches.Table table = null;
-            String failure = null;
+            boolean failed = false;
             try {
                 String text = CommunityPatchSettings.table(app, titleId);
                 if (text != null) table = CommunityPatches.parse(text);
             } catch (java.io.IOException | BootContract.BadGame | RuntimeException error) {
-                android.util.Log.w("S2Arm", "Community patch table unreadable for " + titleId, error);
-                failure = error.getMessage() != null ? error.getMessage() : error.getClass().getSimpleName();
+                android.util.Log.w("S2Arm", "Community patch table unreadable for " + titleId, error);   // 原因只进日志
+                failed = true;
             }
             CommunityPatches.Table loaded = table;
-            String why = failure;
+            boolean unreadable = failed;
             runOnUiThread(() -> {
                 if (isDestroyed() || !titleId.equals(patchesTitle)) return;
-                if (why != null) { show(getString(R.string.cpatch_load_failed, why)); return; }
+                if (unreadable) { show(getString(R.string.cpatch_load_failed)); return; }
                 patchesTable = loaded;
                 patchesButton.setVisibility(loaded != null && !loaded.isEmpty() ? android.view.View.VISIBLE : android.view.View.GONE);
             });
@@ -372,7 +391,8 @@ public final class LibraryActivity extends Activity {
             } catch (GameMods.Failure f) {
                 line = getString(R.string.mods_failed, modsText(f.message));
             } catch (IOException | RuntimeException e) {
-                line = getString(R.string.mods_failed, e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
+                android.util.Log.w("S2Arm", "Mod action failed for " + titleId, e);   // 原始串只进日志，玩家看原因 + 下一步
+                line = getString(R.string.mods_failed, getString(R.string.mods_err_io));
             }
             if (list == null) {
                 try { list = GameMods.listing(GameMods.modsDir(files, titleId)); } catch (IOException | RuntimeException ignored) { }
@@ -521,6 +541,7 @@ public final class LibraryActivity extends Activity {
         Intent options = new Intent(getIntent());
         options.removeExtra(GameResume.EXTRA);
         options.removeExtra(GameActivity.SWITCH_EXTRA);
+        options.putExtra(GameActivity.NAME_EXTRA, names.get(titleId));   // 游戏局的加载页显示这款的名字
         int pid = GameActivity.runningPid(this);
         if (pid != 0) {
             try {
@@ -540,8 +561,9 @@ public final class LibraryActivity extends Activity {
         try {
             startActivity(GameActivity.launch(this, options, titleId));
         } catch (RuntimeException error) {
+            android.util.Log.e("S2Arm", "Game launch failed: " + error);
             status.setTextColor(0xFFFF5252);
-            show(getString(R.string.library_launch_failed, String.valueOf(error.getMessage())));
+            show(PlayerError.text(this, R.string.player_err_start, error));
         }
     }
 
@@ -568,8 +590,9 @@ public final class LibraryActivity extends Activity {
         try {
             startActivity(GameActivity.launch(this, stop, titleId));
         } catch (RuntimeException error) {
+            android.util.Log.e("S2Arm", "Game launch failed: " + error);
             status.setTextColor(0xFFFF5252);
-            show(getString(R.string.library_launch_failed, String.valueOf(error.getMessage())));
+            show(PlayerError.text(this, R.string.player_err_start, error));
             return;
         }
         show(getString(R.string.library_switch_waiting, label(active)));
@@ -593,19 +616,17 @@ public final class LibraryActivity extends Activity {
         android.content.Context app = getApplicationContext();
         new Thread(() -> {
             java.nio.file.Path bundle = null;
-            String error = null;
             try {
                 bundle = DiagnosticExport.run(app);
             } catch (java.io.IOException | RuntimeException e) {
-                error = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                android.util.Log.e("S2Arm", "Diagnostics export failed: " + e);   // 原始串只进日志
             }
             java.nio.file.Path done = bundle;
-            String failure = error;
             runOnUiThread(() -> {
                 if (isDestroyed()) return;
                 button.setEnabled(true);
                 if (done == null) {
-                    show(getString(R.string.export_diagnostics_failed, failure));
+                    show(getString(R.string.export_diagnostics_failed));
                     return;
                 }
                 if (saveToFile) {
@@ -655,17 +676,18 @@ public final class LibraryActivity extends Activity {
     private void saveDiagnostics(android.net.Uri target, String name) {
         android.content.Context app = getApplicationContext();
         new Thread(() -> {
-            String error = null;
+            boolean saved = false;
             try {
                 DiagnosticBundleWriter.saveBundle(DiagnosticShareProvider.directory(app), name,
                     mode -> app.getContentResolver().openOutputStream(target, mode));
+                saved = true;
             } catch (java.io.IOException | RuntimeException e) {
-                error = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                android.util.Log.e("S2Arm", "Diagnostics save failed: " + e);   // 原始串只进日志
             }
-            String failure = error;
+            boolean done = saved;
             runOnUiThread(() -> {
                 if (isDestroyed()) return;
-                show(failure == null ? getString(R.string.save_diagnostics_done, name) : getString(R.string.save_diagnostics_failed, failure));
+                show(done ? getString(R.string.save_diagnostics_done, name) : getString(R.string.save_diagnostics_failed));
             });
         }, "s2a-diag-save").start();
     }
@@ -748,6 +770,7 @@ public final class LibraryActivity extends Activity {
                 SaveExport.copyTo(export.archive, out);
             } catch (java.io.IOException | RuntimeException e) {
                 error = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                android.util.Log.e("S2Arm", "Save export refused save_write: " + error);   // 错码与原始串只进日志
                 try { android.provider.DocumentsContract.deleteDocument(app.getContentResolver(), target); }
                 catch (java.io.IOException | RuntimeException cleanup) { android.util.Log.w("S2Arm", "Save export partial file left", cleanup); }
             } finally {
@@ -757,7 +780,7 @@ public final class LibraryActivity extends Activity {
             runOnUiThread(() -> {
                 if (isDestroyed()) return;
                 show(failure == null ? exportNote(whileRunning, getString(R.string.export_save_done))
-                    : getString(R.string.export_save_failed, "save_write", failure));
+                    : getString(R.string.export_save_failed, getString(R.string.export_save_write_failed)));
             });
         }, "s2a-save-export-write").start();
     }
@@ -778,11 +801,12 @@ public final class LibraryActivity extends Activity {
             case "save_export_dir" -> getString(R.string.export_save_dir_failed);
             case "save_busy" -> getString(R.string.export_save_busy);
             case "save_changed" -> getString(R.string.export_save_changed);
-            default -> error instanceof SaveImport.Failure && error.getMessage() != null ? error.getMessage() : "";
+            // 共用存档服务的原因本身是玩家句（中英）；别的错不上屏原始串，给下一步
+            default -> error instanceof SaveImport.Failure && error.getMessage() != null ? error.getMessage() : getString(R.string.export_save_other);
         };
-        // 没有存档 / 没有恢复前备份 / 在装 / 重试几次仍赶上游戏存盘：是提示不是故障，只说那一句；其余照「存档导出失败（码）。原因」报
+        // 没有存档 / 没有恢复前备份 / 在装 / 重试几次仍赶上游戏存盘：是提示不是故障，只说那一句；其余照「存档导出失败。原因」报（错码只进上面那行日志）
         boolean notice = code.equals("save_none") || code.equals("save_no_backup") || code.equals("save_busy") || code.equals("save_changed");
-        show(notice ? detail : getString(R.string.export_save_failed, code, detail));
+        show(notice ? detail : getString(R.string.export_save_failed, detail));
     }
 
     private SaveImport saveImport() throws RuntimeLibrary.Rejected {
@@ -807,7 +831,7 @@ public final class LibraryActivity extends Activity {
         android.util.Log.e("S2Arm", "Save import refused " + code);
         String detail = error instanceof SaveImport.Failure ? error.getMessage()
             : getString(R.string.import_save_access_failed);
-        show(getString(R.string.import_save_failed, code, detail));
+        show(getString(R.string.import_save_failed, detail));   // 错码只进上面那行日志
     }
 
     private static void discardSave(java.nio.file.Path path) {

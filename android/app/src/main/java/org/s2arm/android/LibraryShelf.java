@@ -35,7 +35,7 @@ import java.util.List;
 
 /**
  * 游戏库横屏页，照 iOS 的 shell/Sources/ShellUI/CoverFlowView.swift 搭：模糊封面做底、左上「你的游戏 第 N 个，共 M」、
- * 右上三个圆钮（游戏设置 / 手柄数 / 设置）、正中一张 16:9 封面卡片（左上角状态点），两侧卡片转过去、缩小、压暗，卡片下面是游戏名。
+ * 右上三个圆钮（游戏设置 / 手柄数 / 设置，各开各的）、正中一张 16:9 封面卡片（左上角状态点），两侧卡片转过去、缩小、压暗，卡片下面是游戏名。
  * 卡片尺寸与邻卡的转角 / 缩放 / 位移 / 压暗按 iOS 的公式算（cardHeight、CoverTransform），只用系统 View，不引第三方库。
  */
 final class LibraryShelf extends FrameLayout {
@@ -44,6 +44,8 @@ final class LibraryShelf extends FrameLayout {
         void openGameSettings();
         void openControllers();
         void openSettings();
+        /** 空库时的「导入游戏包…」（同设置面板里那个入口）。 */
+        void importGame();
     }
 
     private static final int BACKGROUND = Color.rgb(14, 14, 15);     // ShellPalette.background
@@ -60,6 +62,14 @@ final class LibraryShelf extends FrameLayout {
     private final ImageView backdrop;
     private final FrameLayout deck;
     private final TextView position, title, played, empty, controllerCount;
+    private final LinearLayout emptyBox;   // 空库：说明 + 「导入游戏包…」
+    // 手柄钮的数字跟着系统输入设备表走：挂上窗口时数一遍并开始听接入 / 拔出，摘下时停
+    private final android.hardware.input.InputManager inputs;
+    private final android.hardware.input.InputManager.InputDeviceListener padWatch = new android.hardware.input.InputManager.InputDeviceListener() {
+        @Override public void onInputDeviceAdded(int id) { countControllers(); }
+        @Override public void onInputDeviceRemoved(int id) { countControllers(); }
+        @Override public void onInputDeviceChanged(int id) { countControllers(); }
+    };
     private final LinearLayout info;   // 卡片下面：游戏名 + 游玩时间一行
     private final int touchSlop;
     private float offset;          // 卡片单位：0 = 第一张在正中
@@ -106,11 +116,24 @@ final class LibraryShelf extends FrameLayout {
         info.addView(played, below);
         addView(info, new LayoutParams(-1, -2, Gravity.TOP));
 
+        // 空库（同 iOS EmptyLibraryView 的说法）：除了「用电脑上的 S2Arm 装」，直接给 App 自带的导入入口
+        emptyBox = new LinearLayout(context);
+        emptyBox.setOrientation(LinearLayout.VERTICAL);
+        emptyBox.setGravity(Gravity.CENTER_HORIZONTAL);
         empty = text(context, 18, Typeface.BOLD, 0xFFFFFFFF);
         empty.setGravity(Gravity.CENTER);
         empty.setText(context.getString(R.string.library_empty) + "\n" + context.getString(R.string.library_empty_hint));
         empty.setLineSpacing(6 * dp, 1);
-        addView(empty, new LayoutParams(-1, -2, Gravity.CENTER));
+        emptyBox.addView(empty, new LinearLayout.LayoutParams(-1, -2));
+        android.widget.Button importGame = new android.widget.Button(context);
+        importGame.setText(R.string.import_game);
+        importGame.setAllCaps(false);
+        importGame.setOnClickListener(v -> listener.importGame());
+        LinearLayout.LayoutParams under = new LinearLayout.LayoutParams(-2, -2); under.topMargin = (int) (16 * dp);
+        emptyBox.addView(importGame, under);
+        int side = (int) (32 * dp);
+        emptyBox.setPadding(side, 0, side, 0);
+        addView(emptyBox, new LayoutParams(-1, -2, Gravity.CENTER));
 
         LinearLayout bar = new LinearLayout(context);
         bar.setGravity(Gravity.CENTER_VERTICAL);
@@ -127,9 +150,23 @@ final class LibraryShelf extends FrameLayout {
         bar.addView(chip(context, Chip.PAD, controllerCount, v -> listener.openControllers()));
         bar.addView(chip(context, Chip.GEAR, null, v -> listener.openSettings()));
         addView(bar, new LayoutParams(-1, -2, Gravity.TOP));
-        setControllers(0);
+        inputs = context.getSystemService(android.hardware.input.InputManager.class);
+        countControllers();
         refresh();
     }
+
+    @Override protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        if (inputs != null) inputs.registerInputDeviceListener(padWatch, null);
+        countControllers();   // 不在前台时接上 / 拔掉的也算上
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        if (inputs != null) inputs.unregisterInputDeviceListener(padWatch);
+        super.onDetachedFromWindow();
+    }
+
+    private void countControllers() { controllerCount.setText(String.valueOf(ControllerList.names().size())); }
 
     /** art 可为 null（画占位）。同一款再报一次只换名字和图。 */
     void addGame(String titleId, String name, File art) {
@@ -145,8 +182,6 @@ final class LibraryShelf extends FrameLayout {
         deck.addView(games.get(games.size() - 1).card);
         shown = -1; requestLayout();
     }
-
-    void setControllers(int count) { controllerCount.setText(String.valueOf(count)); }
 
     String selectedId() { int i = selected(); return i < 0 ? null : games.get(i).id; }
 
@@ -205,7 +240,7 @@ final class LibraryShelf extends FrameLayout {
 
     private void refresh() {
         int i = selected();
-        empty.setVisibility(games.isEmpty() ? VISIBLE : GONE);
+        emptyBox.setVisibility(games.isEmpty() ? VISIBLE : GONE);
         info.setVisibility(games.isEmpty() ? GONE : VISIBLE);
         // 只在变了时设文字：setText 会请求重新布局，而 refresh 本身就在布局里调（11-13 空库时主线程因此一直空转）
         setIfChanged(position, games.isEmpty() ? "" : getContext().getString(R.string.library_position, i + 1, games.size()));

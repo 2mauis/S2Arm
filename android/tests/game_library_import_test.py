@@ -48,7 +48,7 @@ STUBS = {
  public static final int MODE_PRIVATE=0; private static final java.util.Map<String,SharedPreferences> prefs=new java.util.HashMap<>();
  public SharedPreferences getSharedPreferences(String name,int mode){if(mode!=MODE_PRIVATE)throw new AssertionError("unexpected preference mode");
   String key=root.getAbsolutePath()+"/"+name; return prefs.computeIfAbsent(key,k->new MemoryPreferences());}
- public final String getString(int id,Object... args){if(id>=7&&id<=15||id>=113&&id<=115||id>=134&&id<=138)return "L"+id;   // 游戏库页面文案（115：导入进度；134–138：原地使用）
+ public final String getString(int id,Object... args){if(id>=7&&id<=15||id>=113&&id<=115||id>=134&&id<=138||id>=193&&id<=197)return "L"+id;   // 游戏库页面文案（115：导入进度；134–138：原地使用；193–197：装好的玩家句与原地核对进度）
   if(id>=100&&id<113||id>=130&&id<=133)return id==100?"PLAYER_ERR "+java.util.Arrays.toString(args):"E"+id;   // PlayerError 玩家文案（130–133：原地读取的报错）；116–118 保存诊断不许被要
   throw new AssertionError("diagnostic string unexpectedly requested");}
  private static class MemoryPreferences implements SharedPreferences {
@@ -100,7 +100,8 @@ STUBS = {
  public class TextView extends View { public static final BlockingQueue<String> messages=new LinkedBlockingQueue<>();
  public volatile String text; public int textId; public TextView(Context c){} public void setText(String s){text=s;messages.add(s);} public void setText(int i){textId=i;} public void setTextSize(float f){} public void setTextColor(int c){} }''',
 'android/widget/Button.java': '''package android.widget; import android.content.Context; import android.view.View;
- public class Button extends TextView { public Button(Context c){super(c);} public void setOnClickListener(View.OnClickListener l){} }''',
+ public class Button extends TextView { public Button(Context c){super(c);} public void setOnClickListener(View.OnClickListener l){}
+ public boolean performClick(){throw new AssertionError("button click unexpectedly performed");} }''',   # 上局提示的「故障报修…」转点 App 设置那颗钮；导入用例里不该点到
 'android/widget/CompoundButton.java': '''package android.widget; import android.content.Context;
  public class CompoundButton extends Button { public interface OnCheckedChangeListener {void onCheckedChanged(CompoundButton button,boolean checked);}
  private boolean checked; private OnCheckedChangeListener listener; public CompoundButton(Context c){super(c);}
@@ -122,7 +123,7 @@ STUBS = {
  public static class LayoutParams { public LayoutParams(int w,int h){} public LayoutParams(int w,int h,int g){} }
  public FrameLayout(Context c){} public final java.util.List<View> children=new java.util.ArrayList<>(); public void addView(View v){children.add(v);} public void addView(View v,LayoutParams p){children.add(v);} }''',
 'org/s2arm/android/LibraryShelf.java': '''package org.s2arm.android; import android.content.Context; import android.view.View; import java.io.File;
- final class LibraryShelf extends View { interface Listener { void play(String titleId); void openGameSettings(); void openControllers(); void openSettings(); }
+ final class LibraryShelf extends View { interface Listener { void play(String titleId); void openGameSettings(); void openControllers(); void openSettings(); void importGame(); }
  static final java.util.List<String> added=new java.util.ArrayList<>();
  LibraryShelf(Context c,Listener l){} void addGame(String titleId,String name,File art){added.add(titleId);} String selectedId(){return null;} void refreshPlaytime(){} }''',
 'android/widget/ScrollView.java': '''package android.widget; import android.content.Context; import android.view.View; public class ScrollView extends View {
@@ -159,7 +160,9 @@ STUBS = {
  mods_err_missing=157, mods_err_name_taken=158, mods_note_other_game=159, mods_note_exefs=160, mods_note_empty=161, mods_note=162,
  stall_off_note=163, stall_reopen=164, stall_reopen_failed=165, ldn_settings=166,
  import_save=167, import_save_select_game=168, import_save_reading=169, import_save_summary=170,
- import_save_confirm_title=171, import_save_confirm=172, import_save_access_failed=173, import_save_failed=174, import_save_done=175, export_save=176, export_save_backup=177, export_save_running=178, export_save_ready=179, export_save_done=180, export_save_cancelled=181, export_save_none=182, export_save_dir_failed=183, export_save_select_game=184, export_save_no_backup=185, export_save_busy=186, export_save_failed=187, export_save_running_game=188, export_save_changed=189, cpatch_open=190, cpatch_load_failed=191, game_language=192; } }''',
+ import_save_confirm_title=171, import_save_confirm=172, import_save_access_failed=173, import_save_failed=174, import_save_done=175, export_save=176, export_save_backup=177, export_save_running=178, export_save_ready=179, export_save_done=180, export_save_cancelled=181, export_save_none=182, export_save_dir_failed=183, export_save_select_game=184, export_save_no_backup=185, export_save_busy=186, export_save_failed=187, export_save_running_game=188, export_save_changed=189, cpatch_open=190, cpatch_load_failed=191, game_language=192,
+ library_installed=193, library_updated=194, library_already_installed=195, library_registered_in_place=196, in_place_progress=197,
+ mods_err_io=198, export_save_write_failed=199, export_save_other=200, settings_app_section=201, settings_game_section=202, report_problem=203; } }''',
 'org/s2arm/android/NativeBridge.java': '''package org.s2arm.android; final class NativeBridge {
  static RuntimeLibrary loaded(){throw new AssertionError("save import unexpectedly called");}
  static void load(RuntimeLibrary runtime,String apk,String[] splits,String nativeDir) throws RuntimeLibrary.Rejected {
@@ -177,7 +180,12 @@ STUBS = {
  static String table(android.content.Context c, String t) throws java.io.IOException, BootContract.BadGame {return null;}
  static void show(android.app.Activity a, String t, CommunityPatches.Table x) {throw new AssertionError("community patches unexpectedly opened");}
  static void copyToLaunch(android.content.Context c, android.content.Intent i, String t) {} }''',
+# 手柄钮的列表读系统输入设备表（只在真机上有）；导入用例里不该被点开
+'org/s2arm/android/ControllerList.java': '''package org.s2arm.android; final class ControllerList { static void show(android.app.Activity a) {throw new AssertionError("controller list unexpectedly opened");} }''',
 'org/s2arm/android/AndroidLdnSettings.java': '''package org.s2arm.android; final class AndroidLdnSettings { static void show(android.app.Activity a) {throw new AssertionError("LDN settings unexpectedly called");} }''',
+# 故障报修页另有 android/tests/report_dialog_test.py 与 diagnostics/DiagReportTest；这里点开不该走到
+'org/s2arm/android/ReportDialog.java': '''package org.s2arm.android; final class ReportDialog {
+ static void show(android.app.Activity a, Runnable export, Runnable save) {throw new AssertionError("report dialog unexpectedly opened");} }''',
 # These unrelated app boundaries must never be called in an import test.
 'org/s2arm/android/DiagnosticExport.java': '''package org.s2arm.android; import android.content.Context; import java.io.IOException; import java.nio.file.Path;
  public class DiagnosticExport { public static Path run(Context context) throws IOException {throw new AssertionError("diagnostic export unexpectedly called");} }''',
@@ -188,7 +196,7 @@ STUBS = {
  public class LastSessionNotice { static String text(Context context,long markedAt){throw new AssertionError("last-session notice unexpectedly called");} }''',
 'org/s2arm/android/GameResume.java': '''package org.s2arm.android; import java.io.File; import java.io.IOException; public class GameResume { static String activeTitle(File c){return null;}
  public static final String EXTRA="resume"; public static String requireSame(File f,int p,String t,File g) throws IOException,BootContract.BadGame{return t;} }''',
-'org/s2arm/android/GameActivity.java': '''package org.s2arm.android; import android.content.*; public class GameActivity { static final String SWITCH_EXTRA="org.s2arm.android.SWITCH_GAME";
+'org/s2arm/android/GameActivity.java': '''package org.s2arm.android; import android.content.*; public class GameActivity { static final String SWITCH_EXTRA="org.s2arm.android.SWITCH_GAME", NAME_EXTRA="s2arm.game_name";
  public static int runningPid(Context c){return 0;} public static Intent launch(Context c,Intent i,String t){return i;} }''',
 'org/s2arm/android/BootSpecSource.java': '''package org.s2arm.android; import java.io.*; import android.content.Context;
  public class BootSpecSource { public static BootSpec build(Context c,File f,BootContract.Game g) throws IOException {return new BootSpec();} }''',
@@ -306,7 +314,7 @@ public class ImportProbe {
    Path failedReceiptRoot=root.resolve("receipt-failure"),receiptTarget=failedReceiptRoot.resolve("external/import/selected");stage(receiptTarget);
    BlockingQueue<String> receiptQueue=new LinkedBlockingQueue<>();
    GameLibrary receiptLibrary=new GameLibrary(new android.content.Context(failedReceiptRoot.toFile()),text -> {
-    if(text.startsWith("Game ")&&text.endsWith(" from import/selected")) {
+    if(text.equals("L193")) {   // 界面收到「已安装完成」（library_installed）：这时选中的包已提交，回执还没读
      try {Files.move(failedReceiptRoot.resolve("internal/games/0100000000ABCDEF/current.json"),failedReceiptRoot.resolve("committed-current.json"));}
      catch(IOException e){throw new AssertionError(e);}
     }
@@ -332,14 +340,17 @@ public class ImportProbe {
    // 选了上一级（放着几款的文件夹）：逐个直接子目录找包；一个包都没有才拒
    Files.createDirectories(root.resolve("shared/empty/sub"));
    library.registerInPlace(root.resolve("shared/empty").toFile());done(q);
-   demand(refused&&refusal.contains("no game package"),"folder without a package not refused: "+refusal);
+   // 界面只给玩家句（导入没成 + 包不完整 + 下一步，不带原始串）；原始原因只进日志
+   demand(refused&&refusal.equals("PLAYER_ERR [E101, E109, E110]"),"folder without a package not refused with the player sentence: "+refusal);
+   demand(android.util.Log.messages.stream().anyMatch(m->m.startsWith("Game in-place registration refused: no game package")),"raw refusal reason missing from the log");
    library.registerInPlace(root.resolve("shared/S2Arm/Games").toFile());done(q);
    demand(!refused,"parent folder of an in-place package refused: "+refusal);
    // 没开「所有文件访问」时真失败：报错里带这个真原因（PlayerError 归 NO_ALL_FILES = E130 / E131，合 main 后的资源号）
    android.os.Environment.allFiles=false;
    library.registerInPlace(root.resolve("shared/missing").toFile());done(q);
    android.os.Environment.allFiles=true;
-   demand(refused&&refusal.startsWith("PLAYER_ERR [E101, E130, E131, All files access is off"),"missing permission not named: "+refusal);
+   demand(refused&&refusal.equals("PLAYER_ERR [E101, E130, E131]"),"missing permission not named: "+refusal);
+   demand(android.util.Log.messages.stream().anyMatch(m->m.startsWith("Game in-place registration refused: All files access is off")),"missing permission not in the log");
    // 选择器树文档 id → 路径（规则照 Swap2-Native PathUtil）
    File primary=new File("/storage/emulated/0");
    demand("/storage/emulated/0/S2Arm/Games".equals(GameLibrary.inPlacePath("primary:S2Arm/Games",primary)),"primary tree path");
@@ -501,12 +512,14 @@ class GameLibraryImportTest(unittest.TestCase):
                 library = base / 'GameLibrary.java'
                 library.write_text(text[:start] + text[end:], encoding='utf-8')
             if library_as_status:
-                # Effective negative control: send the library listing to the screen again (pre-fix behaviour).
+                # Effective negative control: send the library listing to the screen again (pre-fix behaviour: the old
+                # status() helper logged the line and showed it). The log line stays: it is the probe's "import finished"
+                # signal, so dropping it would time out before the status-line check this control exists for.
                 text = GAME_LIBRARY.read_text(encoding='utf-8')
                 original = 'Log.i("S2Arm", describe());'
                 self.assertEqual(text.count(original), 1)
                 library = base / 'GameLibrary.java'
-                library.write_text(text.replace(original, 'status(describe());'), encoding='utf-8')
+                library.write_text(text.replace(original, '{ String listing = describe(); tell(listing); listener.onStatus(listing); }'), encoding='utf-8')
             if report_dropped:
                 # Effective negative control: conclusions go only to logcat again (pre-fix behaviour).
                 text = GAME_LIBRARY.read_text(encoding='utf-8')
@@ -570,7 +583,7 @@ class GameLibraryImportTest(unittest.TestCase):
     def test_only_explicit_absolute_target_is_consumed(self):
         result = self.run_contract()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('PASS actual GameLibrary, LibraryActivity and GameInstall: 49 checks', result.stdout)
+        self.assertIn('PASS actual GameLibrary, LibraryActivity and GameInstall: 51 checks', result.stdout)
 
     def test_library_listing_as_status_negative_control(self):
         result = self.run_contract(library_as_status=True)

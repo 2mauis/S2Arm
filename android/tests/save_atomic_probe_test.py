@@ -56,16 +56,16 @@ class android {
         static class Toast {
             static final int LENGTH_LONG = 1;
             static int shown;
-            static Toast makeText(MainActivity owner, String text, int duration) {
-                MainActivity.check(text.equals(MainActivity.SAVE_ATOMIC_NOTICE) && duration == LENGTH_LONG, "notice text");
+            static Toast makeText(MainActivity owner, int text, int duration) {
+                MainActivity.check(text == R.string.save_atomic_notice && duration == LENGTH_LONG, "notice text");
                 return new Toast();
             }
             void show() { shown++; }
         }
     }
 }
+class R { static class string { static final int save_atomic_notice = 7; } }
 class MainActivity {
-    static final String SAVE_ATOMIC_NOTICE = "notice";
     boolean gameMode = true, gameStopping, runtimeLoaded = true;
     private final android.os.Handler saveAtomicProbe = new android.os.Handler(android.os.Looper.getMainLooper());
 @@FIELD@@

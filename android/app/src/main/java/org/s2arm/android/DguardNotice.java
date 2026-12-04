@@ -17,11 +17,7 @@ import java.util.concurrent.CountDownLatch;
  * 宏，平台差异文案不进共用头。
  */
 final class DguardNotice {
-    private static final String TITLE = "这款游戏最近几次都没能启动";
-    private static final String MESSAGE = "请把 S2Arm 更新到最新版再进入这款游戏；还是不行，请点「复制诊断」把诊断信息发给我们反馈。";
-    private static final String COPY = "复制诊断";
-    private static final String GO = "仍然启动";
-
+    // 文案在 strings.xml（dguard_*，跟界面语言）：标题 / 仍然启动逐字同 S2A_DGUARD_TITLE(_EN) / S2A_DGUARD_GO(_EN)
     private final Activity activity;
     private final Object lock = new Object();
     private boolean active = true;
@@ -38,7 +34,7 @@ final class DguardNotice {
         activity.runOnUiThread(() -> { if (dialog != null) dialog.dismiss(); });
     }
 
-    /** Blocks the caller (game thread) until the player taps 仍然启动 or the Activity pauses. */
+    /** Blocks the caller (game thread) until the player taps Start anyway (dguard_go) or the Activity pauses. */
     void show(String diag) {
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) return;   // 主线程等闩死锁，不该到这里
         final CountDownLatch done = new CountDownLatch(1);
@@ -55,10 +51,10 @@ final class DguardNotice {
             }
             try {
                 AlertDialog d = new AlertDialog.Builder(activity)
-                    .setTitle(TITLE)
-                    .setMessage(MESSAGE)
-                    .setNeutralButton(COPY, null)   // 复制不关页：下面覆盖成不 dismiss 的按钮
-                    .setPositiveButton(GO, (which, button) -> done.countDown())
+                    .setTitle(R.string.dguard_title)
+                    .setMessage(R.string.dguard_message)
+                    .setNeutralButton(R.string.dguard_copy, null)   // 复制不关页：下面覆盖成不 dismiss 的按钮
+                    .setPositiveButton(R.string.dguard_go, (which, button) -> done.countDown())
                     .create();
                 d.setOnDismissListener(which -> { dialog = null; done.countDown(); });
                 d.setCancelable(false);
@@ -67,7 +63,7 @@ final class DguardNotice {
                 d.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
                     ClipboardManager clipboard = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
                     if (clipboard != null) clipboard.setPrimaryClip(ClipData.newPlainText("S2Arm dguard", diag));
-                    android.widget.Toast.makeText(activity, COPY, android.widget.Toast.LENGTH_SHORT).show();
+                    android.widget.Toast.makeText(activity, R.string.dguard_copy, android.widget.Toast.LENGTH_SHORT).show();
                 });
             } catch (RuntimeException error) {
                 dialog = null;

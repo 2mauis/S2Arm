@@ -88,12 +88,15 @@ final class GameLibrary {
         Log.i("S2Arm", describe());
     }
 
-    private void status(String text) {
-        tell(text);
-        listener.onStatus(text);
+    /** 装好 / 登记好：日志（与电脑回报口）照旧记英文技术行（工具按它认），界面只给玩家一句（同 iOS「已安装完成，祝您玩得愉快」）。 */
+    private void reportInstalled(String logText, GameInstall.Result r) {
+        tell(logText);
+        listener.onStatus(context.getString(r.alreadyActive ? R.string.library_already_installed
+            : r.inPlaceRoot != null && !r.artifactRefreshed ? R.string.library_registered_in_place
+            : r.artifactRefreshed ? R.string.library_updated : R.string.library_installed, r.info.name));
     }
 
-    /** 失败：日志照旧记原始英文串（工具按它认），界面给玩家文案（原因 + 下一步 + 细节）。 */
+    /** 失败：日志照旧记原始英文串（工具按它认），界面给玩家文案（做什么没成 + 原因 + 下一步，不带原始串）。 */
     private void failure(String logText, int what, Throwable error) {
         tell(logText);
         listener.onStatus(PlayerError.text(context, what, error));
@@ -158,7 +161,7 @@ final class GameLibrary {
                         DebugGate.open()), progress(),
                     new GameInstall.ImportListener() {
                         @Override public void installed(File source, GameInstall.Result result) {
-                            status("Game " + outcome(result) + " from import/" + source.getName());
+                            reportInstalled("Game " + outcome(result) + " from import/" + source.getName(), result);
                             // Preserve the deployment receipt after the selected target commits.
                             // A failed receipt read must not turn a committed import into a refusal.
                             try {
@@ -174,7 +177,7 @@ final class GameLibrary {
                             failure("Game import of requested directory refused: " + error.getMessage(), R.string.player_err_import, error);
                         }
                         @Override public void cleanupDeferred(File source, IOException error) {
-                            status("Imported staging cleanup deferred: " + error.getMessage());
+                            tell("Imported staging cleanup deferred: " + error.getMessage());   // 已装好，只是暂存目录稍后再清：玩家不用管，不上屏
                         }
                     });
             } catch (IOException error) {
@@ -220,7 +223,8 @@ final class GameLibrary {
                 throw new GamePack.BadPack("no game package (a folder with manifest.json) in " + root
                     + " or its direct subfolders; pick the folder you copied the package into");
         } catch (GamePack.BadPack | IOException | RuntimeException e) {
-            failure("Game in-place registration refused: " + e.getMessage(), R.string.player_err_import, inPlaceAccess(e, true));
+            Throwable why = inPlaceAccess(e, true);   // 没开「所有文件访问」的真原因进日志（玩家句里只说原因和下一步）
+            failure("Game in-place registration refused: " + why.getMessage(), R.string.player_err_import, why);
             logLibrary();
             return;
         }
@@ -230,7 +234,7 @@ final class GameLibrary {
                     source -> checkedImportSource(source, context.getPackageName(),
                         (context.getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0,
                         DebugGate.open()), inPlaceProgress());
-                status("Game " + outcome(r) + " from in-place " + r.inPlaceRoot);
+                reportInstalled("Game " + outcome(r) + " from in-place " + r.inPlaceRoot, r);
                 try {
                     BootContract.Current now = BootContract.readCurrent(new File(gamesDir, r.titleId));
                     tell("Game import receipt: " + r.titleId + " contentRoot=" + now.contentRoot
@@ -239,7 +243,8 @@ final class GameLibrary {
                     tell("Game import receipt unavailable: " + r.titleId + " from in-place " + r.inPlaceRoot);
                 }
             } catch (GamePack.BadPack | BootContract.BadGame | IOException | RuntimeException e) {
-                failure("Game in-place registration of " + dir + " refused: " + e.getMessage(), R.string.player_err_import, inPlaceAccess(e, true));
+                Throwable why = inPlaceAccess(e, true);
+                failure("Game in-place registration of " + dir + " refused: " + why.getMessage(), R.string.player_err_import, why);
             }
         }
         logLibrary();
@@ -279,7 +284,7 @@ final class GameLibrary {
         return (done, total) -> {
             if (done - last[0] > (64L << 20)) {
                 last[0] = done;
-                listener.onStatus(String.format(Locale.ROOT, "Checking game files in place: %d / %d MiB", done >> 20, total >> 20));
+                listener.onStatus(context.getString(R.string.in_place_progress, GameMods.size(done), GameMods.size(total)));
             }
         };
     }
@@ -304,7 +309,7 @@ final class GameLibrary {
                         }, context.getPackageName(),
                             (context.getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0,
                             DebugGate.open()), progress());
-                        status("Game " + outcome(r));
+                        reportInstalled("Game " + outcome(r), r);
                     } catch (GamePack.BadPack | BootContract.BadGame | IOException | RuntimeException e) {
                         failure("Game import refused" + (root.isEmpty() ? "" : " (" + root.substring(0, root.length() - 1) + ")") + ": " + e.getMessage(),
                             R.string.player_err_import, e);
@@ -354,11 +359,11 @@ final class GameLibrary {
             + (r.previousContentRoot == null ? "" : "; previous " + r.previousContentRoot.substring(0, 19) + " kept");
     }
 
-    // Progress for the panel, every 64 MiB copied.
+    // Progress for the panel, every 64 MiB copied (shown in GB / MB, as the mod list does).
     private GameInstall.Progress progress() {
         long[] last = {0, 0};
         return (done, total) -> {
-            if (done - last[0] > (64L << 20)) { last[0] = done; listener.onStatus(context.getString(R.string.import_progress, done >> 20, total >> 20)); }
+            if (done - last[0] > (64L << 20)) { last[0] = done; listener.onStatus(context.getString(R.string.import_progress, GameMods.size(done), GameMods.size(total))); }
             // 部署工具（deploy_game）按这一行判导入还在推进：进度在涨就继续等，停住才算超时（大包在机上校验 + 复制可远慢于直传）
             if (done - last[1] > (512L << 20)) { last[1] = done; tell("Game import progress: " + (done >> 20) + " / " + (total >> 20) + " MiB"); }
         };

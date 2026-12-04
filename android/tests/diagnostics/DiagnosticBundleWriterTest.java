@@ -158,6 +158,7 @@ public final class DiagnosticBundleWriterTest {
             + "    {\n      \"bytes\" : " + utf8(middle) + ",\n      \"path\" : \"logs/host-20261111-093015.log\",\n      \"truncated\" : false\n    },\n"
             + "    {\n      \"bytes\" : " + utf8(oldest) + ",\n      \"path\" : \"logs/host-20261110-080000.log\",\n      \"truncated\" : false\n    }\n"
             + "  ],\n"
+            + "  \"note\" : \"\",\n"
             + "  \"omitted_logs\" : 0,\n"
             + "  \"platform\" : \"android\",\n"
             + "  \"schema\" : 1,\n"

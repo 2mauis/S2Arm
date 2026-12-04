@@ -25,6 +25,11 @@ public class MainActivity extends Activity
     private FrameLayout root;
     private TextView status;
     private LinearLayout panel;   // diagnostic text over the surface
+    // 调试面板只给诊断应用和调试构建（玩家包是正式构建）；游戏局起局时玩家看加载页（同 iOS ios/loadpage.m：游戏名 + 正在启动），失败在上面说玩家句
+    private boolean debugPanel;
+    private LinearLayout loadPage;   // 游戏局才有；起局成功收起
+    private android.widget.ProgressBar loadSpinner;
+    private TextView loadText;
     private long host;
     private boolean resumed;
     private final int[] windowInsets = new int[4];   // left, top, right, bottom: system bars and cutout
@@ -110,10 +115,8 @@ public class MainActivity extends Activity
     // 缓冲尺寸报上来；这里按它把 surface 的 frame 布成同比例居中矩形，
     // 合成器的 SCALE_TO_WINDOW 拉伸才不变形（native_window 没有 SCALE_FIT）。
     // touchPad 不跟画面矩形：虚拟键要留在两侧黑边上，始终铺满整个窗口。
-    // 存档不能原子提交的提示（与 iOS dprompt 每秒轮询同一判定，文案口径同 S2A_DPROMPT_SAVE_ATOMIC_*；
+    // 存档不能原子提交的提示（与 iOS dprompt 每秒轮询同一判定，文案 R.string.save_atomic_notice 口径同 S2A_DPROMPT_SAVE_ATOMIC_*，跟界面语言；
     // spec 检查只认共用头里的宏，安卓的展示件是 Toast 不是提示条）
-    private static final String SAVE_ATOMIC_NOTICE =
-        "存档提醒：当前存储不能安全保存：保存过程中强退，可能留下写了一半的存档。请等游戏存完再退出。";
     private final android.os.Handler saveAtomicProbe = new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable saveAtomicSample = new Runnable() {
         @Override public void run() {
@@ -122,7 +125,7 @@ public class MainActivity extends Activity
             // 负数 = 状态未知（服务层缺导出，native 已报红）：不当原因位、不提示，本局不再轮询
             if (bits < 0) { Log.e("S2Arm", "存档原子提交状态未知（pollSaveAtomic=" + bits + "），本局不提示"); return; }
             if (bits != 0)
-                android.widget.Toast.makeText(MainActivity.this, SAVE_ATOMIC_NOTICE, android.widget.Toast.LENGTH_LONG).show();
+                android.widget.Toast.makeText(MainActivity.this, R.string.save_atomic_notice, android.widget.Toast.LENGTH_LONG).show();
             saveAtomicProbe.postDelayed(this, 1000);
         }
     };
@@ -252,6 +255,8 @@ public class MainActivity extends Activity
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         root.addView(panel, new FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+        debugPanel = !gameMode || BuildConfig.DEBUG;   // `--es s2arm.panel on|off` 照旧能强开 / 收起（requestOrientation）
+        if (!debugPanel) panel.setVisibility(android.view.View.GONE);
         // Views whose layout, touch or timer paths call native code (TouchPadView: onSizeChanged -> relayout ->
         // touchViewportRevoke; FrameRateOverlay: gamePresentCount) exist only when the library is loaded.
         FrameLayout.LayoutParams fpsLayout = new FrameLayout.LayoutParams(
@@ -298,6 +303,12 @@ public class MainActivity extends Activity
             root.addView(fpsCapBar, fpsCapLayout);
             updateFrameRate(getIntent());
         }
+        if (gameMode) {   // 加载页盖在虚拟手柄和浮层上面（同 iOS 加载页压过虚拟手柄）；调试面板再提到最上面，调试构建照旧看得到
+            loadPage = buildLoadPage(getIntent().getStringExtra(GameActivity.NAME_EXTRA));
+            root.addView(loadPage, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+            panel.bringToFront();
+        }
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             android.graphics.Insets bars = insets.getInsets(
                 android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
@@ -313,6 +324,7 @@ public class MainActivity extends Activity
         if (!runtimeLoaded) {
             status.setTextColor(0xFFFF5252);
             status.setText("Startup failed: " + runtimeRejected);
+            showFailure(PlayerError.text(this, R.string.player_err_start, new IllegalStateException(runtimeRejected)), null);
             return;
         }
         if (gameMode) gameAudioFocus = new GameAudioFocus(this, NativeBridge::setAudioOutputAllowed);
@@ -324,9 +336,9 @@ public class MainActivity extends Activity
             @Override public void onStatus(String text) { runOnUiThread(() -> {
                 if (isDestroyed()) return;
                 games.setText(text);
-                if (text.startsWith(getString(R.string.player_err_start))) {   // GameLibrary 起局失败（Game admission failed）
-                    panel.setVisibility(android.view.View.VISIBLE);
+                if (text.startsWith(getString(R.string.player_err_start))) {   // GameLibrary 起局失败（Game admission failed；原始串已进日志）
                     games.setTextColor(0xFFFF5252);
+                    showFailure(text, null);
                 }
             }); }
             @Override public void onGameReady(GameSession ready) {
@@ -335,7 +347,7 @@ public class MainActivity extends Activity
                     if (gameSession == null) {
                         gameSession = ready;
                         try { GameResume.publish(getCacheDir(), android.os.Process.myPid(), ready.spec); }
-                        catch (java.io.IOException error) { Log.e("S2Arm", "Game startup failed", error); status.setText(PlayerError.text(MainActivity.this, R.string.player_err_start, error)); stopGame("session receipt failed", false); return; }
+                        catch (java.io.IOException error) { Log.e("S2Arm", "Game startup failed", error); showFailure(PlayerError.text(MainActivity.this, R.string.player_err_start, error), "Startup failed: " + error); stopGame("session receipt failed", false); return; }
                     }
                     tryStartGame();
                 });
@@ -440,7 +452,7 @@ public class MainActivity extends Activity
             requestDebugLifecycle(getIntent());
         } catch (LinkageError | RuntimeException e) {
             Log.e("S2Arm", "Native host startup failed", e);
-            status.setText("Startup failed: " + e.getMessage());
+            showFailure(PlayerError.text(this, R.string.player_err_start, e), "Startup failed: " + e.getMessage());
         }
     }
 
@@ -647,12 +659,52 @@ public class MainActivity extends Activity
             gameLifecycle("started");
             saveAtomicProbe.postDelayed(saveAtomicSample, 1000);   // 存档原子提交判定（共用 direct_prompt.c）
             panel.setVisibility(android.view.View.GONE);
+            if (loadPage != null) loadPage.setVisibility(android.view.View.GONE);   // 起局已受理：收起加载页，接着出游戏画面
         } catch (java.io.IOException | RuntimeException | LinkageError error) {
             Log.e("S2Arm", "Game startup failed", error);
-            panel.setVisibility(android.view.View.VISIBLE);
-            status.setText(PlayerError.text(this, R.string.player_err_start, error));
+            showFailure(PlayerError.text(this, R.string.player_err_start, error), "Startup failed: " + error);
             stopGame("game startup failed", false);
         }
+    }
+
+    /** 游戏局的加载页（同 iOS ios/loadpage.m 之后启动的样子）：黑底居中，游戏名 + 转圈 + 「正在启动…」；名字没带来就只有后两样。 */
+    private LinearLayout buildLoadPage(String name) {
+        float dp = getResources().getDisplayMetrics().density;
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setGravity(android.view.Gravity.CENTER);
+        page.setBackgroundColor(Color.BLACK);
+        page.setClickable(true);   // 加载时点不到下面的虚拟手柄
+        int side = Math.round(32 * dp);
+        page.setPadding(side, side, side, side);
+        if (name != null && !name.isEmpty()) {
+            TextView title = new TextView(this);
+            title.setText(name); title.setTextColor(Color.WHITE); title.setTextSize(20);
+            title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD); title.setGravity(android.view.Gravity.CENTER); title.setMaxLines(2);
+            page.addView(title, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        }
+        loadSpinner = new android.widget.ProgressBar(this);
+        LinearLayout.LayoutParams spin = new LinearLayout.LayoutParams(Math.round(32 * dp), Math.round(32 * dp));
+        spin.topMargin = Math.round(22 * dp);
+        page.addView(loadSpinner, spin);
+        loadText = new TextView(this);
+        loadText.setText(R.string.load_starting); loadText.setTextColor(0xB3FFFFFF); loadText.setTextSize(15);
+        loadText.setGravity(android.view.Gravity.CENTER);
+        LinearLayout.LayoutParams line = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        line.topMargin = Math.round(14 * dp);
+        page.addView(loadText, line);
+        return page;
+    }
+
+    /** 起局失败 / 停局原因：玩家在加载页上看玩家句（做什么没成 + 原因 + 下一步，转圈收起）；调试面板（诊断应用 / 调试构建）照旧显示，debug 非空时换成调试串。 */
+    private void showFailure(String player, String debug) {
+        if (debug != null) { status.setTextColor(0xFFFF5252); status.setText(debug); }
+        if (debugPanel) panel.setVisibility(android.view.View.VISIBLE);
+        if (loadPage == null) return;
+        loadSpinner.setVisibility(android.view.View.GONE);
+        loadText.setTextColor(0xFFFF8A80);
+        loadText.setText(player);
+        loadPage.setVisibility(android.view.View.VISIBLE);
     }
 
     private void stopGame(String why, boolean normal) { stopGame(why, normal, normal); }
@@ -863,8 +915,9 @@ public class MainActivity extends Activity
                 startActivityForResult(intent, CheatsPanel.PICK);
             }
         } catch (android.content.ActivityNotFoundException error) {
+            Log.e("S2Arm", "Cheats picker unavailable: " + error.getMessage());   // 原始串只进日志
             new android.app.AlertDialog.Builder(this).setTitle(R.string.cheats_import_failed)
-                .setMessage(String.valueOf(error.getMessage())).setPositiveButton(android.R.string.ok, null).show();
+                .setMessage(R.string.file_picker_missing).setPositiveButton(android.R.string.ok, null).show();
         }
     }
 
@@ -1103,7 +1156,7 @@ public class MainActivity extends Activity
     @Override public void onSessionStop(int reason, String detail) {
         String why = NativeBridge.stopReason(reason) + (detail.isEmpty() ? "" : ": " + detail);
         String readable = PlayerError.stopText(this, detail);   // 认得出的原因（如 GPU 只支持 Vulkan 1.0）给玩家一句看得懂的话
-        if (readable != null) panel.setVisibility(android.view.View.VISIBLE);
+        if (readable != null) showFailure(readable, null);
         status.setText(readable != null ? readable : "Session ended: " + why);
         android.widget.Toast.makeText(this, readable != null ? readable : "S2Arm session ended: " + why,
             android.widget.Toast.LENGTH_LONG).show();
@@ -1508,9 +1561,16 @@ public class MainActivity extends Activity
             touchPad.scaleEditingButtons(factor);
             if (touchEditBar != null) touchEditBar.post(this::placeTouchEditBar);
         } catch (IllegalArgumentException error) {
-            android.widget.Toast.makeText(this, getString(R.string.touch_layout_save_failed, error.getMessage()),
+            Log.e("S2Arm", "Touch buttons not resized: " + error.getMessage());
+            android.widget.Toast.makeText(this, getString(R.string.touch_layout_save_failed, getString(touchSaveReason(error))),
                 android.widget.Toast.LENGTH_LONG).show();
         }
+    }
+
+    /** 布局存不下的玩家句（原因 + 下一步）；TouchLayout 的「F01: …」原文是内部英文，只进日志。 */
+    private static int touchSaveReason(Exception error) {
+        if (error instanceof java.io.IOException) return R.string.touch_layout_err_storage;
+        return String.valueOf(error.getMessage()).contains("overlap") ? R.string.touch_layout_err_overlap : R.string.touch_layout_err_place;
     }
 
     /** Keep the editor bar off the controls; if none is free, keep it see-through. */
@@ -1551,7 +1611,7 @@ public class MainActivity extends Activity
         } catch (IllegalArgumentException | java.io.IOException error) {
             // Stay in the editor: the drags are kept so the player can fix them (e.g. sticks on top of each other).
             Log.e("S2Arm", "Touch layout not saved: " + error.getMessage());
-            android.widget.Toast.makeText(this, getString(R.string.touch_layout_save_failed, error.getMessage()),
+            android.widget.Toast.makeText(this, getString(R.string.touch_layout_save_failed, getString(touchSaveReason(error))),
                 android.widget.Toast.LENGTH_LONG).show();
         }
     }

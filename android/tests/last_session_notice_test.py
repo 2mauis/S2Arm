@@ -8,7 +8,9 @@ Compiles the production LibraryActivity / GameLibrary with the Android stand-ins
 DiagnosticExport) and drives onCreate / onResume over the session marker the :game process keeps
 (LastSession, files/s2a_session.mark). Expectations are written by hand from the maintainer's terms on #528:
 fg and no game process -> one non-blocking notice, marker cleared; bg / none / game still running -> nothing;
-the notice's buttons reuse the More panel's export path. Three negative controls mutate a copy of the source.
+the notice's one action, "Report a Problem…", opens the same report page as the App settings entry (whose fallback
+export reuses the existing export path and that entry's busy state); no separate export / save buttons. Eight negative controls
+(three on the marker / running-game guard, three on the layout, two on the notice's report button) mutate a copy of the source.
 Also the notice's place in the layout (#1230 device notes, maintainer's choice B): the notice sits below the shelf in
 one column instead of floating over the current card's title, the status line keeps floating over the cards, the More
 panel draws above both, and while the panel is open the notice leaves the panel's width free. Real crashes, ApplicationExitInfo and the pixels on screen need a device.
@@ -54,6 +56,9 @@ def stubs():
     out['org/s2arm/android/LastSessionNotice.java'] = '''package org.s2arm.android; import android.content.Context;
  public class LastSessionNotice { static volatile int calls; static volatile long markedAt;
  static String text(Context context,long t){calls++;markedAt=t;return "NOTICE";} }'''
+    # 报修页只记下被打开、拿到的导出 / 保存路径（页面本身另有 report_dialog_test / DiagReportTest）
+    out['org/s2arm/android/ReportDialog.java'] = '''package org.s2arm.android; final class ReportDialog { static volatile int calls; static Runnable export, save;
+ static void show(android.app.Activity a, Runnable e, Runnable s) {calls++;export=e;save=s;} }'''
     out['org/s2arm/android/DiagnosticExport.java'] = '''package org.s2arm.android; import android.content.Context; import java.io.IOException; import java.nio.file.Path;
  public class DiagnosticExport { static volatile int calls;
  public static Path run(Context context) throws IOException {calls++;throw new IOException("fixture: no export here");} }'''
@@ -107,18 +112,23 @@ public class LastSessionProbe {
    button(R.string.last_session_dismiss,0).performClick();
    demand(!shown(a),"dismiss must hide the notice");
   } finally {a.onDestroy();}
-  // The notice's export reuses the More panel's export path and button.
+  // The notice's one action is "Report a Problem…": it opens the same report page as the App settings entry, whose
+  //   fallback export runs the existing DiagnosticExport with the busy state on that entry (no second path, no export / save buttons here).
   Path again=base.resolve("export");mark(again,"fg\n");LastSessionNotice.calls=0;a=open(again);
   try {
    a.onResume();final LibraryActivity exporting=a;
    demand(eventually(() -> shown(exporting)),"second fg marker must show the notice");
-   android.widget.Button panelExport=button(R.string.export_diagnostics,0),noticeExport=button(R.string.export_diagnostics,1);
-   android.view.View.enabledLog.clear();noticeExport.performClick();
-   demand(!shown(a),"choosing export must hide the notice");
-   demand(eventually(() -> DiagnosticExport.calls==1),"notice export must run the existing DiagnosticExport");
+   boolean separate=false;for(android.widget.Button b:android.widget.Button.all)separate|=b.textId==R.string.export_diagnostics||b.textId==R.string.save_diagnostics;
+   demand(!separate,"the notice must offer Report a Problem, not separate export / save buttons");
+   android.widget.Button panelReport=button(R.string.report_problem,0),noticeReport=button(R.string.report_problem,1);
+   android.view.View.enabledLog.clear();noticeReport.performClick();
+   demand(!shown(a),"choosing Report a Problem must hide the notice");
+   demand(ReportDialog.calls==1,"the notice's Report a Problem must open the report page");
+   ReportDialog.export.run();
+   demand(eventually(() -> DiagnosticExport.calls==1),"the report page's export must run the existing DiagnosticExport");
    boolean panelBusy=false,noticeBusy=false;
-   for(Object[] e:android.view.View.enabledLog){if(e[0]==panelExport&&Boolean.FALSE.equals(e[1]))panelBusy=true;if(e[0]==noticeExport)noticeBusy=true;}
-   demand(panelBusy&&!noticeBusy,"the More panel's export button must carry the busy state, not a second path");
+   for(Object[] e:android.view.View.enabledLog){if(e[0]==panelReport&&Boolean.FALSE.equals(e[1]))panelBusy=true;if(e[0]==noticeReport)noticeBusy=true;}
+   demand(panelBusy&&!noticeBusy,"the App settings entry must carry the busy state, not a second path");
   } finally {a.onDestroy();}
   // 布局（#1230 真机观察两处，维护者选 B）：提示和封面流同在一列、排在它下面（不再盖住卡片的游戏名）；状态行照旧浮在封面流底部；
   //   「更多」面板盖在提示和状态行上面，开着时提示右边让出面板宽度
@@ -137,10 +147,10 @@ public class LastSessionProbe {
    android.widget.LinearLayout.LayoutParams sp=(android.widget.LinearLayout.LayoutParams)stageView.layoutParams;
    demand(sp!=null&&sp.height==0&&sp.weight==1f,"the shelf must take the remaining height above the notice");
    demand(notice.layoutParams==np&&np.marginEnd==0,"with the panel closed the notice spans the full width");
-   Method toggle=LibraryActivity.class.getDeclaredMethod("toggleMore");toggle.setAccessible(true);
-   toggle.invoke(a);
+   Method toggle=LibraryActivity.class.getDeclaredMethod("togglePanel",int.class);toggle.setAccessible(true);
+   toggle.invoke(a,LibraryActivity.PANEL_APP);
    demand(((android.view.View)panel).getVisibility()==android.view.View.VISIBLE&&np.marginEnd==panelWidth&&notice.layoutParams==np,"with the panel open the notice must leave the panel's width free");
-   toggle.invoke(a);
+   toggle.invoke(a,LibraryActivity.PANEL_APP);
    demand(((android.view.View)panel).getVisibility()==android.view.View.GONE&&np.marginEnd==0,"closing the panel must give the notice its full width back");
   } finally {a.onDestroy();}
   demand(android.app.AlertDialog.Builder.shown==0,"the notice must never block the library with a dialog");
@@ -150,6 +160,8 @@ public class LastSessionProbe {
 '''
 
 CHECK_CALL = '        checkLastSession();\n'
+NOTICE_REPORT = '{ hideNotice(); exportButton.performClick(); }'
+NOTICE_ADD = '        noticeActions.addView(noticeReport); noticeActions.addView(noticeDismiss);\n'
 NOTICE_IN_COLUMN = '        column.addView(notice, noticeParams);\n'
 NOTICE_OVERLAY = '        root.addView(notice, new android.widget.FrameLayout.LayoutParams(-1, -2, android.view.Gravity.BOTTOM));\n'
 PANEL_MARGIN = '        noticeParams.setMarginEnd(open ? panelWidth : 0);\n'
@@ -185,7 +197,7 @@ class LastSessionNoticeTest(unittest.TestCase):
     def test_notice_contract(self):
         result = self.run_probe()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('PASS last-session notice on actual LibraryActivity: 23 checks', result.stdout)
+        self.assertIn('PASS last-session notice on actual LibraryActivity: 25 checks', result.stdout)
 
     def test_no_check_on_resume_negative_control(self):
         result = self.run_probe((CHECK_CALL, ''))
@@ -202,6 +214,17 @@ class LastSessionNoticeTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('the marker must be cleared once the notice is shown', result.stderr)
 
+
+    def test_notice_report_negative_control(self):
+        result = self.run_probe((NOTICE_REPORT, '{ hideNotice(); exportDiagnostics(exportButton, false); }'))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("the notice's Report a Problem must open the report page", result.stderr)
+
+    def test_notice_export_buttons_negative_control(self):
+        result = self.run_probe((NOTICE_ADD, NOTICE_ADD + '        Button noticeSave = new Button(this); noticeSave.setText(R.string.save_diagnostics);\n'
+                                 '        noticeActions.addView(noticeSave);\n'))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('the notice must offer Report a Problem, not separate export / save buttons', result.stderr)
 
     def test_notice_overlay_negative_control(self):
         result = self.run_probe((NOTICE_IN_COLUMN, NOTICE_OVERLAY))

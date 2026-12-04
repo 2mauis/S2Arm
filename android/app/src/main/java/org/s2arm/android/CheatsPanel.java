@@ -242,7 +242,7 @@ final class CheatsPanel {
             on = next;
             Log.i("S2Arm", "Cheats: " + key + (checked ? " on" : " off"));
         } catch (IOException e) {
-            alert(R.string.cheats_error_toggle_not_saved, e.getMessage());
+            alert(R.string.cheats_error_toggle_not_saved, e);
             sw.setChecked(!checked);
         }
         state.run();
@@ -255,7 +255,7 @@ final class CheatsPanel {
                 try {
                     Files.delete(dir.resolve(f.name));
                 } catch (IOException e) {
-                    alert(R.string.cheats_error_delete_failed, e.getMessage());
+                    alert(R.string.cheats_error_delete_failed, e);
                     return;
                 }
                 Set<String> next = Cheats.without(on, f.name);
@@ -263,15 +263,17 @@ final class CheatsPanel {
                     Cheats.write(dir.resolve(Cheats.ENABLED), Cheats.enabledText(next).getBytes(StandardCharsets.UTF_8));
                     on = next;
                 } catch (IOException e) {
-                    alert(R.string.cheats_error_toggle_not_saved, e.getMessage());
+                    alert(R.string.cheats_error_toggle_not_saved, e);
                 }
                 Log.i("S2Arm", "Cheats: deleted " + f.name);
                 reload();
             }).show();
     }
 
-    private void alert(int title, String message) {
-        new AlertDialog.Builder(activity).setTitle(title).setMessage(message == null ? "" : message)
+    /** 写不动金手指文件：标题说哪件事没成，正文给下一步；原始异常串只进日志。 */
+    private void alert(int title, IOException error) {
+        Log.e("S2Arm", "Cheats: file write failed: " + error.getMessage());
+        new AlertDialog.Builder(activity).setTitle(title).setMessage(R.string.storage_write_retry)
             .setPositiveButton(android.R.string.ok, null).show();
     }
 }
