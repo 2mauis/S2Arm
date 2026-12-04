@@ -39,6 +39,33 @@ class RewriteRefreshTests(unittest.TestCase):
         self.c = jobcase.fake_context(self.tmp, private=self.tmp, emit=lambda kind, text, **_: self.events.append(text), library=self.tmp / "library", work_root=self.tmp / "work",
                                        catalog=lambda: {"games": [{"id": g} for g in ("0100A", "0100B")]})
 
+    def test_sgrade_rewrite_is_cached_by_its_inputs(self):
+        # 12-03：同一程序 + 同一补丁记号 + 同一逐款表的 S 级改写只做一次，第二次取缓存。期望手写：
+        #   ① 同输入两次 → 改写 1 次、产物内容相同 ② kit 里的改写产物（main.patched.bin）变了 → 仍命中 ③ 原件程序模块改一个字节 → 再改写
+        #   ④ kit 里的逐款表（widen_sites.tsv）变了 → 再改写 ⑤ 补丁记号变了 → 再改写 ⑥ 留 2 份时存了 4 份 → 只剩最近 2 份
+        kit = self.tmp / "kit"; kit.mkdir(); (kit / "main.patched.bin").write_bytes(b"old"); (kit / "widen_sites.tsv").write_text("w1")
+        calls = []
+        def fake(c, game, base, exefs, target, work):
+            calls.append(1); root = Path(work) / "root"; root.mkdir(); (root / "main.patched.bin").write_bytes(b"new" + bytes([len(calls)]))
+            (root / "cpatch_rows.tsv").write_text("t"); return root, ["main"], [root / "cpatch_rows.tsv"]
+        game = {"id": "0100A"}
+        def run(key="k1"):
+            with tempfile.TemporaryDirectory(dir=self.tmp) as w:
+                out, mods, tables = rr.sgrade_cached(self.c, game, kit, self.exefs, "ios", Path(w), key, "t1")
+                return (out / "main.patched.bin").read_bytes(), mods, [p.name for p in tables], [p.read_text() for p in tables]
+        with patch.object(rr, "sgrade_rewrite", fake), patch.object(rr, "own_table_ok", return_value=False):
+            first = run(); second = run()
+            self.assertEqual(len(calls), 1, "① 同输入第二次应取缓存"); self.assertEqual(first, second)
+            (kit / "main.patched.bin").write_bytes(b"applied"); run()
+            self.assertEqual(len(calls), 1, "② kit 里的改写产物变了不该失效")
+            (self.exefs / "main").write_bytes(b"y"); run(); self.assertEqual(len(calls), 2, "③ 原件程序变了要再改写")
+            (kit / "widen_sites.tsv").write_text("w2"); run(); self.assertEqual(len(calls), 3, "④ 逐款表变了要再改写")
+            run("k2"); self.assertEqual(len(calls), 4, "⑤ 补丁记号变了要再改写")
+            with patch.object(rr, "SGRADE_CACHE_KEEP", 2):
+                (self.exefs / "main").write_bytes(b"z"); run()
+            left = [x for x in (self.tmp / "cache" / "sgrade").iterdir() if not x.name.startswith(".")]
+            self.assertEqual(len(left), 2, f"⑥ 只留最近 2 份，实际 {len(left)}")
+
     def test_rewriter_bin_decodes_utf8_child_output_explicitly(self):
         binary = self.tmp / "rewriter"
         binary.write_text("fixture")
