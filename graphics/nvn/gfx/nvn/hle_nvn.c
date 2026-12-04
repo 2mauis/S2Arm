@@ -348,13 +348,15 @@ static void gva_free(uint64_t g) {
     pthread_rwlock_unlock(&g_gva_lk);
 }
 // 池的 GPU 地址段扩到 n 字节（D-6VG6：池上伸出池尾的缓冲对象，尾部的缓冲区地址也要换得回 CPU 地址）。不碰下一段才扩（段间留的 64 KB 间隔够大多数情况）；
-//   碰了就不扩、返回 0（调用方记一行）
+//   碰了就不扩、返回 0（调用方记一行）。扩到「恰好等于下一段起点」不算碰（[g, g+n) 与下一段不重叠；nvn_ga2ca 对等于下一段起点的地址取下一段）：
+//   #2521 / D-V66Z（01007EF00011E000 拍照）0x24000 的池上建 0x40000 的缓冲，gva_alloc 给下一段的起点正好是 g + 0x40000（池长取整到 64 KB 再留 64 KB），
+//   原先用严格小于判，382 次全被拒、池尾之后地址换不回，GPU 挂死
 static int gva_extend(uint64_t g, uint64_t n) {
     int ok = 0;
     pthread_rwlock_wrlock(&g_gva_lk);
     for (int i = 0; i < g_ngva; i++) if (g_gva[i].g == g) {
         if (n <= g_gva[i].n) ok = 1;
-        else if (i + 1 >= g_ngva || g + n < g_gva[i + 1].g) { g_gva[i].n = n; ok = 1; }
+        else if (i + 1 >= g_ngva || g + n <= g_gva[i + 1].g) { g_gva[i].n = n; ok = 1; }
         break; }
     pthread_rwlock_unlock(&g_gva_lk);
     return ok;
