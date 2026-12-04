@@ -410,7 +410,7 @@ struct ExportSessionView: View {
             if run.platforms.count > 1 { Text(platformName(platform)).font(.manrope(15, .bold)) }
             HStack(alignment: .top, spacing: 52) {
                 bigStat(x("done.time"), clock(o.seconds))
-                if let bytes = o.appBytes { bigStat(x(platform == .mac ? "done.macSize" : platform == .android ? "done.android.size" : "done.ipa"), size(bytes)) }   // 安卓：APK 加游戏资源（outputBytes）
+                if let bytes = o.appBytes { bigStat(x(platform == .mac ? "done.macSize" : platform == .android ? "done.android.size" : "done.ipa"), size(bytes)) }   // 安卓：两个文件共（outputBytes）
                 if platform != .mac, platform != .android, let bytes = o.packBytes { bigStat(x("done.pack"), size(bytes)) }
                 Spacer(minLength: 0)
             }
@@ -426,34 +426,43 @@ struct ExportSessionView: View {
             if run.platforms.count > 1 {
                 successActions(platform).frame(maxWidth: .infinity, alignment: .trailing)
             }
-            if platform == .android { androidNext(o) }   // 安卓：装上了说去哪打开；没装上说怎么经 USB 调试装（不是 iOS 的签名 / 导出那一套）
+            if platform == .android { androidNext(o) }   // 安卓：拿到的两个文件 + 推了说打开 S2Arm、没推说怎么装到手机三步（不是 iOS 的签名 / 导出那一套）
             if platform == .ios {   // 出好 iPhone 版后下一步：导出确认页要接着做的写它接着做什么；单独出包的告诉玩家点「导出…」
                 Text(afterBuildNote).font(.manrope(13)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 
-    /// 只有安卓成了时的副标题：装上了「已装到你的安卓手机（型号）」，没装「安卓包出好了」
-    private var androidSubtitle: String {
-        let (id, phone) = AndroidResult.subtitle(installedSerial: run.outcomes[.android]?.installedSerial, phones: model.androidPhones)
-        return x(id).replacingOccurrences(of: "{0}", with: phone ?? "")
+    /// 只有安卓成了时的副标题：推到手机了「已推到你的安卓手机」（打开 S2Arm 自动导入那句在正文，副标题一行放不下），没推「安卓包出好了」
+    private var androidSubtitle: String { x(AndroidResult.subtitle(installedSerial: run.outcomes[.android]?.installedSerial)) }
+
+    /// 安卓成功后：写清拿到的两个文件；推到手机了只说打开 S2Arm 自动导入，没推列「怎么装到手机」三步
+    @ViewBuilder private func androidNext(_ o: ExportRun.Outcome) -> some View {
+        if let names = AndroidResult.fileNames(s2arm: o.s2arm, img: o.img) {
+            Text(x("done.android.files").replacingOccurrences(of: "{0}", with: names.s2arm).replacingOccurrences(of: "{1}", with: names.img))
+                .font(.manrope(13.5, .semibold)).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                .accessibilityIdentifier("result.android.files")
+        }
+        if let serial = o.installedSerial, !serial.isEmpty {
+            Text(x("done.android.pushedNext")).font(.manrope(13)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        } else {
+            androidHowto
+        }
     }
 
-    /// 安卓成功后的下一步：装上了一句去手机桌面找图标；没装上列怎么开 USB 调试、连好后再出一次（APK 不能单独拷到手机上装：游戏资源要由启动器推进手机）
-    @ViewBuilder private func androidNext(_ o: ExportRun.Outcome) -> some View {
-        if let serial = o.installedSerial, !serial.isEmpty {
-            Text(x("done.android.open")).font(.manrope(13)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        } else {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(x("done.android.howto")).font(.manrope(14, .bold))
-                ForEach(1...5, id: \.self) { k in
-                    Text(x("done.android.howto.\(k)")).font(.manrope(13)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-                Text(x("done.android.howto.again")).font(.manrope(13, .semibold)).fixedSize(horizontal: false, vertical: true).padding(.top, 4)
-                Text(x("done.android.howto.usb3")).font(.manrope(12.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    /// 「怎么装到手机」三步（首次装一次通用 App → 两个文件拷进「放这里导入」→ 打开 S2Arm 自动导入）+「打开下载页」；成功页没推、推送失败页共用
+    private var androidHowto: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(x("done.android.howto")).font(.manrope(14, .bold))
+            ForEach(1...3, id: \.self) { k in
+                Text(x("done.android.howto.\(k)")).font(.manrope(13)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
-            .accessibilityElement(children: .combine).accessibilityIdentifier("result.android.howto")
+            Link(destination: AndroidResult.downloadPage) {
+                Label(x("done.android.download"), systemImage: "arrow.down.circle")
+            }
+            .font(.manrope(13, .semibold)).padding(.top, 2).controllerID("result.android.download")
         }
+        .accessibilityElement(children: .contain).accessibilityIdentifier("result.android.howto")
     }
 
     private func successActions(_ platform: ExportPlatform) -> some View {
@@ -462,10 +471,10 @@ struct ExportSessionView: View {
             if platform == .ios, let ipa = outcome?.ipa, !ipa.isEmpty {
                 finderButton(loc.t("s2arm.export.revealIpa")) { model.revealIpa(ipa) }
             }
-            if platform != .android, let game { finderButton(loc.t("s2arm.export.openGameFolder")) { model.reveal(game) } }   // 安卓的 APK 不在游戏文件夹里：主按钮直接显示 APK
+            if platform != .android, let game { finderButton(loc.t("s2arm.export.openGameFolder")) { model.reveal(game) } }   // 安卓的两个文件不在游戏文件夹里：主按钮直接打开它们所在的文件夹
             switch Self.primaryAction(platform) {
-            case .revealApk:
-                Button { model.revealApk(outcome?.apk) } label: {
+            case .revealAndroidFiles:
+                Button { model.revealAndroidFiles(AndroidResult.folder(folder: outcome?.folder, s2arm: outcome?.s2arm)) } label: {
                     Label(x("done.android.reveal"), systemImage: "folder")
                 }
                 .controllerButtonStyle(LauncherPrimaryButtonStyle(prominent: true)).keyboardShortcut(.defaultAction)
@@ -525,7 +534,7 @@ struct ExportSessionView: View {
                             .controllerID("result.mac.play").controllerShortcut(.rightTrigger, focused: true)
                         if let game { Button(loc.t("s2arm.export.openGameFolder")) { model.reveal(game) } }
                     } else if platform == .android {
-                        Button(x("done.android.reveal")) { model.revealApk(outcome?.apk) }
+                        Button(x("done.android.reveal")) { model.revealAndroidFiles(AndroidResult.folder(folder: outcome?.folder, s2arm: outcome?.s2arm)) }
                             .controllerID("result.android.reveal").controllerShortcut(.rightTrigger, focused: true)
                     } else if platform == .tvos {
                         Button(x("installAppleTV")) { if let game { model.installAppleTV(game) } }
@@ -549,12 +558,13 @@ struct ExportSessionView: View {
 
     /// 没成：人话原因、下一步、能重试；错误摘要带齐电脑和游戏信息，告诉玩家发到哪。
     private func failureRow(_ platform: ExportPlatform, name: String, outcome: ExportRun.Outcome) -> some View {
-        let installFailed = platform == .android && outcome.code == AndroidResult.installFailedCode   // 包是好的、只有装机没成：不给整包重来，给「重新装到手机」
+        let pushFailed = platform == .android && outcome.code == AndroidResult.pushFailedCode   // 两个文件是好的、只有推到手机没成：不给整包重来，给「重新推到手机」
+        let folder = AndroidResult.folder(folder: outcome.folder, s2arm: outcome.s2arm)
         return VStack(alignment: .leading, spacing: 10) {
             Text(name).font(.manrope(14.5, .bold))
-            Text(loc.backend(outcome.message.isEmpty ? JobOutcome.interruptedMessage : outcome.message)).font(.manrope(13.5)).fixedSize(horizontal: false, vertical: true)
-            if installFailed {
-                androidInstallFailure(outcome)
+            Text(pushFailed ? x("fail.android.title") : loc.backend(outcome.message.isEmpty ? JobOutcome.interruptedMessage : outcome.message)).font(.manrope(13.5)).fixedSize(horizontal: false, vertical: true)
+            if pushFailed {
+                androidPushFailure(outcome, folder: folder)
             } else if !outcome.suggestion.isEmpty { Text(loc.backend(outcome.suggestion)).font(.manrope(13)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             ReportHint()
             HStack(spacing: 14) {
@@ -566,12 +576,11 @@ struct ExportSessionView: View {
                 if let code = outcome.code, S2ArmLauncherModel.environmentCodes.contains(code) {
                     Button(loc.t("s2arm.env.title")) { model.showEnvironment = true }.controllerButtonStyle(LauncherSecondaryButtonStyle(prominent: true))
                 }
-                if installFailed {
-                    let apk = model.failedInstallApk(session.gameID ?? "", factsApk: outcome.installApk)
-                    if apk != nil { Button(x("done.android.reveal")) { model.revealApk(apk) }.controllerButtonStyle(LauncherSecondaryButtonStyle(prominent: true)) }
-                    // 照原请求再出一次、带同一台手机（facts.serial；没给就按出包页当前选的那台）
-                    Button(x("fail.android.reinstall")) { if let game { model.export(game, platforms: [.android], androidSerial: outcome.installSerial) } }
-                        .controllerButtonStyle(LauncherPrimaryButtonStyle(prominent: true)).controllerShortcut(.rightTrigger, focused: true).controllerID("result.android.reinstall")
+                if pushFailed {
+                    if folder != nil { Button(x("done.android.reveal")) { model.revealAndroidFiles(folder) }.controllerButtonStyle(LauncherSecondaryButtonStyle(prominent: true)) }
+                    // 照原请求再出一次、推到同一台手机（facts.serial；没给就按出包页当前选的那台）
+                    Button(x("fail.android.repush")) { if let game { model.export(game, platforms: [.android], androidSerial: outcome.installSerial) } }
+                        .controllerButtonStyle(LauncherPrimaryButtonStyle(prominent: true)).controllerShortcut(.rightTrigger, focused: true).controllerID("result.android.repush")
                 } else {
                     Button(x("fail.retry")) { if let game { model.export(game, platforms: [platform]) } }.controllerButtonStyle(LauncherPrimaryButtonStyle(prominent: true)).controllerShortcut(.rightTrigger, focused: true)
                 }
@@ -597,13 +606,14 @@ struct ExportSessionView: View {
         .frame(maxWidth: .infinity, alignment: .leading)   // 每行按内容宽度居中会让上下两个平台错开
     }
 
-    /// 安卓装机失败（android_install_failed）：APK 已出好在哪（facts.apk 优先，再按出包目录找），按 facts.reason 给一句下一步（没给 facts 按 other）
-    @ViewBuilder private func androidInstallFailure(_ outcome: ExportRun.Outcome) -> some View {
-        let apk = model.failedInstallApk(session.gameID ?? "", factsApk: outcome.installApk)
-        Text(apk.map { x("fail.android.apk").replacingOccurrences(of: "{0}", with: ($0 as NSString).abbreviatingWithTildeInPath) } ?? x("fail.android.apkFolder"))
+    /// 安卓推到手机失败（android_install_failed）：两个文件已出好在哪（facts.folder / s2arm），按 facts.reason 给一句下一步（没给 facts 按 other），
+    /// 下面照列「怎么装到手机」三步：任何原因都能手动拷过去
+    @ViewBuilder private func androidPushFailure(_ outcome: ExportRun.Outcome, folder: String?) -> some View {
+        Text(folder.map { x("fail.android.files").replacingOccurrences(of: "{0}", with: ($0 as NSString).abbreviatingWithTildeInPath) } ?? x("fail.android.filesLibrary"))
             .font(.manrope(13)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
         Text(x(AndroidResult.reasonKey(outcome.installReason))).font(.manrope(13, .semibold)).fixedSize(horizontal: false, vertical: true)
             .accessibilityIdentifier("result.android.reason")
+        androidHowto.padding(.top, 4)
     }
 
     // ---- log ----
