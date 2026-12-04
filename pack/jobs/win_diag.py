@@ -30,11 +30,21 @@ def _query(log, xpath, count=60, timeout=15, run=subprocess.run):
         return "", f"超过 {timeout} 秒"  # 非玩家句
     except OSError as e:
         return "", f"起不来：{e}"  # 非玩家句
-    out = r.stdout.decode("utf-8", "replace") if isinstance(r.stdout, bytes) else (r.stdout or "")
+    out = _text(r.stdout)
     if r.returncode:
-        err = r.stderr.decode("utf-8", "replace") if isinstance(r.stderr, bytes) else (r.stderr or "")
+        err = _text(r.stderr)
         return out, f"退出码 {r.returncode}：{err.strip()[:200]}"  # 非玩家句
     return out, None
+
+
+def _text(b):
+    """wevtutil 的文本输出按控制台代码页（中文 Windows 是 GBK）：先试 UTF-8，不行按系统代码页（同 winenv._exit_reason）"""
+    if not isinstance(b, bytes):
+        return b or ""
+    try:
+        return b.decode("utf-8")
+    except UnicodeDecodeError:
+        return b.decode("mbcs" if os.name == "nt" else "gbk", errors="replace")
 
 
 def events_of(text):
