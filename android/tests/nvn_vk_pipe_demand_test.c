@@ -23,7 +23,8 @@ static nvn_gpu_pipe g_try_cached_pipe;
 static int g_probe_hold, g_probe_entered;
 static int g_gate_hold, g_gate_entered;
 static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;
-int nvn_vk_pipe_try_cached(const nvn_gpu_pipe_desc *d, nvn_gpu_pipe *out) {
+int nvn_vk_pipe_try_cached(const nvn_gpu_pipe_desc *d, const uint8_t identity[32], nvn_gpu_pipe *out) {
+    (void)identity;
     (void)d;
     if (out) *out = NULL;
     pthread_mutex_lock(&g_mu);

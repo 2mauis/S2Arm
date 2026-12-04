@@ -271,9 +271,22 @@ static struct plc_rec g_plc_rec;
 // 所以把「驱动的缓存数据有多大」交给用例定：取数据时在真数据后面补 g_plc_extra + g_plc_per_pipe × 自 g_plc_pipe_base 起建的管线数 个填充字节
 // （模拟真驱动的缓存随管线变大）；下一局读回时（带着填充）建缓存前把填充去掉再交给 lavapipe（g_plc_strip_tail）。
 // 三个值缺省全 0 = 原样转给真函数，C88 等其余用例不受影响。
-static size_t g_plc_extra, g_plc_per_pipe;
-static unsigned g_plc_pipe_base;
+static _Atomic size_t g_plc_extra, g_plc_per_pipe;
+static _Atomic unsigned g_plc_pipe_base;
 static int g_plc_strip_tail;
+#ifdef S2A_PIPE_CACHE_TAIL_TEST
+static _Atomic unsigned char g_plc_tail_byte = 0xA5;
+static atomic_int g_plc_hold_write, g_plc_write_entered, g_plc_release_write;
+int __real_nvk_driver_cache_write(const char *, const uint8_t[16], const void *, size_t, char *, size_t);
+int __wrap_nvk_driver_cache_write(const char *dir, const uint8_t uuid[16], const void *data, size_t size,
+                                  char *why, size_t why_size) {
+    if (atomic_exchange(&g_plc_hold_write, 0)) {
+        atomic_store(&g_plc_write_entered, 1);
+        while (!atomic_load(&g_plc_release_write)) sched_yield();
+    }
+    return __real_nvk_driver_cache_write(dir, uuid, data, size, why, why_size);
+}
+#endif
 VKAPI_ATTR VkResult VKAPI_CALL __real_vkCreatePipelineCache(VkDevice, const VkPipelineCacheCreateInfo *, const VkAllocationCallbacks *, VkPipelineCache *);
 VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkCreatePipelineCache(VkDevice device, const VkPipelineCacheCreateInfo *ci, const VkAllocationCallbacks *a, VkPipelineCache *out) {
     g_plc_rec.cache_creates++;
@@ -291,8 +304,9 @@ VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkCreatePipelineCache(VkDevice device, con
 VKAPI_ATTR VkResult VKAPI_CALL __real_vkGetPipelineCacheData(VkDevice, VkPipelineCache, size_t *, void *);
 VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkGetPipelineCacheData(VkDevice device, VkPipelineCache cache, size_t *size, void *data) {
     size_t extra = g_plc_extra;
-    if (g_plc_per_pipe)
-        extra += g_plc_per_pipe * (size_t)(__atomic_load_n(&g_plc_rec.gp, __ATOMIC_RELAXED) + __atomic_load_n(&g_plc_rec.cp, __ATOMIC_RELAXED) - g_plc_pipe_base);
+    size_t per_pipe = g_plc_per_pipe;
+    if (per_pipe)
+        extra += per_pipe * (size_t)(__atomic_load_n(&g_plc_rec.gp, __ATOMIC_RELAXED) + __atomic_load_n(&g_plc_rec.cp, __ATOMIC_RELAXED) - g_plc_pipe_base);
     VkResult r;
     if (!extra) {
         r = __real_vkGetPipelineCacheData(device, cache, size, data);
@@ -308,6 +322,9 @@ VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkGetPipelineCacheData(VkDevice device, Vk
     if (r != VK_SUCCESS && r != VK_INCOMPLETE) return r;
     size_t fill = 0;
     if (w == rs) { fill = cap - w < extra ? cap - w : extra; memset((char *)data + rs, 0xA5, fill); }
+#ifdef S2A_PIPE_CACHE_TAIL_TEST
+    if (fill) ((uint8_t *)data)[rs + fill - 1] = atomic_load(&g_plc_tail_byte);
+#endif
     *size = w + fill;
     if (w == rs && fill == extra) { __atomic_store_n(&g_plc_rec.last_data, *size, __ATOMIC_RELAXED); return VK_SUCCESS; }
     return VK_INCOMPLETE;   // 容量不够（取大小之后又有新管线）：按规范只写放得下的部分
@@ -9712,7 +9729,12 @@ static void *c89_thr_main(void *arg) {
 //  ① 阈值调到不会触发局中补写、建 3 条管线：调用前目录为空（负对照：没有这次调用就没有文件）；
 //  ② 调用后后台写完成 1 次、目录里恰好 1 个正式文件、无残留临时文件；会话仍开着（之后还能建管线）；
 //  ③ 再调一次、没有新管线：记「与上次一致没写」，文件原样。
-void nvn_gpu_vk_pipe_cache_flush(void);
+void nvn_gpu_vk_pipe_cache_flush(uint64_t deadline);
+static void c907_flush(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    nvn_gpu_vk_pipe_cache_flush((uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec + 500000000ull);
+}
 static void c907_retained_flush(const char *sdir) {
     char tmpl[512];
     const char *tmp = getenv("TMPDIR");
@@ -9728,14 +9750,14 @@ static void c907_retained_flush(const char *sdir) {
     struct c89_dir before = c89_scan(dir);
     CHECK(before.nreg == 0 && before.nother == 0, "C907 ① 调用前目录应为空（局中补写不该触发）→ 正式 %d 个、其他 %d 个", before.nreg, before.nother);
     struct c89_st b = c89_stats();
-    nvn_gpu_vk_pipe_cache_flush();
+    c907_flush();
     struct c89_st a = c89_wait_done(&b, 1, 5000);
     struct c89_dir d1 = c89_scan(dir);
     CHECK(a.saves == b.saves + 1 && a.ok == b.ok + 1 && a.failed == b.failed, "C907 ② 应交后台写 1 次且成功 → saves +%llu ok +%llu failed +%llu",
           (unsigned long long)(a.saves - b.saves), (unsigned long long)(a.ok - b.ok), (unsigned long long)(a.failed - b.failed));
     CHECK(d1.nreg == 1 && d1.nother == 0 && d1.size > 0, "C907 ② 目录里应恰好 1 个正式文件、无临时文件 → 正式 %d 个、其他 %d 个、%ld 字节", d1.nreg, d1.nother, d1.size);
     c89_sleep_ms(20);   // 后台写线程先记成功、再清「在飞」：留一点时间让它清完，第二次调用不因「在飞」被跳过
-    nvn_gpu_vk_pipe_cache_flush();
+    c907_flush();
     struct c89_st a2 = c89_stats();
     struct c89_dir d2 = c89_scan(dir);
     CHECK(a2.saves == a.saves && a2.same == a.same + 1, "C907 ③ 没有新管线：不该再写、应记一次「一致没写」→ saves +%llu same +%llu",
@@ -9746,6 +9768,66 @@ static void c907_retained_flush(const char *sdir) {
     c89_rm_tree(dir);
     printf("C907 保留路径管线缓存落盘：已核对（%ld 字节）\n", d1.size);
 }
+
+#ifdef S2A_PIPE_CACHE_TAIL_TEST
+struct c907_tail_stop { atomic_int entered, returned; };
+static void *c907_tail_stop_main(void *arg) {
+    struct c907_tail_stop *stop = arg;
+    atomic_store(&stop->entered, 1);
+    c907_flush();
+    atomic_store(&stop->returned, 1);
+    return NULL;
+}
+
+static void c907_retained_tail(const char *sdir, int with_stop) {
+    char tmpl[512], file[900];
+    const char *tmp = getenv("TMPDIR");
+    snprintf(tmpl, sizeof tmpl, "%s/s2a-plc-tail.XXXXXX", tmp && tmp[0] ? tmp : "/tmp");
+    char *dir = mkdtemp(tmpl);
+    CHECK(dir != NULL, "C907 尾片创建目录");
+    if (!dir) return;
+    g_plc_extra = C89_X1;   // 两份驱动数据长度相同，最后一个字节代表新建管线。
+    atomic_store(&g_plc_tail_byte, 0xA5);
+    atomic_store(&g_plc_write_entered, 0);
+    atomic_store(&g_plc_release_write, 0);
+    atomic_store(&g_plc_hold_write, 1);
+    CHECK(c89_open(dir, 3, 0, 0), "C907 尾片 open");
+    struct c89_st baseline = c89_stats();
+    c88_make_pipes(sdir);
+    for (int i = 0; i < 1000 && !atomic_load(&g_plc_write_entered); i++) c89_sleep_ms(1);
+    CHECK(atomic_load(&g_plc_write_entered), "C907 尾片旧快照已交写盘线程");
+    atomic_store(&g_plc_tail_byte, 0xB6);
+    c89_more_pipes(sdir, 1);
+    CHECK(c89_stats().made == baseline.made + 4, "C907 尾片在旧写期间新建一条管线");
+    struct c907_tail_stop stop = {0};
+    pthread_t thread;
+    int started = with_stop && pthread_create(&thread, NULL, c907_tail_stop_main, &stop) == 0;
+    CHECK(!with_stop || started, "C907 尾片启动 Stop");
+    if (started) {
+        for (int i = 0; i < 1000 && !atomic_load(&stop.entered); i++) c89_sleep_ms(1);
+        CHECK(atomic_load(&stop.entered), "C907 尾片 Stop 已启动");
+        for (int i = 0; i < 25 && !atomic_load(&stop.returned); i++) c89_sleep_ms(1);
+        CHECK(!atomic_load(&stop.returned), "C907 尾片 Stop 必须等最终写入回执");
+    }
+    atomic_store(&g_plc_release_write, 1);
+    if (started) pthread_join(thread, NULL);
+    c89_wait_done(&baseline, 2, 1000);
+    struct c89_dir found = c89_scan(dir);
+    snprintf(file, sizeof file, "%s/%s", dir, found.name);
+    size_t bytes = 0;
+    uint8_t *data = read_file(file, &bytes);
+    unsigned tail = data && bytes ? data[bytes - 1] : 0;
+    CHECK(tail == 0xB6, "C907 尾片最终落盘应包含新代际 → 期望 b6，实得 %02x", tail);
+    free(data);
+    nvn_gpu_err e = {0};
+    CHECK(OK(nvn_gpu_close(5000000000ull, &e)), "C907 尾片 close：%s", e.why);
+    atomic_store(&g_plc_hold_write, 0);
+    atomic_store(&g_plc_tail_byte, 0xA5);
+    g_plc_extra = 0;
+    c89_rm_tree(dir);
+    printf("C907 同尺寸尾片（%s）：持久字节 %02x\n", with_stop ? "Stop" : "后台追写", tail);
+}
+#endif
 
 static void c89_midrun_save(const char *sdir) {
     char tmpl[512];
@@ -11604,6 +11686,18 @@ int main(int argc, char **argv) {
     }
     if (argc > 5 && !strcmp(argv[2], "--c89-child")) return c89_child_main(argv);   // C89 里被 SIGKILL 的那一局：由 c89_midrun_save 起
     printf("device: %s (%s)\n", g_dev.properties.deviceName, g_dev.driver_name);
+#ifdef S2A_PIPE_CACHE_TAIL_TEST
+    if (argc > 2 && !strcmp(argv[2], "--pipe-cache-tail")) {
+        g_desc.host_device = &g_dev;
+        g_desc.app_label = "pipe-cache-tail-test";
+        c89_midrun_save(argv[1]);
+        c907_retained_flush(argv[1]);
+        c907_retained_tail(argv[1], 1);
+        c907_retained_tail(argv[1], 0);
+        s2a_vk_device_destroy(&g_dev, 1);
+        return g_fail ? 1 : 0;
+    }
+#endif
 #ifdef S2A_BACKEND_PIPE_CALL_TEST
     if (argc > 2 && !strcmp(argv[2], "--pipe-call-lifetime")) {
         pipe_call_lifetime_test();
@@ -12289,6 +12383,10 @@ int main(int argc, char **argv) {
     c89_midrun_save(argv[1]);  // 同上；还会起子进程（被 SIGKILL 的那一局）
     c658_suite(argv[1],0);   // Independently opens/closes; absent count capability is a negative control.
     c907_retained_flush(argv[1]);   // 停局保留会话时的管线缓存落盘（#907 合入补）
+#ifdef S2A_PIPE_CACHE_TAIL_TEST
+    c907_retained_tail(argv[1], 1);
+    c907_retained_tail(argv[1], 0);
+#endif
 #ifdef S2A_LAND_READBACK_TEST
     test_land_readback(0);
     test_land_readback(1);

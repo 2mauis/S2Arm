@@ -750,11 +750,20 @@ static int mode_frozen(void) {
     CHECK(nvk_pipe_warm_load() == 3, "frozen: three recipes load");
     struct nvk_pipe_rec got, ar, br, cr;
     nvk_pipe_warm_rec_of(&a, id, &ar); nvk_pipe_warm_rec_of(&b, id, &br); nvk_pipe_warm_rec_of(&c, id, &cr);
+    uint64_t key = 0;
+    CHECK(nvk_pipe_warm_miss_key(&a, id, &key) == 1 && key != 0,
+          "frozen: planned A has not been built");
+    const uint64_t a_key = key;
     CHECK(nvk_pipe_warm_take(&got) == 1 && !memcmp(got.desc, ar.desc, NVK_PW_DESC_BYTES), "frozen: first take = hottest A");
+    CHECK(nvk_pipe_warm_build(&got) == 0, "frozen: build A");
+    CHECK(nvk_pipe_warm_miss_key(&a, id, &key) == 2 && key == a_key && !g_borrow_n,
+          "frozen: built A has the same stable key and releases its program borrow");
     // 运行期搅动：B 变最热、插入新配方 D、立刻落盘（会重排 order）
     for (int i = 0; i < 20; i++) nvk_pipe_warm_note(&b, id);
     nvk_pipe_warm_note(&d, id);
     nvk_pipe_warm_save();
+    CHECK(nvk_pipe_warm_miss_key(&d, id, &key) == 0 && key != a_key,
+          "frozen: newly recorded D stays outside this session's warm plan");
     CHECK(nvk_pipe_warm_take(&got) == 1 && !memcmp(got.desc, br.desc, NVK_PW_DESC_BYTES),
           "frozen: second take must still be B from the loaded plan (not A again, not D)");
     {   // 集合唯一性：剩下必须恰好是 C 一条，且全程没有重复

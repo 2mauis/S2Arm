@@ -14,7 +14,7 @@
 // 弱链接[pipedemand]：s2a_fu_rt_reset（nvn_first_use.c 提供；android/tools/nvn_vk_pipe_demand_test.sh 不链它）
 // 弱链接[pipedemand,replay]：nvn_vk_pipe_try_cached（backend_vulkan.c 提供；android/tools/nvn_vk_pipe_demand_test.sh 与 nvk_pipe_async_draw_test.sh 可不链后端）
 void s2a_fu_rt_reset(void) __attribute__((weak));   // 首用 fresh/seen 历史清表（nvn_first_use.c；弱引用，宿主缺实现就跳过）
-int nvn_vk_pipe_try_cached(const nvn_gpu_pipe_desc *d, nvn_gpu_pipe *out) __attribute__((weak));
+int nvn_vk_pipe_try_cached(const nvn_gpu_pipe_desc *d, const uint8_t identity[32], nvn_gpu_pipe *out) __attribute__((weak));
 
 #define DEM_MAX NVK_PP_MAX
 #define DEM_STAGES 5
@@ -322,7 +322,7 @@ static int dem_kick(const nvn_gpu_pipe_desc *d, const uint8_t prog_identity[32],
     if (!variant_sha && nvn_vk_pipe_try_cached) {
         pthread_mutex_unlock(&g_life_mu);
         nvn_gpu_pipe hit = NULL;
-        int cached_ok = nvn_vk_pipe_try_cached(d, &hit);
+        int cached_ok = nvn_vk_pipe_try_cached(d, prog_identity, &hit);
         pthread_mutex_lock(&g_life_mu);
         const int live = atomic_load_explicit(&g_accepting, memory_order_acquire) &&
                          atomic_load_explicit(&g_running, memory_order_acquire) &&

@@ -45,6 +45,7 @@ struct nvk_pipe_rec {
     uint8_t desc[NVK_PW_DESC_BYTES];           // 紧凑 nvn_gpu_pipe_desc：st[].sh / nspec / spec 不存，其余逐字段
     uint32_t bytes;                            // desc 的有效字节数（当前恒为 NVK_PW_DESC_BYTES）
     uint32_t uses;                             // 真实绑定过多少次（跨局排序用）
+    uint32_t plan_slot;                        // 开局预热计划下标 + 1，仅本局用，不落盘
 };
 
 // 两条诊断 / 用例入口（与 note 内部走同一条路径，语义不另立）：
@@ -72,6 +73,8 @@ int nvk_pipe_warm_pending(void);
 //   0 = 已建 / 早已存在  1 = 程序还没发布（稍后重试）  -1 = 失败（已计数，本局不再重试）
 // 线程：[后台]。只调 nvn_gpu_pipe_get（契约 v8 明确 [提交] 与 [后台] 都可调），不编码命令。
 int nvk_pipe_warm_build(const struct nvk_pipe_rec *rec);
+// 首用驱动探测未命中后才查。返回 -1 = 键不可证、0 = 计划无此键、1 = 有键未建成、2 = 有键且已建。
+int nvk_pipe_warm_miss_key(const nvn_gpu_pipe_desc *d, const uint8_t identity[32], uint64_t *hash);
 
 // 真实创建成功后记录一条（提交线程）。着色器句柄 / nspec / spec 不进记录、不参与判等；nspec 非 0 或
 // 程序没有身份就直接跳过；去重按整份配方字节 + 程序身份（重复只 uses++）；有界：上限
