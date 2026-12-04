@@ -61,6 +61,16 @@ class AndroidDeliveryTest(unittest.TestCase):
         self.stage.mkdir()
         self.apk = self.stage / 'game.apk'
         self.apk.write_bytes(b'fixture-apk')
+        self.resources = self.stage / 'resources'
+        self.resources.mkdir()
+        (self.resources / 'manifest.json').write_text('{}')
+        self.identity = dict(target='android', titleId='0100000000000000', contentRoot='sha256-' + '1' * 64,
+                             apk=dict(sha256=hashlib.sha256(self.apk.read_bytes()).hexdigest(),
+                                      signingCertSha256='2' * 64))
+        self.write_artifact()
+
+    def write_artifact(self):
+        (self.resources / 'game-build-artifact.json').write_text(json.dumps(self.identity))
 
     def test_patch_environment_cannot_change_child_output(self):
         patch_file = self.base / 'patch.tsv'; patch_file.write_bytes(b'changed')
@@ -133,6 +143,36 @@ class AndroidDeliveryTest(unittest.TestCase):
         with patch.object(sys, 'executable', str(self.base / 'outside/python3')), patch.dict(os.environ, env, clear=True):
             self.assertIsNone(rewriter.bundled())
 
+    def test_gui_adapter_revalidates_ledger_with_recorded_environment(self):
+        import contextlib
+        from types import SimpleNamespace
+        jobs = str(ROOT / 'pack/jobs'); sys.path.insert(0, jobs); self.addCleanup(sys.path.remove, jobs)
+        import library, ipa
+        from core import Failure
+        from pack.targets.android import adapter
+        gid = self.identity['titleId']; library_root = self.base / 'game-library'
+        out = library_root / 'Android' / gid; out.mkdir(parents=True)
+        release = out / 'release'; shutil.copytree(self.stage, release)
+        apk = release / 'game.apk'; resources = release / 'resources'
+        env = mod.build_environment({'HOME': str(self.base), 'PATH': os.defpath})
+        ledger = mod.manifest(release, apk, resources, env)
+        ledger_path = release / 'artifact.json'; ledger_path.write_text(json.dumps(ledger))
+        private = self.base / 'private'; private.mkdir()
+        c = SimpleNamespace(library=library_root, private=private, task='test', keys=self.base / 'keys',
+                            engine=ROOT, r={'gameId': gid}, lock=lambda _: contextlib.nullcontext(),
+                            begin=lambda _: None, catalog=lambda: {'games': [{'id': gid}]},
+                            fonts_dir=lambda: self.base, env=lambda: {'PATH': os.defpath},
+                            run=lambda *args, **kwargs: None, check=lambda: None)
+        result = {'ok': True, 'apk': str(apk), 'pack': str(resources), 'artifact': str(ledger_path)}
+        with patch.object(library, 'require_game'), patch.object(library, 'selected_packages', return_value=[]), \
+             patch.object(ipa, 'dotnet_sdk', return_value=(self.base, self.base / 'dotnet')), \
+             patch.object(ipa, 'oneclick_result', return_value=result):
+            built = adapter.build(c)
+            self.assertEqual(built['artifactManifest'], ledger)
+            ledger['details']['buildEnvironment']['variables']['S2A_CPATCH_TSV'] = '/injected'
+            ledger_path.write_text(json.dumps(ledger))
+            with self.assertRaises(Failure): adapter.build(c)
+
     def test_source_ids_follows_symlinks_with_host_file_stat(self):
         sources = self.base / 'sources'; sources.mkdir()
         original = self.base / 'original'; original.write_bytes(b'x' * 2048)
@@ -173,125 +213,157 @@ class AndroidDeliveryTest(unittest.TestCase):
         self.assertEqual(mod.build_parent(inside, home, 'Darwin'), inside)
         self.assertEqual(mod.build_parent(ssd, home, 'Linux'), ssd)
 
-    def fake_pack(self, out):
-        """make_pack 输出同形的包（期望手写）：原始资源 + 派生件 + modules/，index.tsv 列全部文件"""
-        files = {'exefs/main.npdm': b'npdm', 'ctl/control.nacp': b'nacp', 's2a_caps.tsv': b'plat\tandroid\n',
-                 'modules/main.patched.bin': b'main-module', 'modules/main.fixups.tsv': b'# TARGET\tandroid\n'}
-        rows = []
-        for rel, data in sorted(files.items()):
-            (out / rel).parent.mkdir(parents=True, exist_ok=True); (out / rel).write_bytes(data)
-            rows.append(f'{rel}\t{len(data)}\t{hashlib.sha256(data).hexdigest()}\n')
-        (out / 'index.tsv').write_text(''.join(rows))
-        (out / 'game-build-artifact.json').write_text(json.dumps({'titleId': '0100000000000000'}))
-        (out / 'manifest.json').write_text('{}')
+    def test_ledger_binds_apk_and_resource_files(self):
+        ledger = mod.manifest(self.stage, self.apk, self.resources)
+        self.assertEqual(ledger['details']['apkSha256'], self.identity['apk']['sha256'])
+        self.assertFalse(ledger['details']['inputFrozen'])
+        self.assertIn('T04', ledger['details']['inputStatus'])
+        self.assertEqual({x['path'] for x in ledger['files']},
+                         {'game.apk', 'resources/manifest.json', 'resources/game-build-artifact.json'})
+        self.assertEqual(next(x['sha256'] for x in ledger['files'] if x['path'] == 'game.apk'),
+                         self.identity['apk']['sha256'])
 
-    def run_package(self, product, engine=None, backend='docker', **env):
-        """package() 全程：子进程换替身（make_pack 出同形包、describe 写描述符），pack/img.py 用真的"""
-        repo = self.base / 'repo'; repo.mkdir(exist_ok=True)
-        calls = []; exported = []
-        def export(destination, env=None):
-            shutil.copytree(repo, destination); exported.append(destination)
-        def run(args, **kwargs):
-            args = list(map(str, args)); calls.append((args, dict(kwargs.get('env', {}))))
-            if len(args) > 1 and args[1].endswith('make_pack.py'):
-                Path(args[2]).mkdir(); self.fake_pack(Path(args[2]))
-            elif len(args) > 1 and args[1].endswith('direct_library.py'):
-                Path(args[-1]).write_text('{}')
-            return subprocess.CompletedProcess(args, 0)
-        img_spec = importlib.util.spec_from_file_location('android_oneclick_img', ROOT / 'pack/img.py')
-        img = importlib.util.module_from_spec(img_spec); img_spec.loader.exec_module(img)
-        with patch.object(mod, 'ROOT', repo), patch.object(mod, 'export_sources', side_effect=export), \
-             patch.object(mod, 'build_backend', return_value=backend), patch.object(mod, 'packed_by', return_value=PACKED_BY), \
-             patch.object(mod, 'load_img', return_value=img), patch.dict(os.environ, env), \
-             patch.object(mod.subprocess, 'run', side_effect=run):
-            result = mod.package(product, self.base / 'out', engine)
-        return result, calls, exported
-
-    def product(self):
-        product = self.base / 'out/roots/product'; product.mkdir(parents=True, exist_ok=True)
-        (product / 'unpack.tsv').write_text('title_id\t0100000000000000\n')
-        return product
+    def test_mismatched_apk_and_symlinks_are_rejected(self):
+        self.identity['apk']['sha256'] = '0' * 64
+        self.write_artifact()
+        with self.assertRaises(ValueError):
+            mod.manifest(self.stage, self.apk, self.resources)
+        self.identity['apk']['sha256'] = hashlib.sha256(self.apk.read_bytes()).hexdigest()
+        self.write_artifact()
+        (self.resources / 'link').symlink_to(self.apk)
+        with self.assertRaises(ValueError):
+            mod.manifest(self.stage, self.apk, self.resources)
 
     def test_pipeline_runs_real_entry_points_and_publishes_only_complete_delivery(self):
-        product = self.product()
-        old = self.base / 'out/android-delivery/pack'; old.mkdir(parents=True); (old / 'stale').write_text('old')
-        result, calls, exported = self.run_package(product, S2A_REWRITE_SPIN='1', S2A_CPATCH_TSV='/malicious/patch', S2A_REWRITER='python',
-                                                   S2A_REWRITER_C='/malicious/rewrite', PYTHONPATH='/malicious/imports')
-        delivery = (self.base / 'out/android-delivery').resolve()
-        self.assertEqual(result, {'program': str(delivery / 'program'), 'pack': str(delivery / 'pack')})
-        self.assertEqual(sorted(p.name for p in delivery.iterdir()), ['pack', 'program'])   # 上一轮的交付整份换掉，不留旧文件
-        self.assertEqual(sorted(p.relative_to(delivery / 'program').as_posix() for p in (delivery / 'program').rglob('*') if p.is_file()),
-                         ['main.fixups.tsv', 'main.patched.bin'])   # program/ 直放模块：手机导入落到版本目录 modules/
-        pack = delivery / 'pack'
-        self.assertEqual(sorted(p.relative_to(pack).as_posix() for p in pack.rglob('*') if p.is_file()),
-                         ['game-build-artifact.json', 'game.img', 'index.tsv', 'manifest.json', 's2a_caps.tsv'])
-        row = lambda k, v: f'{k}\t{len(v)}\t{hashlib.sha256(v).hexdigest()}\n'
-        raw = row('ctl/control.nacp', b'nacp') + row('exefs/main.npdm', b'npdm')
-        pid = hashlib.sha256(raw.encode()).hexdigest()   # .img 资源包号 = 派生件以外各行的 sha256（期望手写，同 iOS pack/img.py image_id）
-        img = (pack / 'game.img').read_bytes()
-        self.assertEqual((img[:8], img[32:96].rstrip(b'\0').decode()), (b'S2AIMG01', pid))
-        self.assertIn(b'npdm', img); self.assertNotIn(b'plat\tandroid', img); self.assertNotIn(b'main-module', img)
-        # index.tsv = 手机版本目录里的全部文件：模块行 + 原始资源与派生件 + game.img 那行（字节数、资源包号）
-        want = (row('modules/main.fixups.tsv', b'# TARGET\tandroid\n') + row('modules/main.patched.bin', b'main-module') + raw
-                + row('s2a_caps.tsv', b'plat\tandroid\n') + f'game.img\t{len(img)}\t{pid}\n')
-        index = (pack / 'index.tsv').read_text()
-        self.assertEqual(index, want)
-        manifest = json.loads((pack / 'manifest.json').read_text())
-        self.assertEqual((manifest['version'], manifest['index_sha256'], manifest['files']), (2, hashlib.sha256(want.encode()).hexdigest(), 6))
-        artifact = json.loads((pack / 'game-build-artifact.json').read_text())
-        self.assertEqual((artifact['romfs'], artifact['contentRoot']), ('game.img', 'sha256-' + hashlib.sha256(want.encode()).hexdigest()))
-        pack_calls = [(cmd, env) for cmd, env in calls if len(cmd) > 1 and cmd[1].endswith('make_pack.py')]
+        repo = self.base / 'repo'
+        app = repo / 'android/app'
+        (app / 'src/main/java/org/s2arm/android').mkdir(parents=True)
+        (app / 'build.gradle').write_text('s2arm.nativeMode')
+        (app / 'src/main/java/org/s2arm/android/LibraryActivity.java').touch()
+        product = self.base / 'out/roots/product'
+        product.mkdir(parents=True)
+        (app / 'build').mkdir()
+        (app / 'build/stale').write_text('old build')
+        provider = provider_elf()
+        write_provider_apk(self.apk, provider)
+        self.identity['apk']['sha256'] = hashlib.sha256(self.apk.read_bytes()).hexdigest(); self.write_artifact()
+        calls = []
+        exported = []
+        built_variants = []
+        native_flags = ['-O3 -DNDEBUG']
+        def export(destination, env=None):
+            shutil.copytree(repo, destination)
+            exported.append(destination)
+        def run(args, **kwargs):
+            args = list(map(str, args)); calls.append((args, dict(kwargs.get('env', {}))))
+            build_app = exported[-1] / 'android/app'
+            if args[0].endswith('/java') or args[0] == 'java':
+                return subprocess.CompletedProcess(args, 0)
+            if '--direct-identity' in args:
+                return
+            if args[1].endswith('make_pack.py'):
+                Path(args[2]).mkdir()
+            elif args[1].endswith('direct_library.py'):
+                Path(args[-1]).write_text('{}')
+            elif args[1].endswith('docker/build.sh') and not any(a.startswith(':app:assemble') for a in args):
+                self.assertFalse((build_app / 'build').exists())
+            elif args[1].endswith('game_apk.py') and '--resources' not in args:
+                Path(args[3]).mkdir()
+            elif any(a.startswith(':app:assemble') for a in args):
+                variant = next(a for a in args if a.startswith(':app:assemble'))[len(':app:assemble'):].lower()
+                built_variants.append(variant)
+                apk = build_app / f'build/outputs/apk/{variant}/app-{variant}.apk'
+                apk.parent.mkdir(parents=True)
+                commands = build_app / f'.cxx/{variant}/x/arm64-v8a/compile_commands.json'
+                commands.parent.mkdir(parents=True, exist_ok=True)
+                commands.write_text(json.dumps([dict(file=str(exported[-1] / 'android/native/bridge.cpp'),
+                    command=f'clang++ {native_flags[0]} -c bridge.cpp -o CMakeFiles/s2arm_android.dir/native/bridge.cpp.o')]))
+                shutil.copyfile(self.apk, apk)
+                native = build_app / 'build/intermediates/native/libs2arm_android.so'
+                native.parent.mkdir(parents=True); native.write_bytes(provider)
+                report = build_app / '.cxx/Debug/core-link-Debug.json'
+                report.parent.mkdir(parents=True, exist_ok=True)
+                report.write_text(json.dumps(dict(provider_role='game', provider_link_complete=True,
+                    artifacts=dict(native_library=dict(path='/src/' + str(native.relative_to(exported[-1])),
+                        sha256=hashlib.sha256(native.read_bytes()).hexdigest(), build_id='41' * 20)))))
+            elif '--resources' in args:
+                dest = Path(args[-1]); dest.mkdir()
+                (dest / 'manifest.json').write_text('{}')
+                (dest / 'game-build-artifact.json').write_text(json.dumps(self.identity))
+        with patch.object(mod, 'ROOT', repo), patch.object(mod, 'export_sources', side_effect=export), \
+             patch.object(mod, 'build_backend', return_value='docker'), patch.object(mod, 'packed_by', return_value=PACKED_BY), \
+             patch.dict(os.environ, {'S2A_REWRITE_SPIN': '1', 'S2A_CPATCH_TSV': '/malicious/patch', 'S2A_REWRITER': 'python', 'S2A_REWRITER_C': '/malicious/rewrite', 'PYTHONPATH': '/malicious/imports'}), \
+             patch.object(mod.subprocess, 'run', side_effect=run):
+            result = mod.package(product, self.base / 'out')
+        self.assertTrue(Path(result['apk']).is_file())
+        self.assertTrue(Path(result['resources']).is_dir())
+        ledger = json.loads(Path(result['artifact']).read_text())
+        self.assertFalse(ledger['details']['inputFrozen'])
+        self.assertEqual(ledger['details']['apkSha256'], self.identity['apk']['sha256'])
+        self.assertTrue(any(':app:clean' in cmd and '-Ps2arm.nativeMode=game' in cmd for cmd, _ in calls))
+        apk_call = next(cmd for cmd, _ in calls if cmd[1].endswith('game_apk.py') and '--resources' not in cmd)
+        self.assertGreater(int(apk_call[apk_call.index('--version-code') + 1]), 2)   # 机上旧包是 2：后出的包必须更大才能覆盖装
+        self.assertEqual(next(env['S2A_ANDROID_SKIP_APPLE_ARTIFACTS'] for cmd, env in calls if cmd[1].endswith('make_pack.py')), '1')
+        pack_calls = [(cmd, env) for cmd, env in calls if cmd[1].endswith('make_pack.py')]
         self.assertEqual(len(pack_calls), 2)
         self.assertIn('--direct-graphics', pack_calls[1][0])
         self.assertTrue(all('--direct-vulkan' not in cmd for cmd, _ in pack_calls))   # #48 P5：不是 Vulkan 类就不带
-        describe = next(cmd for cmd, _ in calls if len(cmd) > 1 and cmd[1].endswith('direct_library.py') and 'describe' in cmd)
+        describe = next(cmd for cmd, _ in calls if cmd[1].endswith('direct_library.py') and 'describe' in cmd)
         identity_at = next(i for i, (cmd, _) in enumerate(calls) if cmd[1].endswith('docker/build.sh') and '--direct-identity' in cmd)
         self.assertLess(identity_at, next(i for i, (cmd, _) in enumerate(calls) if cmd is describe))
-        self.assertEqual(describe[describe.index('--identity') + 1], str(exported[0] / 'build/android-direct/identity.json'))
+        self.assertEqual(describe[describe.index('--identity') + 1],
+                         str(exported[0] / 'build/android-direct/identity.json'))
         self.assertEqual(pack_calls[1][1]['S2ARM_ANDROID_VK_ENGINE'], '1')
         self.assertEqual(pack_calls[1][1]['S2ARM_ANDROID_VK_BACKEND'], 'nvk')   # 缺省出新回放层
-        make_env = pack_calls[0][1]
-        self.assertEqual((make_env['S2A_REWRITE_SPIN'], make_env['S2A_ANDROID_SKIP_APPLE_ARTIFACTS']), ('0', '1'))
-        for forbidden in ('S2A_CPATCH_TSV', 'S2A_REWRITER', 'S2A_REWRITER_C', 'PYTHONPATH', 'S2ARM_ANDROID_GAME_DIR'):
+        self.assertEqual(next(env['S2A_REWRITE_SPIN'] for cmd, env in calls if cmd[1].endswith('make_pack.py')), '0')
+        make_env = next(env for cmd, env in calls if cmd[1].endswith('make_pack.py'))
+        self.assertEqual(ledger['details']['buildEnvironment']['variables'], dict(sorted(make_env.items())))
+        for forbidden in ('S2A_CPATCH_TSV', 'S2A_REWRITER', 'S2A_REWRITER_C', 'PYTHONPATH'):
             self.assertNotIn(forbidden, make_env)
-        # 不再有每款 APK：不跑 Gradle 组装、不跑 game_apk.py、不组装 / 签名
-        flat = [a for cmd, _ in calls for a in cmd]
-        self.assertFalse([a for a in flat if a.startswith(':app:') or a.endswith(('game_apk.py', 'apk_assemble.py', 'apk_sign.py'))])
-        self.assertEqual([p.name for p in (self.base / 'out').glob('.android-*')], ['.android-oneclick.lock'])   # 临时构建 / 交付目录都已收走
-        self.assertFalse((self.base / 'out/.android-delivery.old').exists())
-
-    def test_engine_identity_skips_source_export_and_builders(self):
-        product = self.product()
-        engine = self.base / 'engine'; engine.mkdir(); (engine / 'identity.json').write_text('{}')
-        result, calls, exported = self.run_package(product, engine=engine)
-        self.assertTrue(Path(result['pack'], 'game.img').is_file())
-        self.assertEqual(exported, [])
-        self.assertFalse([cmd for cmd, _ in calls if cmd[0] == 'bash'])   # 不导出源码、不跑构建器
-        describe = next(cmd for cmd, _ in calls if len(cmd) > 1 and cmd[1].endswith('direct_library.py'))
-        self.assertEqual(describe[describe.index('--identity') + 1], str(engine.resolve() / 'identity.json'))
-        # 负对照：引擎目录缺 identity.json → 出包前就红，不悄悄改走源码现算
-        print('【负对照开始】', flush=True)   # 按设计红的反证输出不进门禁红步摘要（tools/test_wired_lint.py 负对照标记）
-        self.addCleanup(print, '【负对照结束】', flush=True)
-        (engine / 'identity.json').unlink()
-        with self.assertRaisesRegex(ValueError, 'identity.json'):
-            self.run_package(product, engine=engine)
-
-    def test_split_program_moves_modules_and_rebinds_index(self):
-        pack = self.base / 'made'; pack.mkdir(); self.fake_pack(pack)
-        self.assertEqual([r[0] for r in mod.split_program(pack, self.base / 'program')], ['modules/main.fixups.tsv', 'modules/main.patched.bin'])
-        self.assertEqual((self.base / 'program/main.patched.bin').read_bytes(), b'main-module')
-        self.assertFalse((pack / 'modules').exists())
-        index = (pack / 'index.tsv').read_text()
-        self.assertEqual(json.loads((pack / 'manifest.json').read_text())['index_sha256'], hashlib.sha256(index.encode()).hexdigest())
-        self.assertEqual([l.split('\t')[0] for l in index.splitlines()], ['ctl/control.nacp', 'exefs/main.npdm', 's2a_caps.tsv'])
-        # 负对照：模块字节与 index 不符 → 红，不挪
-        print('【负对照开始】', flush=True)   # 按设计红的反证输出不进门禁红步摘要（tools/test_wired_lint.py 负对照标记）
-        self.addCleanup(print, '【负对照结束】', flush=True)
-        bad = self.base / 'bad'; bad.mkdir(); self.fake_pack(bad)
-        (bad / 'modules/main.patched.bin').write_bytes(b'tampered')
-        with self.assertRaisesRegex(ValueError, 'index.tsv'):
-            mod.split_program(bad, self.base / 'program2')
-        self.assertTrue((bad / 'modules').is_dir())
+            self.assertNotIn(forbidden, ledger['details']['buildEnvironment']['variables'])
+        self.assertTrue((app / 'build/stale').exists())
+        self.assertFalse(list((self.base / 'out').glob('.android-build-*')))
+        self.assertFalse((Path(result['apk']).parent / 'source-pack').exists())
+        # 玩家包一律正式构建（10-31 维护者）：assembleRelease + lintRelease，验签用 release 产物
+        self.assertEqual(built_variants, ['release'])
+        self.assertTrue(any(':app:assembleRelease' in cmd and ':app:lintRelease' in cmd for cmd, _ in calls))
+        self.assertFalse(any(':app:assembleDebug' in cmd for cmd, _ in calls))
+        sign = [cmd for cmd, _ in calls if cmd[0] == 'docker' and 'apksigner' in cmd[-1]]
+        self.assertTrue(all('apk/release/app-release.apk' in cmd[-1] for cmd in sign))
+        # 我们自己的验证包：S2A_ANDROID_DEBUG_BUILD=1 才出调试构建
+        mod_env = {'S2A_ANDROID_DEBUG_BUILD': '1'}
+        def again(extra_env):
+            with patch.object(mod, 'ROOT', repo), patch.object(mod, 'export_sources', side_effect=export), \
+                 patch.object(mod, 'build_backend', return_value='docker'), patch.object(mod, 'packed_by', return_value=PACKED_BY), patch.dict(os.environ, extra_env), \
+                 patch.object(mod.subprocess, 'run', side_effect=run):
+                return mod.package(product, self.base / 'out')
+        again(mod_env)
+        self.assertEqual(built_variants[-1], 'debug')
+        # 第二个 release 向第一个取共用文件（game_apk.py --resources --reuse-from）；第一个没有上一版，不带这个参数
+        resource_calls = [cmd for cmd, _ in calls if '--resources' in cmd]
+        self.assertNotIn('--reuse-from', resource_calls[0])
+        self.assertEqual(resource_calls[1][resource_calls[1].index('--reuse-from') + 1], result['resources'])
+        # 本次游戏构建之前留下的未优化编译命令（诊断用的默认调试构建）不算：只核本次构建写的
+        tree = self.base / 'vtree'
+        fresh = tree / 'android/app/.cxx/RelWithDebInfo/x/arm64-v8a/compile_commands.json'
+        stale = tree / 'android/app/.cxx/Debug/old/arm64-v8a/compile_commands.json'
+        for path, cmd in ((fresh, 'clang -O2 -g -DNDEBUG -c bridge.cpp -o CMakeFiles/s2arm_android.dir/native/bridge.cpp.o'),
+                          (stale, 'clang -g -c memory.c -o CMakeFiles/s2arm_android_memory.dir/native/memory.c.o')):
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps([dict(file=str(tree / 'android/native/x.c'), command=cmd)]))
+        os.utime(stale, ns=(1, 1))
+        asm = tree / 'android/app/.cxx/RelWithDebInfo/y/arm64-v8a/compile_commands.json'
+        asm.parent.mkdir(parents=True)   # 汇编源不吃 -O，不算未优化
+        asm.write_text(json.dumps([dict(file=str(tree / 'android/native/selftest_gate.S'),
+            command='clang -g -c selftest_gate.S -o CMakeFiles/s2arm_android.dir/native/selftest_gate.S.o')]))
+        mod.verify_native_optimized(tree, 'release', start_ns=10)
+        with self.assertRaisesRegex(ValueError, '未按优化编译'):
+            mod.verify_native_optimized(tree, 'release')   # 不按时刻过滤就会扫到它：反证过滤真在起作用
+        # 负控：原生没按优化编（无 -O2/-O3）或正式构建没带 -DNDEBUG → 出包报红，不发布
+        for flags, why in (('-O0 -DNDEBUG', '未按优化编译'), ('-O3', '没带 -DNDEBUG')):
+            native_flags[0] = flags
+            with self.assertRaisesRegex(ValueError, why):
+                again({})
 
     def vulkan_probe(self, mapping):
         """#48 P5：真的 android/tools/vulkan_modules.py，只把读 NSO 符号表换成给定的导入 / 导出（期望值按 vulkan_modules 的规则手写）。"""
@@ -327,7 +399,10 @@ class AndroidDeliveryTest(unittest.TestCase):
 
     def pack_calls_until_describe(self, candidate):
         """跑 package() 到第二次 make_pack 为止（之后的构建与本项无关），返回两次 make_pack 的命令行与打印。"""
-        repo = self.base / 'repo'; repo.mkdir(exist_ok=True)
+        repo = self.base / 'repo'
+        (repo / 'android/app/src/main/java/org/s2arm/android').mkdir(parents=True, exist_ok=True)
+        (repo / 'android/app/build.gradle').write_text('s2arm.nativeMode')
+        (repo / 'android/app/src/main/java/org/s2arm/android/LibraryActivity.java').touch()
         product = self.base / 'out/roots/product'
         (product / 'exefs').mkdir(parents=True, exist_ok=True)
         calls = []
@@ -372,6 +447,64 @@ class AndroidDeliveryTest(unittest.TestCase):
         calls, printed = self.pack_calls_until_describe((False, 'ValueError: direct Vulkan requires Vulkan main imports without NVN/EGL'))
         self.assertTrue(all('--direct-vulkan' not in cmd for cmd in calls))
         self.assertFalse(any('direct-vulkan' in line for line in printed))   # 普通 NVN 款不刷屏
+
+    def test_linux_host_pipeline_uses_real_host_entry_and_verifies_local_apk(self):
+        repo = self.base / 'repo'; app = repo / 'android/app'
+        (app / 'src/main/java/org/s2arm/android').mkdir(parents=True)
+        (app / 'build.gradle').write_text('s2arm.nativeMode')
+        (app / 'src/main/java/org/s2arm/android/LibraryActivity.java').touch()
+        product = self.base / 'out/roots/product'; product.mkdir(parents=True)
+        sdk = self.base / 'sdk'; signer = sdk / 'build-tools/36.0.0/apksigner'
+        signer.parent.mkdir(parents=True); signer.write_text('#!/bin/sh\nexit 0\n'); signer.chmod(0o755)
+        provider = provider_elf()
+        write_provider_apk(self.apk, provider)
+        self.identity['apk']['sha256'] = hashlib.sha256(self.apk.read_bytes()).hexdigest(); self.write_artifact()
+        calls = []; envs = []; exported = []
+        def export(destination, env=None):
+            shutil.copytree(repo, destination); exported.append(destination)
+        def run(args, **kwargs):
+            args = list(map(str, args)); calls.append(args); envs.append(kwargs.get('env', {}))
+            if len(args) > 1 and args[1].endswith('make_pack.py'):
+                Path(args[2]).mkdir()
+            elif len(args) > 1 and args[1].endswith('direct_library.py'):
+                Path(args[-1]).write_text('{}')
+            elif len(args) > 1 and args[1].endswith('game_apk.py') and '--resources' not in args:
+                Path(args[3]).mkdir()
+            elif any(a.startswith(':app:assemble') for a in args):
+                root = exported[0]; built = root / 'android/app/build/outputs/apk/release/app-release.apk'
+                built.parent.mkdir(parents=True); shutil.copyfile(self.apk, built)
+                commands = root / 'android/app/.cxx/release/x/arm64-v8a/compile_commands.json'
+                commands.parent.mkdir(parents=True, exist_ok=True)
+                commands.write_text(json.dumps([dict(file=str(root / 'android/native/bridge.cpp'),
+                    command='clang++ -O3 -DNDEBUG -c bridge.cpp -o CMakeFiles/s2arm_android.dir/native/bridge.cpp.o')]))
+                native = root / 'android/app/build/libs2arm_android.so'
+                native.write_bytes(provider)
+                report = root / 'android/app/.cxx/core-link-Debug.json'; report.parent.mkdir(parents=True, exist_ok=True)
+                report.write_text(json.dumps(dict(provider_role='game', provider_link_complete=True,
+                    artifacts=dict(native_library=dict(path=str(native),sha256=hashlib.sha256(native.read_bytes()).hexdigest(),build_id='41' * 20)))))
+            elif '--resources' in args:
+                dest = Path(args[-1]); dest.mkdir()
+                (dest / 'manifest.json').write_text('{}')
+                (dest / 'game-build-artifact.json').write_text(json.dumps(self.identity))
+        with patch.object(mod, 'ROOT', repo), patch.object(mod, 'export_sources', side_effect=export), \
+             patch.object(mod.platform, 'system', return_value='Darwin'), \
+             patch.object(mod.platform, 'machine', return_value='arm64'), \
+             patch.dict(os.environ, {'PATH':'/nonexistent', 'ANDROID_HOME':str(sdk)}, clear=True), \
+             patch.object(mod, 'java_runtime_ok', return_value=True), patch.object(mod, 'packed_by', return_value=PACKED_BY), patch.object(mod.subprocess, 'run', side_effect=run):
+            result = mod.package(product, self.base / 'out')
+        self.assertTrue(Path(result['artifact']).is_file())
+        self.assertEqual(next(env['S2A_REWRITE_SPIN'] for args, env in zip(calls, envs) if len(args) > 1 and args[1].endswith('make_pack.py')), '0')
+        host = [args for args in calls if len(args) > 1 and args[1].endswith('android/host/build.sh')]
+        self.assertEqual(len(host), 3)
+        self.assertEqual(host[0][2:], ['--direct-identity'])
+        self.assertIn('-Ps2arm.nativeMode=game', host[2])
+        self.assertTrue(any(args[0] == str(signer) and args[1] == 'verify' for args in calls))
+        self.assertFalse(any(args[0] == 'docker' for args in calls))
+
+
+
+
+
 
     def test_android_pack_excludes_all_apple_shader_files(self):
         source = ROOT / 'android/tools/make_pack.py'
@@ -476,16 +609,14 @@ class AndroidDeliveryTest(unittest.TestCase):
                 adapter.check_request(dict(request, operation='ipa'))
             with self.assertRaises(ContractError):
                 adapter.check_request(dict(request, gameId=''))
-        # 玩家机出两件套：不要 Android SDK、不要 .NET SDK（随包工具），Windows 也能出
-        self.assertEqual(set(target['host']['requires']['os']), {'macos', 'linux', 'windows'})
+        self.assertEqual(set(target['host']['requires']['os']), {'macos', 'linux'})
         self.assertEqual(set(target['host']['requires']['arch']), {'arm64', 'x64'})
-        self.assertEqual(target['host']['requires']['tools'], ['python3'])
-        self.assertEqual(target['recipes'][0]['stages'][-1], 'bundle.s2arm')
-        for system, machine in [('Linux', 'x86_64'), ('Linux', 'aarch64'), ('Darwin', 'arm64'), ('Windows', 'AMD64')]:
+        self.assertNotIn('docker', target['host']['requires']['tools'])
+        for system, machine in [('Linux', 'x86_64'), ('Linux', 'aarch64'), ('Darwin', 'arm64')]:
             with self.subTest(system=system, machine=machine), patch.object(adapter.platform, 'system', return_value=system), \
                  patch.object(adapter.platform, 'machine', return_value=machine):
                 adapter.check_request(request)
-        for system, machine in [('Linux', 'i686'), ('Darwin', 'x86_64'), ('Windows', 'ARM64')]:
+        for system, machine in [('Linux', 'i686'), ('Darwin', 'x86_64'), ('Windows', 'AMD64')]:
             with self.subTest(system=system, machine=machine), patch.object(adapter.platform, 'system', return_value=system), \
                  patch.object(adapter.platform, 'machine', return_value=machine), self.assertRaises(ContractError):
                 adapter.check_request(request)
@@ -594,8 +725,17 @@ class AndroidDeliveryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             mod.verify_game_provider(repo, 0, self.apk)
 
-    def test_linux_backend_needs_docker_command_only(self):
-        env = {'ANDROID_HOME': str(self.base / 'sdk'), 'PATH': '/nonexistent'}
+    def test_version_code_increases_between_packs(self):
+        first, second = mod.android_version_code(1793380000), mod.android_version_code(1793380001)
+        self.assertLess(first, second)
+        self.assertLessEqual(mod.android_version_code(), mod.ANDROID_MAX_VERSION_CODE)
+        with self.assertRaises(ValueError):
+            mod.android_version_code(mod.ANDROID_MAX_VERSION_CODE + 1)
+
+    def test_host_backend_and_local_signer_do_not_require_docker(self):
+        sdk = self.base / 'sdk'; signer = sdk / 'build-tools/36.0.0/apksigner'
+        signer.parent.mkdir(parents=True); signer.write_text('#!/bin/sh\nexit 0\n'); signer.chmod(0o755)
+        env = {'ANDROID_HOME': str(sdk), 'PATH': '/nonexistent'}
         with patch.object(mod.platform, 'system', return_value='Linux'):
             with self.assertRaises(ValueError):
                 mod.build_backend(env)
@@ -605,42 +745,81 @@ class AndroidDeliveryTest(unittest.TestCase):
             with patch.object(mod.shutil, 'which', return_value='/bin/docker'), \
                  patch.object(mod.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)):
                 self.assertEqual(mod.build_backend(env), 'docker')
-
-    def test_native_optimization_check_only_reads_this_build(self):
-        """通用 App 构建（engine_template.py）核原生库按优化编译：只认本次构建写的 compile_commands.json"""
-        tree = self.base / 'vtree'
-        fresh = tree / 'android/app/.cxx/RelWithDebInfo/x/arm64-v8a/compile_commands.json'
-        stale = tree / 'android/app/.cxx/Debug/old/arm64-v8a/compile_commands.json'
-        for path, cmd in ((fresh, 'clang -O2 -g -DNDEBUG -c bridge.cpp -o CMakeFiles/s2arm_android.dir/native/bridge.cpp.o'),
-                          (stale, 'clang -g -c memory.c -o CMakeFiles/s2arm_android_memory.dir/native/memory.c.o')):
-            path.parent.mkdir(parents=True)
-            path.write_text(json.dumps([dict(file=str(tree / 'android/native/x.c'), command=cmd)]))
-        os.utime(stale, ns=(1, 1))
-        asm = tree / 'android/app/.cxx/RelWithDebInfo/y/arm64-v8a/compile_commands.json'
-        asm.parent.mkdir(parents=True)   # 汇编源不吃 -O，不算未优化
-        asm.write_text(json.dumps([dict(file=str(tree / 'android/native/selftest_gate.S'),
-            command='clang -g -c selftest_gate.S -o CMakeFiles/s2arm_android.dir/native/selftest_gate.S.o')]))
-        mod.verify_native_optimized(tree, 'release', start_ns=10)
-        with self.assertRaisesRegex(ValueError, '未按优化编译'):
-            mod.verify_native_optimized(tree, 'release')   # 不按时刻过滤就会扫到它：反证过滤真在起作用
-        fresh.write_text(json.dumps([dict(file=str(tree / 'android/native/x.c'),
-            command='clang -O3 -c bridge.cpp -o CMakeFiles/s2arm_android.dir/native/bridge.cpp.o')]))
-        with self.assertRaisesRegex(ValueError, '没带 -DNDEBUG'):
-            mod.verify_native_optimized(tree, 'release', start_ns=10)
+        with patch.object(mod.subprocess, 'run') as run:
+            mod.verify_signature(self.base, self.apk, env, 'host')
+            self.assertEqual(run.call_args.args[0], [str(signer), 'verify', str(self.apk)])
+        with patch.object(mod, 'java_runtime_ok', return_value=True), \
+             patch.object(mod.subprocess, 'run', side_effect=subprocess.CalledProcessError(1, [str(signer)])) as run:
+            with self.assertRaises(subprocess.CalledProcessError):
+                mod.verify_signature(self.base, self.apk, env, 'docker')
+            self.assertEqual(run.call_count, 1)  # 签名失败不能退回 Docker 重试冒充通过
+        # Docker 后端、本机有 apksigner 但没有能用的 Java（Mac 上 /usr/bin/java 空壳）：事先选容器里的 apksigner，只跑一次
+        with patch.object(mod, 'java_runtime_ok', return_value=False), patch.object(mod.subprocess, 'run') as run:
+            mod.verify_signature(self.base, self.apk, env, 'docker')
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(run.call_args.args[0][:2], ['docker', 'run'])
+        with patch.object(mod, 'java_runtime_ok', return_value=True), patch.object(mod.subprocess, 'run') as run:
+            mod.verify_signature(self.base, self.apk, env, 'docker')
+            self.assertEqual(run.call_args.args[0], [str(signer), 'verify', str(self.apk)])
+        # host 后端、PATH 上没有能用的 Java（JDK 17 只装在 Homebrew）：验签用 tools/jdk17.sh 找到的那个 JDK
+        jdk = self.base / 'jdk17'; (jdk / 'bin').mkdir(parents=True)
+        seen = {}
+        def run_finder(cmd, env=None, **kw):
+            if cmd == ['bash', str(self.base / 'android/tools/jdk17.sh')]:
+                return subprocess.CompletedProcess(cmd, 0, stdout=f'{jdk}/bin/javac\n')
+            seen.update(cmd=cmd, env=env); return subprocess.CompletedProcess(cmd, 0)
+        with patch.object(mod, 'java_runtime_ok', return_value=False), patch.object(mod.subprocess, 'run', side_effect=run_finder):
+            mod.verify_signature(self.base, self.apk, env, 'host')
+        self.assertEqual(seen['cmd'], [str(signer), 'verify', str(self.apk)])
+        self.assertEqual(seen['env']['JAVA_HOME'], str(jdk))
+        self.assertEqual(seen['env']['PATH'].split(os.pathsep)[0], str(jdk / 'bin'))
+        with patch.object(mod, 'java_runtime_ok', return_value=True), patch.object(mod.subprocess, 'run', side_effect=run_finder):
+            mod.verify_signature(self.base, self.apk, env, 'host')
+        self.assertEqual(seen['env'], env)  # 本来就有能用的 Java：环境原样
+        signer.unlink()
+        with self.assertRaisesRegex(ValueError, 'apksigner'):
+            mod.verify_signature(self.base, self.apk, env, 'host')
 
     def test_failed_build_does_not_replace_previous_delivery(self):
-        repo = self.base / 'repo'; repo.mkdir()
+        repo = self.base / 'repo'
+        app = repo / 'android/app'
+        (app / 'src/main/java/org/s2arm/android').mkdir(parents=True)
+        (app / 'build.gradle').write_text('s2arm.nativeMode')
+        (app / 'src/main/java/org/s2arm/android/LibraryActivity.java').touch()
         product = self.base / 'out/roots/product'; product.mkdir(parents=True)
-        old = self.base / 'out/android-delivery/pack'; old.mkdir(parents=True)
-        (old / 'game.img').write_bytes(b'previous')
+        old = self.base / 'out/android-releases/old'; old.mkdir(parents=True)
+        (old / 'game.apk').write_bytes(b'previous')
         with patch.object(mod, 'ROOT', repo), \
              patch.object(mod, 'export_sources', side_effect=lambda destination, env: shutil.copytree(repo, destination)), \
-             patch.object(mod, 'packed_by', return_value=PACKED_BY), \
              patch.object(mod.subprocess, 'run', side_effect=subprocess.CalledProcessError(7, ['fixture'])):
             with self.assertRaises(subprocess.CalledProcessError):
                 mod.package(product, self.base / 'out')
-        self.assertEqual((old / 'game.img').read_bytes(), b'previous')
-        self.assertEqual(sorted(p.name for p in (self.base / 'out').iterdir()), ['.android-oneclick.lock', 'android-delivery', 'roots'])
+        self.assertEqual((old / 'game.apk').read_bytes(), b'previous')
+        self.assertEqual([p.name for p in old.parent.iterdir()], ['old'])
+        self.assertFalse(list((self.base / 'out').glob('.android-build-*')))
+
+    def test_latest_release_is_the_newest_complete_publication(self):
+        releases = self.base / 'releases'
+        releases.mkdir()
+
+        def release(parent, name, stamp, complete=True):
+            path = parent / name
+            (path / 'resources').mkdir(parents=True)
+            if complete:
+                (path / 'resources/manifest.json').write_text('{}')
+                (path / 'artifact.json').write_text('{}')
+                os.utime(path / 'artifact.json', ns=(stamp, stamp))
+            return path
+        older = release(releases, 'a' * 32, 1_000_000_000)
+        newest = release(releases, 'b' * 32, 2_000_000_000)
+        release(releases, 'c' * 32, 3_000_000_000, complete=False)   # 没发布完：缺账本与资源包清单
+        release(releases, '.android-release-tmp', 4_000_000_000)     # 出包中的暂存目录
+        (releases / 'link').symlink_to(release(self.base, 'elsewhere', 5_000_000_000))   # 软链（指向更新的外部目录）不当上一版
+        (releases / 'stray.txt').write_text('x')
+        self.assertEqual(mod.latest_release(releases), newest)
+        self.assertEqual(mod.latest_release(self.base / 'no-releases-yet'), None)
+        shutil.rmtree(newest)
+        self.assertEqual(mod.latest_release(releases), older)
 
     def test_export_contains_only_committed_sources_and_no_git_directory(self):
         repo = self.base / 'synthetic-repo'; repo.mkdir()
@@ -674,6 +853,18 @@ class AndroidDeliveryTest(unittest.TestCase):
         product = self.base / 'product'; product.mkdir()
         with patch.object(mod, 'ROOT', repo), self.assertRaisesRegex(ValueError, '仓库之外'):
             mod.package(product, repo / 'output')
+
+    def test_current_diagnostic_only_runtime_fails_before_build(self):
+        repo = self.base / 'repo'
+        (repo / 'android/app').mkdir(parents=True)
+        (repo / 'android/app/build.gradle').write_text('diagnostic only')
+        product = self.base / 'product'
+        product.mkdir()
+        with patch.object(mod, 'ROOT', repo), patch.object(mod.subprocess, 'run') as run:
+            with self.assertRaisesRegex(ValueError, '运行时'):
+                mod.package(product, self.base / 'out')
+            run.assert_not_called()
+
 
 class SdkDirResolutionTest(unittest.TestCase):
     """#1207 复审三条：sdk.dir 解析只有 package.py:sdk_dir_from_properties 一处。

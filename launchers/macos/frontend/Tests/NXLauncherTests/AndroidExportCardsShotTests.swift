@@ -10,7 +10,7 @@ import NXModel
 import S2ArmAppleAdapter
 @testable import NX2AppleUI
 
-/// 出包页平台卡（安卓开放：Beta 小标 + 备注；勾上安卓后的「推到哪台安卓手机（可选）」行）六语各一张。纯离屏：NSHostingView 不进窗口直接画进位图，不开窗口。
+/// 出包页平台卡（安卓开放：Beta 小标 + 备注）六语各一张。纯离屏：NSHostingView 不进窗口直接画进位图，不开窗口。
 /// S2A_ANDROID_SHOT=<目录> 时存整页 PNG 看样子；判据只核画得出东西、每门语言的备注有译文（不是键名回退）
 @MainActor final class AndroidExportCardsShotTests: XCTestCase {
     func testShotsExportPlatformCards() throws {
@@ -27,10 +27,6 @@ import S2ArmAppleAdapter
             let note = BackendText.launcherText("export.note.android", language: lang.sharedCode)
             XCTAssertFalse(note.isEmpty || note.contains("export.note"), "\(code)：备注有译文")
             let model = S2ArmLauncherModel(client: JobClient(environment: JobEnvironment(privateRoot: root, resources: root, library: root.path, libraryId: "x")))
-            if !model.exportTargets.contains(.android) { model.toggleExport(.android) }   // 勾上安卓：出「推到哪台安卓手机（可选）」那行（没连手机的提示）
-            XCTAssertTrue(model.exportTargets.contains(.android), "\(code)：安卓勾上了")
-            let none = BackendText.launcherText("export.android.none", language: lang.sharedCode)
-            XCTAssertFalse(none.isEmpty || none.contains("export.android") || none.contains("APK"), "\(code)：没连手机的提示有译文、不再提 APK")
             let width: CGFloat = 1120, height: CGFloat = 760
             let page = ExportView(model: model, covers: CoverCache(), game: game)
                 .environmentObject(Localizer(lang)).environmentObject(PadFocus())

@@ -1,18 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 S2Arm contributors
-"""启动器出安卓包 + 推到已连接的手机（缺省开：12-04 维护者定 0.7.0 开放（Beta）；S2A_ANDROID_EXPORT=0 仍可关，只读这一处；参照 0.6.0 通用壳 program_pack.enabled 的做法）。
+"""启动器出安卓包 + 装到已连接的手机（缺省开：12-04 维护者定 0.7.0 开放（Beta）；S2A_ANDROID_EXPORT=0 仍可关，只读这一处；参照 0.6.0 通用壳 program_pack.enabled 的做法）。
 
 开关只在这里读一处：前端不自己读，靠 androidDevices 作业回报的 enabled 决定安卓卡开不开（关着时两端照旧「即将推出」）。
 
 作业：
   androidDevices  → {enabled, adb, devices: [{serial, state, model}]}：adb devices -l；开关关着不碰 adb
-  android         出这款的两件套 <游戏库>/Android/<程序号>/<名字>.s2arm + <名字>.img（格式同 iOS；pack/targets/android/adapter.build →
-                  oneclick.sh / oneclick_win --target android），请求带 installSerial 就接着把两个文件推进那台手机上通用 S2Arm App 的
-                  「放这里导入」文件夹并拉起 App（push_to_phone）。不再出、也不再装每款一个的 APK
-通用 App（org.s2arm.android）随发版单独出、发版钥签；玩家电脑不需要 Gradle / NDK / JDK。直连描述符要的通用 App 编译器身份随引擎发
-（<引擎>/Binaries/Android/engine/identity.json，android/tools/engine_template.py 产出）；引擎里没带就由 package.py 从已提交源码现算（开发树）。
+  android         出这款的安卓包（pack/targets/android/adapter.build → oneclick.sh --target android），请求带 installSerial 就接着装到那台手机
+出包用随引擎发的预编引擎 APK（<引擎>/Binaries/Android/engine，android/tools/engine_template.py 产出）：玩家电脑不需要
+Gradle / NDK / JDK，只把这款的数据组装进引擎 APK、本机钥重签（android/tools/apk_assemble.py）。引擎里没带就交给
+package.py 本机全量构建（开发树），缺工具链时它报真原因。
 
-adb：Android SDK 里有就用它，没有就从 Google 官方地址下载 platform-tools 放进 ~/.s2arm/android/platform-tools（只下一次，tools/shared_paths.tsv 登记）。
+adb：Android SDK 里有就用它，没有就从 Google 官方地址下载 platform-tools 放进 ~/.s2arm/android/platform-tools（只下一次；同目录还有出包签名钥，tools/shared_paths.tsv 登记）。
 """
 from __future__ import annotations
 from core import make_dirs
@@ -27,7 +26,6 @@ import zipfile
 
 from errors import Failure
 import filelock
-import layout
 
 ON_BY_DEFAULT = True   # 12-04 维护者定 0.7.0 开放（Beta）；S2A_ANDROID_EXPORT=0 仍可关，只读这一处
 PLATFORM_TOOLS_URL = "https://dl.google.com/android/repository/platform-tools-latest-{os}.zip"
@@ -41,18 +39,18 @@ def enabled():
 
 
 def toolchain_dir():
-    """玩家机上安卓出包自己的目录（下载的 platform-tools）。不放开发机人手预装的只读工具链目录（tools/shared_paths.tsv 里登记为脚本不写）"""
+    """玩家机上安卓出包自己的目录（签名钥 android/tools/apk_sign.py 也在这）。不放开发机人手预装的只读工具链目录（tools/shared_paths.tsv 里登记为脚本不写）"""
     return Path.home() / ".s2arm" / "android"
 
 
 def engine_dir(c):
-    """预编引擎目录：发版随引擎带的 <引擎>/Binaries/Android/engine（里面的 identity.json 是通用 App 里直连编译器的构建身份）；
-    开发树没有它，可用作业进程环境 S2A_ANDROID_ENGINE 指一份（android/tools/engine_template.py 出的目录）。都没有 → None，package.py 从源码现算。"""
+    """预编引擎目录：发版随引擎带的 <引擎>/Binaries/Android/engine；开发树没有它，可用作业进程环境 S2A_ANDROID_ENGINE 指一份
+    （android/tools/engine_template.py 出的目录）。都没有 → None，package.py 本机全量构建。"""
     d = Path(c.engine) / "Binaries" / "Android" / "engine"
-    if (d / "identity.json").is_file():
+    if (d / "engine.json").is_file():
         return d
     dev = os.environ.get("S2A_ANDROID_ENGINE")
-    return Path(dev) if dev and (Path(dev) / "identity.json").is_file() else None
+    return Path(dev) if dev and (Path(dev) / "engine.json").is_file() else None
 
 
 def _sdk_adb():
@@ -139,61 +137,6 @@ def devices_job(c):
     return dict(enabled=True, adb=str(adb), devices=list_devices(adb))
 
 
-APP_PACKAGE = "org.s2arm.android"   # 通用 S2Arm 安卓 App 的包名
-IMPORT_DIR = f"/sdcard/Android/media/{APP_PACKAGE}/放这里导入"   # App 扫的导入文件夹（getExternalMediaDirs()[0]/放这里导入/，App 读写免权限）  # 非玩家句
-INSTALL_REASONS = ("unauthorized", "offline", "storage", "app_missing", "other")   # android_install_failed 的 facts.reason
-
-
-def install_reason(text, app_found=True):
-    """推到手机失败的原因（纯函数，按 adb 原文判）→ INSTALL_REASONS 之一：
-    unauthorized（没允许 USB 调试）/ offline（断开、找不到设备）/ storage（手机空间不足）/ app_missing（pm path 查不到通用 App）/ other"""
-    low = (text or "").lower()
-    if "unauthorized" in low:
-        return "unauthorized"
-    if any(k in low for k in ("device offline", "not found", "no devices")):
-        return "offline"
-    if any(k in low for k in ("no space left", "enospc")) or "空间不足" in (text or ""):
-        return "storage"
-    if not app_found:
-        return "app_missing"
-    return "other"
-
-
-def _adb(adb, serial, *args, timeout=600):
-    """adb -s <序列号> …  → (退出码, 合并后的原文)"""
-    kw = dict(capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
-    if os.name == "nt":
-        kw["creationflags"] = 0x08000000   # CREATE_NO_WINDOW
-    try:
-        out = subprocess.run([str(adb), "-s", serial, *map(str, args)], **kw)
-    except subprocess.TimeoutExpired as e:
-        return 1, f"adb 超时：{e}"  # 非玩家句
-    except OSError as e:
-        return 1, f"adb 起不来：{e}"  # 非玩家句
-    return out.returncode, (out.stdout or "") + (out.stderr or "")
-
-
-def push_to_phone(adb, serial, s2arm, img, folder):
-    """两件套推进手机上通用 App 的「放这里导入」文件夹，再拉起 App（App 启动 / 回前台时扫这个文件夹导入）。
-    先 pm path 查通用 App 在不在：不在就不推也不拉起（app_missing）。失败 → Failure android_install_failed，facts = {reason, serial, s2arm, img, folder}"""
-    def fail(text, app_found=True):
-        raise Failure("安卓包已出好，装到手机没成功。", code="android_install_failed", internal=text[-600:],
-                      facts=dict(reason=install_reason(text, app_found), serial=serial, s2arm=str(s2arm), img=str(img), folder=str(folder)))
-    rc, text = _adb(adb, serial, "shell", "pm", "path", APP_PACKAGE, timeout=60)
-    if rc or "package:" not in text:
-        fail(text, app_found=False)
-    rc, text = _adb(adb, serial, "shell", "mkdir", "-p", IMPORT_DIR, timeout=60)
-    if rc:
-        fail(text)
-    for path in (img, s2arm):   # .img 先、.s2arm 后：App 认 .s2arm 时同批的 .img 已在
-        rc, text = _adb(adb, serial, "push", path, f"{IMPORT_DIR}/{Path(path).name}", timeout=None)
-        if rc:
-            fail(text)
-    rc, text = _adb(adb, serial, "shell", "monkey", "-p", APP_PACKAGE, "-c", "android.intent.category.LAUNCHER", "1", timeout=60)
-    if rc:
-        fail(text)
-
-
 def build_job(c):
     if not enabled():
         raise Failure("安卓出包还没开放。", code="android_disabled")
@@ -203,14 +146,6 @@ def build_job(c):
     engine = engine_dir(c)
     if engine:
         extra["S2A_ANDROID_ENGINE"] = str(engine)
-    # 商店横图（游戏库元数据，导入时抓好放在这款文件夹，同 iOS ipa.py 的 --banner）：交给安卓出包放进包里的 banner.jpg，
-    #   手机上游戏库页（GameLibrary.java）横图优先、没有才退回 icon.jpg
-    banner = layout.path(c, c.r.get("gameId") or "", "banner.jpg", create=False)
-    if banner.is_file():
-        extra["S2A_ANDROID_BANNER"] = str(banner)
-    serial = c.r.get("installSerial") or None
-    adb = fetch_adb(c) if serial else None   # 先备好 adb（要下载就在出包前下，出完包再失败白等一场）
-    result = adapter.build(c, extra_env=extra)
-    if serial:   # 推两件套不另起阶段名（翻译表里还没有「推到手机」这句）
-        push_to_phone(adb, serial, result["s2arm"], result["img"], result["folder"])
-    return dict(result, installedSerial=serial)
+    if c.r.get("installSerial"):
+        extra["S2A_ADB"] = str(fetch_adb(c))
+    return adapter.build(c, extra_env=extra)

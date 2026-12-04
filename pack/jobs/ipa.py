@@ -1093,7 +1093,7 @@ def resolve_target(c):
 ONECLICK_PHASES = {
     "认游戏": None, "解包": "unpack", "播种": "seed",  # 非玩家句
     "刷新各阶段": None, "出包": None, "交付": None,  # 非玩家句
-    "安卓出包": None,  # 非玩家句
+    "安卓出包": None, "安装与导入": None,  # 非玩家句
 }
 
 # pack/ipa.sh 的 fail 前缀。只匹配外层失败原因，detail 内的同名文字不参与归因。

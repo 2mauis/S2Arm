@@ -5,18 +5,15 @@ using System.Text.Json;
 namespace S2Arm.Launcher.Protocol;
 
 /// <summary>
-/// 安卓出包结果页的选法（成功页、推到手机失败页；同 Mac launchers/macos/frontend/Sources/NX2Apple/AndroidResult.swift）。安卓结果单独一种写法，
-/// 不复用 iPhone 的「导出…」那一套：手机上装一次通用 S2Arm 安卓 App，每款游戏只出两个文件 &lt;名字&gt;.s2arm + &lt;名字&gt;.img，
-/// 拷进手机的「放这里导入」文件夹就能玩；启动器可选经 USB 调试把两个文件推过去。文案都在共享体验表 launcher.items（export.done.android.* / export.fail.android.*）。
+/// 安卓出包结果页的选法（成功页、装机失败页；同 Mac launchers/macos/frontend/Sources/NX2Apple/AndroidResult.swift）。安卓结果单独一种写法，
+/// 不复用 iPhone 的「导出…」/ 签名那一套：每款是手机上一个独立 App（包名 org.s2arm.game.t&lt;程序号小写&gt;），包是 APK 加单独的游戏资源，
+/// 只能由启动器经 USB 调试装。文案都在共享体验表 launcher.items（export.done.android.* / export.fail.android.*）。
 /// </summary>
 public static class AndroidResult
 {
-    /// <summary>推到手机失败码（作业层：只在请求带 installSerial、且确实是推送那步失败时出）</summary>
-    public const string PushFailedCode = "android_install_failed";
-    /// <summary>「打开下载页」：通用 S2Arm 安卓 App（S2Arm-Android.apk）挂在仓库发布页（同 Mac EnvironmentService.releases）</summary>
-    public const string DownloadPage = "https://github.com/jhaizhou-ops/S2Arm/releases";
-    /// <summary>作业层 facts.reason 的取值（推到手机失败）；认不出的按 other</summary>
-    public static readonly string[] Reasons = ["unauthorized", "offline", "storage", "app_missing", "other"];
+    /// <summary>装机失败码（作业层 pack/targets/android/adapter.py：只在请求带 installSerial、且确实是装机那步失败时出）</summary>
+    public const string InstallFailedCode = "android_install_failed";
+    private static readonly string[] Reasons = ["rejected", "unauthorized", "offline", "storage", "signature", "other"];
 
     /// <summary>这一步是不是安卓（编排作业 step.platform）</summary>
     public static bool IsAndroid(string? platform) => platform == "android";
@@ -27,39 +24,48 @@ public static class AndroidResult
     /// <summary>「复制错误摘要」按哪个作业取记录：安卓 = android（pack/jobs/android_export.py），其余照旧 ipa</summary>
     public static string ReportOperation(string? platform) => IsAndroid(platform) ? "android" : "ipa";
 
-    /// <summary>成功页副标题：推到手机了 →「已推到你的安卓手机」（打开 S2Arm 自动导入那句在正文）；没推 →「安卓包出好了」</summary>
-    public static string Subtitle(string? installedSerial) =>
-        string.IsNullOrEmpty(installedSerial) ? "export.done.android.built" : "export.done.android.pushed";
+    /// <summary>成功页副标题：装上了 →「已装到你的安卓手机」（认得出型号就带型号）；没装 →「安卓包出好了」</summary>
+    public static (string Key, string? Model) Subtitle(string? installedSerial, IEnumerable<(string Serial, string Model)> phones)
+    {
+        if (string.IsNullOrEmpty(installedSerial)) return ("export.done.android.built", null);
+        var model = phones.FirstOrDefault(p => p.Serial == installedSerial).Model;
+        return string.IsNullOrEmpty(model) ? ("export.done.android.installed", null) : ("export.done.android.installedModel", model);
+    }
 
-    /// <summary>推到手机失败页按 facts.reason 给的下一步；没有 reason（作业层没给 facts）或认不出按 other</summary>
+    /// <summary>装机失败页按 facts.reason 给的下一步；没有 reason（作业层没给 facts）或认不出按 other</summary>
     public static string ReasonKey(string? reason) => "export.fail.android.reason." + (Reasons.Contains(reason) ? reason : "other");
 
-    /// <summary>两个文件的文件名（s2arm、img 路径取末段）；缺一个就 null（不写半句）</summary>
-    public static (string S2arm, string Img)? FileNames(string? s2arm, string? img) =>
-        string.IsNullOrEmpty(s2arm) || string.IsNullOrEmpty(img) ? null : (FileName(s2arm), FileName(img));
-
-    /// <summary>两个文件所在的文件夹：作业层 folder；没给就取 s2arm 所在目录；都没有 null</summary>
-    public static string? Folder(string? folder, string? s2arm) =>
-        !string.IsNullOrEmpty(folder) ? folder : string.IsNullOrEmpty(s2arm) ? null : DirName(s2arm);
-
-    /// <summary>推到手机失败诊断里最后一条 error 的机读事实 facts {reason, serial, s2arm, img, folder}（pack/jobs/core.py describe_failure 带进诊断）；没有为 null</summary>
-    public static PushFacts Facts(JsonElement diagnostics)
+    /// <summary>失败诊断里最后一条 error 的机读事实 facts.reason / facts.serial / facts.apk（pack/jobs/core.py describe_failure 带进诊断）；没有为 null</summary>
+    public static (string? Reason, string? Serial, string? Apk) InstallFacts(JsonElement diagnostics)
     {
-        if (diagnostics.ValueKind != JsonValueKind.Array) return new();
+        if (diagnostics.ValueKind != JsonValueKind.Array) return (null, null, null);
         JsonElement? facts = null;
         foreach (var d in diagnostics.EnumerateArray())
             if (d.ValueKind == JsonValueKind.Object && d.TryGetProperty("severity", out var s) && s.ValueKind == JsonValueKind.String && s.GetString() == "error")
                 facts = d.TryGetProperty("facts", out var f) && f.ValueKind == JsonValueKind.Object ? f : null;
-        if (facts is not { } x) return new();
+        if (facts is not { } x) return (null, null, null);
         static string? Text(JsonElement e, string k) => e.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String && v.GetString() is { Length: > 0 } t ? t : null;
-        return new(Text(x, "reason"), Text(x, "serial"), Text(x, "s2arm"), Text(x, "img"), Text(x, "folder"));
+        return (Text(x, "reason"), Text(x, "serial"), Text(x, "apk"));
     }
 
-    /// <summary>推到手机失败的机读事实（作业层 facts）</summary>
-    public readonly record struct PushFacts(string? Reason = null, string? Serial = null, string? S2arm = null, string? Img = null, string? Folder = null);
+    /// <summary>装机失败页「APK 在哪」：作业层 facts.apk（本次出包开始后写出的最新 game.apk 绝对路径）非空就直接用；
+    /// 为 null / 没这个字段时退回按出包目录找（LatestApk）；再找不到 null（页面写「在游戏库的 Android 文件夹里」）</summary>
+    public static string? FailedApk(string? factsApk, string? library, string? gameId) =>
+        string.IsNullOrEmpty(factsApk) ? LatestApk(library, gameId) : factsApk;
 
-    // 路径按两种分隔符都认（作业层回报的是 Windows 路径，单测在 Mac / Linux 上也要算对）
-    private static int LastSep(string p) => p.LastIndexOfAny(['/', '\\']);
-    private static string FileName(string p) => p[(LastSep(p) + 1)..];
-    private static string? DirName(string p) => LastSep(p) is var i and > 0 ? p[..i] : null;
+    /// <summary>装机失败时 APK 在哪（退路）：失败结果没给 facts.apk 时，按出包目录（&lt;游戏库&gt;/Android/&lt;程序号&gt;/android-releases/&lt;随机目录&gt;/game.apk，
+    /// pack/targets/android/adapter.py 的 out、package.py 的 releases）找最新的一份；找不到 null</summary>
+    public static string? LatestApk(string? library, string? gameId)
+    {
+        if (string.IsNullOrEmpty(library) || string.IsNullOrEmpty(gameId)) return null;
+        var releases = Path.Combine(library, "Android", gameId, "android-releases");
+        try
+        {
+            return Directory.Exists(releases)
+                ? Directory.EnumerateDirectories(releases).Select(d => Path.Combine(d, "game.apk")).Where(File.Exists)
+                    .OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault()
+                : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
 }

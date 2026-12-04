@@ -9,8 +9,8 @@ package.py 出包期那段接线的合成输入验证——不建 Vulkan 设备�
   * 可复现：同一包 + 同一烘焙产物两次跑，资源包 index/artifact 身份与 zip 字节逐位相同；
   * 输入敏感：烘焙产物内容一变，资源包 index/artifact 与 zip 都跟着变；
   * 负对照：跳过该阶段（不给 --shader-pack、不 attach），同一套「包里有着色器」的断言必须失败；
-  * 声明绑定：target.json 配方声明的 shaders 阶段指向 bake_shaders.py / attach_shaders.py（启动器出包只挂进资源包；
-    game_apk.py --shader-pack 只剩开发真机链的每款 APK 在用），不能声明与实际接点脱节；
+  * 声明绑定：target.json 配方声明的 shaders 阶段指向 bake_shaders.py / attach_shaders.py /
+    game_apk.py --shader-pack，不能声明与实际接点脱节；
   * bake_shaders.py 的 host 侧单元行为：内容根绑定、0 支抽取早退、extract/s2x 复用。
 
 真机的「首遇编译数下降 / >100ms 帧下降」验收属设备线（autonomous-game-run.md §4 P2），本文件不宣布其完成。
@@ -249,15 +249,15 @@ class ShaderPackStageTest(unittest.TestCase):
         self.assertNotEqual(completed.returncode, 0)
 
     def test_target_recipe_declares_the_stage_and_its_contacts(self):
-        """配方声明与真实接点不脱节：stage 在 rewrite 与 bundle.s2arm 之间，
-        实现字段指向本测试覆盖的两个工具。"""
+        """配方声明与真实接点不脱节：stage 在 rewrite 与 bundle.apk 之间，
+        实现字段指向本测试覆盖的三个工具。"""
         target = json.loads((REPO / 'pack/targets/android/target.json').read_text())
         recipe = next(item for item in target['recipes'] if item['id'] == 'android')
         stages = recipe['stages']
         self.assertEqual(stages.index('shaders'), stages.index('rewrite') + 1)
-        self.assertEqual(stages.index('bundle.s2arm'), stages.index('shaders') + 1)
+        self.assertEqual(stages.index('bundle.apk'), stages.index('shaders') + 1)
         entry = next(item for item in target['stages'] if item['id'] == 'shaders')
-        for needle in ('bake_shaders.py', 'attach_shaders.py'):
+        for needle in ('bake_shaders.py', 'attach_shaders.py', 'game_apk.py'):
             self.assertIn(needle, entry['implementation'])
         self.assertIn('S2A_VULKAN_PROFILE', entry['condition'])
 
@@ -273,7 +273,7 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 module.android_sdk_home = lambda _: '/sdk'
 source = {'S2A_VULKAN_PROFILE': '/profile.json',
-          'S2A_VULKAN_REFS': '/ref', 'S2A_ANDROID_BANNER': '/banner.jpg', 'UNRELATED_SECRET': 'not-forwarded'}
+          'S2A_VULKAN_REFS': '/ref', 'UNRELATED_SECRET': 'not-forwarded'}
 print(json.dumps(module.build_environment(source)))
 """
         result = subprocess.run([sys.executable, '-c', script, str(REPO),
@@ -282,8 +282,6 @@ print(json.dumps(module.build_environment(source)))
         env = json.loads(result.stdout)
         self.assertEqual(env['S2A_VULKAN_PROFILE'], '/profile.json')
         self.assertEqual(env['S2A_VULKAN_REFS'], '/ref')
-        # 启动器交来的商店横图要一路到 make_pack（12-04 真机：作业层交了、这里被白名单滤掉，.s2arm 里没有 banner.jpg）
-        self.assertEqual(env['S2A_ANDROID_BANNER'], '/banner.jpg')
         self.assertNotIn('UNRELATED_SECRET', env)
 
     def test_bake_binds_to_the_installed_content_root(self):

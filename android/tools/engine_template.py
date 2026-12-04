@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
-"""构建通用 S2Arm 安卓 App（每个引擎提交编一次，在构建机 / 发版时跑；玩家电脑不跑）。
+"""构建预编引擎 APK（每个引擎提交编一次，在构建机 / 发版时跑；玩家电脑不跑）。
 
   engine_template.py --out <引擎目录>
 
-从已提交源码导出构建树，同一后端（macOS 宿主原生 / Linux docker）、nativeMode=game 正式构建，不带任何游戏
-（不给游戏目录：包名 org.s2arm.android，没有 assets/game），核游戏运行时链接报告、verify-apk.py、优化参数。
-Gradle 正式构建用的是构建机本地钥，这里按条目重写一遍 ZIP（apk_assemble.unsigned_copy：去掉签名块与 META-INF 签名文件，
-原生库按 16 KB、其余不压缩条目按 4 字节对齐），出只含 ZIP 数据、从没签过名的 APK，发版时用发版钥（apk_sign.py sign_file）签。
+与 pack/targets/android/package.py 的游戏构建同一套：从已提交源码导出构建树、同一后端
+（macOS 宿主原生 / Linux docker）、nativeMode=game 正式构建，同样核游戏运行时链接报告、
+verify-apk.py、优化参数和签名。区别只在游戏目录换成占位身份（程序号 0000000000000000、
+占位显示名、占位图标、没有 assets/game），产物交给 apk_assemble.py 每款组装。
 
-输出 <引擎目录>/：
-  universal-unsigned.apk  通用 App（未签名），发版签成 S2Arm-android.apk
-  identity.json           App 里直连编译器的构建身份（同一次构建的 --direct-identity）；随启动器发（<引擎>/Binaries/Android/engine/），
-                          出包时直连描述符绑它（pack/targets/android/package.py）
+输出 <引擎目录>/：engine.apk、identity.json（直连编译器构建身份）、engine.json（见 apk_assemble.py）。
 """
 import argparse
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -32,30 +31,46 @@ from pack.targets.android import package as pkg   # noqa: E402
 import apk_assemble   # noqa: E402
 import axml   # noqa: E402
 
-PACKAGE = 'org.s2arm.android'
-APK_NAME = 'universal-unsigned.apk'
-SIGNING_BLOCK_MAGIC = b'APK Sig Block 42'
+DENSITIES = (('mdpi', 48), ('hdpi', 72), ('xhdpi', 96), ('xxhdpi', 144), ('xxxhdpi', 192))   # 同 game_apk.render_game_icon
+PLACEHOLDER_ICON = ROOT / 'launchers/macos/Branding/AppIcon-1024.png'
+VERSION_PLACEHOLDER = '0'
 
 
-def check_universal(apk):
-    """通用 App 的三条硬要求，不满足报 ValueError：包名 org.s2arm.android、没有 assets/game/（不带任何游戏）、
-    完全没签过名（中央目录前没有签名块、没有 META-INF 签名文件：带了 sign_file 会拒签）。"""
+def placeholder_icons():
+    """{密度: PNG}：没有游戏图标的款沿用这一套（S2Arm 图标）；组装时按这些字节在 APK 里找条目。"""
+    from PIL import Image
+    with Image.open(PLACEHOLDER_ICON) as image:
+        image = image.convert('RGB')
+        out = {}
+        for density, size in DENSITIES:
+            data = io.BytesIO()
+            image.resize((size, size), Image.Resampling.LANCZOS).save(data, format='PNG')
+            out[density] = data.getvalue()
+    return out
+
+
+def write_game_dir(game, icons):
+    (game / 'res/values').mkdir(parents=True)
+    (game / 'game.properties').write_text(
+        f'titleId={apk_assemble.TEMPLATE_TITLE}\nname=S2Arm\nversion={VERSION_PLACEHOLDER}\nversionCode=1\n'
+        'launcherIcon=game\nmodules=\n', encoding='ascii')
+    (game / 'res/values/game_name.xml').write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n'
+        '    <string name="game_name" translatable="false">S2Arm</string>\n</resources>\n', encoding='utf-8')
+    for density, data in icons.items():
+        d = game / 'res' / f'mipmap-{density}'
+        d.mkdir(parents=True)
+        (d / 'game_icon.png').write_bytes(data)
+
+
+def icon_entries(apk, icons):
+    """占位图标在 APK 里的条目 → 密度：按 resources.arsc 查 mipmap/game_icon（正式构建缩短路径、重压 PNG，字节与路径都靠不住）。"""
     with zipfile.ZipFile(apk) as z:
-        names = z.namelist()
-        package = axml.identity(z.read('AndroidManifest.xml'))[0]
-    if package != PACKAGE:
-        raise ValueError(f'通用 App 包名是 {package}，不是 {PACKAGE}')
-    if any(n.startswith('assets/game/') for n in names):
-        raise ValueError('通用 App 里带了 assets/game/（不该带任何游戏）')
-    signed = [n for n in names if apk_assemble.SIGNATURE_FILE.match(n)]
-    if signed:
-        raise ValueError(f'通用 App 里还有签名文件：{signed[0]}')
-    with open(apk, 'rb') as f:
-        data = f.read()
-    eocd = data.rfind(b'PK\x05\x06')
-    cd_off = int.from_bytes(data[eocd + 16:eocd + 20], 'little') if eocd >= 0 else 0
-    if cd_off >= 16 and data[cd_off - 16:cd_off] == SIGNING_BLOCK_MAGIC:
-        raise ValueError('通用 App 还带着 APK 签名块')
+        files = axml.resource_files(z.read('resources.arsc'), 'mipmap', 'game_icon')
+        names = set(z.namelist())
+    if sorted(files) != sorted(icons) or not set(files.values()) <= names:
+        raise ValueError(f'引擎 APK 里没找全占位图标：{files}')
+    return {entry: density for density, entry in files.items()}
 
 
 def build(out):
@@ -63,29 +78,44 @@ def build(out):
     if out.exists():
         raise ValueError(f'{out} 已存在；换一个目录')
     env = pkg.build_environment(os.environ)
+    icons = placeholder_icons()
     with tempfile.TemporaryDirectory(prefix='.android-engine-', dir=pkg.build_parent(out.parent)) as tmp:
         src = Path(tmp) / 'src'
         pkg.export_sources(src, env)
+        write_game_dir(src / 'build/android-game/input', icons)
         backend = pkg.build_backend(env)
         builder = src / ('android/docker/build.sh' if backend == 'docker' else 'android/host/build.sh')
         subprocess.run(['bash', str(builder), '--direct-identity'], env=env, check=True)
         subprocess.run(['bash', str(builder)], env=env, check=True)
         start_ns = time.time_ns()
+        variant = pkg.build_variant()
+        task = variant.capitalize()
         subprocess.run(['bash', str(builder), '-Ps2arm.nativeMode=game', ':app:clean',
-                        ':app:assembleRelease', ':app:lintRelease'], env=env, check=True)
-        built = src / pkg.apk_output('release')
-        pkg.verify_game_provider(src, start_ns, built, containerized=backend == 'docker')
-        pkg.verify_native_optimized(src, 'release', start_ns)
+                        f':app:assemble{task}', f':app:lint{task}'], env=env, check=True)
+        built = src / pkg.apk_output(variant)
         stage = Path(tmp) / 'engine'
         stage.mkdir()
-        apk = stage / APK_NAME
-        apk_assemble.unsigned_copy(built, apk)
-        check_universal(apk)
-        subprocess.run([sys.executable, str(src / 'android/verify-apk.py'), str(apk)], env=env, check=True)   # 16 KB 对齐在去签名重写之后核
+        apk = stage / 'engine.apk'
+        shutil.copyfile(built, apk)
+        pkg.verify_game_provider(src, start_ns, apk, containerized=backend == 'docker')
+        subprocess.run([sys.executable, str(src / 'android/verify-apk.py'), str(apk)], env=env, check=True)
+        pkg.verify_native_optimized(src, variant, start_ns)
+        pkg.verify_signature(src, apk, env, backend, variant)
         shutil.copyfile(src / 'build/android-direct/identity.json', stage / 'identity.json')
+        with zipfile.ZipFile(apk) as z:
+            package, _, version_name, debuggable = axml.identity(z.read('AndroidManifest.xml'))
+        if package != apk_assemble.TEMPLATE_PACKAGE or not version_name.startswith(VERSION_PLACEHOLDER + ' '):
+            raise ValueError(f'引擎 APK 身份不是占位身份：{package} / {version_name}')
+        commit = subprocess.run(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
+        doc = dict(schema=apk_assemble.ENGINE_SCHEMA, package=package,
+                   versionNameSuffix=version_name[len(VERSION_PLACEHOLDER):], variant=variant, debuggable=debuggable,
+                   icons=icon_entries(apk, icons), providerBuildId=pkg.apk_provider_build_id(apk),
+                   apkSha256=apk_assemble.sha256(apk), sourceCommit=commit or None,
+                   identitySha256=hashlib.sha256((stage / 'identity.json').read_bytes()).hexdigest())
+        (stage / 'engine.json').write_text(json.dumps(doc, ensure_ascii=False, indent=1) + '\n')
         out.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(stage), str(out))
-    return dict(apk=str(out / APK_NAME), identity=str(out / 'identity.json'), apkSha256=apk_assemble.sha256(out / APK_NAME))
+    return doc
 
 
 def main():
@@ -95,10 +125,10 @@ def main():
     try:
         doc = build(a.out)
     except subprocess.CalledProcessError as error:
-        print(f'【红】通用 App 构建步骤失败，退出码 {error.returncode}', file=sys.stderr)
+        print(f'【红】引擎 APK 构建步骤失败，退出码 {error.returncode}', file=sys.stderr)
         return 1
-    except (OSError, ValueError, KeyError, zipfile.BadZipFile) as error:
-        print('【红】通用 App 构建失败：' + str(error), file=sys.stderr)
+    except (OSError, ValueError, KeyError) as error:
+        print('【红】引擎 APK 构建失败：' + str(error), file=sys.stderr)
         return 1
     print(json.dumps(doc, ensure_ascii=False))
     return 0

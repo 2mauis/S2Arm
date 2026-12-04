@@ -167,20 +167,5 @@ class PackLayoutTest(unittest.TestCase):
         self.assertTrue((out / 'romfs').is_dir() and not (out / 'romfs.std').exists())
 
 
-    def test_launcher_banner_goes_into_pack(self):
-        # 启动器交来的游戏库商店横图（S2A_ANDROID_BANNER）：产物根没有 banner.jpg 时进包，手机游戏库页横图优先（GameLibrary.java）
-        banner = self.base / 'store-banner.jpg'
-        banner.write_bytes(b'\xff\xd8banner')
-        from unittest import mock
-        with mock.patch.dict(os.environ, {'S2A_ANDROID_BANNER': str(banner)}):
-            out, _, _ = self.make('-banner')
-        self.assertEqual((out / 'banner.jpg').read_bytes(), banner.read_bytes())
-        out, _, _ = self.make('-nobanner')
-        self.assertFalse((out / 'banner.jpg').exists(), '没交横图、产物根也没有：包里不放')
-        (self.root / 'banner.jpg').write_bytes(b'\xff\xd8root')
-        with mock.patch.dict(os.environ, {'S2A_ANDROID_BANNER': str(banner)}):
-            out, _, _ = self.make('-rootbanner')
-        self.assertEqual((out / 'banner.jpg').read_bytes(), b'\xff\xd8root', '产物根自己的横图优先')
-
 if __name__ == '__main__':
     unittest.main()

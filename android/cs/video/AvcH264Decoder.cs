@@ -1,5 +1,6 @@
 #nullable disable
 using Ryujinx.Common.Logging;
+using Ryujinx.Common.Memory;
 using Ryujinx.Graphics.Nvdec.FFmpeg.H264;
 using Ryujinx.Graphics.Video;
 using System;
@@ -82,6 +83,39 @@ namespace Ryujinx.Graphics.Nvdec.Android
             return false;
         }
 
+        // 首次解码失败时打一份输入，离线就能用 android/codecs/tests 复现预检：重建的参数集原样、每个 NAL 的位置 / 类型 / 长度 / 头尾字节、
+        //   NAL 内第一个不合规的防竞争字节（00 00 03 后跟 >3 或在 NAL 末尾）、元数据里的缩放表。只打一次（之后整段视频都不再解码）。
+        private static string Hex(ReadOnlySpan<byte> s) => Convert.ToHexString(s);
+        private static void LogInput(ReadOnlySpan<byte> headers, int split, ReadOnlySpan<byte> bs, ref H264PictureInfo info)
+        {
+            Logger.Error?.Print(LogClass.Nvdec, $"Nvdec H264 输入：sps={Hex(headers[..split])} pps={Hex(headers[split..])} au={bs.Length} 字节 scaling={(info.ScalingMatrixPresent ? 1 : 0)} t8x8={(info.Transform8x8ModeFlag ? 1 : 0)} poc={info.PicOrderCntType} entropy={(info.EntropyCodingModeFlag ? 1 : 0)}");
+            if (info.ScalingMatrixPresent)
+            {
+                Span<Array16<byte>> l4 = info.ScalingLists4x4.AsSpan(); Span<Array64<byte>> l8 = info.ScalingLists8x8.AsSpan();
+                Logger.Error?.Print(LogClass.Nvdec, $"Nvdec H264 缩放表：4x4={Hex(l4[0].AsSpan())},{Hex(l4[1].AsSpan())},{Hex(l4[2].AsSpan())},{Hex(l4[3].AsSpan())},{Hex(l4[4].AsSpan())},{Hex(l4[5].AsSpan())} 8x8={Hex(l8[0].AsSpan())},{Hex(l8[1].AsSpan())}");
+            }
+            int i = 0, n = 0;
+            while (n < 24)
+            {
+                while (i + 2 < bs.Length && !(bs[i] == 0 && bs[i + 1] == 0 && bs[i + 2] == 1)) i++;
+                if (i + 3 >= bs.Length) break;
+                int start = i + 3, end = start;
+                while (end + 2 < bs.Length && !(bs[end] == 0 && bs[end + 1] == 0 && (bs[end + 2] == 1 || (end + 3 < bs.Length && bs[end + 2] == 0 && bs[end + 3] == 1)))) end++;
+                if (end + 2 >= bs.Length) end = bs.Length;
+                int trim = end; while (trim > start && bs[trim - 1] == 0) trim--;
+                ReadOnlySpan<byte> v = bs[start..trim];
+                int badEp = -1;
+                for (int j = 2, z = 0; j < v.Length; j++)
+                {
+                    z = v[j - 1] == 0 && v[j - 2] == 0 ? 2 : 0;
+                    if (z == 2 && v[j] == 3 && (j + 1 == v.Length || v[j + 1] > 3)) { badEp = j; break; }
+                }
+                Logger.Error?.Print(LogClass.Nvdec, $"Nvdec H264 NAL#{n} 起点={i} 类型={(v.Length > 0 ? v[0] & 31 : -1)} 长={v.Length} 头={Hex(v[..Math.Min(24, v.Length)])} 尾={Hex(v[Math.Max(0, v.Length - 8)..])} 坏防竞争={badEp}");
+                i = end; n++;
+            }
+            if (n == 0) Logger.Error?.Print(LogClass.Nvdec, $"Nvdec H264 没找到起始码：头={Hex(bs[..Math.Min(32, bs.Length)])}");
+        }
+
         public bool Decode(ref H264PictureInfo info, ISurface output, ReadOnlySpan<byte> bitstream)
         {
             _bound?.Detach();
@@ -117,7 +151,11 @@ namespace Ryujinx.Graphics.Nvdec.Android
                 uint token = unchecked(++_token);
                 fixed (byte* data = bitstream, header = headers)
                 {
-                    if (s2a_avc_decode(_handle, data, checked((uint)bitstream.Length), header, (uint)split, header + split, (uint)(headers.Length - split), token, ref diagnostic) != 0) return Fail("decode", diagnostic);
+                    if (s2a_avc_decode(_handle, data, checked((uint)bitstream.Length), header, (uint)split, header + split, (uint)(headers.Length - split), token, ref diagnostic) != 0)
+                    {
+                        if (!_failed) LogInput(headers, split, bitstream, ref info);
+                        return Fail("decode", diagnostic);
+                    }
                 }
                 View view = new() { Abi = 1, Size = (uint)sizeof(View) };
                 if (s2a_avc_planes(_handle, token, ref view, ref diagnostic) != 0 || !surface.Attach(in view, token)) return Fail("output view", diagnostic);

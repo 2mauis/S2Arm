@@ -268,9 +268,5 @@ final class NativeBridge {
      * Diagnostic/non-service builds throw UnsupportedOperationException.
      */
     static native byte[] saveTransfer(byte[] request);
-    /** 两件套导入的解开一步（runtime/src/pack_apply.c s2a_s2arm_stage）：解 .s2arm、核 s2arm.json、与 .img 配对、小文件解进 stageDir。
-     *  路径按标准 UTF-8 字节传（文件名可能带补充平面字符，JNI modified UTF-8 不行）；img 为 null = 还没找到 .img。
-     *  返回标准 UTF-8「码\t游戏号\t原因」，码见 TwoFileImport.Code；不带游戏运行时的诊断库返回 format_unsupported。 */
-    static native byte[] stageS2arm(byte[] s2arm, byte[] img, byte[] stageDir, String hostAbi, String rewriterId);
 }
 

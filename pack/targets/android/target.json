@@ -7,15 +7,16 @@
     "requires": {
       "os": [
         "macos",
-        "linux",
-        "windows"
+        "linux"
       ],
       "arch": [
         "arm64",
         "x64"
       ],
       "tools": [
-        "python3"
+        "dotnet-sdk-10",
+        "python3",
+        "android-sdk"
       ]
     }
   },
@@ -38,7 +39,7 @@
         "direct",
         "rewrite",
         "shaders",
-        "bundle.s2arm"
+        "bundle.apk"
       ]
     }
   ],
@@ -104,16 +105,16 @@
     {
       "id": "shaders",
       "description": "离线 Vulkan 着色器包（VKPB）",
-      "implementation": "android/tools/bake_shaders.py（package.py 出包期执行；同共享流水线的 nxsh_extract / 程序表读取器 / S2A.ShBake bake --vulkan-profile），产物经 android/tools/attach_shaders.py 挂进资源包（随 .s2arm 的 pack/ 交付）",
+      "implementation": "android/tools/bake_shaders.py（package.py 出包期执行；同共享流水线的 nxsh_extract / 程序表读取器 / S2A.ShBake bake --vulkan-profile），产物经 android/tools/attach_shaders.py 挂进资源包并经 game_apk.py --shader-pack 打成 APK assets/game/shaders.zip",
       "execution": "build",
       "startsGame": false,
       "observation": "declared",
-      "condition": "S2A_VULKAN_PROFILE=<真机导出的 profile.json>（运行时按 S2A_SHADER_PROFILE_OUT 写出，host 不能猜设备能力）；S2A_VULKAN_REFS 为空格分隔的真机参考缓存目录列表，可省。包 manifest 绑定安装 revision 的内容根（index 去 shaders/ 行），要等 bundle.s2arm 里 make_pack 写出 index 才存在，所以在出包期执行而不在 refresh 共享阶段；未提供 profile 时明示跳过、不出离线包（不伪造），设备端按现行口径首遇现编。"
+      "condition": "S2A_VULKAN_PROFILE=<真机导出的 profile.json>（运行时按 S2A_SHADER_PROFILE_OUT 写出，host 不能猜设备能力）；S2A_VULKAN_REFS 为空格分隔的真机参考缓存目录列表，可省。包 manifest 绑定安装 revision 的内容根（index 去 shaders/ 行），要等 bundle.apk 里 make_pack 写出 index 才存在，所以在出包期执行而不在 refresh 共享阶段；未提供 profile 时明示跳过、不出离线包（不伪造），设备端按现行口径首遇现编。"
     },
     {
-      "id": "bundle.s2arm",
-      "description": "打两件套（.s2arm + .img）",
-      "implementation": "pack/targets/android/package.py（改写模块 + IMG 形态资源包）→ pack/targets/android/adapter.py deliver（.s2arm + .img，格式同 iOS）",
+      "id": "bundle.apk",
+      "description": "构建签名及资源账本",
+      "implementation": "pack/targets/android/package.py",
       "execution": "build",
       "startsGame": false,
       "observation": "declared"
