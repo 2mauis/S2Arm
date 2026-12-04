@@ -1375,7 +1375,11 @@ static const char *s2arm_rewriter_code(const char *pack, const char *app) {
 //   ⑦ 配对：pack/index.tsv 里 game.img 那行第 3 列（缺了用 manifest.json 的 index_sha256，同 iOS s2arm_import 的口径）对 .img 头里的资源包号，对不上 → pair_mismatch
 //     （iOS 对不上只提示照常继续；安卓的 A0 索引把 game.img 的资源包号写进内容根，起局按它核 .img 头，配错的一对装上也起不来，所以在这里就报）
 //   返回 0 = 解好（码 ok）；1 = .s2arm 还没拷完（码 bad_file，文件原样留着）；负数 = 失败。码 / 原因：s2a_s2arm_import_code / _failure。stage 由调用方建、失败时由调用方删
-#define S2A_PAIR_MISMATCH_TEXT "这两个文件不是一对，请用同一次出包的 .s2arm 和 .img"   // 给玩家的原因（技术细节另打日志）
+#define S2A_PAIR_MISMATCH_TEXT "这两个文件不是同一款游戏的，请把同一款的 .s2arm 和 .img 放在一起"   // 给玩家的原因（技术细节另打日志）
+//   同一款、资源包号不同 → version_mismatch（12-04 走查 P6）：资源包号只随游戏原始资源变（pack/img.py image_id：去掉派生件后各行路径 + 大小 + sha256），
+//   实测同一产物根同树重出两次、换一棵树再出一次，.img 头资源包号、.img 字节与 sha256、index.tsv 的 game.img 行逐字节相同（只有 artifact 的出包时刻 / 出包版本变）。
+//   所以电脑上重出 .s2arm 时手里旧的 .img 照样配得上；号不同 = .img 里的游戏资源真的不是这一版（本体 / 更新不同），装上也会读错资源，照停、单独说清
+#define S2A_VERSION_MISMATCH_TEXT "这两个文件是这款游戏不同版本出的（本体或更新不同），请用同一版本出的 .s2arm 和 .img"
 static int s2arm_stage(const char *src, const char *img, const char *stage, const char *want_abi, const char *want_rewriter, char *gid_out, size_t gid_n) {
     g_s2arm_err[0] = g_s2arm_code[0] = 0; if (gid_out && gid_n) gid_out[0] = 0;
     static const s2arm_codes and_codes = {"bad_file", "no_space", "bad_file"};
@@ -1444,8 +1448,8 @@ static int s2arm_stage(const char *src, const char *img, const char *stage, cons
     snprintf(ip, sizeof ip, "%s/index.tsv", stage);
     if (idx_img_pid(ip, pr, sizeof pr)) { snprintf(ip, sizeof ip, "%s/manifest.json", stage); if (manifest_sha(ip, pr, sizeof pr)) pr[0] = 0; }
     if (img_hdr_pid(img, ipd, sizeof ipd)) return s2arm_fail(-2, "bad_file", "%s 的头读不出来", img);
-    if (!pr[0]) { LOG("【红】.s2arm 导入：%s 的 .s2arm 没带配对资源包号（pack/index.tsv 没有 game.img 那行），配不上 %s", gid, img); return s2arm_fail(-6, "pair_mismatch", S2A_PAIR_MISMATCH_TEXT); }
-    if (strcmp(pr, ipd)) { LOG("【红】.s2arm 导入：%s 和 .s2arm 不是同一次导出：资源包号 %s ≠ %s", img, ipd, pr); return s2arm_fail(-6, "pair_mismatch", S2A_PAIR_MISMATCH_TEXT); }
+    if (!pr[0]) { LOG("【红】.s2arm 导入：%s 的 .s2arm 没带配对资源包号（pack/index.tsv 没有 game.img 那行），配不上 %s", gid, img); return s2arm_fail(-6, "version_mismatch", S2A_VERSION_MISMATCH_TEXT); }
+    if (strcmp(pr, ipd)) { LOG("【红】.s2arm 导入：%s 里的游戏资源不是这个 .s2arm 要的那一版：资源包号 %s ≠ %s", img, ipd, pr); return s2arm_fail(-6, "version_mismatch", S2A_VERSION_MISMATCH_TEXT); }
     snprintf(g_s2arm_code, sizeof g_s2arm_code, "ok");
     LOG(".s2arm 导入：%s 解开好：程序 %u 个文件、资源包派生件 %u 个，配对资源包号 %s 一致", gid, nprog, npack, pr);
     return 0;

@@ -16,6 +16,7 @@ final class ImportNotice {
             case TwoFileImport.Code.MISSING_IMG: return context.getString(R.string.import_missing_img, name, TwoFileImport.DROP);
             case TwoFileImport.Code.MISSING_S2ARM: return context.getString(R.string.import_missing_s2arm, name, TwoFileImport.DROP);
             case TwoFileImport.Code.PAIR_MISMATCH: return context.getString(R.string.import_pair_mismatch, name);
+            case TwoFileImport.Code.VERSION_MISMATCH: return context.getString(R.string.import_version_mismatch, name);
             case TwoFileImport.Code.FORMAT_UNSUPPORTED: return context.getString(R.string.import_format_unsupported, name);
             case TwoFileImport.Code.ABI_MISMATCH: return context.getString(R.string.import_abi_mismatch, name);
             case TwoFileImport.Code.APP_TOO_OLD: return context.getString(R.string.import_app_too_old, name);

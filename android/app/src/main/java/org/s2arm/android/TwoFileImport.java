@@ -32,6 +32,7 @@ final class TwoFileImport {
         static final String OK = "ok", MISSING_IMG = "missing_img", MISSING_S2ARM = "missing_s2arm", PAIR_MISMATCH = "pair_mismatch",
             FORMAT_UNSUPPORTED = "format_unsupported", ABI_MISMATCH = "abi_mismatch", APP_TOO_OLD = "app_too_old",
             PACK_TOO_OLD = "pack_too_old",   // 包的改写约定比 App 旧：回电脑端用新版重出（更新 App 没用）
+            VERSION_MISMATCH = "version_mismatch",   // 同一款、.img 里的游戏资源不是 .s2arm 要的那一版（资源包号不同）；pair_mismatch = 不是同一款
             NO_SPACE = "no_space", BAD_FILE = "bad_file",
             GAME_RUNNING = "game_running";   // 这款正在 :game 进程里跑（存储锁忙）：退出游戏回到库页自动再导（不进失败记录）
         private Code() { }
@@ -42,7 +43,7 @@ final class TwoFileImport {
      * no_space（腾出空间后再试）、game_running（退出游戏后再试）、运行库没载上（{@link Retry}）都不记：条件变了就要能再试。
      * missing_img / missing_s2arm 也记：记录键带着导入文件夹里 .img 的身份，另一半放进来键就变了。
      */
-    static final Set<String> REMEMBERED = Set.of(Code.PAIR_MISMATCH, Code.ABI_MISMATCH, Code.FORMAT_UNSUPPORTED, Code.BAD_FILE,
+    static final Set<String> REMEMBERED = Set.of(Code.PAIR_MISMATCH, Code.VERSION_MISMATCH, Code.ABI_MISMATCH, Code.FORMAT_UNSUPPORTED, Code.BAD_FILE,
         Code.MISSING_IMG, Code.MISSING_S2ARM, Code.APP_TOO_OLD, Code.PACK_TOO_OLD);
 
     /** Stager 抛它 = 这次没做成、原因不在文件（如原生库没载上）：照报 bad_file，但不进失败记录，下次扫照常再试。 */

@@ -754,7 +754,7 @@ final class BootContract {
         while (n < 64 && h[32 + n] != 0) n++;
         String pid = new String(h, 32, n, StandardCharsets.US_ASCII);
         if (!pid.equals(packId))
-            throw new BadGame("game.img resource id " + pid + " is not the package's " + packId + " (the .img and .s2arm are from different exports)");
+            throw new BadGame("game.img resource id " + pid + " is not the package's " + packId + " (the .img holds a different version of the game's resources)");
     }
 
     private static void requireDirectory(File root, String relative, String what) throws BadGame, IOException {

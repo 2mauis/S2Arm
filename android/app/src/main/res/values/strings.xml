@@ -42,7 +42,8 @@
     <string name="import_opening">Importing %1$s…</string>
     <string name="import_missing_img">Still need %1$s.img: put it into the \"%2$s\" folder too. Come back here and the two pair up automatically.</string>
     <string name="import_missing_s2arm">Still need %1$s.s2arm: put it into the \"%2$s\" folder too (or open it with S2Arm). Come back here and the two pair up automatically.</string>
-    <string name="import_pair_mismatch">%1$s: these two files aren\'t a pair. Use the .s2arm and .img from the same export.</string>
+    <string name="import_pair_mismatch">%1$s: these two files belong to different games. Put in the .s2arm and .img of the same game.</string>
+    <string name="import_version_mismatch">%1$s: the .s2arm and the .img were exported from different versions of this game (base game or update differ). Use a pair exported from the same version.</string>
     <string name="import_format_unsupported">%1$s: this file\'s format isn\'t recognized. Export the game again with the latest S2Arm on your computer.</string>
     <string name="import_abi_mismatch">%1$s: this was exported for iPhone / iPad. In S2Arm on your computer, choose \"Android\" and export it again.</string>
     <string name="import_app_too_old">%1$s: this S2Arm Android app is too old. Update it (download the latest S2Arm-Android installer from the GitHub releases page).</string>

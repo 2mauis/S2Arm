@@ -39,7 +39,8 @@
     <string name="import_opening">正在导入 %1$s…</string>
     <string name="import_missing_img">还差 %1$s.img：把它也放进「%2$s」，回到这里会自动配对。</string>
     <string name="import_missing_s2arm">还差 %1$s.s2arm：把它也放进「%2$s」（或用 S2Arm 打开它），回到这里会自动配对。</string>
-    <string name="import_pair_mismatch">%1$s：这两个文件不是一对，请用同一次出包的 .s2arm 和 .img。</string>
+    <string name="import_pair_mismatch">%1$s：这两个文件不是同一款游戏的，请把同一款的 .s2arm 和 .img 放进来。</string>
+    <string name="import_version_mismatch">%1$s：.s2arm 和 .img 是这款游戏不同版本出的（本体或更新不同），请用同一版本出的一对。</string>
     <string name="import_format_unsupported">%1$s：格式不认，请用电脑上最新的 S2Arm 重新出包。</string>
     <string name="import_abi_mismatch">%1$s：这是给 iPhone / iPad 出的包，安卓要在电脑 S2Arm 里选「安卓」重新出包。</string>
     <string name="import_app_too_old">%1$s：S2Arm 安卓 App 版本太旧，请更新（从 GitHub 发布页下载最新的 S2Arm-Android 安装包）。</string>

@@ -36,10 +36,11 @@ WANT = {
     'OK': 'library_installed', 'MISSING_IMG': 'import_missing_img', 'MISSING_S2ARM': 'import_missing_s2arm',
     'PAIR_MISMATCH': 'import_pair_mismatch', 'FORMAT_UNSUPPORTED': 'import_format_unsupported', 'ABI_MISMATCH': 'import_abi_mismatch',
     'APP_TOO_OLD': 'import_app_too_old', 'PACK_TOO_OLD': 'import_pack_too_old', 'NO_SPACE': 'import_no_space', 'BAD_FILE': 'import_bad_file',
-    'GAME_RUNNING': 'import_game_running',   # 12-04 走查 P4：存储锁忙（游戏在跑）单列，退出后自动再导
+    'GAME_RUNNING': 'import_game_running',
+    'VERSION_MISMATCH': 'import_version_mismatch',   # 12-04 走查 P6：同一款、资源包号不同（版本 / 更新不同）与「不是同一款」分开说   # 12-04 走查 P4：存储锁忙（游戏在跑）单列，退出后自动再导
 }
 CODES = ['ok', 'missing_img', 'missing_s2arm', 'pair_mismatch', 'format_unsupported', 'abi_mismatch', 'app_too_old', 'pack_too_old', 'no_space', 'bad_file',
-         'game_running']
+         'game_running', 'version_mismatch']
 
 
 def body(text, start):

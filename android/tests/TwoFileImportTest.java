@@ -142,13 +142,13 @@ public final class TwoFileImportTest {
         return false;
     }
 
-    // 原生口径的配对（同 pack_apply.c s2arm_stage ⑦）：.img 头里的资源包号对 .s2arm 钉的号，不同 → pair_mismatch
-    static final String PAIR_TEXT = "这两个文件不是一对，请用同一次出包的 .s2arm 和 .img";
+    // 原生口径的配对（同 pack_apply.c s2arm_stage ⑦）：.img 头里的资源包号对 .s2arm 钉的号，不同 → version_mismatch（12-04 走查 P6：同一款版本不同；不同款才是 pair_mismatch）
+    static final String PAIR_TEXT = "这两个文件是这款游戏不同版本出的（本体或更新不同），请用同一版本出的 .s2arm 和 .img";
     static final TwoFileImport.Stager INTERCEPT = (s2arm, img, stage) -> {
         String[] spec = Files.readString(s2arm.toPath()).trim().split(" ");
         byte[] h = Files.readAllBytes(img.toPath());
         String pid = new String(h, 32, 64, StandardCharsets.US_ASCII);
-        if (!pid.equals(spec[1])) return new String[] {TwoFileImport.Code.PAIR_MISMATCH, GID, PAIR_TEXT};
+        if (!pid.equals(spec[1])) return new String[] {TwoFileImport.Code.VERSION_MISMATCH, GID, PAIR_TEXT};
         return FAKE.stage(s2arm, img, stage);
     };
 
@@ -208,7 +208,7 @@ public final class TwoFileImportTest {
             }
             check(!boots(games), "⑧ 第 2 步：起局 + 指纹核对整条路都不成");
         } else {
-            check(r[0].equals(TwoFileImport.Code.PAIR_MISMATCH) && r[2].equals(PAIR_TEXT), "⑧ 负对照：照常拦在导入，码 pair_mismatch、原因是给玩家的那句");
+            check(r[0].equals(TwoFileImport.Code.VERSION_MISMATCH) && r[2].equals(PAIR_TEXT), "⑧ 负对照：照常拦在导入，码 version_mismatch、原因是给玩家的那句");
             try {
                 BootContract.open(gameRoot);
                 check(false, "⑧ 负对照：没装却起得来");
@@ -327,7 +327,7 @@ public final class TwoFileImportTest {
         Files.writeString(new File(drop, "Mixed.s2arm").toPath(), "ok " + PID_A + " 20000 three");
         writeImg(new File(drop, "Mixed.img"), GID, PID_B, 20000);
         scan(media, priv);
-        check(codes().equals("bad_file:Mixed.s2arm") && results.get(0).detail.contains("different exports"), "⑥ 资源包号不对：" + codes() + " " + (results.isEmpty() ? "" : results.get(0).detail));
+        check(codes().equals("bad_file:Mixed.s2arm") && results.get(0).detail.contains("different version of the game's resources"), "⑥ 资源包号不对：" + codes() + " " + (results.isEmpty() ? "" : results.get(0).detail));
         check(new File(drop, "Mixed.img").isFile() && new File(drop, "Mixed.s2arm").isFile(), "⑥ .img 挪回导入文件夹、.s2arm 留着");
         check(BootContract.readCurrent(new File(games, GID)).contentRoot.equals(before) && boots(games), "⑥ 上一版没动、game.img 换回、照常起局");
         new File(drop, "Mixed.s2arm").delete(); new File(drop, "Mixed.img").delete();

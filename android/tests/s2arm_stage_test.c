@@ -2,7 +2,7 @@
 //   .s2arm = 不压缩块（Raw_Block）组成的 zstd 帧 + ustar；.img = IMG v1（pack/img.py：16 KB 页、头 32 处资源包号、末尾目录表）。不依赖 zstd 命令行。
 //   期望都按格式手写（不跑被测实现推）：
 //   ① 一对配上 → 0 / ok、游戏号大写、program/* 进 modules/、pack/* 进根、IMG 里的 exefs / ctl 解出、program/catalogue.json 不落盘、临时 tar 不留
-//   ② 没给 .img → missing_img，游戏号照样给出 ③ 资源包号不同 → pair_mismatch；.img 是别的游戏 → pair_mismatch
+//   ② 没给 .img → missing_img，游戏号照样给出 ③ 同一款、资源包号不同 → version_mismatch；.img 是别的游戏 → pair_mismatch（12-04 走查 P6：两种分开说）
 //   ④ host_abi 是 iPhone 的（数字 1）→ abi_mismatch ⑤ rewriter_id 比本 App 新 → app_too_old、比本 App 旧 → pack_too_old、前缀不同 → format_unsupported ⑥ format 不是 s2arm → format_unsupported
 //   ⑦ 截断（帧没到尾）→ 1 / bad_file；魔数坏 → bad_file；.img 截短 → bad_file ⑧ .img 是着色器更新包（格式号 2）→ format_unsupported
 #include <stdint.h>
@@ -121,11 +121,12 @@ int main(void) {
 
     snprintf(im, sizeof im, "%s/other.img", T); make_img(im, GID, "2222222222222222222222222222222222222222222222222222222222222222", 1, 0);
     rc = run("pid", s, im, g);
-    CHECK(rc < 0 && !strcmp(s2a_s2arm_import_code(), "pair_mismatch"), "③ 资源包号不同：返回 %d、码 %s（期望 pair_mismatch）", rc, s2a_s2arm_import_code());
-    CHECK(!strcmp(s2a_s2arm_import_failure(), "这两个文件不是一对，请用同一次出包的 .s2arm 和 .img"), "③ 给玩家的原因：%s", s2a_s2arm_import_failure());
+    CHECK(rc < 0 && !strcmp(s2a_s2arm_import_code(), "version_mismatch"), "③ 同一款、资源包号不同：返回 %d、码 %s（期望 version_mismatch）", rc, s2a_s2arm_import_code());
+    CHECK(!strcmp(s2a_s2arm_import_failure(), "这两个文件是这款游戏不同版本出的（本体或更新不同），请用同一版本出的 .s2arm 和 .img"), "③ 给玩家的原因：%s", s2a_s2arm_import_failure());
     snprintf(im, sizeof im, "%s/othergame.img", T); make_img(im, "0100FFFFF0000000", PID, 1, 0);
     rc = run("gid", s, im, g);
     CHECK(rc < 0 && !strcmp(s2a_s2arm_import_code(), "pair_mismatch"), "③ .img 是别的游戏：返回 %d、码 %s（期望 pair_mismatch）", rc, s2a_s2arm_import_code());
+    CHECK(!strcmp(s2a_s2arm_import_failure(), "这两个文件不是同一款游戏的，请把同一款的 .s2arm 和 .img 放在一起"), "③ 别的游戏给玩家的原因：%s", s2a_s2arm_import_failure());
     snprintf(im, sizeof im, "%s/ok.img", T);
 
     snprintf(s, sizeof s, "%s/iphone.s2arm", T); make_s2arm(s, "s2arm", NULL, "0123abcd", PID, 0);
