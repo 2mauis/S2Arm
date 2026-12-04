@@ -129,13 +129,16 @@ class MakePackRewriterTest(unittest.TestCase):
                         "if fault=='duplicate': p.write_text(s+'# TARGET\\tandroid\\n')\n" +
                         "if fault=='missing': pathlib.Path(str(prefix)+'.gates.tsv').unlink()\n" +
                         "if fault=='gaps': pathlib.Path(str(prefix)+'.gaps.tsv').write_text('0x100\\tfixture\\tgap\\n')\n" +
+                        "if fault.startswith('gap3'): pathlib.Path(str(prefix)+'.gaps.tsv').write_text('0x100\\tfixture\\tgap\\n0x104\\tfixture\\tgap\\n0x108\\tother\\tgap\\n')\n" +
+                        "if fault=='gap3-noout': pathlib.Path(str(prefix)+'.patched.bin').unlink()\n" +
                         "if fault=='environment':\n" +
                         " pathlib.Path(__file__+'.env.json').write_text(json.dumps({k:os.environ.get(k) for k in ('S2A_TARGET','S2A_REWRITE_SPIN','S2A_SDK_ADDR_CUT')}))\n" +
                         "if fault=='fps':\n" +
                         " pathlib.Path(__file__+'.fps.json').write_text(json.dumps(os.environ.get('S2A_FPS_TSV')))\n" +
                         "if fault=='cpatch':\n" +
                         " t=os.environ.get('S2A_CPATCH_TSV')\n" +
-                        " with open(__file__+'.cpatch.jsonl','a') as f: f.write(json.dumps([sys.argv[3], t, pathlib.Path(t).read_text() if t else None])+'\\n')\n")
+                        " with open(__file__+'.cpatch.jsonl','a') as f: f.write(json.dumps([sys.argv[3], t, pathlib.Path(t).read_text() if t else None])+'\\n')\n" +
+                        "if fault.startswith('gap3'): sys.exit(3)\n")
         path.chmod(0o700)
         return str(path)
 
@@ -295,13 +298,49 @@ class MakePackRewriterTest(unittest.TestCase):
                 self.assertEqual(snapshot(out), before)
 
     def test_actual_cli_output_faults_are_rejected_before_replace(self):
-        for fault in ('target','abi','bias','build','duplicate','missing','gaps'):
+        for fault in ('target','abi','bias','build','duplicate','missing','gap3-noout'):
             with self.subTest(fault=fault):
                 out = self.directory / ('old-' + fault); out.mkdir()
                 (out/'manifest.json').write_text('{"version":2}'); (out/'index.tsv').write_text('old\n')
                 before = snapshot(out)
                 self.make(out=out, expected=1, S2A_REWRITER_C=self.wrapper(fault))
                 self.assertEqual(snapshot(out), before)
+
+    def degraded_problems(self, make=MAKE):
+        """改写器报缺口（退出码 3、产物照出；或退出 0 却带缺口表）→ 降级继续（同 iOS pack/stage_rewrite.sh:14）的判据，返回不符的条目；空 = 合格。
+        期望按约定手写：照出包（退 0）、main / sdk 两个模块都进包、打一行【黄】改写降级继续、缺口按类别汇总（main + sdk 各 fixture 2、other 1 → 共 6 处）"""
+        bad = []
+        for fault, want in (('gap3', '没改写的缺口 6 处（fixture 4、other 2；模块 main sdk）'), ('gaps', '没改写的缺口 2 处（fixture 2；模块 main sdk）')):
+            out = self.directory / ('degraded-' + fault + '-' + Path(make).stem)
+            env = dict(self.env, S2A_REWRITER='c', S2A_REWRITER_C=self.wrapper(fault))
+            result = self.command([sys.executable, str(make), str(out), '--root', str(self.root)], env)
+            text = result.stdout + result.stderr
+            if result.returncode:
+                bad.append(f'{fault}: 退出 {result.returncode}：{text.strip().splitlines()[-1:]}')
+                continue
+            for m in ('main', 'sdk'):
+                if not (out / 'modules' / (m + '.patched.bin')).is_file():
+                    bad.append(f'{fault}: {m} 没进包')
+            if '【黄】改写降级继续：' + want not in text:
+                bad.append(f'{fault}: 没有那行【黄】：{[l for l in text.splitlines() if "黄" in l]}')
+        return bad
+
+    def test_rewriter_gaps_degrade_and_continue(self):
+        self.assertEqual(self.degraded_problems(), [])
+
+    def test_negative_control_gaps_red_is_caught(self):
+        print('【负对照开始】', flush=True)   # 按设计红的反证输出不进门禁红步摘要（tools/test_wired_lint.py 负对照标记）
+        self.addCleanup(print, '【负对照结束】', flush=True)
+        src = MAKE.read_text(encoding='utf-8')
+        new = """                elif r.returncode == 3:
+                    degrade(m)"""
+        self.assertEqual(src.count(new), 1)
+        old = MAKE.with_name(f'.make_pack_negctl_{os.getpid()}.py')   # 改前写法：退出码 3 整包报红（放同目录：REPO 按脚本位置算）
+        old.write_text(src.replace(new, """                elif r.returncode == 3:
+                    sys.exit(f'【红】rewrite of {m} failed (3)')"""), encoding='utf-8')
+        self.addCleanup(old.unlink)
+        problems = self.degraded_problems(old)
+        self.assertTrue(any(p.startswith('gap3: 退出 1') for p in problems), problems)
 
     def test_write_pack_revalidates_every_module_before_replacing_output(self):
         # Start from real backend output, then corrupt the staged copy after the
