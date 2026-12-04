@@ -141,6 +141,16 @@ final class DiagnosticBundleWriter {
      */
     static Result write(Path savesRoot, Path profileDir, Path outDir, Function<String, String> redactor, Map<String, Map<String, String>> info,
                         List<Map<String, Object>> exits, String word, long now, TimeZone zone, long maxZipBytes) throws IOException {
+        return write(savesRoot, profileDir, outDir, redactor, info, exits, word, now, zone, maxZipBytes, "");
+    }
+
+    /**
+     * {@code note}: the player's one line from "Report a problem" (DiagReport). It goes into the manifest's top-level
+     * "note", as ios/diag.m build_zip writes it (the upload service keeps it as the report's "player says" line);
+     * redacted like every other text here. Empty = "".
+     */
+    static Result write(Path savesRoot, Path profileDir, Path outDir, Function<String, String> redactor, Map<String, Map<String, String>> info,
+                        List<Map<String, Object>> exits, String word, long now, TimeZone zone, long maxZipBytes, String note) throws IOException {
         if (!WORD.matcher(word).matches()) throw new IllegalArgumentException("bundle word");
         Files.createDirectories(outDir);
         List<SessionLog> logs = sessionLogs(savesRoot);
@@ -196,6 +206,7 @@ final class DiagnosticBundleWriter {
             manifest.put("schema", 1L);
             manifest.put("platform", "android");
             manifest.put("exported_at", iso(now));
+            manifest.put("note", redactor.apply(note == null ? "" : note));
             for (String section : new String[] {"app", "device", "settings"}) {
                 Map<String, Object> values = new TreeMap<>();
                 Map<String, String> given = info.get(section);

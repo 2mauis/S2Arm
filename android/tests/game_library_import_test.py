@@ -161,7 +161,7 @@ STUBS = {
  import_save=167, import_save_select_game=168, import_save_reading=169, import_save_summary=170,
  import_save_confirm_title=171, import_save_confirm=172, import_save_access_failed=173, import_save_failed=174, import_save_done=175, export_save=176, export_save_backup=177, export_save_running=178, export_save_ready=179, export_save_done=180, export_save_cancelled=181, export_save_none=182, export_save_dir_failed=183, export_save_select_game=184, export_save_no_backup=185, export_save_busy=186, export_save_failed=187, export_save_running_game=188, export_save_changed=189, cpatch_open=190, cpatch_load_failed=191, game_language=192,
  library_installed=193, library_updated=194, library_already_installed=195, library_registered_in_place=196, in_place_progress=197,
- mods_err_io=198, export_save_write_failed=199, export_save_other=200, settings_app_section=201, settings_game_section=202; } }''',
+ mods_err_io=198, export_save_write_failed=199, export_save_other=200, settings_app_section=201, settings_game_section=202, report_problem=203; } }''',
 'org/s2arm/android/NativeBridge.java': '''package org.s2arm.android; final class NativeBridge {
  static RuntimeLibrary loaded(){throw new AssertionError("save import unexpectedly called");}
  static void load(RuntimeLibrary runtime,String apk,String[] splits,String nativeDir) throws RuntimeLibrary.Rejected {
@@ -182,6 +182,9 @@ STUBS = {
 # 手柄钮的列表读系统输入设备表（只在真机上有）；导入用例里不该被点开
 'org/s2arm/android/ControllerList.java': '''package org.s2arm.android; final class ControllerList { static void show(android.app.Activity a) {throw new AssertionError("controller list unexpectedly opened");} }''',
 'org/s2arm/android/AndroidLdnSettings.java': '''package org.s2arm.android; final class AndroidLdnSettings { static void show(android.app.Activity a) {throw new AssertionError("LDN settings unexpectedly called");} }''',
+# 故障报修页另有 android/tests/report_dialog_test.py 与 diagnostics/DiagReportTest；这里点开不该走到
+'org/s2arm/android/ReportDialog.java': '''package org.s2arm.android; final class ReportDialog {
+ static void show(android.app.Activity a, Runnable export, Runnable save) {throw new AssertionError("report dialog unexpectedly opened");} }''',
 # These unrelated app boundaries must never be called in an import test.
 'org/s2arm/android/DiagnosticExport.java': '''package org.s2arm.android; import android.content.Context; import java.io.IOException; import java.nio.file.Path;
  public class DiagnosticExport { public static Path run(Context context) throws IOException {throw new AssertionError("diagnostic export unexpectedly called");} }''',

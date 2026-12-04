@@ -107,12 +107,12 @@ public class LastSessionProbe {
    button(R.string.last_session_dismiss,0).performClick();
    demand(!shown(a),"dismiss must hide the notice");
   } finally {a.onDestroy();}
-  // The notice's export reuses the More panel's export path and button.
+  // The notice's export reuses the More panel's export path and button (the panel's entry is now "Report a problem", whose page offers the same export).
   Path again=base.resolve("export");mark(again,"fg\n");LastSessionNotice.calls=0;a=open(again);
   try {
    a.onResume();final LibraryActivity exporting=a;
    demand(eventually(() -> shown(exporting)),"second fg marker must show the notice");
-   android.widget.Button panelExport=button(R.string.export_diagnostics,0),noticeExport=button(R.string.export_diagnostics,1);
+   android.widget.Button panelExport=button(R.string.report_problem,0),noticeExport=button(R.string.export_diagnostics,0);
    android.view.View.enabledLog.clear();noticeExport.performClick();
    demand(!shown(a),"choosing export must hide the notice");
    demand(eventually(() -> DiagnosticExport.calls==1),"notice export must run the existing DiagnosticExport");

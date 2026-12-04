@@ -166,13 +166,11 @@ public final class LibraryActivity extends Activity {
         ldnButton.setOnClickListener(v -> AndroidLdnSettings.show(this));
         appSection.addView(ldnButton);
         // #528 item 15: works without any game; the bundle goes to whatever app the player picks.
-        Button exportButton = new Button(this); exportButton.setText(R.string.export_diagnostics);
-        exportButton.setOnClickListener(v -> exportDiagnostics(exportButton, false));
+        // 故障报修（同 iOS 设置里唯一的诊断入口）：上传换短码；导出 / 保存到文件放在报修页底部当退路
+        //   （有的分享面板，比如小米的，没有「存成文件」，系统文件选择器总有），两条都用这颗钮显示忙碌状态。
+        Button exportButton = new Button(this); exportButton.setText(R.string.report_problem);
+        exportButton.setOnClickListener(v -> ReportDialog.show(this, () -> exportDiagnostics(exportButton, false), () -> exportDiagnostics(exportButton, true)));
         appSection.addView(exportButton);
-        // Some share sheets (Xiaomi's, for one) have no "save as file" target: the system file picker always does.
-        Button saveButton = new Button(this); saveButton.setText(R.string.save_diagnostics);
-        saveButton.setOnClickListener(v -> exportDiagnostics(saveButton, true));
-        appSection.addView(saveButton);
         importSaveButton = new Button(this);
         importSaveButton.setText(R.string.import_save);
         importSaveButton.setOnClickListener(v -> pickSave());
@@ -231,7 +229,7 @@ public final class LibraryActivity extends Activity {
         Button noticeExport = new Button(this); noticeExport.setText(R.string.export_diagnostics);
         noticeExport.setOnClickListener(v -> { hideNotice(); exportDiagnostics(exportButton, false); });
         Button noticeSave = new Button(this); noticeSave.setText(R.string.save_diagnostics);
-        noticeSave.setOnClickListener(v -> { hideNotice(); exportDiagnostics(saveButton, true); });
+        noticeSave.setOnClickListener(v -> { hideNotice(); exportDiagnostics(exportButton, true); });
         Button noticeDismiss = new Button(this); noticeDismiss.setText(R.string.last_session_dismiss);
         noticeDismiss.setOnClickListener(v -> hideNotice());
         noticeActions.addView(noticeExport); noticeActions.addView(noticeSave); noticeActions.addView(noticeDismiss);

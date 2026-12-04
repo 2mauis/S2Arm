@@ -72,6 +72,27 @@
     <string name="save_diagnostics">Save diagnostics to file…</string>
     <string name="save_diagnostics_done">Diagnostics saved: %1$s</string>
     <string name="save_diagnostics_failed">Couldn\'t save the diagnostics file there. Choose another place, then try again.</string>
+    <!-- Report a problem (DiagReport / ReportDialog): wording from iOS diag.report.* / diag.upload.* -->
+    <string name="report_problem">Report a Problem…</string>
+    <string name="report_title">Report a Problem</string>
+    <string name="report_message">We’ll upload this device’s logs and device info to help find the cause, then give you a short code. Please tell us which game, what you did and what you saw.</string>
+    <string name="report_placeholder">Required: which game, what you did, what you saw</string>
+    <string name="report_upload">Upload</string>
+    <string name="report_packing">Packing diagnostics…</string>
+    <string name="report_uploading">Uploading…</string>
+    <string name="report_done_message">Tap Post on GitHub and the code is filled in for you, or copy the code into your issue or the group. It’s valid for 7 days.\nRepository: %1$s</string>
+    <string name="report_copy">Copy code</string>
+    <string name="report_post">Post on GitHub</string>
+    <string name="report_retry">Try again</string>
+    <string name="report_close">Close</string>
+    <string name="report_fallback">If uploading doesn’t work, export the diagnostics bundle or save it to a file and send it to us yourself:</string>
+    <string name="report_fail_title">Upload didn’t work</string>
+    <string name="report_fail_network">Couldn’t reach the diagnostics server. Check your network and tap Try again, or save the diagnostics bundle to a file and send it to us yourself.</string>
+    <string name="report_fail_timeout">The upload didn\'t finish within %1$d seconds (the network is slow or the connection stalled), so it was stopped. You can try again or export the diagnostics package instead.</string>
+    <string name="report_fail_busy">Too many uploads just now. Wait a minute and try again, or export the diagnostics bundle and send it to us yourself.</string>
+    <string name="report_fail_rejected">The server didn’t accept the diagnostics bundle (%1$s). You can export it and send it to us yourself instead.</string>
+    <string name="report_fail_server">The diagnostics server had an error (HTTP %1$d). You can export the diagnostics bundle and send it to us yourself instead.</string>
+    <string name="report_cancelled">Upload cancelled. You can export the diagnostics package and send it to us yourself.</string>
     <!-- #528 item 15: last game session died in the foreground (LastSession); shown once in the library's status area -->
     <string name="last_session_abnormal">The last game session ended abnormally. A diagnostics bundle helps us find out why.</string>
     <string name="last_session_abnormal_reason">The last game session ended abnormally (%1$s). A diagnostics bundle helps us find out why.</string>
@@ -149,7 +170,7 @@
     <string name="player_err_pack">The game package is incomplete or damaged.</string>
     <string name="player_err_pack_next">Copy the game package from your computer again, then import it.</string>
     <string name="player_err_other">Something unexpected went wrong.</string>
-    <string name="player_err_other_next">Tap Export diagnostics… on the library screen and send us the file.</string>
+    <string name="player_err_other_next">Tap \"Report a Problem…\" in the library to upload diagnostics, then send us the code you get.</string>
     <string name="player_err_vulkan10">This device\'s GPU only supports Vulkan 1.0, which is outside the range S2Arm for Android supports.</string>
     <string name="player_err_vulkan10_next">Supported: Snapdragon 8 Gen 2 or Dimensity 9000 and newer on Android 14+ (Vulkan 1.1+); Adreno 6xx–7xx, Dimensity 8000 series, Turnip and Samsung Xclipse are best effort.</string>
     <string name="library_game_starting">The game is still starting; it opens in a moment…</string>

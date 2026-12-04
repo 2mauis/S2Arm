@@ -115,6 +115,27 @@
     <string name="save_diagnostics">保存诊断包到文件…</string>
     <string name="save_diagnostics_done">诊断包已保存：%1$s</string>
     <string name="save_diagnostics_failed">诊断包没能存到那里。请换个位置再试一次。</string>
+    <!-- 故障报修（DiagReport / ReportDialog）：措辞同 iOS diag.report.* / diag.upload.* -->
+    <string name="report_problem">故障报修…</string>
+    <string name="report_title">故障报修</string>
+    <string name="report_message">会上传这台设备的日志和设备信息，帮我们找原因，然后给你一个短码。请写清哪款游戏、做了什么、看到了什么。</string>
+    <string name="report_placeholder">必填：哪款游戏、做了什么、看到了什么</string>
+    <string name="report_upload">上传</string>
+    <string name="report_packing">正在打包诊断…</string>
+    <string name="report_uploading">正在上传…</string>
+    <string name="report_done_message">点「去 GitHub 发帖」，诊断码会自动填好；也可以复制短码贴到帖子或群里，7 天内有效。\n仓库地址：%1$s</string>
+    <string name="report_copy">复制短码</string>
+    <string name="report_post">去 GitHub 发帖</string>
+    <string name="report_retry">再试一次</string>
+    <string name="report_close">关闭</string>
+    <string name="report_fallback">上传不了时，可以导出诊断包或保存到文件，再手动发给我们：</string>
+    <string name="report_fail_title">上传没成功</string>
+    <string name="report_fail_network">连不上诊断服务器。检查网络后点「再试一次」；也可以用「保存诊断包到文件…」存下来，再手动发给我们。</string>
+    <string name="report_fail_timeout">上传超过 %1$d 秒还没完成（网络太慢或连接卡住），已停止。可以再试一次，或改用导出诊断包。</string>
+    <string name="report_fail_busy">刚才上传得太频繁，等一分钟再试；也可以改用导出诊断包，手动发给我们。</string>
+    <string name="report_fail_rejected">诊断包没通过服务器检查（%1$s）。可以改用导出诊断包，手动发给我们。</string>
+    <string name="report_fail_server">诊断服务器出错（HTTP %1$d）。可以改用导出诊断包，手动发给我们。</string>
+    <string name="report_cancelled">上传已取消。可以改用导出诊断包，手动发给我们。</string>
     <!-- #528 第 15 项：上一局死在前台（LastSession），库页状态区提示一次 -->
     <string name="last_session_abnormal">上一局异常结束。导出诊断包能帮我们查原因。</string>
     <string name="last_session_abnormal_reason">上一局异常结束（%1$s）。导出诊断包能帮我们查原因。</string>
@@ -149,7 +170,7 @@
     <string name="player_err_pack">游戏包不完整或已损坏。</string>
     <string name="player_err_pack_next">从电脑重新拷一份游戏包再导入。</string>
     <string name="player_err_other">出了意外。</string>
-    <string name="player_err_other_next">在游戏库点「导出诊断包…」，把生成的文件发给我们。</string>
+    <string name="player_err_other_next">在游戏库点「故障报修…」上传诊断，再把拿到的短码发给我们。</string>
     <string name="player_err_vulkan10">这台设备的 GPU 只支持 Vulkan 1.0，不在 S2Arm 安卓版支持范围内。</string>
     <string name="player_err_vulkan10_next">支持范围：骁龙 8 Gen 2、天玑 9000 及以上，Android 14+（Vulkan 1.1+）；Adreno 6xx–7xx、天玑 8000 系、Turnip、三星 Xclipse 尽力支持。</string>
     <string name="library_game_starting">游戏正在启动，稍候就会打开…</string>
