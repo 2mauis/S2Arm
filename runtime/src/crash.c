@@ -143,6 +143,8 @@ void s2a_backtrace(uint64_t fp) {
 }
 void s2a_thread_dump(void);
 #include "../../graphics/track/s2a_track.h"
+// 切栈桩拷栈参数读到不可读页（xstack.c / entry.S xs_argcopy_ld，D-PNN6）：弱引用——只链 crash.c 的单测没有 xstack.c
+extern int sw_xstack_argcopy_cut(uint64_t *pc) __attribute__((weak));
 #if (defined(__ANDROID__) || defined(__OHOS__))
 // The existing dispatcher remains the only owner. Managed/ART handlers may
 // subsequently chain to it, so readiness is proved by fault_probe after managed
@@ -240,6 +242,8 @@ static void on_crash(int sig, siginfo_t *si, void *context) {
     int guest = (sig == SIGBUS || sig == SIGSEGV) && module_of((void *)(uintptr_t)u->uc_mcontext.pc) != NULL;
     int handled = s2a_android_fault_handle(sig, si->si_addr, context, guest);
     if (handled == 1) return;
+    // 切栈桩拷栈参数越过栈顶读到不可读页（D-PNN6，同苹果段）：没人认领时参数已拷完，改 pc 到拷完处照常调用
+    if ((sig == SIGBUS || sig == SIGSEGV) && handled == 0 && sw_xstack_argcopy_cut && sw_xstack_argcopy_cut((uint64_t *)&u->uc_mcontext.pc)) return;
     // Zero is unclaimed; negative means a required readback could not safely
     // run. Neither may fall back to tracker unprotect and return to guest.
     android_crash_fatal(sig, si, u);
@@ -632,6 +636,9 @@ static void on_crash(int sig, siginfo_t *si, void *ctx) {
         { int s2a_det_watch_fault(uint64_t, uint64_t, uint64_t, uint64_t); ucontext_t *u = ctx;   // 确定性诊断写监视（S2A_DET_WATCH）
           if ((esr >> 6 & 1) && s2a_det_watch_fault((uint64_t)si->si_addr, u->uc_mcontext->__ss.__pc, u->uc_mcontext->__ss.__lr, u->uc_mcontext->__ss.__fp)) return; }
         if ((ec == 0x24 || ec == 0x25) && stale_perm_retry((uint64_t)si->si_addr, (int)(esr >> 6 & 1), esr)) return;   // 过期权限缺页：页已被别的线程放开，重执行（见 stale_perm_retry）
+        // 切栈桩拷栈参数越过客体栈顶读到不可读页（D-PNN6：sp 离栈顶 0xd0、隔壁一块不可读，三局同 pc 崩）：排在所有能修好页的处理之后，
+        //   没人认领 = 这页真不可读，游戏的参数不在它里面——改 pc 到拷完处照常调用（xstack.c sw_xstack_argcopy_cut）
+        if ((ec == 0x24 || ec == 0x25) && !(esr >> 6 & 1) && sw_xstack_argcopy_cut && sw_xstack_argcopy_cut((uint64_t *)&((ucontext_t *)ctx)->uc_mcontext->__ss.__pc)) return;
     }
     ucontext_t *uc = ctx; pthread_t self = pthread_self(), none = NULL;
     if (!atomic_compare_exchange_strong(&g_crash_owner, &none, self)) {

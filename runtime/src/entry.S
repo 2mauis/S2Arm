@@ -87,10 +87,17 @@ PLAT_ASM_SYM(xs_entry):
     csel x15, x10, x15, hi
     cmp x9, x15
     b.hs 8f
+    // 盲拷的 256 字节可能越过这段栈的顶（D-PNN6：游戏在自建小栈上调宿主函数、或槽里客体栈顶是 0 / 不限，sp 离栈顶只剩 0xd0、
+    //   隔壁一块不可读）：这条读缺页、别的处理都不认领时，崩溃处理按 sw_xstack_argcopy_cut 把 pc 改到 xs_argcopy_done——参数已拷完照常调用。
+    //   游戏真传的栈参数一定在它可读的栈里，不可读页之后的格子不是参数
+    .globl PLAT_ASM_SYM(xs_argcopy_ld)
+PLAT_ASM_SYM(xs_argcopy_ld):
 3:  ldp x10, x11, [x9], #16
     stp x10, x11, [x14], #16
     cmp x9, x15
     b.lo 3b
+    .globl PLAT_ASM_SYM(xs_argcopy_done)
+PLAT_ASM_SYM(xs_argcopy_done):
 8:  ldr x10, [x12]
     stp x17, x10, [x13, #256]            // 客体 sp、旧 cur
     stp x29, x30, [x13, #272]            // 帧记录：fp 链接回客体帧（回溯能穿过去）
