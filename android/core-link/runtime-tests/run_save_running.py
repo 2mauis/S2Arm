@@ -36,7 +36,7 @@ flags += ['-idirafter', str(a.ndk_include)]
 SOURCES = ['android/native/runtime/runtime.c', 'runtime/src/guest_main.c', 'runtime/src/session.c',
            'runtime/src/direct_prompt.c']
 SOURCES += [f'android/native/{n}.c' for n in ['host_android', 'hostapi', 'input', 'wsi_lease', 'host_ui', 'host_ui_android']]
-SOURCES += [f'android/native/direct/{n}.c' for n in ['selection', 'attempt', 'graphics', 'json', 'sha256', 's2a_direct_abi']]
+SOURCES += [f'android/native/direct/{n}.c' for n in ['selection', 'attempt', 'graphics', 'json', 's2a_direct_abi']] + ['runtime/src/s2a_sha256.c']
 
 # 负对照：(名字, 文件, 原文, 回退后, 必须变红的用例)
 MUTANTS = [
