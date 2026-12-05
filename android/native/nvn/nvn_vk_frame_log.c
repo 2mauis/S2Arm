@@ -1,7 +1,7 @@
 // 逐帧上屏间隔 + 每帧 fence 等待（诊断，默认关）：环形缓冲 + 局末 logcat 分片转储。
 // 格式与宿主解析见头文件注释；分片先例 = provider_vk.c 的 `direct device caps[i/n]`。
 #include "nvn_vk_frame_log.h"
-#include "sha256.h"
+#include "../../../runtime/src/s2a_sha256.h"
 
 #include <pthread.h>
 #include <stdio.h>

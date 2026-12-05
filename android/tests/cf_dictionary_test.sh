@@ -9,7 +9,7 @@ trap 'rm -rf "$out"' EXIT
 "${CC:-cc}" -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror \
     -I "$android/native/direct" -DS2A_TEST_CF_DICT_COMPARE -DS2A_ANDROID_VK_BACKEND_NVK=1 \
     "$android/tests/cf_dictionary_test.c" "$android/native/nvn/portable.c" \
-    "$android/native/direct/sha256.c" -o "$out/cf_dictionary_test"
+    "$android/../runtime/src/s2a_sha256.c" -o "$out/cf_dictionary_test"
 "$out/cf_dictionary_test"
 "$out/cf_dictionary_test" off
 rc=0

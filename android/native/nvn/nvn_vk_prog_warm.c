@@ -43,7 +43,7 @@
 #include "nvn_plat.h"
 #include "direct/compile_request.h"
 #include "direct/input_identity.h"
-#include "direct/sha256.h"
+#include "../../../runtime/src/s2a_sha256.h"
 
 // 一款一份、固定名（不再按翻译器闭包分文件：身份载入时按本机 + 本局闭包重算）。旧版本的文件（programs-v1*.bin）落盘成功后删掉。
 #define NVK_PROG_WARM_NAME "programs-v5.bin"

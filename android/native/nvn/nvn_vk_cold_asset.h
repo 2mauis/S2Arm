@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
-#include "direct/sha256.h"
+#include "../../../runtime/src/s2a_sha256.h"
 #include "nvn_backend.h"
 #include "nvn_refl.h"
 

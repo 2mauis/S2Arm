@@ -33,7 +33,7 @@ TEST = ROOT / 'android/tests/compile_inflight_test.c'
 REQUEST_SOURCE = DIRECT / 'compile_request.c'
 CRASH = ROOT / 'runtime/src/crash.c'
 LINK_SOURCES = ROOT / 'android/core-link/LinkSources.cmake'
-LIBS = [DIRECT / name for name in ('compiler_bind.c', 'sha256.c', 's2a_direct_abi.c')]
+LIBS = [DIRECT / name for name in ('compiler_bind.c', 's2a_direct_abi.c')] + [ROOT / 'runtime/src/s2a_sha256.c']
 CC = os.environ.get('CC', 'cc')
 BASE = ['-std=c11', '-D_POSIX_C_SOURCE=200809L', '-D__ANDROID__', '-Wall', '-Wextra', '-Werror', '-pthread']
 

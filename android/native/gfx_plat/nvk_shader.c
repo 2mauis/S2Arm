@@ -26,7 +26,7 @@
 #include "direct/libpack_vk.h"
 #include "../../../graphics/nvn/gfx/nvn/dmsh_chain.h"   // b-<DMSH_CHAIN>-vk：出包预编库目录名（同 nvn_vk_draw.c）
 #include "direct/program_cache.h"
-#include "direct/sha256.h"
+#include "../../../runtime/src/s2a_sha256.h"
 #include "direct/spirv_storage.h"   // s2a_spirv_declares_cap（#1340 Int16 按程序拒收）
 #include "direct/jv.h"
 #include "s2a_direct_host.h"

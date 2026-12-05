@@ -4,7 +4,7 @@
 // A background writer persists every five seconds, including empty windows; Stop is not required.
 #define _POSIX_C_SOURCE 200809L
 #include "direct_diag.h"
-#include "direct/sha256.h"
+#include "../../../runtime/src/s2a_sha256.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>

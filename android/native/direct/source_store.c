@@ -7,7 +7,7 @@
 #include <android/log.h>
 #endif
 
-#include "sha256.h"
+#include "../../../runtime/src/s2a_sha256.h"
 #include "../../../graphics/nvn/gfx/nvn/nvn_key.h"   // Switch 1 着色器键的控制段口径（第 2 代置零）
 #include "source_store.h"
 

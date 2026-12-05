@@ -4,7 +4,7 @@
 #include "nvn_vk_prog_warm.h"
 #include "nvn_plat.h"
 #include "direct/compile_request.h"
-#include "direct/sha256.h"
+#include "../../runtime/src/s2a_sha256.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>

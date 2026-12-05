@@ -478,7 +478,7 @@ else()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_executable(plat_test tests/plat_test.c native/plat_android.c native/guest_signal.c native/redlog.c native/memory.c
             native/direct/selection.c native/direct/attempt.c native/direct/graphics.c native/direct/json.c
-            native/direct/sha256.c native/direct/s2a_direct_abi.c
+            ../runtime/src/s2a_sha256.c native/direct/s2a_direct_abi.c
             # 应用池 s2a_app_pool：plat_android.c 的 layout_android.inc 经 S2A_HEAP_DEFAULT 读它
             ../runtime/src/layout.c)
         target_include_directories(plat_test PRIVATE native tests/hostvk ../runtime/include)
@@ -587,7 +587,7 @@ else()
     target_link_libraries(direct_json_test PRIVATE m)
     add_test(NAME android_direct_json COMMAND direct_json_test)
     add_executable(direct_graphics_test tests/direct_graphics_test.c
-        native/direct/graphics.c native/direct/json.c native/direct/sha256.c native/direct/s2a_direct_abi.c)
+        native/direct/graphics.c native/direct/json.c ../runtime/src/s2a_sha256.c native/direct/s2a_direct_abi.c)
     target_include_directories(direct_graphics_test PRIVATE native ../runtime/include)
     target_compile_options(direct_graphics_test PRIVATE -Wall -Wextra -Werror)
     target_link_libraries(direct_graphics_test PRIVATE m)
@@ -602,7 +602,7 @@ else()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_executable(direct_selection_test tests/direct_selection_test.c
             native/direct/selection.c native/direct/attempt.c native/direct/graphics.c
-            native/direct/json.c native/direct/sha256.c native/direct/s2a_direct_abi.c)
+            native/direct/json.c ../runtime/src/s2a_sha256.c native/direct/s2a_direct_abi.c)
         target_include_directories(direct_selection_test PRIVATE native ../runtime/include)
         target_compile_definitions(direct_selection_test PRIVATE S2A_DIRECT_TEST_FAULTS=1)
         target_compile_options(direct_selection_test PRIVATE -Wall -Wextra -Werror)
@@ -616,9 +616,9 @@ else()
     add_test(NAME android_direct_choice
         COMMAND direct_choice_test "${CMAKE_CURRENT_SOURCE_DIR}/native/direct_session.c")
     # F4.1：编译诊断只能写私有目录；安装 revision 的逐文件清单/摘要前后不变。
-    add_executable(direct_diag_test tests/direct_diag_test.c native/direct/diag.c native/direct/sha256.c)
+    add_executable(direct_diag_test tests/direct_diag_test.c native/direct/diag.c ../runtime/src/s2a_sha256.c)
     add_executable(direct_program_cache_test tests/direct_program_cache_test.c
-        native/direct/program_cache.c native/direct/sha256.c)
+        native/direct/program_cache.c ../runtime/src/s2a_sha256.c)
     target_include_directories(direct_program_cache_test PRIVATE native ../runtime/include)
     target_compile_definitions(direct_program_cache_test PRIVATE _GNU_SOURCE S2A_DIRECT_TEST_FAULTS)
     target_compile_options(direct_program_cache_test PRIVATE -Wall -Wextra -Werror)
@@ -631,7 +631,7 @@ else()
     add_test(NAME android_direct_jv COMMAND direct_jv_test)
     # F5.3：安装 revision 的只读离线库消费（命中/缺失/改名/截断/链接/只读 revision）。
     add_executable(direct_offline_library_test tests/direct_offline_library_test.c
-        native/direct/offline_library.c native/direct/program_cache.c native/direct/sha256.c)
+        native/direct/offline_library.c native/direct/program_cache.c ../runtime/src/s2a_sha256.c)
     target_include_directories(direct_offline_library_test PRIVATE native ../runtime/include)
     target_compile_definitions(direct_offline_library_test PRIVATE _GNU_SOURCE)
     target_compile_options(direct_offline_library_test PRIVATE -Wall -Wextra -Werror)
@@ -656,14 +656,14 @@ else()
     # F4.3：查找/编译共用完整规范输入的身份编码（含 constantBufferUse 反例）。
     # input_identity 的纹理事实走 texture_facts.c 的定长索引映射（F4.2B），必须一起链接。
     add_executable(direct_input_identity_test tests/direct_input_identity_test.c
-        native/direct/input_identity.c native/direct/texture_facts.c native/direct/sha256.c)
+        native/direct/input_identity.c native/direct/texture_facts.c ../runtime/src/s2a_sha256.c)
     target_include_directories(direct_input_identity_test PRIVATE native ../runtime/include
         ../graphics/nvn/gfx/nvn/include)
     target_compile_options(direct_input_identity_test PRIVATE -Wall -Wextra -Werror)
     add_test(NAME android_direct_input_identity COMMAND direct_input_identity_test)
     # F4.2A/F4.3：源快照的完整内容摘要、短 key 一致性、按代际 pin/release。
     add_executable(direct_source_store_test tests/direct_source_store_test.c
-        native/direct/source_store.c native/direct/sha256.c)
+        native/direct/source_store.c ../runtime/src/s2a_sha256.c)
     target_include_directories(direct_source_store_test PRIVATE native ../runtime/include)
     # 宿主夹具用小的 pinned 额外槽位跑“全 pin 后 keep 失败”，生产默认 16384；
     # 字节安全阀用 96 MiB 跑“活 program 占满软预算后仍收、到安全阀才失败”，生产默认 512 MiB（宿主夹具不必真填 512 MiB）。
@@ -692,7 +692,7 @@ else()
     add_test(NAME android_direct_vk_identity COMMAND direct_vk_identity_test)
     # §8.5.11：驱动管线缓存落盘/恢复的文件层（UUID/版本隔离、损坏拒绝、原子覆盖）。
     add_executable(direct_nvn_driver_cache_test tests/direct_nvn_driver_cache_test.c
-        native/nvn/nvn_vk_driver_cache.c native/direct/sha256.c)
+        native/nvn/nvn_vk_driver_cache.c ../runtime/src/s2a_sha256.c)
     target_include_directories(direct_nvn_driver_cache_test PRIVATE native native/direct native/nvn)
     target_compile_options(direct_nvn_driver_cache_test PRIVATE -Wall -Wextra -Werror -D_GNU_SOURCE)
     add_test(NAME android_direct_nvn_driver_cache COMMAND direct_nvn_driver_cache_test)

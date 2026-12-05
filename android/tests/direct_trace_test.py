@@ -18,7 +18,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     exe = out/'direct-diag-test'
     source = Path(sys.argv[2]) if len(sys.argv) == 3 and sys.argv[1] == '--source' else ROOT/'android/native/gfx_plat/direct_diag.c'
-    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-pthread', '-DS2A_DIRECT_DIAG_TEST', '-DS2A_DIRECT_DIAG_INTERVAL_NS=100000000ull', '-Dlink=s2a_denied_link', '-I'+str(ROOT/'android/native'), '-I'+str(ROOT/'android/native/gfx_plat'), str(ROOT/'android/tests/direct_trace_test.c'), str(ROOT/'android/tests/direct_trace_deny_link.c'), str(source), str(ROOT/'android/native/direct/sha256.c'), '-o', str(exe)], check=True, timeout=60)
+    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-pthread', '-DS2A_DIRECT_DIAG_TEST', '-DS2A_DIRECT_DIAG_INTERVAL_NS=100000000ull', '-Dlink=s2a_denied_link', '-I'+str(ROOT/'android/native'), '-I'+str(ROOT/'android/native/gfx_plat'), str(ROOT/'android/tests/direct_trace_test.c'), str(ROOT/'android/tests/direct_trace_deny_link.c'), str(source), str(ROOT/'runtime/src/s2a_sha256.c'), '-o', str(exe)], check=True, timeout=60)
     with tempfile.TemporaryDirectory(dir=out) as base:
         base = Path(base).resolve()
         def scenario(name, mode, enabled=True):

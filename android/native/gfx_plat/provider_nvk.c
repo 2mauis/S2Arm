@@ -25,7 +25,7 @@
 #include "direct/s2a_direct.h"
 #include "direct/vk_device.h"
 #include "direct/vk_identity.h"
-#include "direct/sha256.h"
+#include "../../../runtime/src/s2a_sha256.h"
 #include "direct/compile_request.h"
 #include "direct/compile_worker.h"
 // direct 会话挂新回放层：回放核心 graphics/nvn/replay + Vulkan 后端 nvn_gpu_*，会话装配在 gfx_plat/nvk_session.c。

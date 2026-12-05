@@ -18,7 +18,7 @@
 #include "nvn_vk_prog_warm.h"
 #include "nvn_plat.h"
 #include "direct/compile_request.h"
-#include "direct/sha256.h"
+#include "../../runtime/src/s2a_sha256.h"
 #include "prog_warm_input_fixture.h"
 #ifdef __APPLE__   // 文件修改时间字段：Linux / 安卓是 st_mtim，苹果是 st_mtimespec（宿主测试在 macOS 上也编）
 #define S2A_ST_MTIM st_mtimespec

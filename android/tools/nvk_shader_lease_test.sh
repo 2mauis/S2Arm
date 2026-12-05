@@ -24,7 +24,8 @@ inc = [repo/'runtime/include', native, native/'nvn', native/'direct', native/'gf
 # vk_device.c（那要真 Vulkan loader），链接才能闭合。
 libs = [repo/'runtime/src/direct_host.c']
 libs += [native/'direct'/f for f in ('source_store.c','control.c','input_identity.c','texture_facts.c',
-                                      'sha256.c','json.c','compile_request.c','compiler_bind.c')]
+                                      'json.c','compile_request.c','compiler_bind.c')]
+libs += [repo/'runtime/src/s2a_sha256.c']
 base = [cc, '-std=c11', '-O1', '-g', '-pthread', '-D_GNU_SOURCE', '-fsanitize=address',
         '-Wno-unused-parameter', '-Wno-unused-function', '-ffunction-sections', '-fdata-sections']
 base += ['-I' + str(p) for p in inc]

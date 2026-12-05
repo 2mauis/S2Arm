@@ -1,7 +1,7 @@
 // Android 兼容实现：CommonCrypto SHA-256 与 CFDictionary 指针表，只服务共享 NVN 前端。
 #include <stdlib.h>
 #include <string.h>
-#include "../../native/direct/sha256.h"
+#include "../../../runtime/src/s2a_sha256.h"
 #include "../../native/nvn/compat/CommonCrypto/CommonDigest.h"
 #include "../../native/nvn/compat/CoreFoundation/CoreFoundation.h"
 #include "../../../graphics/nvn/gfx/nvn/nvn_hmap.h"   // 复用共用层的指针宽度键哈希

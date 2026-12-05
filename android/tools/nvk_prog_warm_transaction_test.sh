@@ -14,6 +14,6 @@ CC=${CC:-cc}
 "$CC" -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -pthread \
  -I"$SRC" -I"$REPO/android/native" -I"$REPO/graphics/nvn/replay" \
  -I"$REPO/graphics/nvn/gfx/nvn/include" \
- "$ROOT/android/tests/nvn_prog_warm_transaction_test.c" "$REPO/android/native/direct/sha256.c" \
+ "$ROOT/android/tests/nvn_prog_warm_transaction_test.c" "$REPO/runtime/src/s2a_sha256.c" \
  "$REPO/android/native/direct/input_identity.c" "$REPO/android/native/direct/texture_facts.c" "$BUILD/warm.o" -o "$BUILD/test"
 "$BUILD/test"

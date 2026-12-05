@@ -12,7 +12,7 @@
 #include <sched.h>
 #include <stdatomic.h>
 
-#include "direct/sha256.h"
+#include "../../runtime/src/s2a_sha256.h"
 #include "direct/source_store.h"
 
 // source_store 的失败日志出口在设备上由 hle_nvn 接到 logcat；宿主测试给空实现。

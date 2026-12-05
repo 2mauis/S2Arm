@@ -2,7 +2,7 @@
 // Copyright 2026 S2Arm contributors
 // Compute-only immutable REQUEST and S2AI1 identity, backed by one source pin.
 #include "nvn_vk_compute_request.h"
-#include "direct/sha256.h"
+#include "../../../runtime/src/s2a_sha256.h"
 #include "direct/json.h"
 #include <limits.h>
 #include <stdio.h>

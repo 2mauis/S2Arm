@@ -23,7 +23,7 @@ shader=android/native/gfx_plat/nvk_shader.c
 compile -c "$shader" -o "$BUILD/shader.o"
 compile -c graphics/nvn/replay/rp_entry.c -o "$BUILD/replay.o"
 compile -c android/native/nvn/nvn_vk_prog_warm.c -o "$BUILD/warm.o"
-compile -c android/native/direct/sha256.c -o "$BUILD/sha256.o"
+compile -c runtime/src/s2a_sha256.c -o "$BUILD/sha256.o"
 compile -c android/native/direct/input_identity.c -o "$BUILD/input_identity.o"   # 程序清单按本局翻译器重算身份（规范输入编解码）
 compile -c android/native/direct/texture_facts.c -o "$BUILD/texture_facts.o"
 compile -Wall -Wextra -Werror -c android/tests/nvn_prog_warm_session_test.c -o "$BUILD/test.o"

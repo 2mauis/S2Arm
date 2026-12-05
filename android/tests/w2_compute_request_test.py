@@ -36,7 +36,7 @@ def main():
             cmd=[os.environ.get('CC','cc'),'-std=c11','-Wall','-Wextra','-Werror','-pthread']
             cmd += ['-I'+str(p) for p in (inc,NATIVE,NATIVE/'nvn',ROOT/'graphics/nvn/gfx/nvn',ROOT/'graphics/nvn/gfx/nvn/include')]
             cmd += [str(ROOT/'android/tests/w2_compute_request_test.c'),str(src)]
-            cmd += [str(NATIVE/'direct'/f) for f in ('source_store.c','control.c','input_identity.c','texture_facts.c','sha256.c','json.c')]
+            cmd += [str(NATIVE/'direct'/f) for f in ('source_store.c','control.c','input_identity.c','texture_facts.c','json.c')] + [str(ROOT/'runtime/src/s2a_sha256.c')]
             subprocess.run(cmd+['-o',str(exe)],check=True,timeout=30)
             return subprocess.run([str(exe)],capture_output=True,text=True,timeout=10)
         text=source.read_text();result=run('positive',text)

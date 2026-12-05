@@ -24,7 +24,7 @@ BASE = [CC, '-std=c11', '-Wall', '-Wextra', '-Werror',
         '-I' + str(ROOT / 'graphics/nvn/gfx/nvn/include'),
         '-I' + str(ROOT / 'graphics/nvn/gfx/nvn'),
         str(TEST), str(NATIVE / 'direct/input_identity.c'),
-        str(NATIVE / 'direct/texture_facts.c'), str(NATIVE / 'direct/sha256.c'), '-lm']
+        str(NATIVE / 'direct/texture_facts.c'), str(NATIVE.parent.parent / 'runtime/src/s2a_sha256.c'), '-lm']
 
 source = (NATIVE / 'direct/input_identity.c').read_text()
 mutations = {

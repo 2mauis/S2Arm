@@ -1,5 +1,5 @@
 // 直连逐帧帧时间（宿主，确定性）：环形语义、丢弃/计数可见、分片转储字节级核回。
-// unity 引入实现文件：白盒测静态（g_fl / 开关缓存），另链接真实 sha256.c。
+// unity 引入实现文件：白盒测静态（g_fl / 开关缓存），另链接真实 runtime/src/s2a_sha256.c。
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
