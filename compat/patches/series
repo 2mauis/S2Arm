@@ -726,3 +726,4 @@
 20261203-2210-pl-builtin-font-set-2020.patch
 20261204-1804-audio-depth-drop-backlog.patch
 20261204-0956-ro-nro-rewrite-here.patch
+20261204-2352-apple-audio-queue-invalidated.patch
