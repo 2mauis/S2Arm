@@ -1291,7 +1291,7 @@ int main(int argc, char **argv) {
 ''')
         binary = self.base / 'loader'
         sources = [str(loader_c), str(HERE.parent / 'native/direct/program_cache.c'),
-                   str(HERE.parent / 'native/direct/sha256.c')]
+                   str(HERE.parent.parent / 'runtime/src/s2a_sha256.c')]
         subprocess.run([CC, '-O1', '-Wall', '-Wextra', '-Werror', '-D_GNU_SOURCE',
                         '-I', str(HERE.parent / 'native'), '-I', str(REPO / 'runtime/include'),
                         *sources, '-pthread', '-o', str(binary)], check=True)
@@ -1317,7 +1317,7 @@ int main(int argc, char **argv) {
         subprocess.run([CC, '-O1', '-Wall', '-Wextra', '-Werror',
                         '-I', str(native), '-I', str(REPO / 'runtime/include'),
                         str(HERE / 'direct_graphics_test.c'), str(native / 'direct/graphics.c'),
-                        str(native / 'direct/json.c'), str(native / 'direct/sha256.c'),
+                        str(native / 'direct/json.c'), str(native.parent.parent / 'runtime/src/s2a_sha256.c'),
                         str(native / 'direct/s2a_direct_abi.c'), '-o', str(binary)], check=True)
         completed = subprocess.run([str(binary), str(self.descriptor)], capture_output=True, text=True)
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)

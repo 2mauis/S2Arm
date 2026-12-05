@@ -57,7 +57,7 @@ def alias_base(sysinc):
 # nvk_shader.c 的纯逻辑依赖（与 android/tools/nvk_shader_lease_test.sh 同一份清单；program_cache.c 由 host_link 自动补链）
 ALIAS_LIBS = [ROOT / 'runtime/src/direct_host.c'] + [
     NATIVE / 'direct' / f for f in ('source_store.c', 'control.c', 'input_identity.c', 'texture_facts.c',
-                                     'sha256.c', 'json.c', 'compile_request.c', 'compiler_bind.c')]
+                                     'json.c', 'compile_request.c', 'compiler_bind.c')] + [ROOT / 'runtime/src/s2a_sha256.c']
 
 
 def build_alias(base, shader_src, exe):
@@ -172,7 +172,7 @@ def probe_slice_mutate(text, edits):
 def build_cache_test(cache_src, exe):
     cmd = [CC, '-std=c11', '-Wall', '-Wextra', '-Werror', '-D_GNU_SOURCE', '-DS2A_DIRECT_TEST_FAULTS',
            '-I' + str(NATIVE), '-I' + str(NATIVE / 'direct'), '-I' + str(ROOT / 'runtime/include'),
-           str(ROOT / 'android/tests/direct_program_cache_test.c'), str(cache_src), str(NATIVE / 'direct/sha256.c'),
+           str(ROOT / 'android/tests/direct_program_cache_test.c'), str(cache_src), str(ROOT / 'runtime/src/s2a_sha256.c'),
            '-pthread', '-o', str(exe)]
     subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=120)
 

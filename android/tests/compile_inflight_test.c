@@ -24,7 +24,7 @@
 
 #include "direct/compile_request.h"
 #include "direct/s2a_direct.h"
-#include "direct/sha256.h"
+#include "../../runtime/src/s2a_sha256.h"
 
 #if !defined(__ANDROID__)
 #error "本测试要 -D__ANDROID__ 走生产代码读 session_uuid 那一支"

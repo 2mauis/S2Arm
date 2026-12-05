@@ -22,7 +22,11 @@ void s2a_init_failed(int code);   // host_main.c：初启失败出口（iOS 人�
 #include <unistd.h>
 #if (defined(__ANDROID__) || defined(__OHOS__))
 #include "../../android/native/module.h"
-#else
+#endif
+#if defined(__ANDROID__)
+#include "../include/s2a_nro_rt.h"   // 契约头（实现在安卓平台 nro_rewrite.c）： 运行时现场改写的 NRO 与它的缓存（包里没有的 NRO，s2a_nro_keep / s2a_nro_map）
+#endif
+#if (!defined(__ANDROID__) && !defined(__OHOS__))
 #include <mach/mach.h>
 #include <mach-o/getsect.h>
 #include <mach-o/ldsyms.h>
@@ -1266,6 +1270,8 @@ void load_modules(const char *dir, const char **names_in, int n_in) {
 #if (defined(__ANDROID__) || defined(__OHOS__))
 #if defined(__ANDROID__)
 static const struct s2a_loader_source *g_src;   // 起局交进来的读面（宿主进程期有效）：nn::ro 运行中装 NRO 时再读 nro/…
+// 模块表给运行时现场改写的 NRO（包里没有、nro_rewrite.c 现做进缓存）留的位：模块表起局一次分配、别的线程按 g_nmod 无锁遍历，不能事后扩
+#define S2A_NRO_RT_SLOTS 32
 // 读面上的 nro/<名>.<后缀>：0 = 成功（用完 g_src->release）；ENOENT = 没有；其余 = 读失败。不 die：运行中装 NRO 失败回 rc 给游戏
 static int nro_read(const char *name, const char *suffix, struct s2a_loader_blob *blob) {
     char f[64];
@@ -1294,7 +1300,7 @@ void load_modules_from_source(const struct s2a_loader_source *source, const char
     if (!fixups) die("APK 随行表数组分配失败");
 #if defined(__ANDROID__)
     g_src = source;   // 宿主进程期有效（bridge.cpp g_game_host 不释放）：nn::ro 运行中装 NRO 时经同一读面再读
-    mod_table_alloc(n + nro_table_count());   // 同苹果 load_modules：起局模块 + nro/nro_modules.tsv 行数
+    mod_table_alloc(n + nro_table_count() + S2A_NRO_RT_SLOTS);   // 同苹果 load_modules：起局模块 + nro/nro_modules.tsv 行数 + 运行时现场改写的 NRO 留位
 #else
     mod_table_alloc(n);   // 鸿蒙不装 NRO（签名映射路径，s2a_nro_map 回 5）：模块表 = 起局模块数
 #endif
@@ -1374,7 +1380,7 @@ unsigned s2a_unresolved_count(void) { return g_unresolved; }
 // iOS 不许运行时装入未签名的代码执行：NRO 在出包时与 exefs 模块一样改写、写进签名的外置镜像包（pack/stage_rewrite.sh、runtime/rewriter/nro_to_nso.py、ios/embed.py），
 //   这里按 NRO 文件的 SHA-256 在 nro_modules.tsv 里认出模块，映射改写好的映像（与起局模块同一 map_image，落在窗口模块段：s2a_module_span 已把它算进去），
 //   登记门，返回基址；重定位、DT_INIT 照真机由游戏的 nn::ro 做。卸了再装同一个 NRO：映回原地址、数据段重新取干净副本
-typedef struct { char name[16]; uint8_t sha[32]; uint64_t size, bss; int mod, loaded; } nro_mod_t;   // loaded：0 没装、1 已装、2 即时存档恢复时按快照预装、等服务层重放 LoadNro 来认领（不另加字段：关着时表项大小不变）
+typedef struct { char name[16]; uint8_t sha[32]; uint64_t size, bss; int mod, loaded, rt; } nro_mod_t;   // rt：1 = 安卓运行时现场改写、产物在缓存（nro_rewrite.c），不在包里   // loaded：0 没装、1 已装、2 即时存档恢复时按快照预装、等服务层重放 LoadNro 来认领（不另加字段：关着时表项大小不变）
 static nro_mod_t *g_nro; static int g_nnro = -1, g_cnro;   // nro_modules.tsv 的行，按需增长（无上限）
 static pthread_mutex_t g_nro_mu = PTHREAD_MUTEX_INITIALIZER;
 #if !defined(__OHOS__)   // NRO 映射表：苹果读模块目录的 nro_modules.tsv；安卓经起局读面读 nro/nro_modules.tsv（鸿蒙不装 NRO：签名映射路径，s2a_nro_map 回 5）
@@ -1390,7 +1396,7 @@ static void nro_table_line(const char *l) {   // 一行：名 SHA-256 NRO 大小
     nro_mod_t *e = &g_nro[g_nnro];
     for (int i = 0; i < 32; i++) { int b = hexbyte(sha + 2 * i); if (b < 0) bad = 1; e->sha[i] = (uint8_t)b; }
     if (bad) return;
-    strlcpy(e->name, name, sizeof e->name); e->size = size; e->bss = bss; e->mod = -1; e->loaded = 0; g_nnro++;
+    strlcpy(e->name, name, sizeof e->name); e->size = size; e->bss = bss; e->mod = -1; e->loaded = 0; e->rt = 0; g_nnro++;
 }
 static void nro_table(void) {   // 锁内调：起局（定模块表容量）时读 NRO 表（没有 = 本款没有 NRO），之后不再读
     if (g_nnro >= 0) return;
@@ -1431,34 +1437,56 @@ __attribute__((visibility("default"), used)) int s2a_nro_known(const uint8_t sha
 #if defined(__ANDROID__)
 // 安卓第一次装（同起局 load_modules_from_source 的单个模块那几步，输入换成读面上的 nro/<名>.*）：读布局 → 映射（复制进匿名页、代码封 R|X）→
 //   建符号表 → 登记门。读 / 映射失败回 6、不 die（运行中装不上只让这次 LoadNro 失败，游戏按它的结果处理）
-static int nro_map_android(module_t *m) {
+// 一个 NRO 表项的一份产物：包里的经起局读面（nro/<名>.<后缀>），运行时现场改写的从缓存读（nro_rewrite.c，读时核摘要）。用完 nro_put
+static int nro_get(const nro_mod_t *e, const char *suffix, struct s2a_loader_blob *b) {
+    return e->rt ? s2a_nro_rt_read(e->sha, suffix, b) : nro_read(e->name, suffix, b);
+}
+static void nro_put(const nro_mod_t *e, struct s2a_loader_blob *b) {
+    if (e->rt) { free(b->lease); *b = (struct s2a_loader_blob){0}; } else g_src->release(g_src->context, b);
+}
+static int nro_map_android(module_t *m, const nro_mod_t *n) {
     struct s2a_loader_blob fx, img, gt; int e;
-    if ((e = nro_read(m->name, "fixups.tsv", &fx))) { LOG("【红】nn::ro 装 NRO %s：读 fixups 失败 rc=%d", m->name, e); return 6; }
+    if ((e = nro_get(n, "fixups.tsv", &fx))) { LOG("【红】nn::ro 装 NRO %s：读 fixups 失败 rc=%d", m->name, e); return 6; }
     struct loader_text text = {.bytes = fx.bytes, .length = fx.length, .what = m->name};
     read_layout_text(m, &text);
-    if ((e = nro_read(m->name, "patched.bin", &img))) { g_src->release(g_src->context, &fx); LOG("【红】nn::ro 装 NRO %s：读映像失败 rc=%d", m->name, e); return 6; }
+    if ((e = nro_get(n, "patched.bin", &img))) { nro_put(n, &fx); LOG("【红】nn::ro 装 NRO %s：读映像失败 rc=%d", m->name, e); return 6; }
     uint64_t offsets[KEY_N]; mapping_offsets(m, offsets);
     struct s2a_module mapped; char err[512];
     int r = s2a_module_map_mem(m->name, fx.bytes, fx.length, img.bytes, img.length, offsets, &mapped, err, sizeof err);
-    g_src->release(g_src->context, &img); g_src->release(g_src->context, &fx);
+    nro_put(n, &img); nro_put(n, &fx);
     if (r) { LOG("【红】nn::ro 装 NRO %s：映射失败 rc=%d %s", m->name, r, err); return 6; }
     adopt_mapping(m, &mapped);
     parse_dynamic(m);
-    if ((e = nro_read(m->name, "gates.tsv", &gt))) { LOG("【红】nn::ro 装 NRO %s：读 gates 失败 rc=%d（映像已映射、不再用）", m->name, e); return 6; }
+    if ((e = nro_get(n, "gates.tsv", &gt))) { LOG("【红】nn::ro 装 NRO %s：读 gates 失败 rc=%d（映像已映射、不再用）", m->name, e); return 6; }
     struct loader_text gtext = {.bytes = gt.bytes, .length = gt.length, .what = m->name};
     register_gates_text(m, &gtext);
-    g_src->release(g_src->context, &gt);
+    nro_put(n, &gt);
     return 0;
 }
 // 安卓卸了再装：代码页、符号表、门不变，可写的数据段 / bss 重填成包里的干净副本（同 iOS remap_writable 的语义），基址不变
-static int nro_reset_android(module_t *m) {
+static int nro_reset_android(module_t *m, const nro_mod_t *n) {
     struct s2a_loader_blob fx, img; int e; char err[512];
-    if ((e = nro_read(m->name, "fixups.tsv", &fx))) { LOG("【红】nn::ro 重装 NRO %s：读 fixups 失败 rc=%d", m->name, e); return 6; }
-    if ((e = nro_read(m->name, "patched.bin", &img))) { g_src->release(g_src->context, &fx); LOG("【红】nn::ro 重装 NRO %s：读映像失败 rc=%d", m->name, e); return 6; }
+    if ((e = nro_get(n, "fixups.tsv", &fx))) { LOG("【红】nn::ro 重装 NRO %s：读 fixups 失败 rc=%d", m->name, e); return 6; }
+    if ((e = nro_get(n, "patched.bin", &img))) { nro_put(n, &fx); LOG("【红】nn::ro 重装 NRO %s：读映像失败 rc=%d", m->name, e); return 6; }
     int r = s2a_module_reset_writable(m->name, fx.bytes, fx.length, img.bytes, img.length, m->base, err, sizeof err);
-    g_src->release(g_src->context, &img); g_src->release(g_src->context, &fx);
+    nro_put(n, &img); nro_put(n, &fx);
     if (r) { LOG("【红】nn::ro 重装 NRO %s：数据段复原失败 rc=%d %s", m->name, r, err); return 6; }
     return 0;
+}
+// 包里没有这份 NRO：查运行时现场改写的缓存（nro_rewrite.c s2a_nro_rt_find，核过摘要），命中就登记成一个表项（名字 nrort<序号>）。锁内调。
+//   没命中回 NULL：ro 服务随后经 s2a_nro_keep 把游戏解开的字节交来现场改写，再调 s2a_nro_map
+static nro_mod_t *nro_rt_adopt(const uint8_t sha[32], uint64_t size, uint64_t bss) {
+    if (s2a_nro_rt_find(sha, size, bss)) return NULL;
+    int k = 0; for (int i = 0; i < g_nnro; i++) k += g_nro[i].rt;
+    if (g_nnro == g_cnro) {
+        int nc = g_cnro ? g_cnro * 2 : 16; nro_mod_t *q = realloc(g_nro, (size_t)nc * sizeof *q);
+        if (!q) { LOG("【红】nn::ro：NRO 表扩容失败，现场改写的 NRO 登记不上"); return NULL; }
+        g_nro = q; g_cnro = nc;
+    }
+    nro_mod_t *e = &g_nro[g_nnro++];
+    memset(e, 0, sizeof *e); snprintf(e->name, sizeof e->name, "nrort%d", k); memcpy(e->sha, sha, 32);
+    e->size = size; e->bss = bss; e->mod = -1; e->rt = 1;
+    return e;
 }
 #endif
 __attribute__((visibility("default"), used)) int s2a_nro_map(const uint8_t sha[32], uint64_t size, uint64_t bss, uint64_t *base) {
@@ -1469,7 +1497,11 @@ __attribute__((visibility("default"), used)) int s2a_nro_map(const uint8_t sha[3
     pthread_mutex_lock(&g_nro_mu); nro_table();
     nro_mod_t *e = NULL; for (int i = 0; i < g_nnro; i++) if (!memcmp(g_nro[i].sha, sha, 32)) e = &g_nro[i];
     int rc = 0;
+#if defined(__ANDROID__)
+    if (!e && !(e = nro_rt_adopt(sha, size, bss))) { rc = 1; LOG("nn::ro 装 NRO：哈希 %02x%02x%02x%02x… 包里没有、现场改写缓存里也没有：交 ro 服务把游戏解开的这份送来现场改写（s2a_nro_keep）", sha[0], sha[1], sha[2], sha[3]); }
+#else
     if (!e) { rc = 1; LOG("【红】nn::ro 装 NRO：哈希 %02x%02x%02x%02x… 不在 nro_modules.tsv（包里没有这个 NRO 的改写映像：出包时 romfs 里没有它？）", sha[0], sha[1], sha[2], sha[3]); }
+#endif
     else if (e->size != size || e->bss != bss) { rc = 2; LOG("【红】nn::ro 装 NRO：%s 大小 %#llx / bss %#llx 与包里 %#llx / %#llx 不符", e->name, (unsigned long long)size, (unsigned long long)bss, (unsigned long long)e->size, (unsigned long long)e->bss); }
     else if (e->loaded == 2) { e->loaded = 1; *base = (uint64_t)g_mod[e->mod].base; LOG("即时存档恢复：服务层重放装 NRO %s，认领快照预装的同址映像 %p", e->name, (void *)*base); }
     else if (e->loaded) rc = 3;
@@ -1477,7 +1509,7 @@ __attribute__((visibility("default"), used)) int s2a_nro_map(const uint8_t sha[3
     else if (e->mod < 0) {   // 第一次装：读布局、映射、建符号表、登记门，最后才把模块数加一（别的线程按 g_nmod 遍历模块表）
         module_t *m = &g_mod[g_nmod]; memset(m, 0, sizeof *m); strlcpy(m->name, e->name, sizeof m->name);
 #if defined(__ANDROID__)
-        if ((rc = nro_map_android(m))) { memset(m, 0, sizeof *m); pthread_mutex_unlock(&g_nro_mu); return rc; }
+        if ((rc = nro_map_android(m, e))) { memset(m, 0, sizeof *m); pthread_mutex_unlock(&g_nro_mu); return rc; }
 #else
         read_layout(m, g_moddir); map_image(m, g_moddir); parse_dynamic(m); register_gates(m, g_moddir);
 #endif
@@ -1502,7 +1534,7 @@ __attribute__((visibility("default"), used)) int s2a_nro_map(const uint8_t sha[3
 #if TARGET_OS_IPHONE
         remap_writable(m);
 #elif defined(__ANDROID__)
-        if ((rc = nro_reset_android(m))) { pthread_mutex_unlock(&g_nro_mu); return rc; }
+        if ((rc = nro_reset_android(m, e))) { pthread_mutex_unlock(&g_nro_mu); return rc; }
 #else
         g_slot_at = (uint64_t)m->base - m->load_bias - (m->patch_off < 0 ? (uint64_t)-m->patch_off : 0);
         uint8_t *was = m->base; map_image(m, g_moddir);
@@ -1573,10 +1605,13 @@ __attribute__((visibility("default"), used)) int s2a_nro_unmap(uint64_t base) {
 // 包里没有改写映像的 NRO（s2a_nro_map 返回 1）：游戏此刻已在内存里解开了整份 NRO（#8be819：一款把 NRO 藏在自有加密归档里，出包时 romfs 里认不出），
 //   原样存一份到 <文档根>/wire/<程序号>/nro/<SHA-256>.nro，下次准备这款时收进改写（runtime/rewriter/nro_to_nso.py 的「运行时留下的 NRO」来源）。
 //   sha 由调用方（ro 服务）按这份字节算好、且已核过在游戏的 NRR 登记里。0 = 新存下；2 = 早已存过（还没重新准备）；1 = 存不了
+//   安卓不存给电脑收：当场改写进 App 私有缓存（android/native/nro_rewrite.c），3 = 已改写好，ro 服务再调 s2a_nro_map 就能装；1 = 改写失败（已打红）
 __attribute__((weak)) uint64_t s2a_program_id(void) { return 0; }   // svc_mem.c 强定义；只链 loader.c 的单测（loader_ro_lookup / jumpslot / order）用这个
 __attribute__((visibility("default"), used)) int s2a_nro_keep(const uint8_t sha[32], const uint8_t *data, uint64_t size) {
     if (!sha || !data || !size || size > (1ull << 30)) return 1;
-#if defined(__ANDROID__) || defined(__OHOS__)
+#if defined(__ANDROID__)
+    return s2a_nro_rt_build(sha, data, size) ? 1 : 3;
+#elif defined(__OHOS__)
     LOG("【红】nn::ro：包里没有 NRO %02x%02x%02x%02x…（%llu 字节）：安卓没有把运行时解开的 NRO 收回出包的链路，这款出包时 romfs 里认不出它",
         sha[0], sha[1], sha[2], sha[3], (unsigned long long)size);
     return 1;

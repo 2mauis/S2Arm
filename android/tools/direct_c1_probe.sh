@@ -18,15 +18,15 @@ direct="$repo/android/native/direct"
 
 "$cc" "${common[@]}" -o "$out/json" "$repo/android/tests/direct_json_test.c" "$direct/json.c" -lm
 "$cc" "${common[@]}" -o "$out/graphics" "$repo/android/tests/direct_graphics_test.c" \
-    "$direct/graphics.c" "$direct/json.c" "$direct/sha256.c" "$direct/s2a_direct_abi.c" -lm -llog
+    "$direct/graphics.c" "$direct/json.c" "$repo/runtime/src/s2a_sha256.c" "$direct/s2a_direct_abi.c" -lm -llog
 "$cc" "${common[@]}" -DS2A_DIRECT_TEST_FAULTS -o "$out/attempt" \
     "$repo/android/tests/direct_attempt_test.c" "$direct/attempt.c" "$direct/json.c" -lm
 "$cc" "${common[@]}" -DS2A_DIRECT_TEST_FAULTS -o "$out/selection" \
     "$repo/android/tests/direct_selection_test.c" "$direct/selection.c" "$direct/attempt.c" \
-    "$direct/graphics.c" "$direct/json.c" "$direct/sha256.c" "$direct/s2a_direct_abi.c" -lm -llog
+    "$direct/graphics.c" "$direct/json.c" "$repo/runtime/src/s2a_sha256.c" "$direct/s2a_direct_abi.c" -lm -llog
 "$cc" -std=c11 -O2 -Wall -Wextra -Werror -pthread -I "$repo/android/native" \
     -o "$out/request" "$repo/android/tests/direct_compile_request_test.c" \
-    "$direct/compile_request.c" "$direct/compiler_bind.c" "$direct/sha256.c" "$direct/s2a_direct_abi.c"
+    "$direct/compile_request.c" "$direct/compiler_bind.c" "$repo/runtime/src/s2a_sha256.c" "$direct/s2a_direct_abi.c"
 "$cc" -std=c11 -O2 -Wall -Wextra -Werror -I "$repo/android/native" \
     -I "$repo/graphics/nvn/gfx/nvn/include" -o "$out/texfacts" \
     "$repo/android/tests/direct_texture_facts_test.c" "$direct/texture_facts.c"
@@ -34,31 +34,31 @@ direct="$repo/android/native/direct"
     -o "$out/worker" "$repo/android/tests/direct_compile_worker_test.c" "$direct/compile_worker.c"
 "$cc" -std=c11 -O2 -Wall -Wextra -Werror -pthread -DS2A_SOURCE_HARD_BYTES=100663296u -I "$repo/android/native" \
     -o "$out/sources" "$repo/android/tests/direct_source_store_test.c" \
-    "$direct/source_store.c" "$direct/sha256.c"
+    "$direct/source_store.c" "$repo/runtime/src/s2a_sha256.c"
 # §8.5.11 驱动管线缓存：文件层（UUID/版本隔离、损坏拒绝、原子覆盖）
 "$cc" -std=c11 -O2 -Wall -Wextra -Werror -D_GNU_SOURCE -pthread \
     -I "$repo/android/native" -I "$repo/android/native/direct" \
     -I "$repo/android/native/nvn" \
     -o "$out/cache" "$repo/android/tests/direct_nvn_driver_cache_test.c" \
     "$repo/android/native/nvn/nvn_vk_driver_cache.c" \
-    "$repo/android/native/direct/sha256.c"
+    "$repo/runtime/src/s2a_sha256.c"
 "$cc" -std=c11 -O2 -Wall -Wextra -Werror -I "$repo/android/native" \
-    -o "$out/diag" "$repo/android/tests/direct_diag_test.c" "$direct/diag.c" "$direct/sha256.c"
+    -o "$out/diag" "$repo/android/tests/direct_diag_test.c" "$direct/diag.c" "$repo/runtime/src/s2a_sha256.c"
 "$cc" -std=c11 -O2 -Wall -Wextra -Werror -I "$repo/android/native" \
     -I "$repo/graphics/nvn/gfx/nvn/include" \
     -o "$out/identity" "$repo/android/tests/direct_input_identity_test.c" \
-    "$direct/input_identity.c" "$direct/texture_facts.c" "$direct/sha256.c"
+    "$direct/input_identity.c" "$direct/texture_facts.c" "$repo/runtime/src/s2a_sha256.c"
 "$cc" -std=c11 -O2 -D_GNU_SOURCE -Wall -Wextra -Werror -pthread \
     -I "$repo/android/native" \
     -o "$out/progcache" "$repo/android/tests/direct_program_cache_test.c" \
-    "$direct/program_cache.c" "$direct/sha256.c"
+    "$direct/program_cache.c" "$repo/runtime/src/s2a_sha256.c"
 "$cc" -std=c11 -O2 -D_GNU_SOURCE -Wall -Wextra -Werror -pthread \
     -I "$repo/runtime/include" -I "$repo/runtime/src" -I "$repo/android/native" \
     -I "$repo/android/native/runtime" \
     -o "$out/runtime" "$repo/android/core-link/runtime-tests/runtime_test.c" \
     "$repo/android/native/runtime/runtime.c" "$repo/runtime/src/guest_main.c" \
     "$direct/selection.c" "$direct/attempt.c" "$direct/graphics.c" "$direct/json.c" \
-    "$direct/sha256.c" "$direct/s2a_direct_abi.c" -llog
+    "$repo/runtime/src/s2a_sha256.c" "$direct/s2a_direct_abi.c" -llog
 
 devdir=/data/local/tmp/s2a-direct-c1-$(basename "$out")
 adb -s "$serial" shell mkdir -p "$devdir"

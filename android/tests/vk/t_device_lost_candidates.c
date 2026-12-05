@@ -4,7 +4,7 @@
 #include "vk_die.h"
 #include "nvn_backend.h"
 #include "nvn_plat_vk.h"
-#include "sha256.h"
+#include "../../../runtime/src/s2a_sha256.h"
 #include "vk_device.h"
 
 #include <pthread.h>

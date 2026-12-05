@@ -22,7 +22,7 @@
 
 #include "direct/offline_library.h"
 #include "direct/program_cache.h"
-#include "direct/sha256.h"
+#include "../../runtime/src/s2a_sha256.h"
 
 static int fails;
 #define CHECK(cond, what) do { if (!(cond)) { printf("FAIL: %s\n", (what)); fails++; } } while (0)

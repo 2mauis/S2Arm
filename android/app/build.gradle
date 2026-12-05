@@ -57,38 +57,16 @@ abstract class CapProbeJniLibsTask extends DefaultTask {
     }
 }
 
-abstract class RewriterLicensesTask extends DefaultTask {
-    @InputFile abstract RegularFileProperty getCapstoneLicense()
-    @InputFile abstract RegularFileProperty getLlvmLicense()
-    @InputFile abstract RegularFileProperty getLz4Source()
-    @OutputDirectory abstract DirectoryProperty getOutputDirectory()
-
-    @TaskAction void generate() {
-        def capstone = capstoneLicense.get().asFile.getText('UTF-8')
-        def llvm = llvmLicense.get().asFile.getText('UTF-8')
-        def source = lz4Source.get().asFile.getText('UTF-8')
-        def end = source.indexOf('*/')
-        // The sdist root LICENSE belongs to the Python wrapper, not the C library.
-        if (!source.startsWith('/*') || end < 0)
-            throw new GradleException('Fixed LZ4 C source has no leading license comment')
-        def lz4 = source.substring(0, end + 2)
-        if (!capstone.trim() || !llvm.trim() || !lz4.contains('BSD 2-Clause License') || !lz4.contains('Yann Collet'))
-            throw new GradleException('Fixed preparation license source is empty or unrecognized')
-        def licenses = new File(outputDirectory.get().asFile, 'licenses')
-        if (!licenses.isDirectory() && !licenses.mkdirs())
-            throw new GradleException('Cannot create preparation license assets')
-        new File(licenses, 'capstone-LICENSE.txt').setText(capstone + '\n' + llvm, 'UTF-8')
-        new File(licenses, 'lz4-LICENSE.txt').setText(lz4 + '\n', 'UTF-8')
-    }
-}
-
-
 // 第三方许可文本只在打包时进 APK：仓库里只留 third_party 下的原件（assets/ 是资源目录，
 // 公开仓扫描不读其正文）。输出目录交给 AGP 作为 assets 生成源接线，打包与 lint 都会自动依赖它。
 abstract class ThirdPartyLicenseAssetsTask extends DefaultTask {
     @InputFile abstract RegularFileProperty getAdrenotoolsLicense()
     @InputFile abstract RegularFileProperty getLinkernsbypassLicense()
     @InputFile abstract RegularFileProperty getFsrLicense()
+    @InputFile abstract RegularFileProperty getCapstoneLicense()
+    @InputFile abstract RegularFileProperty getCapstoneLlvmLicense()
+    @InputFile abstract RegularFileProperty getLz4License()
+    @InputFile abstract RegularFileProperty getNxnativeLicense()
     @OutputDirectory abstract DirectoryProperty getOutputDirectory()
 
     @TaskAction void copy() {
@@ -99,6 +77,11 @@ abstract class ThirdPartyLicenseAssetsTask extends DefaultTask {
         new File(licenses, 'liblinkernsbypass-LICENSE.txt').bytes = linkernsbypassLicense.get().asFile.bytes
         // AMD FidelityFX FSR1 EASU (MIT): 着色器在每个包里，所以这份许可也总在包里。
         new File(licenses, 'easu-fsr1-LICENSE.txt').bytes = fsrLicense.get().asFile.bytes
+        // 游戏库静态链的改写器（运行时现场改写 NRO）：Capstone / LZ4 的许可副本在 runtime/rewriter/LICENSES/（verify-apk.py 按库里的标记逐字节核）
+        new File(licenses, 'capstone-LICENSE.txt').bytes = capstoneLicense.get().asFile.bytes
+        new File(licenses, 'capstone-LLVM-LICENSE.txt').bytes = capstoneLlvmLicense.get().asFile.bytes
+        new File(licenses, 'lz4-LICENSE.txt').bytes = lz4License.get().asFile.bytes
+        new File(licenses, 'nxnative-MIT-LICENSE.txt').bytes = nxnativeLicense.get().asFile.bytes   // 改写器自旋锁规则改编自 nxnative（MIT）
     }
 }
 
@@ -106,6 +89,10 @@ def thirdPartyLicenseAssets = tasks.register('thirdPartyLicenseAssets', ThirdPar
     adrenotoolsLicense.set(layout.file(provider { file("${rootDir}/third_party/libadrenotools/LICENSE") }))
     linkernsbypassLicense.set(layout.file(provider { file("${rootDir}/third_party/libadrenotools/lib/linkernsbypass/LICENSE") }))
     fsrLicense.set(layout.file(provider { file("${rootDir}/third_party/ffx_fsr1/LICENSE.txt") }))
+    capstoneLicense.set(layout.file(provider { file("${rootDir}/../runtime/rewriter/LICENSES/capstone.txt") }))
+    capstoneLlvmLicense.set(layout.file(provider { file("${rootDir}/../runtime/rewriter/LICENSES/capstone-llvm.txt") }))
+    lz4License.set(layout.file(provider { file("${rootDir}/../runtime/rewriter/LICENSES/lz4.txt") }))
+    nxnativeLicense.set(layout.file(provider { file("${rootDir}/../runtime/rewriter/LICENSES/nxnative-MIT.txt") }))
     outputDirectory.set(layout.buildDirectory.dir('generated/licenses'))
 }
 
@@ -127,40 +114,6 @@ if (gameDirName) {
     if (!(game.titleId ==~ /[0-9A-F]{16}/)) throw new GradleException("${gameDir}/game.properties: titleId is not 16 hex digits")
 }
 
-
-// Preparation is experimental and opt-in. Disabled builds do not inspect or
-// require the fixed rewriter dependency tree, nor package another library.
-def rewriterFlag = project.hasProperty('s2arm.rewriter')
-        ? project.property('s2arm.rewriter').toString() : System.getenv('S2ARM_ANDROID_REWRITER')
-if (rewriterFlag != null && !(rewriterFlag in ['0', '1']))
-    throw new GradleException('s2arm.rewriter / S2ARM_ANDROID_REWRITER must be 0 or 1')
-def rewriterEnabled = rewriterFlag == '1'
-def rewriterDeps = null
-def rewriterLicenseSources = [:]
-def rewriterAssets = layout.buildDirectory.dir('generated/rewriter-assets')
-if (rewriterEnabled) {
-    def location = project.findProperty('s2arm.rewriterDeps') ?: System.getenv('S2A_REWRITER_DEPS')
-    if (!location) throw new GradleException('Preparation JNI requires existing S2A_REWRITER_DEPS (or -Ps2arm.rewriterDeps); no download is performed')
-    rewriterDeps = file(location).canonicalFile
-    rewriterLicenseSources = [
-        capstone: new File(rewriterDeps, 'capstone-5.0.7/src/LICENSE.TXT'),
-        llvm: new File(rewriterDeps, 'capstone-5.0.7/src/LICENSE_LLVM.TXT'),
-        lz4: new File(rewriterDeps, 'lz4-4.4.5/lz4libs/lz4.c')
-    ]
-    rewriterLicenseSources.each { name, source ->
-        if (!source.isFile() || source.length() == 0)
-            throw new GradleException("Preparation dependency lacks real nonempty license source: ${source}")
-    }
-}
-def rewriterLicenseTask = null
-if (rewriterEnabled) {
-    rewriterLicenseTask = tasks.register('prepareRewriterLicenses', RewriterLicensesTask) {
-        capstoneLicense.set(rewriterLicenseSources.capstone)
-        llvmLicense.set(rewriterLicenseSources.llvm)
-        lz4Source.set(rewriterLicenseSources.lz4)
-        outputDirectory.set(rewriterAssets)
-    }
-}
 
 // 玩家包发布签名（10-31 维护者：玩家安卓包必须是正式发布构建）：密钥在本机生成、长期复用，不进仓库、不进发布物。
 //   放在 ANDROID_USER_HOME（docker 后端在持久缓存卷 /cache/android-user，本机构建缺省 ~/.android），按机器一份；
@@ -237,13 +190,10 @@ android {
             if (pgoMode != null) arguments "-DS2A_ANDROID_PGO=${pgoMode}"
             if (pgoProfile != null) arguments "-DS2A_ANDROID_PGO_PROFILE=${file(pgoProfile).absolutePath}"
             arguments "-DS2A_ANDROID_VAMM_LAYOUT=${vammLayout}"
-            arguments "-DS2A_ANDROID_REWRITER=${rewriterEnabled ? 'ON' : 'OFF'}"
-            if (rewriterEnabled) {
-                targets 's2arm_android', 's2arm_rewriter', 'adrenotools', 'hook_impl', 'main_hook'
-                arguments "-DS2A_REWRITER_DEPS=${rewriterDeps}"
-            } else {
-                targets 's2arm_android', 'adrenotools', 'hook_impl', 'main_hook'
-            }
+            targets 's2arm_android', 'adrenotools', 'hook_impl', 'main_hook'
+            // 游戏库链改写器（运行时现场改写 NRO）的固定依赖：给了 S2A_REWRITER_DEPS 就交 CMake，没给由 CMake 按 pack/rewriter.py 同一顺序找（core-link/Runtime.cmake）
+            def rewriterDeps = project.findProperty('s2arm.rewriterDeps') ?: System.getenv('S2A_REWRITER_DEPS')
+            if (rewriterDeps) arguments "-DS2A_REWRITER_DEPS=${file(rewriterDeps).canonicalPath}"
             // cs/build.sh mode; "static" links the NativeAOT service layer into the host library
             arguments "-DS2A_CS_SERVICES=${System.getenv('S2ARM_ANDROID_CS_SERVICES') ?: '0'}"
             // 编解码静态库（android/codecs/build.sh 产出）；game 模式的链接必需
@@ -316,11 +266,3 @@ android {
     }
 }
 
-
-if (rewriterEnabled) {
-    androidComponents {
-        onVariants(selector().all()) { variant ->
-            variant.sources.assets.addGeneratedSourceDirectory(rewriterLicenseTask) { task -> task.outputDirectory }
-        }
-    }
-}

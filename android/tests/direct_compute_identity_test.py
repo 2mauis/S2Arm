@@ -29,7 +29,7 @@ def main():
                 str(TESTS / test), str(source), str(NATIVE / "direct/texture_facts.c"),
             ]
             if existing:
-                command.append(str(NATIVE / "direct/sha256.c"))
+                command.append(str(NATIVE.parent.parent / "runtime/src/s2a_sha256.c"))
             subprocess.run(command + ["-o", str(binary)], check=True, timeout=30)
             result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=10)
             print(json.dumps({"case": name, "argv": [str(binary)],

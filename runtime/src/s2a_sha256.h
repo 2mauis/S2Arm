@@ -1,4 +1,4 @@
-// 最小 SHA-256（FIPS 180-4），只用于直连内容身份与 implementationKey。
+// 最小 SHA-256（FIPS 180-4）：核心公共工具（直连内容身份与 implementationKey、安卓现场改写缓存等）。
 // 不依赖 OpenSSL / CommonCrypto：host 测试、NDK、NativeAOT 同 DSO 三处必须一致。
 #pragma once
 #include <stddef.h>

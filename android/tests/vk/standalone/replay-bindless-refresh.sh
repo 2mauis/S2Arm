@@ -18,7 +18,7 @@ for f in android/tests/vk/t_replay_bindless_refresh.c graphics/nvn/replay/rp_sta
          graphics/nvn/gfx/nvn/nvn_dirty.c android/native/nvn/backend_vulkan.c android/native/nvn/nvn_pipe_flight.c \
          android/native/nvn/nvn_vk_pipe_once.c android/native/direct/vk_device.c android/native/direct/gs_path.c \
          android/native/capprobe/capprobe_host.c android/native/nvn/nvn_vk_format.c android/native/nvn/nvn_vk_bcdec.c \
-         android/native/nvn/nvn_vk_driver_cache.c android/native/direct/sha256.c graphics/nvn/gfx/nvn/nvn_tex.c \
+         android/native/nvn/nvn_vk_driver_cache.c runtime/src/s2a_sha256.c graphics/nvn/gfx/nvn/nvn_tex.c \
          graphics/nvn/gfx/nvn/nvn_fmt_expand.c graphics/nvn/gfx/tex/nvn_deswizzle.c; do
     src+=("$repo/$f")
 done

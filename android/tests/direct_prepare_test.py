@@ -662,7 +662,7 @@ class NativeIdentityTests(unittest.TestCase):
             '-I' + str(android / 'native'), '-I' + str(repo / 'runtime/include'),
             '-I' + str(repo / 'graphics/nvn/gfx/nvn/include'), str(fixture),
             str(android / 'native/direct/input_identity.c'), str(android / 'native/direct/texture_facts.c'),
-            str(android / 'native/direct/sha256.c'), '-o', str(exe)], check=True, capture_output=True)
+            str(android.parent / 'runtime/src/s2a_sha256.c'), '-o', str(exe)], check=True, capture_output=True)
         result = subprocess.run([str(exe)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         sys.path.insert(0, str(TOOL.parent))
@@ -705,7 +705,7 @@ class NativeIdentityTests(unittest.TestCase):
             '-I' + str(android / 'native'), '-I' + str(repo / 'runtime/include'),
             '-I' + str(repo / 'graphics/nvn/gfx/nvn/include'), str(fixture),
             str(android / 'native/direct/input_identity.c'), str(android / 'native/direct/texture_facts.c'),
-            str(android / 'native/direct/sha256.c'), '-o', str(exe)], check=True, capture_output=True)
+            str(android.parent / 'runtime/src/s2a_sha256.c'), '-o', str(exe)], check=True, capture_output=True)
         wide_run = subprocess.run([str(exe)], capture_output=True, text=True)
         self.assertEqual(wide_run.returncode, 0, wide_run.stderr + wide_run.stdout)
         facts['ubo_use'][0] = 0x38

@@ -21,7 +21,7 @@
 #include "direct/compile_worker.h"
 #include "direct/input_identity.h"
 #include "direct/source_store.h"
-#include "direct/sha256.h"
+#include "../../runtime/src/s2a_sha256.h"
 #include "direct/s2a_direct.h"
 #include "../../runtime/include/s2a_direct_host.h"
 #include "direct/jv.h"

@@ -34,7 +34,7 @@ src=(
     "$repo/graphics/nvn/gfx/nvn/nvn_fmt_expand.c"
     "$repo/android/native/nvn/nvn_vk_bcdec.c"
     "$repo/android/native/nvn/nvn_vk_driver_cache.c"
-    "$repo/android/native/direct/sha256.c"
+    "$repo/runtime/src/s2a_sha256.c"
     "$repo/graphics/nvn/gfx/nvn/nvn_tex.c"
     "$repo/graphics/nvn/gfx/tex/nvn_deswizzle.c"
 )

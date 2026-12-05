@@ -32,7 +32,7 @@ for source, extra in [
     ('android/native/direct/attempt.c', []),
     ('android/native/direct/graphics.c', []),
     ('android/native/direct/json.c', []),
-    ('android/native/direct/sha256.c', []),
+    ('runtime/src/s2a_sha256.c', []),
     ('android/native/direct/s2a_direct_abi.c', []),
     # 系统属性替身：os.c 的 debug.s2a.session_uuid 读取——语义同真 bionic
     #（缺→0、有→拷值返回长度），取值来自用例注入的同名环境变量。

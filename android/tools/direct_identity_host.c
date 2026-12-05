@@ -4,7 +4,7 @@
 // runtime/direct/input_identity.c. This tool does not infer runtime facts.
 #include "direct/input_identity.h"
 #include "direct/json.h"
-#include "direct/sha256.h"
+#include "../../runtime/src/s2a_sha256.h"
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>

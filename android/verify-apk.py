@@ -31,6 +31,10 @@ LICENSE_MARKERS = [
     (b'adrenotools-libvulkan', ['assets/licenses/libadrenotools-LICENSE.txt',
                                 'assets/licenses/liblinkernsbypass-LICENSE.txt']),           # BSD-2-Clause
     (b'S2ARM_EASU_ffx_fsr1_mit', ['assets/licenses/easu-fsr1-LICENSE.txt']),                 # AMD FidelityFX FSR1 EASU (MIT)
+    # 游戏库静态链的改写器（运行时现场改写 NRO，android/native/nro_rewrite.c 的标记）：Capstone（BSD-3-Clause + LLVM 派生部分）/ LZ4（BSD-2-Clause）
+    #   改写器自旋锁 / 固定写入轮询规则改编自 nxnative（MIT），同一标记带它的许可
+    (b'S2ARM_REWRITER_capstone_lz4', ['assets/licenses/capstone-LICENSE.txt', 'assets/licenses/capstone-LLVM-LICENSE.txt',
+                                      'assets/licenses/lz4-LICENSE.txt', 'assets/licenses/nxnative-MIT-LICENSE.txt']),
 ]
 
 # 许可文本不再在仓库里留副本：打包时从 third_party 原件拷入。这里逐字节核对；
@@ -42,6 +46,10 @@ LICENSE_EXACT = [
      HERE / 'third_party/libadrenotools/lib/linkernsbypass/LICENSE'),
     ('assets/licenses/easu-fsr1-LICENSE.txt',
      HERE / 'third_party/ffx_fsr1/LICENSE.txt'),
+    ('assets/licenses/capstone-LICENSE.txt', HERE.parent / 'runtime/rewriter/LICENSES/capstone.txt'),
+    ('assets/licenses/capstone-LLVM-LICENSE.txt', HERE.parent / 'runtime/rewriter/LICENSES/capstone-llvm.txt'),
+    ('assets/licenses/lz4-LICENSE.txt', HERE.parent / 'runtime/rewriter/LICENSES/lz4.txt'),
+    ('assets/licenses/nxnative-MIT-LICENSE.txt', HERE.parent / 'runtime/rewriter/LICENSES/nxnative-MIT.txt'),
 ]
 
 
@@ -50,24 +58,20 @@ def verify(path):
         libraries = [p for p in apk.infolist() if p.filename.startswith('lib/') and p.filename.endswith('.so')]
         names = {p.filename for p in libraries}
         # The NativeAOT probe and service library (cs/build.sh) and OpenSSL for .NET's crypto
-        # (openssl/build.sh), plus the opt-in preparation library, are optional. The capprobe
+        # (openssl/build.sh) are optional. The capprobe
         # helper (an executable packaged as lib*.so through a jniLibs source directory —
         # AGP only packages shared libraries) is required: without it the device probe
         # cannot spawn and every fingerprint silently reports unsupported.
         if {'lib/arm64-v8a/libs2arm_android.so', 'lib/arm64-v8a/libs2a_capprobe.so'} - names or names - {
                 'lib/arm64-v8a/' + n for n in ('libs2arm_android.so', 'libs2a_capprobe.so',
                                                'libs2a_cs_probe.so', 'libs2a_cs.so',
-                                               'libssl.so', 'libcrypto.so', 'libs2arm_rewriter.so',
+                                               'libssl.so', 'libcrypto.so',
                                                # 外挂 Vulkan 驱动：libadrenotools 与两个 hook 库（只在选择驱动时加载）
                                                'libadrenotools.so', 'libhook_impl.so', 'libmain_hook.so')}:
-            raise ValueError('APK must contain the arm64-v8a Android host and capprobe helper libraries, and only the declared NativeAOT / OpenSSL / preparation / custom-driver libraries')
+            raise ValueError('APK must contain the arm64-v8a Android host and capprobe helper libraries, and only the declared NativeAOT / OpenSSL / custom-driver libraries')
         # Redistributed third-party code carries its license text. What the libraries contain decides
         # what is needed: the single-library build links the .NET runtime and the codecs into the host library.
         files = set(apk.namelist())
-        if 'lib/arm64-v8a/libs2arm_rewriter.so' in names:
-            for license_path in ('assets/licenses/capstone-LICENSE.txt', 'assets/licenses/lz4-LICENSE.txt'):
-                if license_path not in files or not apk.read(license_path).strip():
-                    raise ValueError('APK lacks nonempty preparation license: ' + license_path)
         contents = [apk.read(entry) for entry in libraries]
         needs = [n for marker, licenses in LICENSE_MARKERS if any(marker in data for data in contents) for n in licenses]
         missing = [n for n in needs if n not in files]

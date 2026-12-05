@@ -36,7 +36,7 @@ def main():
                    'android/native/direct/vk_device.c', 'android/native/direct/gs_path.c',
                    'android/native/capprobe/capprobe_host.c', 'android/native/nvn/nvn_vk_format.c',
                    'graphics/nvn/gfx/nvn/nvn_fmt_expand.c', 'android/native/nvn/nvn_vk_bcdec.c',
-                   'android/native/nvn/nvn_vk_driver_cache.c', 'android/native/direct/sha256.c',
+                   'android/native/nvn/nvn_vk_driver_cache.c', 'runtime/src/s2a_sha256.c',
                    'android/native/nvn/nvn_vk_program_result.c', 'android/native/direct/jv.c', 'android/native/direct/json.c')
         cmd = [os.environ.get('CC', 'cc'), '-std=c11', '-O1', '-D_POSIX_C_SOURCE=200809L',
                '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-ffunction-sections',

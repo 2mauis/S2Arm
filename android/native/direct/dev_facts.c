@@ -8,7 +8,7 @@
 #include "dev_facts.h"
 #include "dev_policy.h"
 #include "vk_device.h"
-#include "sha256.h"
+#include "../../../runtime/src/s2a_sha256.h"
 
 #include <errno.h>
 #include <dirent.h>

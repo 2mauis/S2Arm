@@ -12,7 +12,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include "sha256.h"
+#include "../../../runtime/src/s2a_sha256.h"
 
 #define HDR_MAGIC 4
 #define HDR_VERSION 4

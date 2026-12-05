@@ -33,7 +33,7 @@
 #include "rp_shader.h"
 #include "direct/compile_request.h"
 #include "direct/program_cache.h"
-#include "direct/sha256.h"
+#include "../../runtime/src/s2a_sha256.h"
 #include "prog_warm_input_fixture.h"
 
 static int checks, failures;

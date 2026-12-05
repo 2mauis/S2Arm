@@ -28,7 +28,7 @@ flags = [cc, "-std=c11", "-D_GNU_SOURCE", "-DS2A_ANDROID_GAME_RUNTIME=1", "-O2",
          "-I" + str(root / "graphics/nvn/third_party/vulkan-headers/include"),
          "-I" + str(native), "-I" + str(root / "runtime/include")]
 selection = [native / "direct" / name for name in
-             ("selection.c", "attempt.c", "graphics.c", "json.c", "sha256.c", "s2a_direct_abi.c")]
+             ("selection.c", "attempt.c", "graphics.c", "json.c", "s2a_direct_abi.c")] + [root / "runtime/src/s2a_sha256.c"]
 others = [native / "direct_vk.c", native / "direct_choice.c", native / "wsi_lease.c", *selection]
 states = ("none", "generic", "direct")
 switches = ("switch2", "switch1")

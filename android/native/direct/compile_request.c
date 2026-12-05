@@ -5,7 +5,7 @@
 #include "compile_request.h"
 #include "kind_check.h"
 #include "s2a_direct.h"
-#include "sha256.h"
+#include "../../../runtime/src/s2a_sha256.h"
 #include "json.h"
 #include "w2_single_query.h"
 

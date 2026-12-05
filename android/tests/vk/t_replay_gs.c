@@ -11,7 +11,7 @@
 #include "direct/compile_request.h"
 #include "direct/source_store.h"
 #include "direct/s2a_direct.h"
-#include "direct/sha256.h"
+#include "../../../runtime/src/s2a_sha256.h"
 #include "direct/jv.h"
 #include "compiler_cli.h"
 #include <spawn.h>

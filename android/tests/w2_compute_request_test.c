@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 S2Arm contributors
 #include "nvn/nvn_vk_compute_request.h"
-#include "direct/sha256.h"
+#include "../../runtime/src/s2a_sha256.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>

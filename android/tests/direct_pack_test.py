@@ -29,7 +29,7 @@ CC = shutil.which('cc') or shutil.which('clang')
 NATIVE = HERE.parent / 'native'
 INCLUDES = ['-I', str(NATIVE), '-I', str(HERE.parent.parent / 'runtime' / 'include')]
 CONSUMER_SOURCES = [str(HERE / 'direct_graphics_test.c'), str(NATIVE / 'direct/graphics.c'),
-                    str(NATIVE / 'direct/json.c'), str(NATIVE / 'direct/sha256.c'),
+                    str(NATIVE / 'direct/json.c'), str(NATIVE.parent.parent / 'runtime/src/s2a_sha256.c'),
                     str(NATIVE / 'direct/s2a_direct_abi.c')]
 
 

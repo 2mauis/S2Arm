@@ -27,7 +27,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "sha256.h"
+#include "../../../runtime/src/s2a_sha256.h"
 
 #define PCACHE_MAGIC "S2APC1\n\0"
 #define PCACHE_VERSION 2u

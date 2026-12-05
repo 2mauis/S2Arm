@@ -39,7 +39,8 @@ def main():
             native/'nvn/nvn_vk_prog_warm.c']   # nvk_shader.c 的预热发布/清单记账在 nvn_vk_prog_warm.c
     libs += [ROOT/'runtime/src/direct_host.c']
     libs += [native/'direct'/f for f in ('source_store.c', 'control.c', 'input_identity.c',
-                                        'texture_facts.c', 'sha256.c', 'json.c', 'compile_request.c')]
+                                        'texture_facts.c', 'json.c', 'compile_request.c')]
+    libs += [ROOT/'runtime/src/s2a_sha256.c']
     strip = '-Wl,-dead_strip' if sys.platform == 'darwin' else '-Wl,--gc-sections'
     base = [os.environ.get('CC', 'cc'), '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror',
             '-Wno-unused-parameter', '-ffunction-sections', '-fdata-sections', '-pthread']

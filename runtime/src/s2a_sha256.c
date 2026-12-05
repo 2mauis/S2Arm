@@ -1,5 +1,5 @@
-// SHA-256 实现（FIPS 180-4），见 sha256.h。
-#include "sha256.h"
+// SHA-256 实现（FIPS 180-4），见 s2a_sha256.h。
+#include "s2a_sha256.h"
 
 #include <string.h>
 

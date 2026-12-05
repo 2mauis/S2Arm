@@ -20,7 +20,7 @@ base = [a.cc, "-std=c11", "-D_GNU_SOURCE", "-Wall", "-Wextra", "-Werror", "-pthr
 for d in ["runtime/include", "runtime/src", "android/native", "android/native/runtime"]:
     base += ["-I", str(root / d)]
 direct = [root / "android/native/direct" / name for name in
-          ("selection.c", "attempt.c", "graphics.c", "json.c", "sha256.c", "s2a_direct_abi.c")]
+          ("selection.c", "attempt.c", "graphics.c", "json.c", "s2a_direct_abi.c")] + [root / "runtime/src/s2a_sha256.c"]
 exe = out / "runtime_test"
 subprocess.run(base + [str(test), str(runtime), str(guest)] + [str(p) for p in direct] + ["-o", str(exe)], check=True)
 cases = ["invalid", "long-path", "window", "selfcheck", "signals", "writers-init", "track-prepare", "vm-prepare", "unresolved", "stack", "identity", "sdk-missing",

@@ -1,14 +1,14 @@
 // 程序预热清单用例共用的夹具：造一份能编码的规范输入（S2AI1），给出它在某个翻译器闭包 / profile 下的身份。
 // 清单每条要带规范输入原文、身份 = SHA-256(原文)，载入时按本局闭包重算——用例里的身份因此不能再随手编，要真算。
-// 期望值只用编码器（direct/input_identity.c）与 direct/sha256.c 算，不调被测的清单模块。
-// 链接：direct/input_identity.c、direct/texture_facts.c、direct/sha256.c。
+// 期望值只用编码器（direct/input_identity.c）与 runtime/src/s2a_sha256.c 算，不调被测的清单模块。
+// 链接：direct/input_identity.c、direct/texture_facts.c、runtime/src/s2a_sha256.c。
 #pragma once
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "direct/input_identity.h"
-#include "direct/sha256.h"
+#include "../../runtime/src/s2a_sha256.h"
 
 // n：区分输入的序号（进各阶段完整源摘要与 ubo_use）；mask：阶段掩码（1 / 3 / 7 图形，32 计算）；keys：各阶段 8 字节阶段键（与清单记录的 keys 同序，NULL = 全 0）。
 // closure 为 NULL 时编成存盘形式（闭包空串、profile 摘要与 directABI 置 0，profile / abi 参数不用）。返回编码长度，失败 0。

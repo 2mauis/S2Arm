@@ -306,7 +306,7 @@ int main(void) {
                             "-I", str(ANDROID / "native/nvn"),
                             "-I", str(ANDROID / "native/direct"),
                             "-o", str(exe), str(harness),
-                            str(ANDROID / "native/direct/sha256.c")], check=True)
+                            str(ANDROID.parent / "runtime/src/s2a_sha256.c")], check=True)
             out = subprocess.run([str(exe)], capture_output=True, text=True,
                                  check=True).stdout
         cap = dfl.parse(out)[0]
