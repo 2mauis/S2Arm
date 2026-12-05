@@ -1,4 +1,4 @@
-// 安卓运行时现场改写 NRO（ldr:ro LoadNro 时包里没有改写映像，游戏刚在内存里解开了整份 NRO：一款把 NRO 藏在自有加密归档里，出包时认不出）。
+// 核心与平台之间的契约（实现在 android/native/nro_rewrite.c，装载器 runtime/src/loader.c 调）：安卓运行时现场改写 NRO（ldr:ro LoadNro 时包里没有改写映像，游戏刚在内存里解开了整份 NRO：一款把 NRO 藏在自有加密归档里，出包时认不出）。
 //   单一路径：ro 服务第一次 NroMap 回 1 → NroKeep 把游戏解开的字节交给 s2a_nro_rt_build（NRO→NSO、调改写器、产物进缓存）回 3
 //   → ro 服务再调 NroMap，装载器在包里的表没找到时查这里的缓存（s2a_nro_rt_find），命中就登记进 NRO 表、照包里的 NRO 一样映射。
 //   以后起局同一份 NRO 第一次 NroMap 就命中缓存，不再改写。
@@ -10,7 +10,7 @@
 //   三份产物的 SHA-256 与 entry.tsv 记的一致，有一处不对就整目录删掉、当没有（ro 服务随后重做）。
 #pragma once
 #include <stdint.h>
-#include "loader.h"
+#include "../src/loader.h"
 
 // 缓存里有这份 NRO、且核对全过：0；没有：ENOENT；有但坏了（已删）：EBADMSG；缓存根取不到：ENOTDIR
 int s2a_nro_rt_find(const uint8_t sha[32], uint64_t size, uint64_t bss);

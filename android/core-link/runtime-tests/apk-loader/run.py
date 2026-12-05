@@ -35,7 +35,7 @@ def main():
                *rewrite_sources, ROOT / "platform/apple/plat_apple.c", ROOT / "runtime/src/snapsw.c"]   # snapsw.c：loader.c 调即时存档开关 s2a_snap_mode（真实实现，缺省关）
     inputs = sources + [ROOT / "runtime/src/native.h", ROOT / "runtime/src/loader.h",
                         ROOT / "runtime/include/s2a_native.h", ROOT / "platform/plat.h",
-                        ROOT / "android/native/module.h", ROOT / "android/native/nro_nso.h", ROOT / "android/native/nro_rewrite.h",
+                        ROOT / "android/native/module.h", ROOT / "android/native/nro_nso.h", ROOT / "runtime/include/s2a_nro_rt.h",
                         ROOT / "runtime/rewriter/rewriter.c", ROOT / "runtime/rewriter/rewriter.h",
                         ROOT / "android/tests/synth_nro.py", HOST_ANDROID_COMPAT,
                         Path(__file__).resolve()]

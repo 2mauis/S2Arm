@@ -1,5 +1,5 @@
-// 安卓运行时现场改写 NRO 与它的缓存（口径见 nro_rewrite.h）
-#include "nro_rewrite.h"
+// 安卓运行时现场改写 NRO 与它的缓存（口径见 runtime/include/s2a_nro_rt.h）
+#include "../../runtime/include/s2a_nro_rt.h"
 #include "nro_nso.h"
 #include "native.h"
 #include "rewriter.h"

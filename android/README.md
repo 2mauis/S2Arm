@@ -1335,7 +1335,7 @@ game compatibility.
 nn::ro `LoadNro` 遇到包里没有的 NRO（游戏把它藏在自有加密归档里，出包时认不出）时，ro 服务把游戏已解开、
 已核过 NRR 登记哈希的字节交 `s2a_nro_keep`，`android/native/nro_rewrite.c` 当场转 NSO（`nro_nso.c`）、改写、
 产物进 `files/nro_rewrite/<ABI>-<改写器指纹>/<SHA-256>/` 缓存，ro 服务再调 `s2a_nro_map` 映射；以后起局直接命中缓存。
-缓存准入口径见 `native/nro_rewrite.h`。Capstone / LZ4 许可随包（`assets/licenses/`，`verify-apk.py` 按库里的标记逐字节核）。
+缓存准入口径见 `../runtime/include/s2a_nro_rt.h`。Capstone / LZ4 许可随包（`assets/licenses/`，`verify-apk.py` 按库里的标记逐字节核）。
 原先另编的独立 JNI 改写库（`NativeRewriter`，缺省不编、App 里无人调用）已删，改写器在 App 里只有这一份。
 
 ## Game/static screenshot JPEG provider

@@ -24,7 +24,7 @@ void s2a_init_failed(int code);   // host_main.c：初启失败出口（iOS 人�
 #include "../../android/native/module.h"
 #endif
 #if defined(__ANDROID__)
-#include "../../android/native/nro_rewrite.h"   // 运行时现场改写的 NRO 与它的缓存（包里没有的 NRO，s2a_nro_keep / s2a_nro_map）
+#include "../include/s2a_nro_rt.h"   // 契约头（实现在安卓平台 nro_rewrite.c）： 运行时现场改写的 NRO 与它的缓存（包里没有的 NRO，s2a_nro_keep / s2a_nro_map）
 #endif
 #if (!defined(__ANDROID__) && !defined(__OHOS__))
 #include <mach/mach.h>
