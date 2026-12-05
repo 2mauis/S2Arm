@@ -1688,6 +1688,29 @@ namespace Ryujinx.Audio.Backends.Apple
             ? (_pump.InFlightBytes + _samples.Length) / _bytesPerFrame
             : -1;
 
+        // S2Arm (#2505): a backlog queued behind a stalled / restarted device. Dropped samples were never submitted: credit them as handed
+        //   back (same as reclaiming unplayed buffers on a restart), so the buffers queued after them are released in order as they play
+        public long S2ADropQueuedBeyond(long keepFrames)
+        {
+            if (!Volatile.Read(ref _queueRunning) || Volatile.Read(ref _disposed))
+            {
+                return 0;
+            }
+
+            long bytes = _pump.DropQueuedBeyond(keepFrames * _bytesPerFrame);
+
+            if (bytes <= 0)
+            {
+                return 0;
+            }
+
+            _credit.Reclaimed((int)Math.Min(bytes, int.MaxValue));
+            S2ACredit();
+            _paceEvent.Set();
+
+            return bytes / _bytesPerFrame;
+        }
+
         public override void PrepareToClose() { }
         // S2Arm: the buffer goes back to the game (Stop / FlushBuffers / Dispose) possibly before it was played: keep what it held
         public override void UnregisterBuffer(AudioBuffer buffer) => _samples.Release(buffer);

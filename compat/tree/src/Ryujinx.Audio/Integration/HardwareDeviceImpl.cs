@@ -17,6 +17,9 @@ namespace Ryujinx.Audio.Integration
         /// <summary>S2Arm: frames given to the output and not handed back by it yet; -1 when the backend cannot tell (or is not playing).</summary>
         public long S2ABufferedFrames => _session is IS2AOutputDepth d ? d.S2ABufferedFrames : -1;
 
+        /// <summary>S2Arm (#2505): drop the output's not-yet-submitted samples beyond <paramref name="keepFrames"/>; frames dropped.</summary>
+        public long S2ADropQueuedBeyond(long keepFrames) => _session is IS2AOutputDepth d ? d.S2ADropQueuedBeyond(keepFrames) : 0;
+
         private readonly byte[] _buffer;
 
         // S2Arm: one AudioBuffer per tag, reused every 4 rounds (was a new one per round); all fields are re-set before queueing
@@ -94,6 +97,12 @@ namespace Ryujinx.Audio.Integration
     public interface IS2AOutputDepth
     {
         long S2ABufferedFrames { get; }
+
+        /// <summary>
+        /// S2Arm (#2505): drop the samples queued and not yet submitted to the device beyond <paramref name="keepFrames"/>, oldest first,
+        /// as if played (a backlog left by a stall is sound the player would hear late, never in time); returns the frames dropped.
+        /// </summary>
+        long S2ADropQueuedBeyond(long keepFrames) => 0;
     }
 
     /// <summary>
