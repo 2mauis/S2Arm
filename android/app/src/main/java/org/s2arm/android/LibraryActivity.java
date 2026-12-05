@@ -43,6 +43,7 @@ public final class LibraryActivity extends Activity {
     private CheckBox fpsOverlay;
     private final Set<String> listed = new HashSet<>();
     private final Set<String> imageMissing = new HashSet<>();   // 装过、但 game.img 不见了的款：照常列着，点开说怎么放回
+    private final java.util.Map<String, Integer> unusable = new java.util.HashMap<>();   // 装着、但包起不来的款 → 原因那句（R.string）：照常列着，点开说原因和办法
     private final java.util.Map<String, String> names = new java.util.HashMap<>();
     private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
     private static final int SAVE_DIAGNOSTICS = 4,
@@ -272,6 +273,7 @@ public final class LibraryActivity extends Activity {
             @Override public void onGameAvailable(String titleId, String name, java.io.File art) { runOnUiThread(() -> {
                 if (isDestroyed()) return;
                 if (imageMissing.remove(titleId)) { shelf.addGame(titleId, name, art); shelf.setReady(titleId, true); }   // 放回 / 重导以后恢复成能玩
+                if (unusable.remove(titleId) != null) { names.put(titleId, name); shelf.addGame(titleId, name, art); shelf.setReady(titleId, true); }   // 重新出包推过来以后恢复成能玩
                 if (!listed.add(titleId)) return;
                 names.put(titleId, name);
                 shelf.addGame(titleId, name, art);
@@ -282,6 +284,15 @@ public final class LibraryActivity extends Activity {
                 names.put(titleId, name);
                 if (listed.add(titleId) || imageMissing.add(titleId)) shelf.addGame(titleId, name, art);
                 imageMissing.add(titleId);
+                unusable.remove(titleId);
+                shelf.setReady(titleId, false);
+            }); }
+            @Override public void onGameUnusable(String titleId, String name, java.io.File art, int reasonRes) { runOnUiThread(() -> {
+                if (isDestroyed()) return;   // 包起不来也不从库里消失：照常列着、状态点变黄，点开说原因和办法（同 iOS 坏包留在库里）
+                names.put(titleId, name);
+                if (listed.add(titleId) || !unusable.containsKey(titleId)) shelf.addGame(titleId, name, art);
+                unusable.put(titleId, reasonRes);
+                imageMissing.remove(titleId);
                 shelf.setReady(titleId, false);
             }); }
             @Override public void onImportStart(String s2armName, String imgName, long bytes) { runOnUiThread(() -> {
@@ -659,6 +670,15 @@ public final class LibraryActivity extends Activity {
                 .setMessage(getString(R.string.library_image_missing_text, name, folderShown()))
                 .setPositiveButton(R.string.import_refresh, (d, w) -> refreshImports())
                 .setNegativeButton(R.string.import_dismiss, null)
+                .show();
+            return;
+        }
+        Integer cannot = unusable.get(titleId);
+        if (cannot != null) {   // 包起不来（和 App 版本不配 / 读不了）：不起局，直接说原因和办法（同 iOS 坏包的「How to fix ›」）
+            new android.app.AlertDialog.Builder(this)
+                .setTitle(R.string.library_unusable_title)
+                .setMessage(getString(cannot, names.getOrDefault(titleId, titleId)))
+                .setPositiveButton(R.string.import_dismiss, null)
                 .show();
             return;
         }
