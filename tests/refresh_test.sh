@@ -118,7 +118,9 @@ ck "⑫ Android enabled=false：末行带 skipped 黄项（一键出包的 resul
 ck "⑫ Android enabled=false：⏱ 分阶段用时里 extract / direct 记 0 秒" '[[ "$(grep "^⏱" <<< "$o")" =~ extract\ 0\ .*direct\ 0 ]]'
 ATE true
 o=$(rm -f $T/android-prog; S2A_PACK_PLAT=android S2A_PROGRESS=$T/android-prog R); r=$?; ran=$(grep ' 起 ' $T/log | cut -d' ' -f1 | LC_ALL=C sort | tr '\n' ' '); pg=$(cut -f3,4 $T/android-prog 2> /dev/null | tr '\t\n' '/ ')
-ck "⑪ Android enabled=true：系统数据、追加内容、能力清单、索引、配置推导、抽取、直连库（清单 target.json refresh 六组），rc=${r}，阶段 ${ran}，进度 ${pg}" '[ $r = 0 ] && [ "$ran" = "aoc caps direct direct_profile extract romfsidx sysdata " ] && [ "$pg" = "1/6 2/6 3/6 4/6 5/6 6/6 " ]'
+# 安卓全开时实际跑的阶段（按名排序，手写自 target.json「refresh」bash 端清单）：⑪ 与 ⑪b 共用这一份，不各写一遍（12-04 两支各改一处、合在一起就红）
+ANDROID_FULL="aoc caps direct direct_profile extract romfsidx sysdata "
+ck "⑪ Android enabled=true：系统数据、追加内容、能力清单、索引、配置推导、抽取、直连库（清单 target.json refresh 六组），rc=${r}，阶段 ${ran}，进度 ${pg}" '[ $r = 0 ] && [ "$ran" = "$ANDROID_FULL" ] && [ "$pg" = "1/6 2/6 3/6 4/6 5/6 6/6 " ]'
 ck "⑪ Android 抽取在 RomFS 索引之后、直连库在抽取之后，各跑一次" 'python3 -c "import sys; e,i,d,x=map(float,sys.argv[1:]); sys.exit(0 if e >= i and d >= x else 1)" $(t extract 起) $(t romfsidx 止) $(t direct 起) $(t extract 止) && [ "$(grep -c "^extract 起" $T/log)" = 1 ] && [ "$(grep -c "^direct 起" $T/log)" = 1 ]'
 for stage in sysdata aoc caps romfsidx; do
   o=$(S2A_PACK_PLAT=android FAKE_FAIL=$stage R); r=$?
@@ -141,7 +143,7 @@ ck "⑪ Android 抽取只坏直连那两份（退 3）→ 打黄带原因、不�
 #   安卓刷新照常退 0、各段照跑、阶段看不到 DEVELOPER_DIR；苹果路线照旧退 2。负对照：把 refresh.sh 的条件改回旧写法（Mac 上安卓也解析）→ 安卓退 2
 cp $T/repo/tools/toolchain.sh $T/toolchain.real; printf '#!/bin/bash\necho "🔴 打 iPhone 包的 Xcode 不能用：桩" >&2; return 1\n' > $T/repo/tools/toolchain.sh
 o=$(S2A_PACK_PLAT=android R); r=$?; ran=$(grep ' 起 ' $T/log | cut -d' ' -f1 | LC_ALL=C sort | tr '\n' ' ')
-ck "⑪b 没有 Xcode 也出安卓：rc=${r}，阶段 ${ran}" '[ $r = 0 ] && [ "$ran" = "aoc caps direct extract romfsidx sysdata vk_warm_seed " ] && ! grep -q "DD=/" $T/log && [[ "$o" != *"Xcode 不能用"* ]]'
+ck "⑪b 没有 Xcode 也出安卓：rc=${r}，阶段 ${ran}" '[ $r = 0 ] && [ "$ran" = "$ANDROID_FULL" ] && ! grep -q "DD=/" $T/log && [[ "$o" != *"Xcode 不能用"* ]]'
 o=$(R); r=$?
 ck "⑪b 苹果路线没有 Xcode 照旧停（rc=${r}，期望 2）" '[ $r = 2 ]'
 cp $T/repo/pack/refresh.sh $T/refresh.new; sed -i.bak 's/^if \[ "${S2A_PACK_PLAT:-ios}" != android \]; then$/if [ "${S2A_PACK_PLAT:-ios}" != android ] || [ "$(uname -s)" = Darwin ] || [ -n "${S2A_OLD_TC_RULE:-}" ]; then/' $T/repo/pack/refresh.sh
