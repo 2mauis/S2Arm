@@ -7,6 +7,7 @@
 #import <UIKit/UIKit.h>
 #include <stdint.h>
 #import "app_settings.h"
+#import "controller.h"
 #include "s2a_pad.h"
 #include "keyboard.h"
 
@@ -15,7 +16,17 @@
 #endif
 
 // 触屏虚拟手柄（vpad.m）：电视没有触屏，只用扩展手柄
-void s2a_vpad_attach(UIView *root) { (void)root; }
+void s2a_vpad_attach(UIView *root) {
+    s2a_controller_attach(root, ^(BOOL touchEnabled) { (void)touchEnabled; });
+}
+// InputPump uses the same controller snapshot interface on both Apple platforms.
+__attribute__((visibility("default"), used)) uint32_t s2a_vpad_read(int32_t *sticks) {
+    return s2a_pad_read(sticks, NULL);
+}
+__attribute__((visibility("default"), used)) void s2a_vpad_read_ex(s2a_pad_snapshot *snapshot) {
+    s2a_pad_read_ex(snapshot);
+}
+
 int s2a_vpad_touch_only(void) { return -1; }   // 没挂虚拟手柄（controller.m 外接键盘接管判碰屏幕时用）
 void s2a_vpad_pointer_touch(UITouch *touch, int phase) { (void)touch; (void)phase; }   // 触控板左键当触屏点（controller.m）：电视没有
 
