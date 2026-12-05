@@ -3,7 +3,7 @@
 #include "nro_nso.h"
 #include "native.h"
 #include "rewriter.h"
-#include "direct/sha256.h"
+#include "../../runtime/src/s2a_sha256.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>

@@ -28,8 +28,8 @@ def main():
         parser.error("--out must be outside the source checkout")
     out.mkdir(parents=True, exist_ok=True)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    # 运行时现场改写（nro_nso.c / nro_rewrite.c + 真改写器静态库，direct/sha256.c 算摘要）同 Runtime.cmake 的游戏目标
-    rewrite_sources = [ROOT / "android/native/nro_nso.c", ROOT / "android/native/nro_rewrite.c", ROOT / "android/native/direct/sha256.c"]
+    # 运行时现场改写（nro_nso.c / nro_rewrite.c + 真改写器静态库，runtime/src/s2a_sha256.c 算摘要）同 Runtime.cmake 的游戏目标
+    rewrite_sources = [ROOT / "android/native/nro_nso.c", ROOT / "android/native/nro_rewrite.c", ROOT / "runtime/src/s2a_sha256.c"]
     sources = [ROOT / "runtime/src/loader.c", ROOT / "android/native/module.c",
                ROOT / "runtime/src/gate.c", ROOT / "runtime/src/widen.c", ROOT / "runtime/src/cpatch.c", HERE / "loader_mem_test.c", ROOT / "runtime/src/nrodefer.c",
                *rewrite_sources, ROOT / "platform/apple/plat_apple.c", ROOT / "runtime/src/snapsw.c"]   # snapsw.c：loader.c 调即时存档开关 s2a_snap_mode（真实实现，缺省关）

@@ -71,7 +71,7 @@ static void release_asset(void *context,struct s2a_loader_blob *blob) {
     // 立即毒化和释放：后续符号 / 重定位必须只读映射副本。
     memset(a->bytes,0xa5,a->size);free(a->bytes);a->bytes=NULL;*blob=(struct s2a_loader_blob){0};
 }
-#include "android/native/direct/sha256.h"
+#include "runtime/src/s2a_sha256.h"
 #include <dirent.h>
 // 运行时现场改写（android/native/nro_rewrite.c，真改写器 + 真缓存）：S2A_TEST_NRO = 合成 NRO（android/tests/synth_nro.py）。
 //   nro-rt：包里没有 → 1；交字节现场改写 → 3；再映射 → 0（登记成 nrort0、映像开头是 NRO 头），卸了再装原地址；登记哈希不符的字节不改写 → 1
