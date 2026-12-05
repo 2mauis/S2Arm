@@ -11,7 +11,7 @@ objects=[]
 sources=[(root/'android/native/runtime/runtime.c', []),
          (root/'runtime/src/guest_main.c', []),
          (pathlib.Path(__file__).with_name('thread_gate_test.c'), [])]
-sources += [(root/f'android/native/direct/{n}.c', ['-U__ANDROID__']) for n in ['selection','attempt','graphics','json','sha256','s2a_direct_abi']]
+sources += [(root/f'android/native/direct/{n}.c', ['-U__ANDROID__']) for n in ['selection','attempt','graphics','json','s2a_direct_abi']] + [(root/'runtime/src/s2a_sha256.c', ['-U__ANDROID__'])]
 for i,(source,extra) in enumerate(sources):
     obj=out/f'{i}.o'
     subprocess.run(flags+extra+['-c',str(source),'-o',str(obj)],check=True)
