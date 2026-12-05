@@ -15,6 +15,7 @@
 #include <stdatomic.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <stdarg.h>
 #include <time.h>
@@ -141,9 +142,18 @@ void *__wrap_mmap(void *address,size_t size,int prot,int flags,int fd,off_t offs
 }
 int __real_fallocate(int, int, off_t, off_t);
 static int fallocate_calls;
+static int backing_test_fd = -1;
+static int fail_backing_stat;
+int __real_fstat(int, struct stat *);
+int __wrap_fstat(int fd, struct stat *st) {
+    if (fail_backing_stat) { errno = EIO; return -1; }
+    return __real_fstat(fd, st);
+}
+
 int __wrap_fallocate(int fd, int mode, off_t offset, off_t len) {
     // 打洞窗口内世代号必须为奇数；只 +2 的实现会在这里红。
     assert(plat_backing_sequence() & 1);
+    backing_test_fd = fd;
     fallocate_calls++;
     return __real_fallocate(fd, mode, offset, len);
 }
@@ -615,6 +625,7 @@ static int case_nvn_ref_race(void) {
 static int backing_api(void) {
     size_t pg=plat_page_size(); assert(pg);
     int deferred=-1;
+    BACKING_CHECK(plat_backing_allocated_bytes()==-1,"backing unavailable before open");
     BACKING_CHECK(plat_backing_limit()==0,"limit before open = %llu",(unsigned long long)plat_backing_limit());
     BACKING_CHECK(plat_backing_reset()==EINVAL,"reset before open = %d",plat_backing_reset());
     BACKING_CHECK(plat_backing_refs(0,pg)==UINT32_MAX,"refs before open must be UINT32_MAX");
@@ -622,6 +633,13 @@ static int backing_api(void) {
     BACKING_CHECK(!error,"open 2GiB errno=%d",error);
     uint64_t limit=plat_backing_limit();
     BACKING_CHECK(limit==(1ull<<31),"limit=%llu",(unsigned long long)limit);
+    struct stat st;
+    BACKING_CHECK(fstat(backing_test_fd, &st)==0,"kernel stat of original backing");
+    int64_t empty_bytes = st.st_blocks * 512;
+    BACKING_CHECK(empty_bytes < (int64_t)limit && plat_backing_allocated_bytes()==empty_bytes,"sparse backing");
+    fail_backing_stat=1;
+    BACKING_CHECK(plat_backing_allocated_bytes()==-1,"stat error must be unavailable");
+    fail_backing_stat=0;
     uint64_t sequence=plat_backing_sequence();
     BACKING_CHECK(!(sequence&1),"sequence odd after open: %llu",(unsigned long long)sequence);
 
@@ -644,6 +662,9 @@ static int backing_api(void) {
     error=plat_backing_map(basic,2*pg,PLAT_PROT_READ|PLAT_PROT_WRITE,basic_off);
     BACKING_CHECK(!error,"map basic errno=%d",error);
     uint8_t *a=basic; a[0]=0x5a; a[pg]=0x22;
+    BACKING_CHECK(fstat(backing_test_fd, &st)==0 && st.st_blocks > 0,"written backing has allocated blocks");
+    int64_t used_bytes = st.st_blocks * 512;
+    BACKING_CHECK(plat_backing_allocated_bytes()==used_bytes,"allocated blocks in 512-byte units");
     error=plat_backing_map(second,2*pg,PLAT_PROT_READ|PLAT_PROT_WRITE,basic_off);
     BACKING_CHECK(!error,"map second view errno=%d",error);
     uint8_t *b=second;
@@ -653,6 +674,7 @@ static int backing_api(void) {
     BACKING_CHECK(maps_has((uint64_t)(uintptr_t)basic,(uint64_t)(uintptr_t)basic+2*pg,"memfd:s2a-guest"),
                   "mapping is not memfd:s2a-guest");
 
+    BACKING_CHECK(plat_backing_allocated_bytes()==used_bytes,"second mapping must not double count");
     // punch：只清目标页，两个视图同时读回零；世代号前后各 +1。
     uint64_t before=plat_backing_sequence();
     error=plat_backing_punch(basic_off,pg,&deferred);

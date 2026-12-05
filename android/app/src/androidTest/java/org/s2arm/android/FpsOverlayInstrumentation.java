@@ -98,10 +98,13 @@ public final class FpsOverlayInstrumentation extends Instrumentation {
             });
             waitForIdleSync();
             runOnMainSync(() -> check(overlay.getText().toString().startsWith(fpsNone), "diagnostic count remains unavailable"));
-            // 内存一段：PssSampler 开着就马上读一次 /proc/self/smaps_rollup，下一次每秒刷新时显示「X.X GB」（真机读的是本进程真实 PSS）
-            boolean mem = false;
-            for (int i = 0; i < 30 && !mem; i++) { Thread.sleep(100); final boolean[] got = {false}; runOnMainSync(() -> got[0] = overlay.getText().toString().matches(".* \\d+\\.\\d GB")); mem = got[0]; }
-            check(mem, "memory reading appears within 3 s");
+            // Diagnostic launch has no guest backing. Wait for a completed sample before checking the dash.
+            java.lang.reflect.Field memoryField = FrameRateOverlay.class.getDeclaredField("memory");
+            memoryField.setAccessible(true);
+            PssSampler memory = (PssSampler) memoryField.get(overlay);
+            for (int i = 0; i < 30 && memory.reads() == 0; i++) Thread.sleep(100);
+            check(memory.reads() > 0 && memory.latestKb() == -1, "no guest backing in diagnostic session");
+            runOnMainSync(() -> check(nothing.contentEquals(overlay.getText()), "unavailable memory displays a dash"));
             java.lang.reflect.Field handlerField = FrameRateOverlay.class.getDeclaredField("handler");
             java.lang.reflect.Field tickField = FrameRateOverlay.class.getDeclaredField("tick");
             handlerField.setAccessible(true); tickField.setAccessible(true);

@@ -52,6 +52,7 @@ Java_org_s2arm_android_NativeBridge_configureDebugEnvironment(JNIEnv *env, jclas
 #endif
 #ifdef S2A_ANDROID_GAME_RUNTIME
 #include "runtime/runtime.h"
+#include "runtime/vm/backing.h"
 #include "runtime/fault/fault.h"
 #include "runtime/tracking/mirror.h"
 #include "loader.h"
@@ -1444,6 +1445,14 @@ Java_org_s2arm_android_NativeBridge_setForeground(JNIEnv *, jclass, jlong handle
 extern "C" JNIEXPORT void JNICALL
 Java_org_s2arm_android_NativeBridge_memoryWarning(JNIEnv *, jclass) {
     s2a_android_dguard_memory_warning();
+}
+extern "C" JNIEXPORT jlong JNICALL
+Java_org_s2arm_android_NativeBridge_guestBackingBytes(JNIEnv *, jclass) {
+#ifdef S2A_ANDROID_GAME_RUNTIME
+    return plat_backing_allocated_bytes();
+#else
+    return -1;
+#endif
 }
 // #48 P8：PowerStateSampler 每秒推一次（变化时），共用层经 dm_thermal_now / dm_low_power_now 读
 extern "C" JNIEXPORT void JNICALL

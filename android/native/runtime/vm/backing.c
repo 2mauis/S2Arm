@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -376,6 +377,20 @@ int plat_backing_reset(void) {
     }
     pthread_mutex_unlock(&g_bk_mu);
     return error;
+}
+
+int64_t plat_backing_allocated_bytes(void) {
+    // Pin the file while open/selfcheck owns its descriptor. Do the filesystem
+    // query outside the VM lock so other threads can map, punch or reset it.
+    pthread_mutex_lock(&g_bk_mu);
+    int fd = g_bk_fd < 0 ? -1 : fcntl(g_bk_fd, F_DUPFD_CLOEXEC, 0);
+    pthread_mutex_unlock(&g_bk_mu);
+    if (fd < 0) return -1;
+    struct stat st;
+    int rc = fstat(fd, &st);
+    close(fd);
+    if (rc || (uint64_t)st.st_blocks > INT64_MAX / 512) return -1;
+    return (int64_t)st.st_blocks * 512;
 }
 
 uint64_t plat_backing_limit(void) {
