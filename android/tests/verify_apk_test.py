@@ -155,12 +155,14 @@ class VerifyApkTest(unittest.TestCase):
         headers, marker = [segment(1, 0x4000, 0x1000)], b'S2ARM_REWRITER_capstone_lz4'
         result = self.verify(headers, extra=marker, assets=licenses)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        print('【负对照开始】缺一份许可、许可改一个字节 → verify-apk 必须拒', flush=True)
         result = self.verify(headers, extra=marker, assets=licenses[1:])
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('capstone-LICENSE.txt', result.stderr)
         result = self.verify(headers, extra=marker, assets=[licenses[0], licenses[1], (licenses[2][0], licenses[2][1] + b' '), licenses[3]])
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('lz4-LICENSE.txt', result.stderr)
+        print('【负对照结束】', flush=True)
         self.assertEqual(self.verify(headers).returncode, 0)
 
 

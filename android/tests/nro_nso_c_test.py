@@ -99,7 +99,8 @@ def main():
             ok = py_rejects and rc == 2
             print(f"{'✓' if ok else '✗'} 坏 NRO「{name}」：期望 Python 拒、C 退出 2 → Python {'拒' if py_rejects else '收'}、C 退出 {rc}")
             fails += not ok
-        # 负对照：去掉构建号拷贝
+        # 负对照：去掉构建号拷贝（反证输出包进标记，门禁红步摘要据此剔除按设计红出的行）
+        print('【负对照开始】C 去掉「构建号拷进 NSO 头」重编，对拍必须比出不同', flush=True)
         text = source.read_text()
         anchor = 'memcpy(nso + 0x40, nro + 0x40, 0x20);'
         assert text.count(anchor) == 1, '负对照锚点挪了'
@@ -111,6 +112,7 @@ def main():
         rc, got, _ = c_convert(bad, samples[0][1], work)
         caught = got != want
         print(f"{'✓' if caught else '✗'} 负对照（C 去掉构建号拷贝）：期望对拍比出不同 → {'比出不同' if caught else '仍然相同（对拍没在比字节）'}")
+        print('【负对照结束】', flush=True)
         fails += not caught
     print(f"NRO→NSO C / Python 对拍：{len(samples)} 份样本（真样本 {len(real)} 份）+ 5 种坏 NRO + 1 个负对照，{'全绿' if not fails else f'{fails} 项红'}")
     return 1 if fails else 0
