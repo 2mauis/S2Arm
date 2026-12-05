@@ -130,7 +130,25 @@ assert os.path.exists(t + '/pmods2/widen_verified.tsv'), '安卓行标记没进�
 print('make_pack 断言全过')
 EOF
 ck "⑤ make_pack 负控：苹果头 / 无头清单被拒；verified 只收安卓行" '[ $? = 0 ]'
-# ⑧ 静态核：refresh.sh 安卓分支在提前返回前调 caps；stage_rewrite 只取 apple 行；widen_root 只认 apple 行
-ck "⑧ refresh 安卓分支提前返回前调 stage_caps.sh" 'awk "/S2A_PACK_PLAT.*= android/,/exit 0/" $H/pack/refresh.sh | grep -q stage_caps.sh'
+# ⑧ 静态核：安卓刷新跑 caps 阶段；stage_rewrite 只取 apple 行；widen_root 只认 apple 行
+#   安卓刷新阶段只在 pack/targets/android/target.json「refresh」定义一处（refresh.sh 安卓段按清单跑、不写阶段名），
+#   接线按共用模块矩阵同一个解析器判（tools/shared_matrix.py refresh_wiring：refresh.sh 安卓段 + 它读的清单）
+capw() { PYTHONPATH="$H/tools" python3 -c '
+import json, sys, shared_matrix as m
+drop = sys.argv[2]
+if drop:   # 负对照：清单里删掉这一段
+    orig = m.read
+    def read(p):
+        t = orig(p)
+        if str(p).endswith("pack/targets/android/target.json"):
+            d = json.loads(t); d["refresh"]["stages"] = [e for e in d["refresh"]["stages"] if e["id"] != drop]; t = json.dumps(d)
+        return t
+    m.read = read
+sys.exit(0 if "android" in m.refresh_wiring(sys.argv[1]).get("caps", {}) else 1)' "$H" "${1:-}"; }
+ck "⑧ refresh 安卓刷新跑 stage_caps.sh（target.json refresh 清单）" 'capw'
+echo "【负对照开始】清单删掉 caps → 安卓刷新不再跑能力清单阶段，判定必须翻"
+capw caps; r=$?
+echo "【负对照结束】"
+ck "⑧ 负对照：清单删掉 caps → 判不接线（rc=${r}）" '[ $r = 1 ]'
 ck "⑧ stage_rewrite 按平台列取 apple 行" 'grep -q "tolower(\$4) == \"apple\"" $H/pack/stage_rewrite.sh'
 [ $bad = 0 ] && echo "android_caps 单测全过" || { echo "android_caps 单测有不通"; exit 1; }
