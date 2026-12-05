@@ -30,7 +30,7 @@ static void check_pages(const struct gpu_write *writes, int count, int mi, uint6
         for (int probe = 0; probe < 2; probe++) {
             checks++;
             if (gw_covers(&cursor, writes, count, mi, lo, hi) != expected) {
-                fprintf(stderr, "coverage differs on mirror %d [%" PRIu64 ",%" PRIu64 ") expected %d\n",
+                fprintf(stderr, "✗ t_gw_cover：coverage differs on mirror %d [%" PRIu64 ",%" PRIu64 ") expected %d\n",
                         mi, lo, hi, expected);
                 exit(1);
             }
@@ -80,6 +80,6 @@ int main(void) {
     // The next resolve starts a new cursor over this new table.
     writes[0] = writes[3];
     check_pages(writes, 3, 0, 0, 16384, 4096, 4096);
-    printf("mirror coverage: %" PRIu64 " queries matched full scan\n", checks);
+    printf("✓ t_gw_cover：mirror coverage: %" PRIu64 " queries matched full scan\n", checks);
     return 0;
 }
