@@ -30,7 +30,7 @@ src=(
     graphics/nvn/replay/{rp_state,nvn_unimpl}.c
     graphics/nvn/gfx/nvn/nvn_fmt_expand.c
     android/native/nvn/{backend_vulkan,nvn_pipe_flight,nvn_vk_pipe_once,nvn_vk_format,nvn_vk_bcdec,nvn_vk_driver_cache}.c
-    android/native/direct/{vk_device,gs_path,sha256}.c
+    android/native/direct/{vk_device,gs_path}.c runtime/src/s2a_sha256.c
     android/native/capprobe/capprobe_host.c
 )
 build_fixture() {
