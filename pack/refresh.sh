@@ -66,68 +66,41 @@ tail_gc() { [ -n "${S2A_ROOT_CUR:-}" ] || S2A_ROOT_GC_FORCE=1 root_gc "$G"; }
 # (#783) here; Metal/Apple module outputs do not belong to the Android package.
 # The ordinary Apple route below is unchanged.
 if [ "${S2A_PACK_PLAT:-ios}" = android ]; then
-  for android_stage in sysdata aoc; do
-    ( t=$SECONDS; bash "$H/stage_$android_stage.sh" "$G" > "$L/$android_stage.out" 2>&1; echo $? > "$L/$android_stage.rc"; tm "$android_stage" $((SECONDS - t)) ) &
-  done
-  wait
-  for android_stage in sysdata aoc; do
-    tail -1 "$L/$android_stage.out"; rc=$(cat "$L/$android_stage.rc" 2>/dev/null || echo 9)
-    [ "$rc" = 0 ] || { sed '$d' "$L/$android_stage.out"; echo "【红】$G 刷新停在 $android_stage 阶段（rc=${rc}），现行 = $(basename "$(root_cur "$G")")"; exit 1; }
-  done
-  prog_tick 刷新各阶段 2 6
-  # 能力清单（F7 #1574：安卓与苹果同口径——make_pack.py 只收 plat android 头的清单，没有它安卓包永远出不来；
-  #   安卓没有改写阶段，stage_caps.sh 按安卓改写键 + 宽屏表的安卓行进键）。任一段红照旧退出非 0。
-  t=$SECONDS; out=$(bash "$H/stage_caps.sh" "$G" 2>&1); rc=$?; tm caps $((SECONDS - t)); echo "$out" | tail -1
-  [ "$rc" = 0 ] || { echo "$out" | sed '$d'; echo "【红】$G 刷新停在 caps 阶段（rc=${rc}），现行 = $(basename "$(root_cur "$G")")"; exit 1; }
-  prog_tick 刷新各阶段 3 6
-  t=$SECONDS; out=$(bash "$H/stage_romfsidx.sh" "$G" 2>&1); rc=$?; tm romfsidx $((SECONDS - t)); echo "$out" | tail -1
-  [ "$rc" = 0 ] || { echo "【红】$G 刷新停在 romfsidx 阶段（rc=${rc}），现行 = $(basename "$(root_cur "$G")")"; exit 1; }
-  prog_tick 刷新各阶段 4 6
+  # 阶段清单只有一处：pack/targets/android/target.json「refresh」（Windows 编排读同一份，pack/orch/oneclick_win.py android_refresh）；这里不写阶段名。
+  #   每行「组号 \t 阶段 \t 失败口径 \t 链名」：同组并行、按组先后；red 失败即停（现行停在出红前那一版）；yellow 打黄、照常出包，
+  #   黄项（计数 + 原因）带进末行——一键出包的汇总读的是刷新末行（pack/oneclick/oneclick.sh），输出副本留进 <产物根目录>/.failed/。
+  #   链（direct：配置推导 → 抽取 → 直连库，#783 出离线 Vulkan 库 shaders/direct/b-<链>-vk/）跑不跑看 target.json 的 direct 阶段声明
+  #   （package.py direct_enabled；enabled=false → 逐段与末行标 skipped、不伪称预编）；链里一段黄，后面几段不跑（抽取没成就不出库）。
+  AP=$("${S2A_PY:-python3}" "$H/targets/android/package.py" --refresh-plan bash) && [ -n "$AP" ] || { echo "【红】$G 读不出安卓刷新阶段清单（pack/targets/android/target.json refresh）"; exit 1; }
+  DSKP=$("${S2A_PY:-python3}" "$H/targets/android/package.py" --direct-enabled 2>/dev/null)   # 链开关只有一份：package.py direct_enabled
   export S2A_RESOURCE_KEY_ONCE_FILE="$L/resource-input.key"   # 同苹果路线：抽取与直连库共用这一轮算好的资源输入键
-  # 直连库（#783）：NVN 款出离线 Vulkan 库 shaders/direct/b-<链>-vk/（pack/stage_direct.sh，出库目标 android）。
-  #   先跑抽取阶段 stage_extract.sh（#783 合入线 11-03 答 1 选 a）：它的键与平台无关，从兄弟平台现行根克隆来的 extract/ 键相同就跳过，没有才抽一次。
-  #   这两段跑不跑由 pack/targets/android/target.json 的 direct 阶段声明定（判断走目标描述的阶段条件，不在共用脚本里按平台写分支）：
-  #   enabled=false → 跳过抽取与本段、逐段与末行标 skipped、不伪称预编（11-04：安卓运行时未读 LibPack；#1434 接上读库的同一个 PR 把 enabled 改回 true 即恢复，恢复口径写在 target.json 的条件说明里）；
-  #   声明读不出 / enabled 不是 false → 照旧跑（默认开）。
-  #   开着时的口径（手机端还不读这份库，答 ③）：抽取与直连库这两段任何非 0 都打黄、照常出包（抽取没成就不跑直连库），安卓运行时没有库就现编；
-  #   黄项（计数 + 原因）带进末行——一键出包的汇总读的是刷新末行（pack/oneclick/oneclick.sh），不能只留在日志里；输出副本留进 <产物根目录>/.failed/。
-  #   接上运行时读库（#1434 第 3 条）后改回：退 3（内容缺口）打黄，其余（工具问题：dotnet / 编译器 / 指纹 / 抽取出错）报红
-  CT=${J:-${S2A_DIRECT_J:-$S2A_CPU_BAKE}}; DY=; KF=$(dirname "$(dirname "$L")")/.failed
+  CT=${J:-${S2A_DIRECT_J:-$S2A_CPU_BAKE}}; DY=; KF=$(dirname "$(dirname "$L")")/.failed; COFF=
   ayel() {   # ayel <段> <rc>：记黄项（原因取该段输出末行）、输出副本进 .failed/<款>_android_<段>.out
     DY="安卓直连库没出（$1 rc=$2：$(tail -1 "$L/$1.out" | sed -E 's/^【(红|黄)】//' | cut -c1-200)；运行时现编）"
     if mkdir -p "$KF" && cp "$L/$1.out" "$KF/${G}_android_$1.out"; then echo "🟡 $G ${DY}，接着出包（输出副本 $KF/${G}_android_$1.out）"
     else echo "🟡 $G ${DY}，接着出包（输出副本没留下：写不进 ${KF}）"; fi
   }
-  DSKP=$("${S2A_PY:-python3}" - "$H/targets/android/target.json" <<'PYEOF' 2>/dev/null
-import json, sys
-try:
-    doc = json.load(open(sys.argv[1], encoding="utf-8"))
-    stage = next(s for s in doc["stages"] if s["id"] == "direct")
-    print("skip" if stage.get("enabled") is False else "run")
-except Exception:
-    print("run")
-PYEOF
-)
-  if [ "$DSKP" = skip ]; then
-    tm extract 0; echo "extract skipped（安卓运行时未读 LibPack，#1434 接上后恢复）"
-    tm direct 0;  echo "direct skipped（安卓运行时未读 LibPack，#1434 接上后恢复）"
-    prog_tick 刷新各阶段 5 6
-    DY="离线 Vulkan 直连库 skipped（安卓运行时未读 LibPack，#1434 接上后恢复）"
-  else
-    t=$SECONDS; bash "$H/stage_extract.sh" "$G" > "$L/extract.out" 2>&1; rc=$?; tm extract $((SECONDS - t)); tail -1 "$L/extract.out"
-    if [ "$rc" != 0 ]; then ayel extract "$rc"
-    else
-      prog_tick 刷新各阶段 5 6
-      t=$SECONDS; J=$CT S2A_MEM_KEY=$G bash "$H/stage_direct.sh" "$G" > "$L/direct.out" 2>&1; rc=$?; tm direct $((SECONDS - t)); tail -1 "$L/direct.out"
-      if [ "$rc" != 0 ]; then ayel direct "$rc"
-      elif tail -1 "$L/direct.out" | grep -q '^🟡'; then DY=$(tail -1 "$L/direct.out" | sed 's/^🟡 *//' | cut -c1-200); fi
-    fi
-  fi
-  # 首局预热种子（安卓真机跑局落下的预热清单随包，pack/stage_vk_warm_seed.sh）：种子出不来本段自己打黄退 0，非 0 只有产物根出错
-  #   排在直连库之后：直连库阶段整个重建 shaders/direct，先出的 warm-vk 会被它删掉（12-01）
-  t=$SECONDS; out=$(bash "$H/stage_vk_warm_seed.sh" "$G" 2>&1); rc=$?; tm vk_warm_seed $((SECONDS - t)); echo "$out" | tail -1
-  [ "$rc" = 0 ] || { echo "$out" | sed '$d'; echo "【红】$G 刷新停在 vk_warm_seed 阶段（rc=${rc}），现行 = $(basename "$(root_cur "$G")")"; exit 1; }
-  prog_tick 刷新各阶段 6 6
+  GS=$(cut -f1 <<< "$AP" | sort -nu); NG=$(wc -l <<< "$GS" | tr -d ' '); GI=0
+  for g in $GS; do
+    while IFS=$'\t' read -r _ s f ch; do
+      rm -f "$L/$s.rc"
+      if [ -n "$ch" ] && [ "$DSKP" = skip ]; then tm "$s" 0; echo "$s skipped（安卓运行时未读 LibPack，#1434 接上后恢复）"; echo skip > "$L/$s.rc"; continue; fi
+      [ -n "$ch" ] && [ -n "$COFF" ] && { echo skip > "$L/$s.rc"; continue; }
+      ( t=$SECONDS; J=$CT S2A_MEM_KEY=$G bash "$H/stage_$s.sh" "$G" > "$L/$s.out" 2>&1; echo $? > "$L/$s.rc"; tm "$s" $((SECONDS - t)) ) &
+    done < <(awk -F'\t' -v g="$g" '$1 == g' <<< "$AP")
+    wait
+    while IFS=$'\t' read -r _ s f ch; do
+      rc=$(cat "$L/$s.rc" 2>/dev/null || echo 9); [ "$rc" = skip ] && continue
+      tail -1 "$L/$s.out"
+      if [ "$rc" != 0 ]; then
+        [ "$f" = red ] && { sed '$d' "$L/$s.out"; echo "【红】$G 刷新停在 $s 阶段（rc=${rc}），现行 = $(basename "$(root_cur "$G")")"; exit 1; }
+        ayel "$s" "$rc"; COFF=1
+      elif [ -n "$ch" ] && tail -1 "$L/$s.out" | grep -q '^🟡'; then DY=$(tail -1 "$L/$s.out" | sed 's/^🟡 *//' | cut -c1-200); fi
+    done < <(awk -F'\t' -v g="$g" '$1 == g' <<< "$AP")
+    GI=$((GI + 1)); prog_tick 刷新各阶段 "$GI" "$NG"
+  done
+  [ "$DSKP" = skip ] && DY="离线 Vulkan 直连库 skipped（安卓运行时未读 LibPack，#1434 接上后恢复）"
+  # 首局预热种子不在刷新里出：出包时 pack/targets/android/package.py warm_seed 现收（Mac 与 Windows 编排同一个产出点）
   tail_gc   # 出包收尾当场修剪（见上）：各段刚退出、钉已失效
   echo "🟢 $G Android 共享资源已刷新：$(basename "$(root_cur "$G")")${DY:+；🟡 1 项：$DY}"
   exit 0

@@ -7,7 +7,7 @@
 #      vk_build.tsv 副本、表与 key_map 收进输出目录；direct_lib.json 记 target=android；
 #      dsh_vklib 收到合并后的包目录、配置档副本、库目录 b-<链>-vk 与链号、libnxgal，逐键产物放工作目录；末行是部分出库的 🟡，带 skipped 2 支
 #   ② 输出目录已在时再出一次：互换成功（Linux renameat2 / macOS renamex_np），换下来的旧版本删掉、不留临时目录
-#   ③ 产物根没有抽取阶段的 extract/ → 退出 3、🟡「这里不另抽」（抽取归 refresh.sh 在前面跑的 stage_extract.sh），不调抽取脚本、不调出库工具、输出目录不动
+#   ③ 产物根没有抽取阶段的 extract/ → 当场调同一份抽取脚本（同 iOS / Windows 编排；Mac 刷新在前面跑 stage_extract.sh 时不走这里），桩抽取退 1 → 退出 1、🔴 抽取失败、不调出库工具、输出目录不动
 #   ④ Vulkan / OpenGL 款 → 退出 0、不出库、不调出库工具
 #   ⑤ 出库工具失败 → 退出 1、🔴、输出目录不动
 #   ⑥ 只出安卓却要发布 iOS（S2A_DIRECT_PUBLISH=ios）→ 退出 1、🔴、不调出库工具
@@ -87,7 +87,7 @@ ck "① 末行部分出库 🟡，带 skipped 2 支（${l:0:90}）" '[[ "$l" == 
 o=$(FAKE_RUN=2 D); r=$?
 ck "② 输出目录已在时再出一次（rc=${r}）：换成新的一份、旧的删掉、不留临时目录" '[ $r = 0 ] && [ -f $V/run2 ] && [ ! -e $V/run1 ] && [ -z "$(ls -d $O.stage.* 2> /dev/null)" ]'
 s0=$(snap); nv=$(n $T/calls.vk); mv $G/extract/ok $T/ok; o=$(D); r=$?; mv $T/ok $G/extract/ok
-ck "③ 没有抽取阶段的 extract/（rc=${r}）：退 3、🟡 这里不另抽、不调抽取 / 出库、输出目录不动" '[ $r = 3 ] && [[ "$o" == *"🟡 直连缺口：产物根里没有抽取阶段的 extract/"* ]] && [[ "$o" == *"这里不另抽着色器"* ]] && [ ! -e $T/calls.extract ] && [ "$(n $T/calls.vk)" = "$nv" ] && [ "$(snap)" = "$s0" ]'
+ck "③ 没有抽取阶段的 extract/（rc=${r}）：当场调抽取脚本（桩退 1）→ 退 1、🔴 抽取失败、不调出库、输出目录不动" '[ $r = 1 ] && [[ "$o" == *"抽取失败"* ]] && [ -s $T/calls.extract ] && [ "$(n $T/calls.vk)" = "$nv" ] && [ "$(snap)" = "$s0" ]'
 for api in vulkan gl; do o=$(FAKE_API=$api D); r=$?
   ck "④ ${api} 款（rc=${r}）：退 0、不出库、不调出库工具" '[ $r = 0 ] && [[ "$o" == *"安卓运行时自己编，不出直连库"* ]] && [ "$(n $T/calls.vk)" = "$nv" ] && [ "$(snap)" = "$s0" ]'; done
 o=$(FAKE_VK_FAILED=1 FAKE_RUN=3 D); r=$?; l=$(echo "$o" | tail -1)

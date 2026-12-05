@@ -187,4 +187,44 @@ ck "真仓 --check 与已提交基线一致（rc=${r}）" '[ $r = 0 ]'
 # 红了把 --check 的【红】行原样打出来（11-14：只打「不通」一句，红行里没有肇事模块的路径，列车按单测读到的文件弱证据点名、点错了同批无关的支）
 [ $r = 0 ] || grep '【红】' <<< "$o"
 
+# ---------- 清单驱动的刷新阶段（12-04：安卓刷新阶段只在 pack/targets/android/target.json「refresh」定义一处，refresh.sh 不写阶段名） ----------
+# 期望（手算）：清单里 bash 端的阶段算安卓接线；只 windows 的不算；苹果段 for 循环变量在后文重用时，前面的调用仍按前面那次 for 的取值算
+P=$T/plan; mkdir -p "$P/pack/targets/android"
+cat > "$P/pack/refresh.sh" <<'EOF'
+if [ "${S2A_PACK_PLAT:-ios}" = android ]; then
+  AP=$(python3 "$H/targets/android/package.py" --refresh-plan bash)
+  while IFS=$'\t' read -r _ s f ch; do bash "$H/stage_$s.sh" "$G"; done <<< "$AP"
+  exit 0
+fi
+for s in rewrite aoc; do bash "$H/stage_$s.sh" "$G"; done
+for s in rewrite; do echo "$s"; done
+EOF
+echo '{"refresh":{"stages":[{"id":"aoc","group":1,"fail":"red"},{"id":"nacp","group":2,"fail":"red","platforms":["windows"]}]}}' > "$P/pack/targets/android/target.json"
+PYTHONPATH="$H/tools" python3 - "$P" <<'PYEOF'
+import sys, shared_matrix as m
+w = m.refresh_wiring(sys.argv[1])
+assert 'android' in w.get('aoc', {}), w
+assert 'android' not in w.get('nacp', {}), w
+assert 'apple' in w.get('aoc', {}), w
+assert 'android' not in w.get('rewrite', {}), w
+PYEOF
+ck "清单驱动：target.json refresh 里 bash 端阶段算安卓接线、只 windows 的不算、苹果循环变量重用不串" '[ $? = 0 ]'
+echo "【负对照开始】真仓 target.json「refresh」删掉 aoc 一段 → --check 必须红、红行点名 pack/stage_aoc.sh"
+o=$(cd "$H" && python3 - <<'PYEOF' 2>&1
+import json, sys
+sys.path.insert(0, 'tools'); import shared_matrix as m
+orig = m.read
+def read(p):
+    t = orig(p)
+    if str(p).endswith('pack/targets/android/target.json'):
+        d = json.loads(t); d['refresh']['stages'] = [e for e in d['refresh']['stages'] if e['id'] != 'aoc']; t = json.dumps(d)
+    return t
+m.read = read
+sys.exit(m.main(['shared_matrix.py', '--check']))
+PYEOF
+); r=$?
+echo "$o" | grep '【红】'
+echo "【负对照结束】"
+ck "负对照：清单删掉 aoc → 真仓 --check 红且点名 stage_aoc.sh（rc=${r}）" '[ $r = 1 ] && grep -q "pack/stage_aoc.sh 安卓缺口变宽" <<< "$o"'
+
 exit $bad

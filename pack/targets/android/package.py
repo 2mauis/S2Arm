@@ -387,6 +387,41 @@ def image_pack(img, root, pack, modules):
     _bind(pack, final, romfs=IMAGE)
 
 
+WARM_SEED = 'shaders/direct/warm-vk'   # 宿主首局按 <revision>/shaders/direct/warm-vk/seed/ 读（android/native/nvn/nvn_vk_prog_warm.h「随包种子」）
+
+
+def warm_seed(pack, root, tool):
+    """随包首局预热种子：安卓真机跑局落下的预热清单（<运行根>/s2arm/vk_warm/<程序号>/ 或 S2A_VK_WARM_SOURCES，android/tools/vk_warm_seed.py
+    校验、配对、按程序身份滤管线）写进资源包 shaders/direct/warm-vk/，行追加进 index.tsv（随 .s2arm 的 pack/ 落到手机版本目录）。
+    出包这一刻现收：两个 MB 级文件、几秒，只由来源内容定，不进产物根、不设阶段键（Mac 一键出包与 Windows 编排都只经这里，一个产出点）。
+    种子是锦上添花：没有来源 = 不带；工具出错打一行【黄】、包照常出。→ 收下的文件数"""
+    out = Path(pack) / WARM_SEED
+    shutil.rmtree(out, ignore_errors=True)
+    try:
+        spec = importlib.util.spec_from_file_location('s2a_vk_warm_seed', Path(tool) / 'vk_warm_seed.py')
+        seed = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(seed)
+        tid = seed.program_id(str(root))
+        pick = seed.build(str(out), seed.default_sources(tid), log=print)
+    except Exception as error:
+        shutil.rmtree(out, ignore_errors=True)
+        print(f'【黄】安卓首局预热种子这次没收（{type(error).__name__}: {error}）；包照常出，首局首遇现建')
+        return 0
+    if not pick:
+        shutil.rmtree(out, ignore_errors=True)
+        for d in (out.parent, out.parent.parent):   # build 建出的空 shaders/direct/ 不留
+            if d.is_dir() and not any(d.iterdir()): d.rmdir()
+        print(f'安卓首局预热种子：空（{tid} 没有安卓真机清单来源：首局首遇现建）')
+        return 0
+    rows = [tuple(line.split('\t')) for line in (Path(pack) / 'index.tsv').read_text(encoding='utf-8').splitlines() if line]
+    rows = [r for r in rows if not r[0].startswith(WARM_SEED + '/')]
+    files = sorted(p for p in out.rglob('*') if p.is_file())
+    rows += [(p.relative_to(pack).as_posix(), str(p.stat().st_size), sha256(p)) for p in files]
+    _bind(pack, sorted(rows))
+    print('安卓首局预热种子：' + '；'.join(f'{k} 程序 {-v[0][0]} 条、管线 {v[4]} 条（程序不在的管线 {v[5]} 条不收）' for k, v in sorted(pick.items())))
+    return len(files)
+
+
 def _prune_empty_dirs(top):
     """输出目录里删空了的子目录（自底向上）；top 本身留着"""
     for d, _, _ in sorted(os.walk(top), key=lambda w: -len(w[0])):
@@ -452,6 +487,7 @@ def package(root, out, engine=None):
             shutil.rmtree(original_pack)
             descriptor.unlink()
             modules = split_program(pack, stage / 'program')
+            warm_seed(pack, root, tool)
             # 离线 Vulkan 着色器包（target.json「shaders」，#1574）：包 manifest 绑定安装 revision 的
             #   内容根（index 去 modules/ 与 shaders/ 行），要等 make_pack 写出 index 才存在，只能放在出包期；
             #   抽取 / 程序表 / S2A.ShBake / attach_shaders 全是共享流水线现成的。没有真机导出的
@@ -489,7 +525,41 @@ def package(root, out, engine=None):
     return dict(program=str(delivery / 'program'), pack=str(delivery / 'pack'))
 
 
+TARGET_JSON = Path(__file__).resolve().parent / 'target.json'
+
+
+def direct_enabled(target_json=TARGET_JSON):
+    """安卓抽取 + 直连库两段跑不跑：target.json 的 direct 阶段声明 enabled 不是 false 就跑；声明读不出也跑（缺省开）。
+    Mac 刷新（pack/refresh.sh 安卓段，--direct-enabled）与 Windows 编排（pack/orch/oneclick_win.py android_direct）都问这一个函数"""
+    try:
+        doc = json.loads(Path(target_json).read_text(encoding='utf-8'))
+        return next(s for s in doc['stages'] if s['id'] == 'direct').get('enabled') is not False
+    except Exception:
+        return True
+
+
+def refresh_plan(platform, target_json=TARGET_JSON):
+    """安卓刷新阶段清单（target.json「refresh」，唯一一处）里这一端要跑的 → [{id, group, fail, chain, windows}]，按组号排（同组保持清单顺序）。
+    platform：bash（pack/refresh.sh）或 windows（pack/orch/oneclick_win.py）；platforms 缺省两端都跑。清单读不出抛错（出包停：不猜阶段）"""
+    doc = json.loads(Path(target_json).read_text(encoding='utf-8'))
+    rows = []
+    for e in doc['refresh']['stages']:
+        if platform not in e.get('platforms', ('bash', 'windows')):
+            continue
+        if not re.fullmatch(r'[a-z_]+', e['id']) or e['fail'] not in ('red', 'yellow') or type(e['group']) is not int:
+            raise ValueError(f'target.json refresh 阶段写得不对：{e}')
+        rows.append(dict(id=e['id'], group=e['group'], fail=e['fail'], chain=e.get('chain', ''), windows=e.get('windows', '')))
+    return sorted(rows, key=lambda r: r['group'])
+
+
 def main():
+    if sys.argv[1:] == ['--direct-enabled']:   # pack/refresh.sh：打 run / skip
+        print('run' if direct_enabled() else 'skip')
+        return 0
+    if sys.argv[1:2] == ['--refresh-plan'] and len(sys.argv) == 3:   # pack/refresh.sh：每行「组号 \t 阶段 \t 失败口径 \t 链名」
+        for r in refresh_plan(sys.argv[2]):
+            print(f"{r['group']}\t{r['id']}\t{r['fail']}\t{r['chain']}")
+        return 0
     parser = argparse.ArgumentParser()
     parser.add_argument('--root', required=True)
     parser.add_argument('--out', required=True)

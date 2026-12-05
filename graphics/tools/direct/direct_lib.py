@@ -638,7 +638,8 @@ class Lib:
         self.PSO_GEN = not any(l.strip() and not l.startswith('#') for l in (lines_of(P + '/pso_manifest.tsv') or []))
         os.environ.update(DM_GAMES_DIR=W + '/profile', DM_GAMES_FIRST='1', DM_GAME=TID, DM_ROOT=C, IOSOUT=OS, DMSH_NO_MAC_LIB=str(NOMAC), DMSH_NO_IOS_LIB=str(NOIOS))
         # ①② 抽取（10-25 维护者「抽着色器只做一次」）：共享抽取阶段（pack/stage_extract.sh）已经出好的 <产物根>/extract/（有 ok）就整份克隆进工作目录，不重抽；
-        #   没有（单独调用 / Windows 出包 / 单测）就当场跑同一份 graphics/tools/direct/extract.py。追加内容（aoc/<序号>/）两边抽取都并进来
+        #   没有（单独调用 / Windows 出包 / 单测）就当场跑同一份 graphics/tools/direct/extract.py，安卓目标同样（12-04：原先安卓没有 extract/ 就退 3「这里不另抽」，
+        #   Windows 编排的安卓段没有单独的抽取阶段，出的包从来不带直连库）。追加内容（aoc/<序号>/）两边抽取都并进来
         # 抽取前先试编（#2491：玩家 Windows Metal 工具 31001 不认编译约定里的 -fmetal-math-mode=relaxed，抽取跑了 26 分钟到第 3 步才报红）：
         #   同一个 C# 批量进程、同一份编译约定与 Probe（Build.cs Metal.ProbeOnly），编译器用不了当场报红，不先抽
         #   （没有 dsh_batch.py 的只有单测拼的假仓库：真仓库里它与本文件同源，第 3 步编库也靠它）
@@ -650,8 +651,6 @@ class Lib:
         T0 = secs()
         if os.path.isfile(ROOT + '/extract/ok'):
             X = ROOT + '/extract'; self.prog(f'抽取着色器：用抽取阶段的（{read_text(X + "/ok").replace(chr(9), "=").replace(chr(10), " ")}）')
-        elif VK:
-            die('🟡 直连缺口：产物根里没有抽取阶段的 extract/（安卓刷新在直连库之前跑抽取阶段），这里不另抽着色器', 3)   # 文案里不写脚本路径：阶段输入闭包扫描（tools/stage_inputs.py）按字面路径认依赖
         else:
             X = W + '/x'; self.prog(f'抽取着色器（{self.J} 路）')
             xrc = self.extract(X, W + '/extract.log')

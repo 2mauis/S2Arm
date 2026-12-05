@@ -338,12 +338,16 @@ def refresh_wiring(root):
     out = {}
     def note(stage, i, how):
         out.setdefault(stage, {}).setdefault(sect(i), set()).add(how)
-    loops = {}
+    loops = {}   # 循环变量 → 最近一次 for 的取值（同名变量在后文重用时不串到前面的调用上）
     for i, l in enumerate(lines):
         m = FORVAR.search(l)
         if m:
             loops[m.group(1)] = m.group(2).split()
-    for i, l in enumerate(lines):
+        m = re.search(r"--refresh-plan\s+(\w+)", l)
+        if m:
+            # 阶段清单驱动（安卓：package.py --refresh-plan bash 读 target.json「refresh」，代码里不写阶段名）→ 清单里这一端跑的阶段算接线
+            for st in refresh_plan_stages(root, "android", m.group(1)):
+                note(st, i, "target.json refresh 清单")
         for m in re.finditer(r"stage_(\w+)\.sh", l):
             # 只认调用形态：bash "$H/stage_x.sh" … / st1 x / …；消息文字里的 pack/stage_x.sh 不算
             if re.search(r'bash\s+"?\$H/stage_|st1\s+\w|\$H/stage_\w+\.sh"\s', l):
@@ -355,6 +359,16 @@ def refresh_wiring(root):
         if m:
             note(m.group(1), i, "refresh.sh st1")
     return out
+
+
+def refresh_plan_stages(root, plat, platform):
+    """pack/targets/<plat>/target.json「refresh」里 platform 这一端要跑的阶段名（platforms 缺省两端都跑）；
+    口径同 pack/targets/android/package.py refresh_plan。读不出 → 空（缺口照实暴露，不猜）"""
+    try:
+        doc = json.loads(read(Path(root) / f"pack/targets/{plat}/target.json"))
+        return [e["id"] for e in doc["refresh"]["stages"] if platform in e.get("platforms", ("bash", "windows"))]
+    except Exception:
+        return []
 
 
 def target_stages(root, plat):
