@@ -345,6 +345,40 @@ def rewrite_nros(romfs, out_dir, command, env, tmp):
     print(f'NRO 子模块：{len(rows)} 个改写进包' + (f'，{skipped} 个改写失败未进包' if skipped else ''))
 
 
+CHEAT_SHIP = 'cheat-src.'   # 随包金手指原文的文件名前缀（pack/cpatch.py / runtime/src/cpatch.c 同名常量）
+CHEAT_LIST = 'cheat-src.list'   # 安卓的名单（读面不能列目录）
+CHEAT_NAME = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9._-]{0,199}')   # 读面认的原文件名（android/native/game_asset_names.h cheat_src_asset_name）
+
+
+def ship_cheats(work, out_dir):
+    """随包金手指原文进安卓包（同苹果 ship_ext 把产物根的 cheat-src.* 拷进 App）：同一次 cpatch.py plan 写在产物根的 cheat-src.<原文件名>
+    放进 modules/，另写名单 cheat-src.list（# 表头，每行「原文件名<TAB>SHA-256<TAB>字节」）。安卓起局只有验签读面、不能列目录：
+    运行时 runtime/src/cpatch.c s2a_cheats_seed_source 按名单读；名单和原文随 modules/ 进包签名索引，读面按索引验签。
+    名字不合读面规则的不带，说一句。回带了几份"""
+    for old in os.listdir(out_dir):
+        if old.startswith(CHEAT_SHIP):
+            os.remove(os.path.join(out_dir, old))
+    rows, skipped = [], []
+    for name in sorted(os.listdir(work)):
+        src = os.path.join(work, name)
+        if not name.startswith(CHEAT_SHIP) or name == CHEAT_LIST or not os.path.isfile(src):
+            continue
+        original = name[len(CHEAT_SHIP):]
+        if original == 'list' or not CHEAT_NAME.fullmatch(original):
+            skipped.append(original)
+            continue
+        data = Path(src).read_bytes()
+        shutil.copy2(src, os.path.join(out_dir, name))
+        rows.append(f'{original}\t{hashlib.sha256(data).hexdigest()}\t{len(data)}\n')
+    if skipped:
+        print('金手指原文：名字不合读面规则，不进包：' + '、'.join(skipped))
+    if rows:
+        with open(os.path.join(out_dir, CHEAT_LIST), 'w', encoding='utf-8', newline='\n') as f:
+            f.write('# 原文件名\tSHA-256\t字节\n' + ''.join(rows))
+        print(f'金手指原文：{len(rows)} 份随包')
+    return len(rows)
+
+
 def rewrite_community(work, community, rewrite_all, out_dir, degrade):
     """社区补丁轮（同 pack/stage_rewrite.sh / pack/orch/stages.py，按安卓改写器的缺口剔）：先按不带补丁的改写点出表，再带补丁行改写；
     补丁造成的缺口剔掉那份重来；别的缺口（及剔满 6 轮还剩的）同 iOS 降级继续（degrade）。返回进包的装载器表 <out_dir>/cpatch.tsv，没有一份进包 = None"""
@@ -377,6 +411,7 @@ def rewrite_community(work, community, rewrite_all, out_dir, degrade):
         break
     for m in gapped:   # 剩下的是补丁以外的缺口（或剔满 6 轮）：降级继续（同 iOS pack/stage_rewrite.sh 社区补丁轮之后）
         degrade(m)
+    ship_cheats(work, out_dir)   # 随包金手指原文：plan 跑了就带上，与补丁行进不进包无关
     table = os.path.join(work, 'cpatch.tsv')
     with open(table, encoding='utf-8') as f:
         n = sum(1 for line in f if line.strip()) - 1

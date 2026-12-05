@@ -287,6 +287,37 @@ class MakePackRewriterTest(unittest.TestCase):
         for name in ('main.patched.bin', 'main.fixups.tsv', 'main.gates.tsv'):
             self.assertEqual((out / 'modules' / name).read_bytes(), (plain / 'modules' / name).read_bytes(), name)
 
+    def test_cheat_sources_ship_with_the_plan(self):
+        # 随包金手指原文（第二片，#528）：同一次 cpatch.py plan 写在产物根的 cheat-src.<原文件名> 进 modules/，另写名单 cheat-src.list
+        #   （安卓读面不能列目录：runtime/src/cpatch.c s2a_cheats_seed_source 按名单读；名单和原文随 modules/ 进包签名索引，读面按索引验签）。
+        #   门槛这片不碰（维护方另出一支对齐苹果）：S2A_COMMUNITY_PATCHES=1 时 plan 才跑，没设的玩家包照旧不带
+        index, _ = self.community('data')
+        build = (self.root / 'exefs/main').read_bytes()[0x40:0x50].hex().upper()[:16]
+        cheats = self.directory / 'cheats'; cheats.mkdir()
+        mine = b'[Inf HP]\n04100000 00000010 00000001\n'
+        (cheats / f'{build}.txt').write_bytes(mine)                                  # 版本对得上：随包
+        (cheats / 'my cheats.txt').write_bytes(f'[x BID={build}]\n'.encode() + mine)   # 对得上但名字带空格：读面不认，不进包
+        (cheats / 'FEDCBA9876543210.txt').write_bytes(mine)                          # 别的版本：plan 不收
+        out, result = self.make(S2A_CPATCH_DIRS=index, S2A_COMMUNITY_PATCHES='1', S2A_CHEATS_DIRS=str(cheats))
+        modules = out / 'modules'
+        self.assertEqual(sorted(p.name for p in modules.glob('cheat-src.*')), sorted(['cheat-src.list', f'cheat-src.{build}.txt']))
+        self.assertEqual((modules / f'cheat-src.{build}.txt').read_bytes(), mine)
+        self.assertEqual((modules / 'cheat-src.list').read_text(encoding='utf-8'),
+                         f'# 原文件名\tSHA-256\t字节\n{build}.txt\t{hashlib.sha256(mine).hexdigest()}\t{len(mine)}\n')
+        self.assertIn('金手指原文：1 份随包', result.stdout)
+        self.assertIn('金手指原文：名字不合读面规则，不进包：my cheats.txt', result.stdout)
+        index_rows = (out / 'index.tsv').read_text(encoding='utf-8')
+        self.assertIn('modules/cheat-src.list', index_rows)          # 进包签名索引：读面按它验签
+        self.assertIn(f'modules/cheat-src.{build}.txt', index_rows)
+        plain, _ = self.make(out=self.directory / 'package-player', S2A_CPATCH_DIRS=index, S2A_CHEATS_DIRS=str(cheats))
+        self.assertEqual(list((plain / 'modules').glob('cheat-src.*')), [], '没设 S2A_COMMUNITY_PATCHES：门槛照旧，不带')
+        # 原文只在 plan 跑的时候带：要有补丁索引、S2A_CPATCH 不是 none（make_pack.community_patches 同苹果 stages.community_selection）
+        off, _ = self.make(out=self.directory / 'package-cpatch-none', S2A_CPATCH_DIRS=index, S2A_COMMUNITY_PATCHES='1', S2A_CPATCH='none',
+                           S2A_CHEATS_DIRS=str(cheats))
+        self.assertEqual(list((off / 'modules').glob('cheat-src.*')), [], 'S2A_CPATCH=none：plan 不跑，不带')
+        bare, _ = self.make(out=self.directory / 'package-no-index', S2A_COMMUNITY_PATCHES='1', S2A_CHEATS_DIRS=str(cheats))
+        self.assertEqual(list((bare / 'modules').glob('cheat-src.*')), [], '没有补丁索引：plan 不跑，不带')
+
     def test_selector_and_execution_failures_preserve_previous_output(self):
         for mode, settings in [('backend',dict(backend='invalid')),('missing',dict(S2A_REWRITER_C=str(self.directory/'absent'))),
                                ('exit',dict(S2A_REWRITER_C=self.wrapper('nonzero')))]:

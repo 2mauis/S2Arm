@@ -589,6 +589,9 @@ s2a_gate_step "$PY" "$android_dir/tests/import_ui_test.py"
 # 故障报修（ReportDialog / DiagReport，同 iOS 上传换短码）：入口接线、必填、后台线程、日志不记说明原文、协议常量 / 文案对 iOS；
 #   对 DiagReport 做变异（短码、必填、重试、429、总时限、被拒分类）跑 diagnostics/DiagReportTest 必须红（本机假服务器，不连外网）
 s2a_gate_step "$PY" "$android_dir/tests/report_dialog_test.py"
+# 随包金手指原文放进金手指目录（runtime/src/cpatch.c 核心 + 安卓读面取法 / iOS 目录取法）：假读面用 game_asset_names.h 本身的名字规则；
+#   名单、同名不覆盖、删过不放回、同内容不改时间、S2A_CHEATS_DIR；名字规则读面 = make_pack = GameSession（含负对照）
+s2a_gate_step "$PY" "$android_dir/tests/cheat_seed_test.py"
 s2a_gate_step "$PY" "$android_dir/tests/deploy_game_test.py"
 s2a_gate_step "$PY" "$android_dir/tests/test_app_id_test.py"
 s2a_gate_step "$PY" "$android_dir/tests/apk_assemble_test.py"   # 通用 App 未签名包：包名 / 不带游戏 / 去签名 / 16 KB 对齐 / 发版 sign_file 能签（合成 APK，不要 SDK）

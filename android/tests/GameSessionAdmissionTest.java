@@ -14,7 +14,9 @@ public final class GameSessionAdmissionTest {
         .getBytes(java.nio.charset.StandardCharsets.UTF_8);
     static void check(boolean ok, String why) { checks++; if (!ok) throw new AssertionError(why); }
     static Path fixture(Path app) throws Exception { return fixture(app, true); }
-    static Path fixture(Path app, boolean addressNeeds) throws Exception {
+    static Path fixture(Path app, boolean addressNeeds) throws Exception { return fixture(app, addressNeeds, Map.of()); }
+    /** extra：另外放进包、进索引的文件（包内路径 → 字节），比如随包金手指原文 modules/cheat-src.*。 */
+    static Path fixture(Path app, boolean addressNeeds, Map<String, byte[]> extra) throws Exception {
         Path pack = Files.createDirectories(app.resolve("pack"));
         Map<String, byte[]> files = new LinkedHashMap<>();
         files.put("exefs/main.npdm", new byte[128]);
@@ -28,6 +30,7 @@ public final class GameSessionAdmissionTest {
         files.put("modules/main.patched.bin", IMAGE);
         files.put("modules/main.fixups.tsv", "# TARGET\tandroid\n# REWRITE_ABI\tandroid-sp-safe-v1\n".getBytes(StandardCharsets.UTF_8));
         files.put("modules/main.gates.tsv", new byte[]{10});
+        files.putAll(extra);
         StringBuilder index = new StringBuilder(); long total = 0;
         for (var entry : files.entrySet()) {
             Path to = pack.resolve(entry.getKey()); Files.createDirectories(to.getParent()); Files.write(to, entry.getValue());

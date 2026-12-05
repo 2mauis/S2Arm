@@ -1327,6 +1327,8 @@ void load_modules_from_source(const struct s2a_loader_source *source, const char
     struct s2a_loader_blob cpatch = {0};
     int cpatch_rc = source->read(source->context, "cpatch.tsv", &cpatch);
     if (cpatch_rc != ENOENT && (cpatch_rc || (!cpatch.bytes && cpatch.length))) die("APK 读取 cpatch.tsv 失败 rc=%d", cpatch_rc);
+    // 随包金手指原文（同目录装载 s2a_cpatch_load 里的 seed_cheats）：读面不能列目录，按名单 cheat-src.list 放进金手指目录（runtime/src/cpatch.c）
+    { void s2a_cheats_seed_source(const struct s2a_loader_source *); s2a_cheats_seed_source(source); }
     create_keys();
     if (plat_tsd_init()) die("TSD 初始化失败");
     for (int i = 0; i < n; i++) {

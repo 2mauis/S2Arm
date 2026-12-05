@@ -80,12 +80,28 @@ extern "C" JNIEXPORT jint JNICALL Java_org_s2arm_android_VerifiedSourceProbe_rea
     release_game_asset(&host,&blob);
     return rc;
 }
+// 只按名字规则读（NRO 子模块、随包金手指原文 cheat-src.*）：asset_root 空 = 导入的版本目录（game_data）那一支，不登记 asset_paths、不碰 AAssetManager，
+//   路径全由 module_root 拼（0.7.0 起每款一个 APK 那条路要删，起局只剩这一支）
+extern "C" JNIEXPORT jint JNICALL Java_org_s2arm_android_VerifiedSourceProbe_readRule(JNIEnv *env, jclass, jstring root, jstring name) {
+    env->GetJavaVM(&g_vm);
+    if (!g_bridge) g_bridge = static_cast<jclass>(env->NewGlobalRef(env->FindClass("org/s2arm/android/NativeBridge")));
+    const char *r = env->GetStringUTFChars(root,nullptr), *n = env->GetStringUTFChars(name,nullptr);
+    AndroidHost host; host.module_root = r;
+    std::string file = n;
+    env->ReleaseStringUTFChars(root,r); env->ReleaseStringUTFChars(name,n);
+    s2a_loader_blob blob{};
+    int rc = read_game_asset(&host,file.c_str(),&blob);
+    release_game_asset(&host,&blob);
+    return rc;
+}
 '''
         (out/'probe.cpp').write_text(cpp)
         platform = 'darwin' if sys.platform == 'darwin' else 'linux'
         library = out/'probe.so'
         subprocess.run([os.environ.get('CXX','c++'),'-std=c++17','-Wall','-Wextra','-Werror','-shared','-fPIC',
-                        '-I'+str(home/'include'),'-I'+str(home/'include'/platform), str(out/'probe.cpp'),'-o',str(library)],check=True)
+                        '-I'+str(home/'include'),'-I'+str(home/'include'/platform),
+                        '-I'+str(ANDROID/'native'),   # 读面名字规则 game_asset_names.h（bridge.cpp 原样 include）
+                        str(out/'probe.cpp'),'-o',str(library)],check=True)
         sources = ['Json', 'BootContract', 'BootSpec', 'RuntimeLibrary', 'GamePack', 'GameFingerprint', 'GameInstall',
                    'SaveArchive', 'ImportReceiver', 'GameStorage', 'GameSession', 'GameResume']
         subprocess.run([str(home/'bin/javac'),'-encoding','UTF-8','-d',str(out/'classes'),
