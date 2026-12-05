@@ -266,6 +266,30 @@ namespace Ryujinx.Audio.Backends.Common
         }
 
         /// <summary>
+        /// S2Arm (#2505): drop the queued samples not yet submitted beyond <paramref name="keepBytes"/>, from the oldest. They count as
+        /// submitted (the caller credits them as handed back), so buffers queued after them are released in order as they play.
+        /// </summary>
+        /// <returns>The number of bytes dropped</returns>
+        public long DropQueuedBeyond(long keepBytes)
+        {
+            lock (_lock)
+            {
+                long excess = (Samples.Length - keepBytes) / _bytesPerFrame * _bytesPerFrame;
+
+                if (excess <= 0)
+                {
+                    return 0;
+                }
+
+                long n = Samples.Skip(excess);
+
+                Interlocked.Add(ref _submittedSampleBytes, n);
+
+                return n;
+            }
+        }
+
+        /// <summary>
         /// S2Arm: start the device anyway (prime floor could not be reached, e.g. a quiet game): latch primed so the
         /// caller's start gate opens. Only raises; never lowers.
         /// </summary>

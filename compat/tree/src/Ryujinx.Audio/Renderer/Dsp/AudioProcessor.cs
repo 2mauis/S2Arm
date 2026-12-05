@@ -325,6 +325,31 @@ namespace Ryujinx.Audio.Renderer.Dsp
                 PerformanceCounter.ElapsedTicks + (untilNs - nowNs) * PerformanceCounter.TicksPerMillisecond / 1_000_000);
         }
 
+        // S2Arm (#2505, 0400486024DEC000 实机): the bounded wait ran out with the output still well above the target. Rendering keeps the
+        //   wall clock (the game waits on this loop's event: slowing it to drain would slow the game, for as long as a dead device stays
+        //   dead), so nothing drains a backlog left by a stall or a queue restart (74400 frames = 1.55 s stayed in flight for good).
+        //   It is sound the player would only hear late: each fed output drops what it holds unsubmitted beyond the target, oldest first.
+        //   What is already submitted stays (a device with a deep queue of its own loses nothing while it keeps up)
+        public static long S2ADroppedFrames;   // 诊断：丢掉的积压帧数（10 秒行读取清零）
+
+        private void S2ADropBacklog()
+        {
+            for (int i = 0; i < OutputDevices.Length; i++)
+            {
+                if (OutputDevices[i] is not HardwareDeviceImpl d || d.S2AAppends == _s2aSeenAppends[i])
+                {
+                    continue;
+                }
+
+                long n = d.S2ADropQueuedBeyond(S2ADepthFrames);
+
+                if (n > 0)
+                {
+                    Interlocked.Add(ref S2ADroppedFrames, n);
+                }
+            }
+        }
+
         // True: paced by depth (the next render may start now). False: no fed output can tell its depth: use the wall clock
         private bool S2ADepthWait(long increment, long timeNow)
         {
@@ -351,6 +376,7 @@ namespace Ryujinx.Audio.Renderer.Dsp
             _s2aVirt = Math.Max(_s2aVirt, timeNow - 8 * increment);
 
             bool catchUp = false;
+            bool overDepth = false;
 
             if (++_s2aCatchUpTick >= S2ACatchUpEvery)
             {
@@ -376,8 +402,15 @@ namespace Ryujinx.Audio.Renderer.Dsp
                 }
 
                 // Wall clock: the output is near the target (a device a little slower than the clock), or it stopped draining (bounded wait)
-                if ((timeNow >= _s2aVirt && buffered < S2ADepthFrames + 2 * period) || timeNow >= _s2aVirt + 4 * increment)
+                if (timeNow >= _s2aVirt && buffered < S2ADepthFrames + 2 * period)
                 {
+                    break;
+                }
+
+                if (timeNow >= _s2aVirt + 4 * increment)
+                {
+                    overDepth = true;
+
                     break;
                 }
 
@@ -401,6 +434,11 @@ namespace Ryujinx.Audio.Renderer.Dsp
 
                 timeNow = S2ANowNs();
                 buffered = Math.Max(0, S2AFedBufferedFrames(false));
+            }
+
+            if (overDepth)
+            {
+                S2ADropBacklog();
             }
 
             S2AFedBufferedFrames(true);

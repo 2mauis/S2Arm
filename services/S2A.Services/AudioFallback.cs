@@ -160,6 +160,8 @@ namespace S2A.Services
                 }
             }
 
+            public long S2ADropQueuedBeyond(long keepFrames) => Volatile.Read(ref _real) is IS2AOutputDepth depth ? depth.S2ADropQueuedBeyond(keepFrames) : 0;
+
             // 改无声：记下真实会话最后的已播样本数，之后不再调真实会话（它留到 Dispose 时再释放：可能正是它的线程在报错）
             internal void Fail()
             {

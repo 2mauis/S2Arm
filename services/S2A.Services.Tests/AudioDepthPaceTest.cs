@@ -79,6 +79,36 @@ namespace S2A.Services.Tests
                 }
             }
 
+            public void InjectBacklog(long frames)
+            {
+                long played = (long)((Clock.NowNs() - _t0) * _speed * Rate / 1_000_000_000L);
+
+                lock (this)
+                {
+                    _given = Math.Max(_given, played) + frames;
+                }
+            }
+
+            // 假设备不分「已交设备」与「排着没交」：在途全部当没交，丢到只剩 keep 帧
+            public long S2ADropQueuedBeyond(long keepFrames)
+            {
+                long played = (long)((Clock.NowNs() - _t0) * _speed * Rate / 1_000_000_000L);
+
+                lock (this)
+                {
+                    long held = Math.Max(0, _given - played);
+
+                    if (_dropAll || held <= keepFrames)
+                    {
+                        return 0;
+                    }
+
+                    _given = Math.Max(_given, played) - (held - keepFrames);
+
+                    return held - keepFrames;
+                }
+            }
+
             public override void Dispose() { }
             public override void PrepareToClose() { }
             public override void SetVolume(float volume) { }
@@ -212,6 +242,47 @@ namespace S2A.Services.Tests
             Row("④ 设备钟快 2%、渲染 1400 拍后最后 100 拍在途中位数", "≥ 240（追设备，不被吃光）", $"{m4}（追设备 {cu4} 拍）", m4 >= 240 && cu4 > 0);
             p4.Stop();
             chain4.Dispose();
+
+            // ⑤ 积压（#2505）：输出端堆积 74400 帧（1.55 s，卡顿 / 输出队列重启后留下的）、设备照常播。期望（手算）：
+            //   注入后第一拍有界等待 4 拍 = 20 ms 用尽仍超深 → 丢到目标 1440 帧，丢掉 ≈ 74400 帧；此后渲染照墙钟（游戏等这个循环的事件，不能跟着慢）：
+            //   130 拍用时 = 130 × 5 ms = 650 ms，加第一拍多等的 ≤ 15 ms，取 600–700 ms。负控：改前（只等不丢）用时同为实时但在途永远 ≈ 74400+；
+            //   PR 首版（排空期渲染降到 1/4 速）约 100 拍 × 20 ms ≈ 2 s 才排空、用时远超 700 ms
+            var drv5 = new FakeDriver(false);
+            var p5 = new AudioProcessor();
+            IHardwareDeviceDriver chain5 = Chain(drv5);
+            p5.Start(chain5);
+            RenderN(p5, 66, drv5.Session0);
+            Interlocked.Exchange(ref AudioProcessor.S2ADroppedFrames, 0);
+            drv5.Session0.InjectBacklog(74400);
+            double ms5 = RenderN(p5, 130, drv5.Session0);
+            long drop5 = Interlocked.Read(ref AudioProcessor.S2ADroppedFrames);
+            var d5 = new System.Collections.Generic.List<long>();
+            RenderN(p5, 20, drv5.Session0, d5);
+            d5.Sort();
+            long m5 = d5.Count > 0 ? d5[d5.Count / 2] : -1;
+            Row("⑤ 注入 74400 帧积压后渲染 130 拍用时（渲染不减速）", "600–700 ms", $"{ms5:F1} ms", ms5 >= 600 && ms5 <= 700);
+            Row("⑤ 丢掉的积压帧数", "72000–75000", drop5.ToString(), drop5 >= 72000 && drop5 <= 75000);
+            Row("⑤ 之后 20 拍在途中位数", "960–1920（回到目标 30 ms）", $"{m5}（最小 {d5[0]}、最大 {d5[^1]}）", m5 >= 960 && m5 <= 1920);
+            p5.Stop();
+            chain5.Dispose();
+
+            // ⑥ 设备停排（speed = 0）且超深：渲染仍照墙钟，在途有界。期望（手算）：每拍有界等待至多到 _s2aVirt + 4 拍，_s2aVirt 每拍进 1 拍
+            //   → 平均 5 ms 一拍：100 拍用时 = 500 ms，加至多 4 拍余量，取 450–550 ms；超深时丢到 1440 帧，再交 2 拍才又超深 → 在途最大 ≤ 1440 + 3 × 240 = 2160。
+            //   负控：改前用时同为实时但在途一路涨（10000 + 100 × 240 = 34000 以上）；PR 首版每拍 20 ms（游戏 1/4 速），100 拍 ≈ 2000 ms
+            var drv6 = new FakeDriver(false, 0.0);
+            var p6 = new AudioProcessor();
+            IHardwareDeviceDriver chain6 = Chain(drv6);
+            p6.Start(chain6);
+            Render(p6);
+            drv6.Session0.InjectBacklog(10000);
+            Render(p6);
+            var d6 = new System.Collections.Generic.List<long>();
+            double ms6 = RenderN(p6, 100, drv6.Session0, d6);
+            d6.Sort();
+            Row("⑥ 设备停排且超深时渲染 100 拍用时（照墙钟）", "450–550 ms", $"{ms6:F1} ms", ms6 >= 450 && ms6 <= 550);
+            Row("⑥ 设备停排时每拍交完的在途最大值（有界）", "≤ 2160", $"{d6[^1]}", d6[^1] <= 2160);
+            p6.Stop();
+            chain6.Dispose();
 
             AudioProcessor.S2ATestClock = null;
             return bad == 0 ? 0 : 1;

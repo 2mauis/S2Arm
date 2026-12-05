@@ -724,3 +724,4 @@
 20261202-1006-setsockopt-short-log.patch
 20261202-1101-btm-gatt-datapath.patch
 20261203-2210-pl-builtin-font-set-2020.patch
+20261204-1804-audio-depth-drop-backlog.patch

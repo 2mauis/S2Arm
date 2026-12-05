@@ -3648,6 +3648,27 @@ namespace S2A.Services.Tests
                 Check("声音输出样本：拷入 10000 B、上限 4096 B", "长度 10000、前 4096 B 一致、其余静音", ok && len0 == 10000 ? "长度 10000、前 4096 B 一致、其余静音" : $"长度 {len0} / 读出 {got.Length}、不符");
             }
 
+            // #2505 丢积压（Skip）：拷入 A 3000 B、B 2000 B，再排游戏缓冲 C 1500 B；丢 3500 B → 读出 = B 后 1500 B + C 全部（3000 B）。
+            //   再丢 10000 B 只丢得掉剩下的 0 B（读空后）；之后拷入 D 1000 B 读出 = D（环形缓冲头尾仍对齐）。期望按字节拼接手算
+            {
+                var cs = new CaptureSession(mem, pcm16, 2, 1 << 16);
+                byte[] a = Guest(100000, 3000), bb = Guest(110000, 2000), d = Guest(120000, 1000);
+                cs.QueueBuffer(new Ryujinx.Audio.Common.AudioBuffer { Data = a, DataSize = 3000 });
+                cs.QueueBuffer(new Ryujinx.Audio.Common.AudioBuffer { Data = bb, DataSize = 2000 });
+                var c = new Ryujinx.Audio.Common.AudioBuffer { DataPointer = (ulong)(g + 130000), DataSize = 1500 };
+                cs.RegisterBuffer(c);
+                cs.QueueBuffer(c);
+                long dropped = cs.Q.Skip(3500);
+                byte[] got = Drain(cs.Q, 700);
+                byte[] expect = [.. bb.AsSpan(500).ToArray(), .. Guest(130000, 1500)];
+                long dropped2 = cs.Q.Skip(10000);
+                cs.QueueBuffer(new Ryujinx.Audio.Common.AudioBuffer { Data = d, DataSize = 1000 });
+                byte[] gotD = Drain(cs.Q, 300);
+                bool ok = dropped == 3500 && got.AsSpan().SequenceEqual(expect) && dropped2 == 0 && gotD.AsSpan().SequenceEqual(d);
+                Check("声音输出样本：丢积压 3500 B 后读出 / 读空后再丢 / 再拷入 1000 B 读出", "丢 3500、3000 B 一致、丢 0、1000 B 一致",
+                    ok ? "丢 3500、3000 B 一致、丢 0、1000 B 一致" : $"丢 {dropped}、读出 {got.Length} B {(got.AsSpan().SequenceEqual(expect) ? "一致" : "不一致")}、丢 {dropped2}、{(gotD.AsSpan().SequenceEqual(d) ? "D 一致" : "D 不一致")}");
+            }
+
             // 兼容层：降混 6 → 2 / 6 → 1 / 2 → 1、格式转换 PCM16 → Float / Int32 / Int24 / Int8（含降混 + 转换），两块不齐的缓冲按 1001 B 读
             (uint User, uint Real, Ryujinx.Audio.Common.SampleFormat Fmt)[] cases =
             [

@@ -235,6 +235,7 @@ namespace S2A.Services
 
             // 渲染按输出在途深度定节拍（11-13 断音）：把真实会话的深度透传上去
             public long S2ABufferedFrames => _s is Ryujinx.Audio.Integration.IS2AOutputDepth d ? d.S2ABufferedFrames : -1;
+            public long S2ADropQueuedBeyond(long keepFrames) => _s is Ryujinx.Audio.Integration.IS2AOutputDepth d ? d.S2ADropQueuedBeyond(keepFrames) : 0;
 
             public Session(HardwareDeviceSessionOutputBase s) : base(s.MemoryManager, s.RequestedSampleFormat, s.RequestedSampleRate, s.RequestedChannelCount)
             {
