@@ -304,7 +304,20 @@ static int g_land_capture;
 static uint8_t g_land_staged[4096], g_land_mask[4096];
 #endif
 static uint64_t g_buf_fail_bytes;   // 非 0：建这个大小的缓冲时失败（池镜像建不出来的用例用）
-nvn_gpu_rc nvn_gpu_buf_create(uint64_t bytes, int mem, const void *init, nvn_gpu_buf *out, nvn_gpu_err *err) { (void)mem; (void)init; (void)err; g_buf_creates++; g_buf_bytes = bytes; if (g_buf_fail_bytes && bytes == g_buf_fail_bytes) { *out = NULL; return (nvn_gpu_rc){NVN_GPU_E_OOM}; } *out = calloc(1, sizeof **out); (*out)->bytes = bytes; if (g_buf_cpu_auto) (*out)->cpu = calloc(1, bytes); return (nvn_gpu_rc){NVN_GPU_OK}; }
+static int g_fail_buf_attempt;   // 一次性分配失败，下一次申请正常
+nvn_gpu_rc nvn_gpu_buf_create(uint64_t bytes, int mem, const void *init, nvn_gpu_buf *out, nvn_gpu_err *err) {
+    (void)mem; (void)init; (void)err;
+    g_buf_creates++;
+    g_buf_bytes = bytes;
+    if ((g_buf_fail_bytes && bytes == g_buf_fail_bytes) || g_buf_creates == g_fail_buf_attempt) {
+        *out = NULL;
+        return (nvn_gpu_rc){NVN_GPU_E_OOM};
+    }
+    *out = calloc(1, sizeof **out);
+    (*out)->bytes = bytes;
+    if (g_buf_cpu_auto) (*out)->cpu = calloc(1, bytes);
+    return (nvn_gpu_rc){NVN_GPU_OK};
+}
 void nvn_gpu_tex_info_get(nvn_gpu_tex t, nvn_gpu_tex_info *out) { memset(out, 0, sizeof *out); (void)t; }   // 调试读回用；用例不开那个开关
 static struct { nvn_gpu_tex s, d; uint32_t sl, sy, dl, dy; NVNcopyRegion sr, dr; } g_ct[8]; static int g_nct;
 void nvn_gpu_copy_tex(nvn_gpu_cmd c, nvn_gpu_tex src, uint32_t slevel, uint32_t slayer, const NVNcopyRegion *sr, nvn_gpu_tex dst, uint32_t dlevel, uint32_t dlayer, const NVNcopyRegion *dr) {
@@ -3209,6 +3222,32 @@ static void t_stencil_sample_mode(void) {
     rp_view_pin_end(); nvn_be_sub_commit(); fake_complete(NVN_GPU_DONE_OK); res_fresh();
 }
 
+// 第二份镜像首次申请失败。本次已同步第一份，只有下一次使用才能换到新镜像。
+static void t_mirror_selected(void) {
+    extern void rp_buf_frame_flip(void);
+    for (int batch = 0; batch < 2; batch++) {
+        nvn_be_shutdown_session();
+        uint64_t addr = (uintptr_t)g_pmem + 64, len = 16, off = 0;
+        nvn_gpu_buf first = NULL, bound = NULL;
+        nvn_be_pool_add(g_pmem, sizeof g_pmem);
+        CHECK(rp_buf_resolve(&g_fake_cmd, addr, len, &first, &off) && first);
+        rp_buf_frame_flip();
+        g_fail_buf_attempt = g_buf_creates + 1;
+        if (batch) {
+            unsigned char ok = 0;
+            rp_buf_resolve_multi(1, &addr, &len, &bound, &off, &ok);
+            CHECK(ok);
+        } else {
+            CHECK(rp_buf_resolve(&g_fake_cmd, addr, len, &bound, &off));
+        }
+        CHECK(bound == first && off == 64);
+        CHECK(g_buf_creates == g_fail_buf_attempt);
+        g_fail_buf_attempt = 0;
+        CHECK(rp_buf_resolve(&g_fake_cmd, addr, len, &bound, &off) && bound != first);
+        nvn_be_pool_del(g_pmem);
+    }
+    nvn_be_shutdown_session();
+}
 static void t_buf_mirror_fail_once(void) {   // 池镜像建不出来：同一个池只尝试一次，之后直接按未接返回；池释放再登记会重试
     nvn_be_sub_begin();
     nvn_be_shutdown_session(); nvn_unimpl_reset(); g_pg_tracked = 1; g_nbw = 0;
@@ -9710,7 +9749,7 @@ int main(int argc, char **argv) {
     }
     if (argc > 1 && !strcmp(argv[1], "--dirtylog-off")) { g_dirtylog_dflt = g_flag_buf_dirtylog = 0; argc--; argv++; }   // 关那一档：整套用例走逐页退回路径
 #ifdef S2A_GPU_LAND_TEST
-    if (argc > 1 && !strcmp(argv[1], "--land-noresync")) { t_land_noresync(); printf("land noresync: %d checks, %d failures\n", g_checks, g_fail); return g_fail != 0; }
+    if (argc > 1 && !strcmp(argv[1], "--land-noresync")) { t_mirror_selected(); t_land_noresync(); printf("land noresync: %d checks, %d failures\n", g_checks, g_fail); return g_fail != 0; }
     if (argc > 1 && !strcmp(argv[1], "--gpu-land-count")) { t_gpu_land_count_cleanup(); printf("gpu land count: %d checks, %d failures\n", g_checks, g_fail); return g_fail != 0; }
     if (argc > 1 && !strcmp(argv[1], "--gpu-land-destroy")) { t_gpu_land_destroy(); printf("gpu land destroy: %d checks, %d failures\n", g_checks, g_fail); return g_fail != 0; }
     if (argc > 1 && !strcmp(argv[1], "--gpu-land")) { t_gpu_land_concurrent(); printf("gpu land: %d checks, %d failures\n", g_checks, g_fail); return g_fail != 0; }
@@ -9782,6 +9821,7 @@ int main(int argc, char **argv) {
     t_buf_dirtylog();
     t_buf_untracked_once();
     t_buf_read_exact();
+    t_mirror_selected();
     t_buf_mirror_fail_once();
     t_buf_multi_tail();
     t_buf_ops();

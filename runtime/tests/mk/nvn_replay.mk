@@ -121,3 +121,11 @@ native-test-rp_state:
 	timeout 30 $(BUILD)/tests/t_rp_state
 	@echo '✓ t_rp_state：长期回放状态跨线程延续（换线程接手续提交仍见前一线程的绑定与计数）'
 TEST_TARGETS += native-test-rp_state
+
+# native-test-gw_cover：写回覆盖游标与整表扫描逐查询等价（rp_gw_cover.h）。单独一个目标：runtime/gate.sh 按 graphics/nvn/tests/t_*.c 认构建目标
+.PHONY: native-test-gw_cover
+native-test-gw_cover:
+	@mkdir -p $(BUILD)/tests
+	$(CC) $(CFLAGS) -std=c11 -Wall -Wextra -Werror -I$(NVN_REPLAY_DIR) graphics/nvn/tests/t_gw_cover.c -o $(BUILD)/tests/t_gw_cover
+	timeout 60 $(BUILD)/tests/t_gw_cover
+TEST_TARGETS += native-test-gw_cover
