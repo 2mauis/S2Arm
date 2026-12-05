@@ -21,7 +21,7 @@ HEAD = 'if (e->src_kind == NVN_RB_TEXU) {   // 贴图字在游戏用户常量缓
 SHAPE = 'if (e->count != 1 || e->src_reg2 >= pg->nusrc) { skip("uniform_handle_shape", rec); goto done; }'
 STAGE = 'const char *bad = usrc_ids(5, &pg->usrc[e->src_reg2], &tid, &sid);'
 VIEW = 'tv[i] = rp_view_by_ubo_handle_decl(tid, pg->dtt[0][i], pg->dcls[0][i], c, NULL);'
-SAMP = 'ts[i] = const_samp ? rp_samp_for_const_handle(sid, tid, rp_S.samp_base, rp_S.samp_pool_n) : rp_samp_for_tex(sid, tid);'
+SAMP = 'ts[i] = const_samp ? rp_samp_for_const_handle(sid, tid, rp_S.samp_base, rp_S.samp_pool_n) : rp_samp_or_default(sid, tid);'
 FAIL = 'if (!ts[i] && const_samp) { skip("const_sampler_unresolved", rec); goto done; }'
 
 mutations = [
