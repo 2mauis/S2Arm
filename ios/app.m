@@ -314,6 +314,7 @@ static NSArray *g_note_alt;   // 第二个按钮：@[按钮字, 点了调的块]
 static NSArray *g_note_go;   // 提示页上的「仍要启动」这类继续按钮：@[按钮字, 点了调的块]（s2a_ios_ask_continue 设，别的提示页清掉）
 static UIView *g_note_view;
 #if TARGET_OS_TV
+static UIAlertController *g_tv_continue_alert;
 static __weak UIButton *g_note_focus;   // 提示页上遥控器焦点先落的按钮（主按钮，没有主按钮取第一颗），S2AGameVC preferredFocusEnvironments 读
 #endif
 // 电视（#1758）：提示页上的按钮遥控器按不到，玩家只能强退。tvOS 模拟器实测：缺省首焦点不在页上，按一下落到左上角报修小按钮，
@@ -370,7 +371,12 @@ static const char *host_text(const char *s) {
     return s;
 }
 // 提示页正显示着（diag.m 问「把上次的诊断发给我们？」前看：等它收起再问，不叠在一起）。主线程调
-int s2a_ios_note_up(void) { return g_note_view.window != nil; }
+int s2a_ios_note_up(void) {
+#if TARGET_OS_TV
+    if (g_tv_continue_alert) return 1;
+#endif
+    return g_note_view.window != nil;
+}
 // 反过来：那个询问正开着就等它收起再出提示页（每半秒看一次）。diag.m 不在输入工作台工程里时弱引用为空，直接出
 int s2a_diag_asking(void) __attribute__((weak_import));
 static void after_diag_prompt(void (^show)(void)) {
@@ -396,6 +402,21 @@ int s2a_ios_ask_continue(const char *symbol, const char *title, const char *body
     NSString *sy = @(symbol), *t = @(title), *b = @(body ?: ""), *label = @(go), *key = [NSString stringWithFormat:@"%@\n\n%@", t, b];
     NSArray *n = @[sy, t, b, @(-1.0f), @"", @YES];
     dispatch_async(dispatch_get_main_queue(), ^{ after_diag_prompt(^{
+#if TARGET_OS_TV
+        UIViewController *presenter = g_root.window.rootViewController;
+        while (presenter.presentedViewController) presenter = presenter.presentedViewController;
+        if (presenter.viewIfLoaded.window) {
+            UIAlertController *alert = [UIAlertController alertControllerWithTitle:t message:b preferredStyle:UIAlertControllerStyleAlert];
+            alert.modalInPresentation = YES;
+            [alert addAction:[UIAlertAction actionWithTitle:label style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+                g_tv_continue_alert = nil;
+                dispatch_semaphore_signal(done);
+            }]];
+            g_tv_continue_alert = alert;
+            [presenter presentViewController:alert animated:YES completion:nil];
+            return;
+        }
+#endif
         g_msg = key; g_note = n; g_note_alt = nil; [g_help removeFromSuperview]; g_help = nil; g_help_args = nil;
         g_note_go = @[label, ^{ g_note_go = nil; g_note = nil; g_msg = nil; note_drop(); dispatch_semaphore_signal(done); }];
         note_build();
