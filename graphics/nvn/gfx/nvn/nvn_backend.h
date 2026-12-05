@@ -39,7 +39,7 @@
 extern "C" {
 #endif
 
-#define NVN_GPU_CONTRACT_VERSION 30   // 改任何签名或语义 +1；两个后端与核心同批改，t_nvn_backend.c 的签名表同批改
+#define NVN_GPU_CONTRACT_VERSION 31   // 改任何签名或语义 +1；两个后端与核心同批改，t_nvn_backend.c 的签名表同批改
 /* 定稿 #1（调用形式）：链接期直接调用 nvn_gpu_*。每个平台构建只链一个后端，Metal 3 / 4 的选择留在 Metal 后端内部。
    理由：零间接、可内联；同进程 A/B 对照没有真实消费者，不为它新增注册实体（vickwv 同意）。 */
 
@@ -578,6 +578,9 @@ typedef struct {
     float depth_value; uint32_t stencil_value;
     int32_t x, y; uint32_t w, h;
 } nvn_gpu_clear;
+// 通道外，按数组顺序兑现已在本命令段保活的视图。同底图的清除保持写入顺序。
+typedef struct { nvn_gpu_view view; const nvn_gpu_clear *value; int is_int; } nvn_gpu_kept_clear;
+void nvn_gpu_clear_kept_batch(nvn_gpu_cmd c, const nvn_gpu_kept_clear *items, unsigned count);
 // 线程：[提交]，通道内。出错：粘滞 ORDER（通道外）/ ARG（下标越界、通道没有该附件、矩形越界或为空、什么都不清、掩码为 0）。
 void nvn_gpu_clear_rect(nvn_gpu_cmd c, const nvn_gpu_clear *d);
 // v20：DrawTexture（NVN nvnCommandBufferDrawTexture，#1452）。要 NVN_GPU_CAP_DRAW_TEX。对照 iOS nvn_mtl.m draw_tex 与 Ryujinx HelperShader.DrawTexture：

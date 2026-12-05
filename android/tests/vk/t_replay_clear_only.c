@@ -64,6 +64,12 @@ void __wrap_nvn_gpu_clear_kept_view(nvn_gpu_cmd c, nvn_gpu_view v, const float *
     __real_nvn_gpu_clear_kept_view(c, v, f, u, is_int);
 }
 
+extern __typeof__(nvn_gpu_clear_kept_batch) __real_nvn_gpu_clear_kept_batch, __wrap_nvn_gpu_clear_kept_batch;
+void __wrap_nvn_gpu_clear_kept_batch(nvn_gpu_cmd c, const nvn_gpu_kept_clear *items, unsigned count) {
+    if (watching) transfer_clears += count;
+    __real_nvn_gpu_clear_kept_batch(c, items, count);
+}
+
 enum { W = 64, H = 64, DS = NVN_FORMAT_DEPTH32F_STENCIL8 };
 enum shape { TRIM, MIXED, ALIAS, ZERO, DEPTH, STENCIL };
 static uint8_t storage[262144];

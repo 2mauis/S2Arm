@@ -379,11 +379,18 @@ void rp_tex_fold_count(enum rp_tex_fold_result result) {
 // 弱链接[replay]：nvn_gpu_clear_kept_view
 #pragma weak nvn_gpu_clear_kept_view
 
+// 弱链接[replay]：nvn_gpu_clear_kept_batch
+#pragma weak nvn_gpu_clear_kept_batch
+
+static void tex_clear_count(const parked_tex_clear *p, enum rp_tex_fold_result reason) {
+    rp_tex_fold_count(reason);
+    if (p->delayed) __atomic_fetch_add(&g_tex_fold_stats.delayed_fallback, 1, __ATOMIC_RELAXED);
+}
+
 static void tex_clear_emit(nvn_gpu_cmd c, const parked_tex_clear *p, enum rp_tex_fold_result reason) {
     const nvn_gpu_clear *cl = &p->value;
     nvn_gpu_clear_kept_view(c, p->view, cl->value.f, cl->value.u, p->is_int);
-    rp_tex_fold_count(reason);
-    if (p->delayed) __atomic_fetch_add(&g_tex_fold_stats.delayed_fallback, 1, __ATOMIC_RELAXED);
+    tex_clear_count(p, reason);
 }
 
 static void tex_clear_land(nvn_gpu_cmd c, uint32_t mask, enum rp_tex_fold_result reason) {
@@ -394,10 +401,21 @@ static void tex_clear_land(nvn_gpu_cmd c, uint32_t mask, enum rp_tex_fold_result
         __atomic_fetch_add(cuts, 1, __ATOMIC_RELAXED);
         rp_pass_end(c);
     }
+    nvn_gpu_kept_clear items[TEX_CLEAR_SLOTS];
+    unsigned count = 0;
+    for (int i = 0; i < rp_tex_clear_active; i++) {
+        if (!(mask & (UINT32_C(1) << i))) continue;
+        const parked_tex_clear *p = &g_tex_clear[i];
+        items[count++] = (nvn_gpu_kept_clear){p->view, &p->value, p->is_int};
+    }
+    int submitted = count > 1 && nvn_gpu_clear_kept_batch;
+    if (submitted) nvn_gpu_clear_kept_batch(c, items, count);
     int kept = 0;
     for (int i = 0; i < rp_tex_clear_active; i++) {
-        if (mask & (UINT32_C(1) << i)) tex_clear_emit(c, &g_tex_clear[i], reason);
-        else {
+        if (mask & (UINT32_C(1) << i)) {
+            if (submitted) tex_clear_count(&g_tex_clear[i], reason);
+            else tex_clear_emit(c, &g_tex_clear[i], reason);
+        } else {
             if (kept != i) g_tex_clear[kept] = g_tex_clear[i];
             kept++;
         }
