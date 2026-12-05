@@ -854,6 +854,15 @@ def extract_folder(c, game, packages, extraction, env, logs):
               logs / "ns2_dump.log", dict(env, S2A_NX_UNPACK=str(reader_program(c))))
 
 
+def npdm_isa(c, npdm, log, env):
+    """程序位数只走 nx_unpack --npdm-isa（全仓唯一判法，pack/nx_unpack/Inspect.cs NpdmIsa：打印 aarch64 / aarch32 / unknown，读不了 / unknown 退 3）。
+    只认工具自己打的最后一行（on_line 收的是工具标准输出）：日志是追加写的，作业层在工具退出后还会往里记 [s2a] 行（收残留进程出错等），
+    上一次运行的行也留在里面；原先取日志末行，D-SZH8 末行是「[s2a] 【黄】收本阶段工具会话的残留进程时出错」，好好的 aarch64 被拒、解包失败"""
+    said = []
+    c.run([toolchain.reader(c), "--npdm-isa", npdm], log, env, on_line=said.append, ok_codes=(0, 3))
+    return said[-1].strip() if said else ""
+
+
 def ensure_extract(c, game, packages, env, logs, valid=None):
     """共用解包目录：校验快照对得上就复用（打复用行），否则按所选包重解、核程序位数与 DLC、写快照。→ 解包目录。
     valid：调用方刚判过的 extract_valid（Mac 打包发计划前判，免得算两遍）"""
@@ -906,15 +915,7 @@ def ensure_extract(c, game, packages, env, logs, valid=None):
             or not (extraction / "ctl/control.nacp").is_file()
         ):
             raise Failure("解包结果缺少 NPDM 或 NACP。")
-        # 程序位数只走 nx_unpack --npdm-isa（全仓唯一判法，pack/nx_unpack/Inspect.cs NpdmIsa）：读不了 / unknown 退 3，同样拒
-        isa_log = logs / "npdm_isa.log"
-        c.run(
-            [toolchain.reader(c), "--npdm-isa", extraction / "exefs/main.npdm"],
-            isa_log,
-            env,
-            ok_codes=(0, 3),
-        )
-        isa = (isa_log.read_text(encoding="utf-8", errors="replace").strip().splitlines() or [""])[-1].strip()
+        isa = npdm_isa(c, extraction / "exefs/main.npdm", logs / "npdm_isa.log", env)
         if c.last_rc != 0 or isa != "aarch64":
             raise Failure("合并后的游戏程序不是有效的 AArch64 NPDM（nx_unpack --npdm-isa：" + (isa or "无输出") + "）。")  # 非玩家句
         # 所选 DLC 有一行文件数 -1（nx_unpack：数据不在给的文件里 = 只有授权，或数据分区解不开）：本体照常出、不挡，

@@ -1844,16 +1844,22 @@ def reap_session(sid, grace=2.0):
     出包失败、启动器退出后还在编。有意活得比任务久的后台（宽屏自动出表）自立会话，不在这里面。会话还有成员时 sid 不会被复用，逐个按 pid 发信号、发前再核会话号"""
     if os.name == "nt":
         return winproc.reap_session(sid)
+    # 列进程走 libproc（proc_listallpids / proc_name，在 libSystem 里），不起 /bin/ps：ps 是 setuid root 程序，
+    #   D-SZH8 玩家机（macOS 27.2.1）上执行它每次 EPERM，残留进程一次也收不掉，那行黄字还把 npdm 位数判定顶成了「不是 AArch64」
+    import ctypes
+    proc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
     def members():
-        out = subprocess.run(["/bin/ps", "-A", "-o", "pid=,comm="], capture_output=True, text=True, timeout=10, check=False).stdout
+        n = proc.proc_listallpids(None, 0)
+        buf = (ctypes.c_int * (max(n, 0) + 256))()   # 两次调用之间新起的进程留余量
+        got = proc.proc_listallpids(buf, ctypes.sizeof(buf))
+        name = ctypes.create_string_buffer(256)
         found = []
-        for row in out.splitlines():
-            pid, _, comm = row.strip().partition(" ")
-            if not pid.isdigit() or int(pid) == os.getpid():
+        for pid in buf[:max(got, 0)]:
+            if pid <= 0 or pid == os.getpid():
                 continue
             try:
-                if os.getsid(int(pid)) == sid:
-                    found.append((int(pid), os.path.basename(comm.strip())))
+                if os.getsid(pid) == sid:
+                    found.append((pid, name.value.decode(errors="replace") if proc.proc_name(pid, name, ctypes.sizeof(name)) > 0 else str(pid)))
             except OSError:
                 pass
         return found
