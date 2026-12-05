@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 S2Arm contributors
 #ifndef RP_GW_COVER_H
 #define RP_GW_COVER_H
 
@@ -6,7 +8,7 @@
 // off/len 是镜像持有的完整区间；copy_len 是从 off 起需要回写到客体的字节数。只在同次提交、同一镜像内合并。
 struct gpu_write { uint64_t off, len, id; uint8_t mi, landing, sources, compute_only; uint64_t sub, copy_len; };
 
-// 仅在 g_bmu 内、同一份镜像和同一张登记表上，按页地址递增查询。
+// 有效前提：仅在持 g_bmu 的同一次解析内、针对同一份镜像、期间登记表不变、且按页地址递增查询。
 // end 之前已走过的覆盖段可以跳过；若 next > end，则 [end,next) 没有登记。
 struct gw_cursor { uint64_t end, next; };
 
