@@ -176,14 +176,12 @@ This is a submission rate, not the screen refresh rate or GPU completion rate.
 The overlay is one line, `NN FPS · X.X GB` (Chinese UI: `NN 帧 · X.X GB`), the same
 wording as the iOS / Mac brief overlay (`s2a_hud_brief`, `runtime/src/hud.c`;
 strings verbatim from `S2A_UI_HUD_BRIEF(_EN)`). The frame count is rounded to a
-whole number. While the overlay is visible in the foreground, it samples the process's
-resident set size (RSS) every 5 seconds from the resident page count in
-`/proc/self/statm`. This avoids periodic page-table walks. RSS counts each
-resident mapping of shared guest memory, including host aliases. To compare
-with the proportional set size (PSS) used in #528 item 15, use a debug build
-with the debug gate open (`debug.s2a.debug_env=1`) and set
-`debug.s2a.pss_mode=smaps` to read `Pss:` from `/proc/self/smaps_rollup`.
-Setting the property to `off` disables memory sampling. A part that has no reading shows `—`, never 0:
+whole number. Every five seconds in the foreground, the overlay adds anonymous resident memory
+(`RssAnon` in KiB from `/proc/self/status`) and the guest memfd's allocated
+bytes (`st_blocks × 512`). Shared aliases count once. Sparse holes consume no
+blocks, and larger backing pages count at their allocated size. Allocated blocks
+can include swapped pages. File-backed RSS and separate GPU/dma-buf allocations
+are outside this estimate. If either input is unavailable the overlay shows `—`;
 the first sample and a paused/stopping session show `— FPS · —`; a valid sample
 with no new submissions shows `0 FPS · …`. Memory does not include driver-side
 GPU allocations accounted outside the process mappings.

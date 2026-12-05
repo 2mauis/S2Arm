@@ -38,7 +38,7 @@ final class DebugGate {
     static boolean open() {
         if (!BuildConfig.DEBUG) return false;
         Boolean value = open;
-        if (value == null) open = value = "1".equals(property(PROPERTY));
+        if (value == null) open = value = "1".equals(property());
         return value;
     }
 
@@ -57,9 +57,9 @@ final class DebugGate {
         return removed;
     }
 
-    static String property(String key) {
+    private static String property() {
         try {
-            Process process = new ProcessBuilder("/system/bin/getprop", key).redirectErrorStream(true).start();
+            Process process = new ProcessBuilder("/system/bin/getprop", PROPERTY).redirectErrorStream(true).start();
             String line;
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
                 line = reader.readLine();

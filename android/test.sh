@@ -498,12 +498,12 @@ s2a_gate_step javac -encoding UTF-8 -d "$out/java" \
     "$android_dir/app/src/main/java/org/s2arm/android/FpsCapNotice.java" \
     "$android_dir/tests/FpsCapNoticeTest.java"
 s2a_gate_step java -cp "$out/java" org.s2arm.android.FpsCapNoticeTest "$android_dir/app/src/main/res" "$android_dir/../ios/l10n"
-# 局内 FPS 浮层「NN 帧 · X.X GB」（PerfBrief / PssSampler，#528 第 15 项第二片）：默认 RSS 和显式 PSS 分别核对读源、周期、页大小与失败显示，文案对 s2a_ui_text.h
+# 局内 FPS 浮层「NN 帧 · X.X GB」（PerfBrief / PssSampler，#528 第 15 项第二片）：核对匿名常驻量、客体背板、周期与失败显示，文案对 s2a_ui_text.h
 s2a_gate_step javac -encoding UTF-8 -d "$out/java" \
     "$android_dir/app/src/main/java/org/s2arm/android/PerfBrief.java" \
     "$android_dir/app/src/main/java/org/s2arm/android/PssSampler.java" \
     "$android_dir/tests/PerfBriefTest.java"
-s2a_gate_step java -cp "$out/java" org.s2arm.android.PerfBriefTest "$android_dir/app/src/main/res" "$android_dir/../runtime/include/s2a_ui_text.h" "$android_dir/tests/fixtures/smaps-rollup/game-process.txt"
+s2a_gate_step java -cp "$out/java" org.s2arm.android.PerfBriefTest "$android_dir/app/src/main/res" "$android_dir/../runtime/include/s2a_ui_text.h"
 # The shell's BootSpec against boot-spec.v1.schema.json (with and without a region).
 s2a_gate_step "$PY" - "$android_dir/contracts" "$out/boot-spec" <<'PY'
 import importlib.util, os, sys

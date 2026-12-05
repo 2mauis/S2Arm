@@ -28,6 +28,8 @@ uint32_t plat_backing_refs(uint64_t pgoff, size_t size);   // 区间内最大引
 uint64_t plat_backing_sequence(void);
 // 会话复位 / 测试 setup：refs 非空回 EBUSY；否则整文件打洞。
 int plat_backing_reset(void);
+// Allocated shmem blocks, counted once across all aliases; -1 if unavailable.
+int64_t plat_backing_allocated_bytes(void);
 uint64_t plat_backing_limit(void);      // 0 = 尚未 open
 uint64_t plat_backing_deferred(void);   // 推迟打洞的累计次数
 
