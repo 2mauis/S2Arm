@@ -273,7 +273,7 @@ class JobsTests(unittest.TestCase):
             args = [str(a) for a in args]
             self.c.last_rc = 0
             if "--npdm-isa" in args:
-                Path(log).write_text("aarch64\n")
+                on_line("aarch64")
                 return
             calls.append(args)
             x = Path(args[2])  # 解包目标在 args[2]（读取器直接执行，不再带 dotnet 前缀）
@@ -322,7 +322,7 @@ class JobsTests(unittest.TestCase):
         def run(args, log=None, env=None, cwd=None, on_line=None, timeout=None, ok_codes=(0,)):
             calls.append([str(a) for a in args])
             if "--npdm-isa" in calls[-1]:
-                self.c.last_rc = 0; Path(log).write_text("aarch64\n"); return
+                self.c.last_rc = 0; on_line("aarch64"); return
             return real(args, log, env, cwd, on_line, timeout, ok_codes)
         logs = self.root / "logs"; logs.mkdir()
         ms.plan(self.c, 1, "build_dual")
@@ -353,7 +353,7 @@ class JobsTests(unittest.TestCase):
         calls = []
         def run(args, log=None, env=None, cwd=None, on_line=None, timeout=None, ok_codes=(0,)):
             args = [str(a) for a in args]; self.c.last_rc = 0; calls.append(args)
-            if "--npdm-isa" in args: Path(log).write_text("aarch64\n"); return
+            if "--npdm-isa" in args: on_line("aarch64"); return
             x = Path(args[6])
             for f in ("exefs/main.npdm", "ctl/control.nacp"):
                 (x / f).parent.mkdir(parents=True, exist_ok=True); (x / f).write_bytes(b"x")
@@ -365,6 +365,20 @@ class JobsTests(unittest.TestCase):
         d = [y for y in self.c.job["diagnostics"] if y["code"] == "aoc_missing"]
         self.assertEqual((len(d), d[0]["severity"], "0400486024DED001" in d[0]["summary"]), (1, "warning", True))
 
+    def test_npdm_isa_reads_tool_output_not_log_tail(self):
+        # D-SZH8：工具打 aarch64 退 0，作业层收残留进程出错（玩家机 /bin/ps EPERM）往同一份日志追加一行 [s2a] 黄字；
+        #   日志里还留着上一次运行的 aarch32。期望手写：判 aarch64（只认工具本次的输出），日志里黄字照记
+        import unittest.mock as um, build, core, toolchain
+        tool = self.root / "fake_reader"
+        tool.write_text(f"#!{sys.executable}\nprint('aarch64')\n"); tool.chmod(0o755)
+        log = self.root / "logs" / "npdm_isa.log"; log.parent.mkdir(parents=True, exist_ok=True); log.write_text("aarch32\n")
+        npdm = self.root / "main.npdm"; npdm.write_bytes(b"x")
+        with um.patch.object(toolchain, "reader", return_value=tool), \
+             um.patch.object(core, "reap_session", side_effect=PermissionError(1, "Operation not permitted", "/bin/ps")):
+            isa = build.npdm_isa(self.c, npdm, log, None)
+        self.assertEqual((isa, self.c.last_rc), ("aarch64", 0))
+        self.assertIn("收本阶段工具会话的残留进程时出错", log.read_text(encoding="utf-8").splitlines()[-1])
+
     def test_license_only_dlc_warns_not_fails(self):
         # 审计 P1-89：所选 DLC 一行文件数 -1（只有授权 / 数据解不开）→ 不整单失败、解包照常记成完整准备，发一条黄字 aoc_missing 带那份 DLC 的标题号；
         #   全部 DLC 有数据 → 没有 aoc_missing
@@ -375,7 +389,7 @@ class JobsTests(unittest.TestCase):
             args = [str(a) for a in args]
             self.c.last_rc = 0
             if "--npdm-isa" in args:
-                Path(log).write_text("aarch64\n")
+                on_line("aarch64")
                 return
             x = Path(args[2])  # 解包目标在 args[2]（读取器直接执行，不再带 dotnet 前缀）
             for f, b in (
